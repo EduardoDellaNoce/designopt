@@ -1,0 +1,904 @@
+//! Grow, sample, evaluate, label, and trim finite boxes with optional diagnostic retention.
+//! Sampled purity is evidence about evaluated designs. It is not a proof over a continuous box.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use crate::model_work::{
+    EvaluationFailure, EvaluationResult, ModelWorkContext, ModelWorkSummary, WorkChannel,
+    WorkEvaluator,
+};
+use crate::models::*;
+use crate::trimming::{
+    box_measure_volume, checked_measure, make_box_lean, trim_box_with_measure, trimming_order_with,
+};
+use designopt_core::{
+    DeficitScoringPolicy, DesignBox, DesignEvaluation, DesignEvaluator, DesignOptError, Result,
+    box_relative_change, sample_box, score_deficits_with_callbacks,
+};
+use ndarray::{Array1, ArrayView1, ArrayView2};
+use rand::{Rng, SeedableRng};
+use rand_chacha::ChaCha8Rng;
+use std::time::Instant;
+
+/// Score performance deficits and combine both deficit groups under the selected requirement space.
+/// Return aligned score, good-performance, physical-feasibility, acceptable and useful arrays.
+/// Every nonpositive deficit satisfies its requirement. Infinity retains its explicit rejection meaning.
+pub fn label_evaluation(
+    evaluation: &DesignEvaluation,
+    space: RequirementSpace,
+) -> Result<DesignLabels> {
+    label_evaluation_with_policy(
+        evaluation,
+        space,
+        &DeficitScoringPolicy::default(),
+        &DeficitScoringPolicy::default(),
+        None,
+        None,
+    )
+}
+
+/// Label an evaluation using independent performance/physical ranking policies and optional positive weights.
+/// Return deficit-derived Boolean labels and performance scores. Ranking never overrides satisfaction.
+pub fn label_evaluation_with_policy(
+    evaluation: &DesignEvaluation,
+    space: RequirementSpace,
+    performance: &DeficitScoringPolicy,
+    physical: &DeficitScoringPolicy,
+    performance_weights: Option<ArrayView1<'_, f64>>,
+    physical_weights: Option<ArrayView1<'_, f64>>,
+) -> Result<DesignLabels> {
+    label_evaluation_with_callbacks(
+        evaluation,
+        space,
+        performance,
+        physical,
+        performance_weights,
+        physical_weights,
+        &mut LabelScorers::default(),
+    )
+}
+
+/// Label both deficit groups and apply optional mutable good and bad ranking callbacks.
+/// Numerical inputs follow `label_evaluation_with_policy`. Callbacks receive prepared rows and expanded positive weights.
+/// Scores may have either sign. Deficit signs alone determine all satisfaction and requirement-space labels.
+/// Explicit rejection rows bypass callbacks. Their scores remain positive infinity.
+pub fn label_evaluation_with_callbacks(
+    evaluation: &DesignEvaluation,
+    space: RequirementSpace,
+    performance: &DeficitScoringPolicy,
+    physical: &DeficitScoringPolicy,
+    performance_weights: Option<ArrayView1<'_, f64>>,
+    physical_weights: Option<ArrayView1<'_, f64>>,
+    scorers: &mut LabelScorers<'_>,
+) -> Result<DesignLabels> {
+    let (good, score) = score_deficits_with_callbacks(
+        evaluation.performance_deficit().view(),
+        performance_weights,
+        performance,
+        scorers
+            .performance_good
+            .as_mut()
+            .map(|callback| &mut **callback as &mut dyn designopt_core::DeficitScore),
+        scorers
+            .performance_bad
+            .as_mut()
+            .map(|callback| &mut **callback as &mut dyn designopt_core::DeficitScore),
+    )?;
+    let (feasible, _) = score_deficits_with_callbacks(
+        evaluation.physical_feasibility_deficit().view(),
+        physical_weights,
+        physical,
+        scorers
+            .physical_good
+            .as_mut()
+            .map(|callback| &mut **callback as &mut dyn designopt_core::DeficitScore),
+        scorers
+            .physical_bad
+            .as_mut()
+            .map(|callback| &mut **callback as &mut dyn designopt_core::DeficitScore),
+    )?;
+    let mut acceptable = Array1::from_elem(good.len(), false);
+    let mut useful = Array1::from_elem(good.len(), false);
+    for index in 0..good.len() {
+        (acceptable[index], useful[index]) = match space {
+            RequirementSpace::Omega0 => (good[index], true),
+            RequirementSpace::Omega1 => (good[index] && feasible[index], true),
+            RequirementSpace::Omega2 => (good[index], feasible[index]),
+            RequirementSpace::Omega3 => (good[index] || !feasible[index], feasible[index]),
+        };
+    }
+    Ok(DesignLabels {
+        score,
+        is_good_performance: good,
+        is_physically_feasible: feasible,
+        is_acceptable: acceptable,
+        is_useful: useful,
+    })
+}
+
+/// Build leanness visits from complete exclusion orders, interleaving columns by selected row.
+/// Built-in leanness uses ascending scores. A custom ordering replaces that preference for all visits.
+fn leanness_order(
+    exclude: ArrayView1<'_, bool>,
+    scores: ArrayView1<'_, f64>,
+    rng: &mut impl Rng,
+    ordering: Option<&mut dyn BoxOrdering>,
+) -> Result<Vec<usize>> {
+    let orders = trimming_order_with(
+        exclude,
+        scores,
+        TrimmingOrderMode::ScoreAscending,
+        rng,
+        ordering,
+    )?;
+    let rows = orders.first().map_or(0, Vec::len);
+    Ok((0..rows)
+        .flat_map(|row| orders.iter().map(move |order| order[row]))
+        .collect())
+}
+
+/// Compute a growth multiplier from clipped purity, target, dimension and accepted added-volume fraction.
+/// Volume policies require finite added-volume evidence; no unavailable-measure fallback is used.
+pub fn growth_rate_multiplier(
+    purity: f64,
+    target: f64,
+    dimension: usize,
+    accepted_increase: f64,
+    strategy: GrowthAdaptation,
+) -> Result<f64> {
+    if !purity.is_finite()
+        || !(0.0..1.0).contains(&purity)
+        || !target.is_finite()
+        || target <= 0.0
+        || target > 1.0
+        || dimension == 0
+    {
+        return Err(DesignOptError::InvalidInput(
+            "growth multiplier needs purity in [0,1), target in (0,1], and a positive dimension"
+                .into(),
+        ));
+    }
+    let multiplier = if strategy == GrowthAdaptation::Linear {
+        purity / target
+    } else {
+        let exponent = dimension as f64 - (dimension as f64 - 1.0) * accepted_increase;
+        let ratio = match strategy {
+            GrowthAdaptation::Volume => ((1.0 - target) * purity) / ((1.0 - purity) * target),
+            GrowthAdaptation::VolumeConservative => (1.0 - target) / (1.0 - purity),
+            GrowthAdaptation::Linear => unreachable!(),
+        };
+        ratio.powf(1.0 / exponent)
+    };
+    if multiplier.is_finite() && multiplier >= 0.0 {
+        Ok(multiplier)
+    } else {
+        Err(DesignOptError::Numerical(
+            "growth adaptation returned a nonfinite or negative multiplier".into(),
+        ))
+    }
+}
+
+/// Adapt and clip a rate using prior sampled purity and pre/post-growth measures.
+fn adapt_growth(
+    rate: f64,
+    purity: f64,
+    grown: f64,
+    previous: f64,
+    dimension: usize,
+    options: &BoxSsoOptions,
+    custom: &mut Option<&mut BoxGrowthAdaptation<'_>>,
+) -> Result<f64> {
+    if purity >= 1.0 && options.do_not_adapt_on_full_purity {
+        return Ok(rate);
+    }
+    let purity = purity.clamp(
+        options.minimum_purity_for_adaptation,
+        options.maximum_purity_for_adaptation,
+    );
+    let increase = grown - previous;
+    if !increase.is_finite() || increase <= 0.0 {
+        return Ok(rate);
+    }
+    let fraction = if increase == 0.0 {
+        f64::NAN
+    } else {
+        (grown * purity - previous).max(0.0) / increase
+    };
+    let factor = if let Some(callback) = custom.as_mut() {
+        callback(
+            purity,
+            options.target_accepted_fraction,
+            dimension,
+            fraction,
+        )?
+    } else {
+        growth_rate_multiplier(
+            purity,
+            options.target_accepted_fraction,
+            dimension,
+            fraction,
+            options.growth_adaptation,
+        )?
+    };
+    if !factor.is_finite() || factor < 0.0 {
+        return Err(DesignOptError::InvalidInput(
+            "custom growth adaptation must return a finite nonnegative multiplier".into(),
+        ));
+    }
+    let factor = factor.clamp(options.minimum_growth_factor, options.maximum_growth_factor);
+    Ok((rate * factor).clamp(options.minimum_growth_rate, options.maximum_growth_rate))
+}
+
+/// Approximate a large acceptable box from one finite initial box inside a finite domain.
+/// The caller owns the random generator. A mutable evaluator receives one design per matrix row.
+/// Return candidate geometry, truthful termination, actual row counts and optional diagnostic history.
+/// Exploration grows before sampling. Consolidation repeats sampling/trimming without growth.
+pub fn optimize_box<E: DesignEvaluator + ?Sized, R: Rng>(
+    evaluator: &mut E,
+    initial: &DesignBox,
+    domain: &DesignBox,
+    options: &BoxSsoOptions,
+    rng: &mut R,
+) -> Result<BoxOptimizationResult> {
+    optimize_box_with(
+        evaluator,
+        initial,
+        domain,
+        options,
+        rng,
+        &mut BoxSsoCallbacks::default(),
+    )
+}
+
+/// Run the native box workflow with a reproducible ChaCha8 seed and recorded algorithm provenance.
+/// Equal seeds replay the native workflow for identical options, callbacks and dependency versions.
+/// Native seed values do not reproduce NumPy's random samples.
+pub fn optimize_box_seeded<E: DesignEvaluator + ?Sized>(
+    evaluator: &mut E,
+    initial: &DesignBox,
+    domain: &DesignBox,
+    options: &BoxSsoOptions,
+    seed: u64,
+) -> Result<BoxOptimizationResult> {
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut result = optimize_box(evaluator, initial, domain, options, &mut rng)?;
+    result.random_provenance = Some(RandomProvenance {
+        algorithm: "ChaCha8Rng (rand_chacha 0.9)".into(),
+        seed,
+    });
+    Ok(result)
+}
+
+/// Run box SSO with a checked custom measure and an optional live progress callback.
+/// Inputs follow optimize_box. A callback returning true requests Stopped after that completed iteration.
+/// Custom measures receive geometry and useful fraction. They must return a finite nonnegative value.
+/// Progress observes every completed iteration independently of history retention.
+pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
+    evaluator: &mut E,
+    initial: &DesignBox,
+    domain: &DesignBox,
+    options: &BoxSsoOptions,
+    rng: &mut R,
+    callbacks: &mut BoxSsoCallbacks<'_>,
+) -> Result<BoxOptimizationResult> {
+    let mut evaluate =
+        |samples: ArrayView2<'_, f64>| evaluator.evaluate(samples).map_err(EvaluationFailure::from);
+    run_box(&mut evaluate, initial, domain, options, rng, callbacks)
+}
+
+/// Run box SSO with explicit actual-model accounting shared through nested composite evaluations.
+/// The context admits complete leaf batches before invoking their callbacks.
+/// Work limits return prior geometry, WorkLimit termination and available partial evidence.
+/// Other model errors propagate. Returned work counts describe this run's increase in the context.
+pub fn optimize_box_with_work<E: WorkEvaluator + ?Sized, R: Rng>(
+    evaluator: &mut E,
+    initial: &DesignBox,
+    domain: &DesignBox,
+    options: &BoxSsoOptions,
+    rng: &mut R,
+    context: &mut ModelWorkContext,
+    callbacks: &mut BoxSsoCallbacks<'_>,
+) -> Result<BoxOptimizationResult> {
+    let before = context.summary();
+    let mut evaluate = |samples: ArrayView2<'_, f64>| {
+        evaluator.evaluate_with_context(samples, context, WorkChannel::Base)
+    };
+    let mut result = run_box(&mut evaluate, initial, domain, options, rng, callbacks)?;
+    let after = context.summary();
+    result.model_work = Some(ModelWorkSummary {
+        total_rows: after.total_rows - before.total_rows,
+        low_rows: after.low_rows - before.low_rows,
+        high_rows: after.high_rows - before.high_rows,
+        base_rows: after.base_rows - before.base_rows,
+    });
+    Ok(result)
+}
+
+/// Execute the defining box algorithm with either an ordinary or a contextual evaluation boundary.
+/// The callback returns row-aligned deficits or a typed failure with partial work evidence.
+fn run_box<F, R: Rng>(
+    evaluate: &mut F,
+    initial: &DesignBox,
+    domain: &DesignBox,
+    options: &BoxSsoOptions,
+    rng: &mut R,
+    callbacks: &mut BoxSsoCallbacks<'_>,
+) -> Result<BoxOptimizationResult>
+where
+    F: for<'a> FnMut(ArrayView2<'a, f64>) -> EvaluationResult<DesignEvaluation>,
+{
+    options.validate()?;
+    if initial.dimension() != domain.dimension()
+        || initial
+            .lower()
+            .iter()
+            .zip(domain.lower())
+            .any(|(a, b)| a < b)
+        || initial
+            .upper()
+            .iter()
+            .zip(domain.upper())
+            .any(|(a, b)| a > b)
+    {
+        return Err(DesignOptError::InvalidInput(
+            "initial box must have the domain dimension and lie inside the domain".into(),
+        ));
+    }
+    let start_run = Instant::now();
+    let measure: &BoxMeasure<'_> = callbacks.measure.unwrap_or(&box_measure_volume);
+    let mut current = initial.clone();
+    let mut current_measure = checked_measure(measure(&current, 1.0)?)?;
+    let mut rate = if options.adaptive_growth {
+        options
+            .growth_rate
+            .clamp(options.minimum_growth_rate, options.maximum_growth_rate)
+    } else {
+        options.growth_rate
+    };
+    let mut history = vec![];
+    let mut reason = SsoTerminationReason::NotRun;
+    let mut total_rows = 0usize;
+    let mut total_iterations = 0usize;
+    let mut evaluation_batches = 0usize;
+    let mut partial_evaluation = vec![];
+    let mut facts = TerminationFacts::default();
+    let mut incomplete_trim = false;
+    let mut last_valid: Option<(ndarray::Array2<f64>, DesignLabels)> = None;
+    let (exploration, consolidation) = options.phase_iterations()?;
+    facts.has_consolidation = consolidation > 0;
+    'phases: for (phase_index, phase, maximum) in [
+        (0usize, OptimizationPhase::Exploration, exploration),
+        (1usize, OptimizationPhase::Consolidation, consolidation),
+    ] {
+        let mut phase_rows = 0usize;
+        let phase_cap = if phase == OptimizationPhase::Exploration {
+            options.maximum_exploration_evaluations
+        } else {
+            options.maximum_consolidation_evaluations
+        };
+        for iteration in 0..maximum {
+            let start_iteration = Instant::now();
+            let mut timings = IterationTimings::default();
+            let requested = options.sample_count(phase, iteration);
+            let phase_refused =
+                phase_cap.is_some_and(|cap| requested > cap.saturating_sub(phase_rows));
+            let total_refused = options
+                .maximum_function_evaluations
+                .is_some_and(|cap| requested > cap.saturating_sub(total_rows));
+            if phase_refused || total_refused {
+                facts.phase_refused[phase_index] |= phase_refused;
+                facts.total_refused |= total_refused;
+                break;
+            }
+            let before = if phase == OptimizationPhase::Exploration {
+                current.grow(domain, rate)?
+            } else {
+                current.clone()
+            };
+            let stage = Instant::now();
+            let samples = if let Some(sampler) = callbacks.sampler.as_mut() {
+                sampler.sample(&before, requested, rng)?
+            } else {
+                sample_box(&before, requested, rng)?
+            };
+            if samples.nrows() != requested
+                || samples.ncols() != before.dimension()
+                || before
+                    .contains(samples.view())?
+                    .iter()
+                    .any(|inside| !inside)
+            {
+                return Err(DesignOptError::InvalidInput(
+                    "sampler must return the requested finite rows inside the candidate box".into(),
+                ));
+            }
+            timings.generate = stage.elapsed().as_secs_f64();
+            let stage = Instant::now();
+            evaluation_batches = evaluation_batches.checked_add(1).ok_or_else(|| {
+                DesignOptError::Numerical("evaluation batch count overflow".into())
+            })?;
+            let evaluation = match evaluate(samples.view()) {
+                Ok(evaluation) => evaluation,
+                Err(failure) if failure.work_limit().is_some() => {
+                    reason = SsoTerminationReason::WorkLimit;
+                    partial_evaluation = failure.partial_evidence;
+                    break 'phases;
+                }
+                Err(failure) => return Err(failure.into_core_error()),
+            };
+            if evaluation.n_samples() != requested {
+                return Err(DesignOptError::Evaluation(
+                    "evaluator must return exactly one row per sampled design".into(),
+                ));
+            }
+            timings.evaluate = stage.elapsed().as_secs_f64();
+            total_rows = total_rows
+                .checked_add(requested)
+                .ok_or_else(|| DesignOptError::Numerical("evaluated row count overflow".into()))?;
+            phase_rows = phase_rows
+                .checked_add(requested)
+                .ok_or_else(|| DesignOptError::Numerical("phase row count overflow".into()))?;
+            facts.phase_rows[phase_index] = phase_rows;
+            let stage = Instant::now();
+            let labels = label_evaluation_with_callbacks(
+                &evaluation,
+                options.requirement_space,
+                &options.performance_scoring,
+                &options.physical_scoring,
+                options
+                    .performance_weights
+                    .as_ref()
+                    .map(|weights| weights.view()),
+                options
+                    .physical_weights
+                    .as_ref()
+                    .map(|weights| weights.view()),
+                &mut callbacks.scorers,
+            )?;
+            let acceptable_count = labels.is_acceptable.iter().filter(|v| **v).count();
+            let useful_count = labels.is_useful.iter().filter(|v| **v).count();
+            let joint = Array1::from_iter(
+                labels
+                    .is_acceptable
+                    .iter()
+                    .zip(&labels.is_useful)
+                    .map(|(a, b)| *a && *b),
+            );
+            let joint_count = joint.iter().filter(|v| **v).count();
+            let purity = acceptable_count as f64 / requested as f64;
+            let useful_fraction = useful_count as f64 / requested as f64;
+            timings.label = stage.elapsed().as_secs_f64();
+            let stage = Instant::now();
+            let measure_before = checked_measure(measure(&before, useful_fraction)?)?;
+            timings.measure = stage.elapsed().as_secs_f64();
+            let rollback = acceptable_count == 0
+                || useful_count == 0
+                || joint_count == 0
+                || (phase == OptimizationPhase::Exploration
+                    && options.adaptive_growth
+                    && purity < options.minimum_purity_reset);
+            let purity_satisfied = phase == OptimizationPhase::Consolidation
+                && purity >= options.consolidation_purity
+                && !rollback;
+            if phase == OptimizationPhase::Consolidation {
+                facts.consolidation_pure = purity_satisfied;
+            }
+            let mut next_rate = rate;
+            let mut growth_rate_update = None;
+            let mut growth_rate_after_rollback = None;
+            if phase == OptimizationPhase::Exploration {
+                let stage = Instant::now();
+                let (next, update) = update_box_growth(
+                    rate,
+                    rollback,
+                    purity,
+                    &before,
+                    &current,
+                    domain,
+                    options,
+                    &mut callbacks.growth_adaptation,
+                )?;
+                next_rate = next;
+                growth_rate_update = Some(update);
+                if update == GrowthRateUpdate::ReducedAfterRollback {
+                    growth_rate_after_rollback = Some(next);
+                }
+                timings.adapt_growth = stage.elapsed().as_secs_f64();
+            }
+            let mut trimming = None;
+            let mut after = current.clone();
+            let mut measure_after = current_measure;
+            if !rollback {
+                if purity_satisfied {
+                    measure_after = measure_before;
+                    if options.apply_leanness == LeannessPolicy::Always {
+                        let stage = Instant::now();
+                        let excluded = labels.is_useful.mapv(|value| !value);
+                        let order = leanness_order(
+                            excluded.view(),
+                            labels.score.view(),
+                            rng,
+                            callbacks
+                                .ordering
+                                .as_mut()
+                                .map(|callback| &mut **callback as &mut dyn BoxOrdering),
+                        )?;
+                        after = make_box_lean(
+                            samples.view(),
+                            joint.view(),
+                            &order,
+                            &after,
+                            options.trimming.slack,
+                        )?;
+                        timings.leanness = stage.elapsed().as_secs_f64();
+                        let stage = Instant::now();
+                        let inside = after.contains(samples.view())?;
+                        let count = inside.iter().filter(|inside| **inside).count();
+                        let useful = inside
+                            .iter()
+                            .zip(&labels.is_useful)
+                            .filter(|(inside, useful)| **inside && **useful)
+                            .count();
+                        measure_after = checked_measure(measure(
+                            &after,
+                            if count == 0 {
+                                0.0
+                            } else {
+                                useful as f64 / count as f64
+                            },
+                        )?)?;
+                        timings.measure += stage.elapsed().as_secs_f64();
+                    }
+                } else {
+                    let stage = Instant::now();
+                    let excluded = labels.is_acceptable.mapv(|v| !v);
+                    let orders = trimming_order_with(
+                        excluded.view(),
+                        labels.score.view(),
+                        options.trimming_order,
+                        rng,
+                        callbacks
+                            .ordering
+                            .as_mut()
+                            .map(|callback| &mut **callback as &mut dyn BoxOrdering),
+                    )?;
+                    timings.trimming_order = stage.elapsed().as_secs_f64();
+                    let stage = Instant::now();
+                    let mut raw = if let Some(trimmer) = callbacks.trimmer.as_mut() {
+                        trimmer.trim(
+                            samples.view(),
+                            joint.view(),
+                            &orders,
+                            &before,
+                            &options.trimming,
+                            measure,
+                        )?
+                    } else {
+                        trim_box_with_measure(
+                            samples.view(),
+                            joint.view(),
+                            &orders,
+                            &before,
+                            &options.trimming,
+                            measure,
+                        )?
+                    };
+                    if raw.candidate_box.dimension() != before.dimension()
+                        || raw
+                            .candidate_box
+                            .lower()
+                            .iter()
+                            .zip(before.lower())
+                            .any(|(a, b)| a < b)
+                        || raw
+                            .candidate_box
+                            .upper()
+                            .iter()
+                            .zip(before.upper())
+                            .any(|(a, b)| a > b)
+                        || options
+                            .trimming
+                            .maximum_passes
+                            .is_some_and(|cap| raw.passes_completed > cap)
+                    {
+                        return Err(DesignOptError::InvalidInput("custom trimmer must preserve box containment and the configured pass cap".into()));
+                    }
+                    checked_measure(raw.measure)?;
+                    let mut requested_exclusions = vec![false; requested];
+                    for index in orders.iter().flatten() {
+                        requested_exclusions[*index] = true;
+                    }
+                    raw.residual_exclusions = raw
+                        .candidate_box
+                        .contains(samples.view())?
+                        .iter()
+                        .zip(&requested_exclusions)
+                        .filter(|(inside, excluded)| **inside && **excluded)
+                        .count();
+                    after = raw.candidate_box.clone();
+                    measure_after = raw.measure;
+                    incomplete_trim |= !raw.search_complete;
+                    trimming = Some(raw);
+                    timings.trim = stage.elapsed().as_secs_f64();
+                    if options.apply_leanness == LeannessPolicy::Always {
+                        let stage = Instant::now();
+                        let lean_exclude = labels.is_useful.mapv(|v| !v);
+                        let order = leanness_order(
+                            lean_exclude.view(),
+                            labels.score.view(),
+                            rng,
+                            callbacks
+                                .ordering
+                                .as_mut()
+                                .map(|callback| &mut **callback as &mut dyn BoxOrdering),
+                        )?;
+                        after = make_box_lean(
+                            samples.view(),
+                            joint.view(),
+                            &order,
+                            &after,
+                            options.trimming.slack,
+                        )?;
+                        timings.leanness = stage.elapsed().as_secs_f64();
+                        let stage = Instant::now();
+                        let inside = after.contains(samples.view())?;
+                        let n_inside = inside.iter().filter(|v| **v).count();
+                        let n_useful = inside
+                            .iter()
+                            .zip(&labels.is_useful)
+                            .filter(|(a, b)| **a && **b)
+                            .count();
+                        let fraction = if n_inside == 0 {
+                            0.0
+                        } else {
+                            n_useful as f64 / n_inside as f64
+                        };
+                        measure_after = checked_measure(measure(&after, fraction)?)?;
+                        timings.measure += stage.elapsed().as_secs_f64();
+                        if let Some(trimming) = &mut trimming {
+                            trimming.candidate_box = after.clone();
+                            trimming.measure = measure_after;
+                            trimming.residual_exclusions = inside
+                                .iter()
+                                .zip(&requested_exclusions)
+                                .filter(|(included, excluded)| **included && **excluded)
+                                .count();
+                        }
+                    }
+                }
+                last_valid = Some((samples.clone(), labels.clone()));
+            }
+            let geometry_change = if phase == OptimizationPhase::Exploration
+                && !rollback
+                && (!options.fixed_exploration_iterations || options.save_geometry_change)
+            {
+                let change = if let Some(callback) = callbacks.geometry_change.as_mut() {
+                    callback(&current, &after)?
+                } else {
+                    box_relative_change(&current, &after, domain)?
+                };
+                if !change.is_finite() || change < 0.0 {
+                    return Err(DesignOptError::InvalidInput(
+                        "geometry_change must return a finite nonnegative scalar".into(),
+                    ));
+                }
+                Some(change)
+            } else {
+                None
+            };
+            let successful = !rollback && trimming.as_ref().is_none_or(|trim| trim.search_complete);
+            let converged = successful
+                && match phase {
+                    OptimizationPhase::Exploration => {
+                        !options.fixed_exploration_iterations
+                            && purity >= options.exploration_purity
+                            && geometry_change.is_some_and(|change| {
+                                change <= options.exploration_geometry_tolerance
+                            })
+                    }
+                    OptimizationPhase::Consolidation => {
+                        !options.fixed_consolidation_iterations
+                            && purity >= options.consolidation_purity
+                    }
+                };
+            timings.total = start_iteration.elapsed().as_secs_f64();
+            let record = BoxIterationRecord {
+                iteration: iteration + 1,
+                phase,
+                number_samples: requested,
+                number_acceptable: acceptable_count,
+                number_useful: useful_count,
+                number_joint: joint_count,
+                purity,
+                growth_rate: if phase == OptimizationPhase::Exploration {
+                    Some(rate)
+                } else {
+                    None
+                },
+                growth_rate_update,
+                growth_rate_after_rollback,
+                geometry_change,
+                rolled_back: rollback,
+                measure_before,
+                measure_after,
+                timings,
+                candidate_box_before_trim: options
+                    .save_candidate_box_before_trim
+                    .then(|| before.clone()),
+                candidate_box_after_trim: options
+                    .save_candidate_box_after_trim
+                    .then(|| after.clone()),
+                samples: options.save_evaluated_samples.then(|| samples.clone()),
+                evaluation: options.save_evaluation.then(|| evaluation.clone()),
+                labels: options.save_labels.then(|| labels.clone()),
+                trimming,
+            };
+            total_iterations += 1;
+
+            let requested_stop = callbacks
+                .progress
+                .as_mut()
+                .is_some_and(|callback| callback(&record));
+            if options.retain_history {
+                history.push(record);
+            }
+            rate = next_rate;
+            if !rollback {
+                current = after;
+                current_measure = measure_after;
+            }
+            if requested_stop {
+                facts.stopped = true;
+                break 'phases;
+            }
+            if converged {
+                facts.exploration_converged = phase == OptimizationPhase::Exploration;
+                break;
+            }
+            if rollback && phase == OptimizationPhase::Consolidation {
+                facts.invalid_sample = true;
+                break;
+            }
+        }
+    }
+    if reason == SsoTerminationReason::WorkLimit {
+        facts.work_stop = Some(reason);
+    }
+    if incomplete_trim {
+        facts.incomplete_trim = Some(SsoTerminationReason::WorkLimit);
+    }
+    if options.apply_leanness != LeannessPolicy::Never
+        && let Some((samples, labels)) = &last_valid
+    {
+        let joint = Array1::from_iter(
+            labels
+                .is_acceptable
+                .iter()
+                .zip(&labels.is_useful)
+                .map(|(a, b)| *a && *b),
+        );
+        let excluded = labels.is_useful.mapv(|v| !v);
+        let order = leanness_order(
+            excluded.view(),
+            labels.score.view(),
+            rng,
+            callbacks
+                .ordering
+                .as_mut()
+                .map(|callback| &mut **callback as &mut dyn BoxOrdering),
+        )?;
+        current = make_box_lean(
+            samples.view(),
+            joint.view(),
+            &order,
+            &current,
+            options.trimming.slack,
+        )?;
+    }
+    if let Some((samples, labels)) = &last_valid {
+        let inside = current.contains(samples.view())?;
+        facts.useful_witness = (0..samples.nrows())
+            .any(|row| inside[row] && labels.is_acceptable[row] && labels.is_useful[row]);
+    }
+    let termination_reasons = facts.classify(
+        options.maximum_function_evaluations,
+        [
+            options.maximum_exploration_evaluations,
+            options.maximum_consolidation_evaluations,
+        ],
+    );
+    let final_measure = checked_measure(measure(&current, 1.0)?)?;
+    Ok(BoxOptimizationResult {
+        initial_design: initial.clone(),
+        design_space: domain.clone(),
+        candidate_box: current,
+        options: options.clone(),
+        iterations: history,
+        n_iterations: total_iterations,
+        evaluated_rows: total_rows,
+        evaluation_batches,
+        termination_reason: termination_reasons[0],
+        termination_reasons,
+        has_useful_retained_evidence: facts.useful_witness,
+        final_measure,
+        elapsed_seconds: start_run.elapsed().as_secs_f64(),
+        random_provenance: None,
+        model_work: None,
+        partial_evaluation,
+    })
+}
+
+/// Update the next rate from rollback first, then sampled purity and normalized geometric growth.
+/// Return the finite nonnegative next rate and its diagnostic decision. Custom measures never enter this calculation.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep rollback, purity, both boxes, the reference domain, and the mutable growth policy explicit."
+)]
+fn update_box_growth(
+    rate: f64,
+    rollback: bool,
+    purity: f64,
+    grown: &DesignBox,
+    previous: &DesignBox,
+    domain: &DesignBox,
+    options: &BoxSsoOptions,
+    custom: &mut Option<&mut BoxGrowthAdaptation<'_>>,
+) -> Result<(f64, GrowthRateUpdate)> {
+    if !options.adaptive_growth {
+        return Ok((rate, GrowthRateUpdate::NotAdaptive));
+    }
+    if rollback {
+        let factor = rollback_growth_factor(options.minimum_growth_factor);
+        return Ok((
+            (rate * factor).clamp(options.minimum_growth_rate, options.maximum_growth_rate),
+            GrowthRateUpdate::ReducedAfterRollback,
+        ));
+    }
+    if purity >= 1.0 && options.do_not_adapt_on_full_purity {
+        return Ok((rate, GrowthRateUpdate::SkippedFullPurity));
+    }
+    let volume = |bounds: &DesignBox| -> Result<f64> {
+        if domain
+            .lower()
+            .iter()
+            .zip(domain.upper())
+            .any(|(lower, upper)| lower == upper)
+        {
+            return Ok(0.0);
+        }
+        crate::trimming::box_measure_volume_with_reference(
+            bounds,
+            1.0,
+            ndarray::ArrayView1::from(&[1.0][..]),
+            domain,
+        )
+    };
+    let before = volume(previous)?;
+    let after = volume(grown)?;
+    if !(after - before).is_finite() {
+        return Ok((rate, GrowthRateUpdate::SkippedUnavailableMeasure));
+    }
+    if after <= before {
+        return Ok((rate, GrowthRateUpdate::SkippedNoMeasuredIncrease));
+    }
+    Ok((
+        adapt_growth(
+            rate,
+            purity,
+            after,
+            before,
+            domain.dimension(),
+            options,
+            custom,
+        )?,
+        GrowthRateUpdate::Adapted,
+    ))
+}
+
+/// Return the rollback multiplier for a finite nonnegative minimum factor.
+/// A zero configured minimum still reduces the rate by one half, rather than stopping growth.
+pub(crate) fn rollback_growth_factor(minimum: f64) -> f64 {
+    let factor = minimum.min(0.5);
+    if factor == 0.0 { 0.5 } else { factor }
+}

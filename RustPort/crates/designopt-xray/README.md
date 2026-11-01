@@ -1,0 +1,442 @@
+# Native Box X-Ray
+
+This crate inspects design requirements with sampled or stored two-variable projections.
+The numerical engine accepts Rust closures and core `DesignEvaluator` implementations.
+It requires no Python interpreter or Python numerical package.
+The optional graphical user interface (GUI) uses egui/eframe.
+Box solution space optimization (SSO) grows and trims sampled boxes.
+Native exports include comma-separated values (CSV), Scalable Vector Graphics (SVG),
+and JavaScript Object Notation (JSON).
+
+Each projection samples its two displayed coordinates across the outer design space.
+It samples every other coordinate inside the selected solution box.
+This exposes how hidden design choices affect the displayed requirements.
+Finite samples provide evidence. They do not certify an entire continuous box.
+
+## Stored observations without a model
+
+`XRaySampleData::new` copies finite design coordinates and aligned direct response matrices.
+Performance needs at least one column. Physical measures can have zero columns.
+Measures may contain signed infinity, but never NaN. Positive infinity preserves rejected response evidence.
+Optional unique variable and quantity names bind columns to configuration records.
+`XRayDomain::from_samples(configuration, data)` aligns those names and clears the model identity.
+Reordering records later reorders columns by name. A stored domain cannot bind an evaluator or sampler.
+Its source mode cannot change after construction.
+Physical columns retain their declared record order. Changing their names or order requires a new domain.
+
+`stored_evaluation` converts the direct measures using the current inclusive limits.
+The native conversion uses the same unit-weight, limit-based policy as `MeasuresEvaluator`.
+`compute_stored_projections` selects existing rows rather than generating designs.
+Each panel keeps rows inside the design space whose hidden coordinates lie inside the solution box.
+Panel counts can differ or equal zero. Duplicate observations stay separate and keep their original order.
+`Projection::source_indices` identifies each selected source row.
+The work plan reports `source_mode=stored`, exact `per_pair_counts`, and zero evaluator rows.
+Sampler calls, returned sampler rows, and evaluator batches are zero.
+The model-sampling cap does not limit existing observations.
+Native worker projection jobs need no registered model or sampler in this mode.
+
+`trim_stored_box` starts at the extent of observed valid rows inside the design space.
+Valid means good performance and physical feasibility, regardless of an intermediate requirement-space setting.
+It uses the existing greedy box trimmer and returns actual retained valid and other row counts.
+Its stored-search default is reduced passes with a 200-pass cap.
+This explicit policy limits work and can select a smaller box than a longer search.
+Supplied options control trimming only. Growth and sample schedules do not run.
+The result does not certify any unobserved design. It changes no live domain bounds.
+The caller can install `candidate_box` separately with `set_solution_box`.
+Model `compute_optimization` rejects stored mode and names this distinct operation.
+
+Portable sessions use schema version 4 and retain the observations and source indices.
+Native stored-session command-line execution requires `--headless`; `--optimize` performs observed-only trimming.
+The optional native GUI remains a model workflow. Python GUI additions are not claimed as native GUI parity.
+
+The workbook reader accepts an optional `Stored Samples` sheet when the evaluator ID is blank.
+Its design and performance headers match record names exactly, including case and punctuation.
+`Physical Feasibility Columns` in `Other Options` is a JSON list of additional stored column names.
+A blank value means no physical columns. Missing measures fail instead of becoming satisfying evidence.
+`configuration_from_workbook_with_samples` accepts an explicit data replacement after bounded workbook loading.
+That replacement ignores the stored sheet's values and physical-column option.
+The native file reader still applies structural limits to every loaded sheet.
+It does not claim Python's selective worksheet preflight bypass.
+
+The Rust Python binding exposes `XRaySampleData` and
+`XRayDomain.from_samples(sample_data, configuration_json)`.
+The JSON supplies explicit names, boxes, direct-measure limits, and physical column records.
+`XRaySession(domain).compute_projections()` requires no evaluator for stored mode.
+Both the domain and session expose `trim_stored_box` with copied result fields.
+The returned `XRayEvaluation` exposes copied deficits and optional direct measures for inspection.
+
+## Run the compiled demo
+
+Use the compiler and environment settings in [PORTING.md](../../PORTING.md).
+Run these commands from `RustPort`:
+
+```powershell
+cargo run -p designopt-xray --features gui -- --demo --seed 4
+cargo run -p designopt-xray -- --demo --headless --samples 100 --seed 4
+cargo run -p designopt-xray -- --demo --headless --sampler latin_hypercube --samples 100 --seed 4
+cargo run -p designopt-xray -- --demo --headless --optimize --output xray-study
+cargo run -p designopt-xray --features gui -- --demo --render-check --samples 100
+cargo run -p designopt-xray -- --demo --headless --optimize --retain-diagnostics --diagnostic-archive optimization.xray.zip
+```
+
+The command without `--headless` or `--render-check` opens an interactive native window when the GUI feature is enabled.
+The other commands create no window.
+`--render-check` computes and tessellates actual egui paint commands without a display.
+The demo evaluates squared radius and coordinate sum for three design variables.
+The `radius_scale` parameter changes the radius measure.
+The registry contains the actual compiled `demo.sphere` evaluator, version `1`.
+Use `--list-evaluators` to inspect the compiled registry.
+
+Use `--workbook FILE --evaluator REGISTERED_ID` to read workbook configuration.
+Use `--session FILE` to restore a saved native session.
+Use `--write-workbook NEW_FILE` to save configuration.
+Use `--output NEW_FOLDER` to export a headless result.
+Existing export files and folders are not overwritten.
+`--max-seconds` sets a cooperative per-calculation time limit.
+
+The examples crate provides the shipped crash workbook and its compiled crash evaluator:
+
+```powershell
+cargo run -p designopt-examples --bin application_crash_workbook -- --headless
+cargo run -p designopt-examples --features gui --bin application_crash_workbook -- --gui
+```
+
+The headless launcher evaluates all ten declared variable pairs.
+Its default workbook requests 1000 samples per pair.
+The interactive command opens a native window only when requested.
+The X-Ray crate does not depend on the examples crate.
+
+## Use the engine with Rust measures
+
+Rows contain designs. Columns contain variables or quantities in declared order.
+All numerical arrays use `ndarray` 0.17 and `f64`.
+
+```rust
+use designopt_xray::{
+    DesignVariable, QuantityOfInterest, XRayConfig, XRayDomain, XRaySession,
+    MeasuresEvaluator, MeasureResponse, JobControl, compute_projections,
+};
+use ndarray::{Array2, ArrayView2};
+
+fn main() -> designopt_xray::Result<()> {
+    let variables = vec![
+        DesignVariable::new("x", -1.0, 1.0, -0.3, 0.3)?,
+        DesignVariable::new("y", -1.0, 1.0, -0.3, 0.3)?,
+    ];
+    let quantities = vec![
+        QuantityOfInterest::new("squared_radius", f64::NEG_INFINITY, 0.5)?,
+    ];
+    let config = XRayConfig::new(variables, quantities, "my.compiled.model")?;
+    let domain = XRayDomain::new(config)?;
+    let mut model = MeasuresEvaluator {
+        evaluator: |samples: ArrayView2<'_, f64>, _parameters: &[f64]| {
+            let values = Array2::from_shape_fn((samples.nrows(), 1), |(r, _)| {
+                samples.row(r).iter().map(|x| x * x).sum()
+            });
+            Ok(MeasureResponse::performance_only(values))
+        },
+    };
+    let control = JobControl::new(60.0)?;
+    let result = compute_projections(&domain, &mut model, 4, &control)?;
+    let mut session = XRaySession::new(domain);
+    session.commit_projections(result)?;
+    assert!(session.projections_current());
+    Ok(())
+}
+```
+
+`MeasuresEvaluator` passes finite constant parameters in configuration order.
+It converts raw response measures using inclusive lower and upper quantity limits.
+For each active side, it calculates the normalized distance past that limit.
+The larger side deficit becomes the quantity deficit.
+Nonpositive deficits satisfy the requirement. Positive deficits violate it.
+Limit-based normalization stays independent of evaluation batch size.
+
+`DeficitEvaluator { evaluator }` adapts an existing core evaluator without raw measures.
+That evaluator owns its measure limits and conversion policy.
+Changing X-Ray quantity limits does not change a deficit evaluator's numerical conversion.
+Quantity activation still applies in the X-Ray engine.
+
+Implement `XRayEvaluator` directly for custom models that need complete configuration access.
+A matching mutable closure also implements that trait.
+Return `XRayEvaluation`, with core deficits and optional aligned raw-measure channels.
+Optional channels must keep their presence and column schema across every batch and pair.
+`NumericChannel` retains Boolean, integer, `f32`, or `f64` dtype with exact row-major bytes.
+In-memory metadata preserves complete per-batch payloads, chunk lengths, and batch metadata.
+Portable records declare availability and portable inputs. They do not pickle or reconstruct opaque payloads.
+Synchronous engine models need neither `Send` nor `Sync`.
+Python evaluator/result/session/registry/worker wrappers carry the caller's metadata type parameter.
+This typing preserves payload identity; portable serialization still stores declarations and availability only.
+
+## Labels and requirement colors
+
+Performance and physical-feasibility deficits remain separate.
+The selected SSO `RequirementSpace` supplies acceptable and useful labels.
+The default is `Omega2`: performance controls acceptance; physical feasibility controls usefulness.
+Positive infinity in either deficit group marks model rejection.
+Negative infinity disables an ordinary requirement.
+`performance_active` changes only performance labels, scores, and requirement markers.
+Every physical deficit remains mandatory. Positive-infinity rejection remains decisive.
+Primary deficit matrices preserve raw normalized margins; duplicate raw-deficit fields were removed.
+
+The default marker selects the largest violated active performance deficit.
+Ties select the first declared quantity.
+`MarkerCriterion::Random` selects a violated quantity using the run's native random generator.
+GUI and SVG categories use gray for physical infeasibility and amber for model rejection.
+Ordinary violations use the corresponding quantity's configured RGB color.
+Good performance uses green.
+Display categories do not replace the separately retained requirement-space labels.
+
+## Select projection sampling
+
+`XRayConfig::projection_sampling` records a compiled policy ID, version, and JSON object of numerical options.
+The default is `uniform`, version `1`, with empty options.
+`latin_hypercube`, version `1`, stratifies each free coordinate into equal-width intervals.
+Its `scramble` option defaults to true. False uses each interval midpoint.
+Fixed hidden coordinates keep their exact solution value.
+These built-in policies do not call a model or predictor.
+
+Use `compute_projections_with_sampler` to supply any native `ProjectionSampler`.
+The sampler receives the mixed projection/solution box, count, random generator, declared options, and cooperative control.
+A matching mutable callback can return `Array2<f64>` directly.
+The engine rejects a wrong row count, wrong width, nonfinite coordinate, or out-of-box coordinate before model evaluation.
+The sampler must declare its actual policy and numerical options in `projection_sampling`.
+Changing that declaration invalidates earlier numerical evidence.
+
+`ProjectionResult::sampling` and `JobProgress::sampling` count returned sampler calls and sample rows.
+`SamplingOutcome::prediction_work` optionally reports actual completed predictor rows and batches inside the policy.
+Plain matrix callbacks leave this information unavailable. Built-in policies report known zero predictor work.
+The engine never infers predictor work from the number of returned samples.
+Custom policies own allocations and work inside their callbacks. Long policies must check the supplied `JobControl`.
+The engine also checks cancellation and elapsed time immediately after each sampler return.
+
+For native background work, register custom policies in `EvaluatorRegistry::samplers`.
+`ProjectionSamplerRegistry::register` creates independent policy instances from copied numerical options.
+`register_with_inputs` also supplies frozen declared collaborator inputs to its factory.
+The GUI editor selects these registered policies and edits their JSON options.
+The command-line demo accepts `--sampler ID` and `--sampler-options JSON` for its compiled policies.
+
+## Configuration and session freshness
+
+`XRayDomain` owns a validated configuration, identity, and revision.
+Edit `domain.config().clone()`, then call `replace_config`.
+Every replacement validates before changing the domain.
+Only a numerical change increments the revision.
+Numerical inputs include variable names and bounds, quantities and activation, constants, pairs, sampling, solver options, and resource limits.
+Display names, descriptions, units, violation colors and text, monitor selection, and grid columns preserve numerical currentness.
+Evaluators must treat these display fields as presentation metadata.
+`set_solution_box` checks dimension and containment before installing new bounds.
+Fixed solution coordinates are valid. Outer design intervals require positive finite width.
+Use `XRayConfig::with_pairs` to select a bounded pair subset in a larger domain.
+
+Computations copy their declared configuration and return complete results.
+They do not change the live session.
+`commit_projections` and `commit_optimization` reject different identities or changed declared inputs.
+Failed computations and rejected commits preserve earlier evidence.
+Numerical edits leave earlier evidence inspectable as historical data.
+Display-only edits preserve accepted projections, optimization evidence, and cached selection without new model work.
+Rendering and exports use current display metadata. Producing numerical evidence and its original metadata stay unchanged.
+Check `projections_current()` and `optimization_current()` before using retained evidence.
+
+`select_nearest` requires current projections and coordinates inside the displayed intervals.
+It divides coordinate differences by the corresponding design-space width.
+This avoids favoring a coordinate because its physical unit has larger numerical values.
+Selection copies full design values and cached quantities. It never evaluates the model.
+Replacing projections clears selection.
+`discard_optimization` removes obsolete optimization evidence and preserves the edited box.
+
+Configuration stamps describe declared inputs. They cannot verify hidden model state.
+Use an explicit evaluator version and declare all numerical inputs in the configuration.
+`ConfigurationStamp::configuration` retains full producing metadata.
+`numerical_configuration` and the optional collaborator declarations control numerical stamp comparisons.
+Do not compare full display JSON to decide numerical freshness.
+Native ChaCha8 seeds replay native draws for fixed versions and inputs.
+They do not reproduce NumPy random draws.
+
+## Declare evaluator inputs
+
+An optional `InputProvider` observes result-affecting evaluator values without a domain assignment.
+Bind it with `domain.set_evaluator_input_provider(Some(provider))`.
+It returns an owned `InputSnapshot { version, inputs, complete }`.
+`inputs` is a JSON object. `complete` records the author's explicit completeness claim.
+Declare coefficients and other numerical settings. Exclude runtime counters, caches, and timing.
+Signed zero remains distinct because it can change numerical responses.
+The engine captures declarations before computation and checks them during and after work.
+Commit and current exports compare them again. A changed offset therefore makes evidence stale without changing the domain revision.
+
+`projections_configuration_status` and `optimization_configuration_status` distinguish missing evidence, known changes, and verification availability.
+Matching undeclared closures can remain current, but `provenance_verifiable` stays false.
+Incomplete declarations also remain unverifiable. A declaration does not inspect or certify hidden executable state.
+Custom samplers can bind a separate observer with `set_sampler_input_provider`.
+Overall verification requires complete observable declarations for the evaluator and any custom sampler.
+
+Use `EvaluatorRegistry::register_with_inputs` for independent model snapshots.
+The live observer reports current source values. Its factory receives the copied `InputSnapshot` and must build from those values.
+Call `registry.bind_domain(&mut domain)` before computing.
+`domain.snapshot()` freezes declared values while preserving identity and numerical revision.
+`registry.create_for_domain(&snapshot)` constructs the model from that frozen declaration.
+A later source edit cannot change that independently constructed response.
+Ordinary `Clone` copies domain configuration and preserves live observer references.
+Background jobs freeze collaborators with input-aware factories. Shared collaborators keep live observers to detect numerical mutations.
+
+## Background work and cancellation
+
+`EvaluatorRegistry` maps explicit ID/version pairs to compiled Rust factories.
+Register a factory that creates an independent model instance for each job.
+Factories require `Send + Sync`; their produced worker models require `Send`.
+No module-name string, workbook, or session file loads executable model source.
+To use another model in a desktop launcher, compile and register it in that launcher.
+Pass the registry and session to `gui::run_native`.
+
+`XRayWorker` owns at most one job.
+Each job computes against a copied domain and returns a complete result.
+The GUI disables input-changing controls during model work.
+External edits still make a late result stale, so its commit fails.
+Progress counts completed model rows, projection pairs, and SSO iterations.
+Sampling progress reports sampler calls and separately available predictor work.
+It does not infer progress inside model code or trimming passes.
+
+Use `XRayWorker::poll_completion()` to collect final work without a live-progress polling race.
+It returns `Option<JobCompletion>`. `None` means idle or unfinished.
+`JobCompletion::result` contains the original `Result<JobResult>`.
+Its separate `progress: Result<JobProgress>` preserves completed work even when the calculation fails or is cancelled.
+The worker captures elapsed time before returning. Delayed polling does not increase that final elapsed time.
+Collection joins the finished worker before releasing ownership.
+A progress-lock failure remains a separate error. An uncaught shutdown panic makes final progress unavailable.
+Progress errors do not fabricate zero counts or replace the job result.
+Uncaught shutdown panics preserve the existing worker-error result.
+`poll()` keeps its existing result-only behavior and consumes the same completion.
+After either collection method, `progress()` returns `None` because the worker is idle.
+
+Cancellation and time limits are cooperative.
+Projection checks occur between batches and pairs, including after each model call.
+Sampler and declared-input observer returns also pass elapsed-time checks before any subsequent model call.
+SSO checks occur through its evaluator adapter and iteration callback.
+No check can interrupt model code already running.
+A model call that never returns can keep a worker active indefinitely.
+Closing the application requests cancellation and detaches the worker without waiting.
+The operating system ends remaining process threads when the application exits.
+No partial, cancelled, or over-deadline candidate is committed.
+
+## Native controls
+
+Use solution-bound sliders or drag a displayed rectangle face to change the selected box.
+These actions redraw geometry without evaluating the model.
+Use **Update** to replace historical projection evidence.
+Click a current sample to inspect its cached full design and quantities.
+Use **Edit** for outer bounds, exact solution bounds, parameters, quantity limits, activation, and colors.
+The editor also changes pairs, sampler policy/options, sample counts, batch size, SSO diagnostics, and the cooperative deadline.
+**Apply changes** validates the complete configuration before installing it.
+Numerical changes start an update. Display-only changes redraw retained evidence without evaluating the model.
+Use **Optimize** to run native box SSO, then **Update** for current projections of its new box.
+Use **Discard optimization** before combining exports after unrelated later edits.
+
+Keyboard shortcuts are `U` for update, `O` for optimization, `E` for editor, and `S` for export.
+`Escape` requests cancellation.
+Variables and projection panels use pagination.
+The GUI draws complete visible sample sets and does not silently subsample them.
+Its default pagination shows four panels per page. There is no separate per-panel sample cap.
+`XRayApp::render_limits` controls the panel pagination.
+`maximum_number_of_plots_per_row` controls the maximum grid column count.
+Narrow windows reduce the column count without dropping samples.
+`monitor` is a one-based native monitor ordinal.
+The interactive launcher orders monitors by primary status, desktop position, and native identifier.
+It uses the final available monitor when the requested ordinal exceeds the monitor count.
+The launcher requests window placement inside that monitor, then requests maximization.
+The desktop manager can override these requests.
+Enumeration failures remain visible and leave the window at its operating-system position.
+Headless calculations and rendering never enumerate displays or request window placement.
+
+## Native exports and workbooks
+
+`export_csv` writes full sample designs, all labels, scores, raw normalized primary deficits, and available raw measures.
+`export_svg` writes one projection with category colors and a solution rectangle.
+`export_session` writes versioned JSON configuration and current evidence.
+The current portable session schema is version `3`. Earlier schemas are rejected.
+It separates producing numerical declarations from current display metadata and includes explicit freshness status.
+Restoration retains input declarations as data and does not attach a live observer or evaluator.
+It therefore remains unverifiable until the corresponding live declaration is bound.
+Different caller-selected resource limits make restored evidence historical. The reader does not rewrite its producing inputs.
+Signed infinite numerical signals use `"+Infinity"` and `"-Infinity"` strings in JSON.
+JSON never silently changes these signals into null.
+Portable optimization evidence includes actual counts, termination, options, timing, and optional iteration metrics.
+Detailed optional native SSO arrays remain in `OptimizationResult::diagnostics` during the live session.
+The portable JSON omits these detailed arrays.
+Use `diagnostic_archive`, `diagnostic_archive_bytes`, or `export_diagnostics` to retain those actual native arrays separately.
+The native archive stores exact floating-point bit patterns through `designopt-io`.
+It preserves initial and candidate geometry, requested samples, deficits, labels, box snapshots, and trimming evidence.
+Typed metadata preserves producing inputs, accepted inputs, current inputs, options, counts, timing, and termination.
+Producing and accepted input stamps include optional evaluator and sampler declarations.
+Unavailable optional fields use `MetadataValue::Missing` and never become zero-filled arrays.
+Retained empty arrays preserve their exact shapes, including zero-column requirement groups.
+Historical diagnostic evidence remains exportable and is explicitly marked historical.
+`read_diagnostic_archive` reloads data for inspection under independent `ArchiveLimits` input controls.
+It does not restore an evaluator, install evidence into a session, or promise exact execution continuation.
+A session restored from portable JSON cannot fabricate the detailed arrays that JSON omitted.
+Diagnostic archives have a 16 MiB manifest cap and use the configured output/memory byte budgets.
+The GUI has a separate diagnostic archive path and export button.
+`export_bundle` writes CSV, JSON, and one SVG per pair into a new folder.
+It removes files from a failed bundle operation. X-Ray no longer imposes an encoded-output byte cap.
+Current projections are required for tables and SVG.
+Combined sessions also require any retained optimization evidence to be current.
+
+The native workbook adapter reads these shared sheets:
+
+- `Design Variables`.
+- `Constant Parameters`.
+- `Quantities of Interest`.
+- `Desired Plots`.
+- `Other Options`.
+
+The shared header schema follows the Python Box X-Ray workbook documentation.
+The reader accepts decimal commas, explicit color text, and unit-interval RGB triples.
+Blank solution bounds select interval quartiles.
+Blank quantity limits disable that side.
+Pair rows retain their order and axis orientation, including reversed pairs.
+An empty pair table selects all unordered pairs.
+Native workbooks add `Native Configuration` for physical quantities and additional native settings.
+The five shared sheets override their corresponding fields when reading that extension.
+The caller always supplies the compiled evaluator ID and version explicitly.
+
+Supported populated workbook options are monitor, maximum plots per row, sample count, batch size,
+marker criterion, raw-measure retention, and native SSO options represented as JSON.
+Unsupported nonempty options fail clearly.
+The value-only reader does not import cell fills, themes, Python literals, or arbitrary plotting dictionaries.
+It reads cached formula results and never calculates workbook formulas.
+`ConfigurationSource` provides an extension interface for other configuration loaders.
+
+## Work limits and qualification
+
+`XRayResourceLimits` contains only a positive finite cooperative deadline, defaulting to 3,600 seconds.
+It does not cap variables, quantities, pairs, retained arrays, evaluations, output bytes, or rendering samples.
+A running callback cannot be interrupted. Deadlines remain cooperative; the constant work-plan flag is removed.
+Configuration can remain editable above the request limit.
+A projection request admits at most 2,000,000 samples in total across selected pairs.
+Background submission checks this bound before starting a worker.
+
+Projection plans report exact pair, sample, evaluation, and figure counts.
+They also expose numeric channel layout and retained channel bytes.
+Optimization plans cap scheduled row upper bounds independently of iteration limits and retain the largest uncapped batch.
+These reports describe library-owned numeric storage; they do not cap callback allocations.
+
+Portable-session readers use independent `SessionInputLimits`, defaulting to 200 MiB of untrusted JSON.
+Native readers receive that input policy separately; Python readers use `input_limits`.
+Diagnostic archives use `ArchiveLimits`. Workbook readers retain their own archive, sheet, cell, and text limits.
+Removed execution/output caps have no compatibility aliases.
+
+The crate uses full native SSO trimming defaults.
+Reducing iteration, sampling, or trimming limits can reduce solution quality.
+The engine retains truthful solver termination and completed-work counts.
+It does not interpret every returned candidate as convergence or certification.
+
+Behavior checks live in `tests/`.
+The copied crash workbook in `tests/data` comes from the source application's supplied fixture.
+This copy keeps native component qualification independent of the Python source tree.
+Use `cargo test -p designopt-xray --features gui` to include headless egui qualification.
+Use `cargo test -p designopt-xray --no-default-features` for the engine-only build.
+Automated checks create no native window.
+This implementation does not claim complete parity with the Python application.
+
+Toolkit API references are [eframe 0.33.3 App](https://docs.rs/eframe/0.33.3/eframe/trait.App.html)
+and [egui 0.33.3 Context](https://docs.rs/egui/0.33.3/egui/struct.Context.html).
+Monitor enumeration uses [display-info 0.5.9](https://docs.rs/display-info/0.5.9/display_info/struct.DisplayInfo.html).

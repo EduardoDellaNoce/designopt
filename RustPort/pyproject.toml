@@ -1,0 +1,53 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "designopt-rust"
+version = "0.1.0"
+description = "Native DesignOpt numerical workflows with checked NumPy interfaces"
+readme = "python/README.md"
+requires-python = ">=3.11"
+license = "MIT OR Apache-2.0"
+authors = [{ name = "Eduardo Rodrigues Della Noce" }]
+dependencies = ["numpy>=2.0"]
+
+[tool.maturin]
+manifest-path = "crates/designopt-python/Cargo.toml"
+python-source = "python"
+module-name = "designopt_rust._native"
+features = ["python"]
+include = [
+    { path = "python/tests/**/*.py", format = "sdist" },
+    { path = "python/qualification/**/*.py", format = "sdist" },
+    { path = "python/**/*.md", format = "sdist" },
+]
+exclude = [
+    { path = "python/**/__pycache__/**", format = "wheel" },
+    { path = "python/**/*.pyc", format = "wheel" },
+    { path = "python/**/*.pdb", format = "sdist" },
+    { path = "python/**/*.obj", format = "sdist" },
+    { path = "python/**/*.o", format = "sdist" },
+    { path = "python/**/*.rlib", format = "sdist" },
+    { path = "python/**/*.rmeta", format = "sdist" },
+    { path = "python/**/*.lib", format = "sdist" },
+    { path = "python/**/*.exp", format = "sdist" },
+    { path = "python/**/*.ilk", format = "sdist" },
+    { path = "python/**/*.idb", format = "sdist" },
+    { path = "python/**/*.ipdb", format = "sdist" },
+    { path = "python/**/*.iobj", format = "sdist" },
+    { path = "python/**/*.pch", format = "sdist" },
+    { path = "python/**/*.dwo", format = "sdist" },
+    { path = "python/**/*.dwp", format = "sdist" },
+    { path = "python/**/*.bc", format = "sdist" },
+    { path = "python/**/*.pyd", format = "sdist" },
+    { path = "python/**/*.dll", format = "sdist" },
+    { path = "python/**/*.exe", format = "sdist" },
+    { path = "python/**/*.so", format = "sdist" },
+    { path = "python/**/*.so.*", format = "sdist" },
+    { path = "python/**/*.dylib", format = "sdist" },
+    { path = "python/**/*.a", format = "sdist" },
+    { path = "python/**/*.pyc", format = "sdist" },
+    { path = "python/**/*.pyo", format = "sdist" },
+]
+

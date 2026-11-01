@@ -1,0 +1,505 @@
+# designopt-surrogate
+
+This crate fits native response models and selects new expensive evaluations.
+It depends on `designopt-core`, `ndarray` 0.17, and Rust numerical libraries.
+It calls no Python or other external runtime.
+Each matrix stores one design or response per row. Numerical values use `f64`.
+
+## Fit and predict
+
+```rust
+use designopt_surrogate::{LinearSurrogate, PredictionModel, SurrogateModel, TrainableModel};
+use ndarray::array;
+
+let mut model = LinearSurrogate::default();
+model.fit(array![[0.0], [1.0], [2.0]].view(), array![[1.0], [3.0], [5.0]].view())?;
+model.update(array![[3.0]].view(), array![[7.0]].view())?;
+let prediction = model.predict(array![[0.5]].view())?;
+assert!((prediction.mean[[0, 0]] - 2.0).abs() < 1e-12);
+assert!(prediction.standard_deviation.is_none());
+# Ok::<(), designopt_surrogate::DesignOptError>(())
+```
+
+`PredictionModel` supplies prediction and optional latent prediction.
+`TrainableModel` adds fitting. `SurrogateModel` adds retained observations and append-and-refit updates.
+The traits support boxed heterogeneous models and mutable callbacks without thread-safety requirements.
+
+`TrainableModel::fit_generalized` accepts a finite square observation weight matrix through the same boxed interfaces.
+`LinearSurrogate` uses the matrix directly in each quadratic residual loss `r^T W r`, plus configured ridge regularization.
+The matrix has one row and column per raw observation. Finite-row filtering selects both axes.
+The retained matrix must be positive semidefinite and nonzero.
+A Frobenius-norm roundoff tolerance admits nearly symmetric input. Fitting uses its symmetric part.
+The supplied matrix is a weight matrix. Fitting does not invert it as an observation covariance.
+Other models reject this method with `InvalidInput` unless they explicitly support matrix weights.
+Failed and unsupported replacement fits preserve the previous fitted model.
+
+Fits discard paired rows containing NaN or infinity.
+Weights and grouping labels follow the same row mask.
+Queries must be finite and match the fitted input width.
+Empty queries preserve output width.
+Prediction rejects nonfinite means and negative or nonfinite standard deviations.
+Unavailable uncertainty is `None`. Available zero deviation represents a deterministic prediction.
+Failed replacement fits preserve the preceding successful fit.
+Changing public options affects the next fit. It does not change an existing fitted model.
+
+## Native response models
+
+- `LinearSurrogate` fits optional intercepts and weighted minimum-norm coefficients using singular-value decomposition.
+  Observation weights can be nonnegative vectors or positive-semidefinite quadratic matrices.
+- `PolynomialSurrogate` enumerates total-degree monomials and solves weighted minimum-norm least squares.
+  Term and feature-byte limits run before basis enumeration, fitting, and prediction allocation.
+  `maximum_feature_bytes` defaults to 536,870,912 bytes.
+  The estimate is `8*((2*rows+3*dimensions+2)*(terms-1)+rows)`.
+- `RadialBasisSurrogate` fits interpolation or smoothing with optional polynomial side conditions.
+  Singular interpolation systems remain failures.
+- `NonlinearSurrogate` fits independent scalar callbacks by damped nonlinear least squares.
+  Its default response includes an intercept, linear terms, and independent squares.
+  Custom response construction returns `Result` and requires initial parameters immediately.
+  Analytic Jacobians, finite parameter bounds, and one reported linear recovery remain available.
+- `KernelRidgeSurrogate` fits a regularized squared-error kernel model.
+  Its observation weights retain their absolute scale relative to regularization.
+- `RegressionTreeSurrogate` and `EnsembleTreeSurrogate` fit weighted squared-error trees.
+  The explicit ensemble constructor defaults to 100 bootstrap trees.
+- `SupportVectorSurrogate` solves epsilon-insensitive regression by bounded dual pair updates.
+  Its stopping tolerance bounds remaining pairwise improvement and differs from LIBSVM's optimality tolerance.
+- `NeuralNetworkSurrogate` uses native limited-memory BFGS with analytic chain-rule gradients.
+  Feed-forward and cascade-forward connections remain distinct choices.
+  `cascade_forward` defaults omitted L2 regularization to zero. Explicit values remain authoritative.
+
+### Gaussian-process models
+
+`GaussianProcessSurrogate` fits every response output independently.
+The default searches five kernels and four trends using five deterministic modulo folds.
+Kernels are exponential, Matérn 3/2, Matérn 5/2, rational quadratic, and squared exponential.
+Trends are zero, constant, linear, and quadratic; quadratic adds pure squares without interactions.
+Set either candidate list to `None` to fix that family axis.
+The per-output selection cap is 256 fits, with capacity reserved for the final fit.
+Default selection minimizes original-unit held-out mean squared error.
+A validated `ValidationPlan` or mutable single-output selection loss can replace these choices.
+Custom losses receive predictions in original observation order.
+
+Only design coordinates are standardized, using sample deviations.
+Near-constant coordinates remain unchanged. Responses and deviation settings retain original response units.
+Empty `length_scales` resolve from data with a `1e-3` floor; a singleton broadcasts.
+Unset signal and noise standard deviations resolve to `max(1e-3, std(y)/sqrt(2))`.
+The noise lower bound defaults to `max(1e-3, 0.01*std(y))`.
+These options are standard deviations. The removed variance option has no alias.
+
+Every covariance candidate profiles its trend coefficients by whitened minimum-norm least squares.
+This differs from fitting a trend once and optimizing only its residual covariance.
+The built-in optimizer uses unconstrained logarithmic coordinates and native BFGS.
+Noise is represented as its lower bound plus an exponential coordinate.
+Length, signal, noise, and rational-quadratic shape optimization are enabled by default.
+Defaults use one start, seed zero, 1,000 search iterations, and tolerance `1e-6`.
+Built-in covariance gradients are analytic. Custom covariance gradients are numerical.
+Native BFGS and ChaCha draws differ from SciPy L-BFGS-B and NumPy trajectories.
+
+For covariance `C = K + sigma_noise^2 I`, factor `C = L L^T`.
+Fit `beta` by minimum-norm least squares on `L^-1 H` and `L^-1 y`.
+Here `H` is the trend design matrix. Let `r = y-H beta` and `alpha = C^-1 r`.
+The profiled negative log likelihood is `0.5*r^T C^-1 r + sum(log(diag(L))) + 0.5*n*log(2*pi)`.
+Its covariance derivative is `0.5*trace((C^-1-alpha alpha^T)*dC/dtheta)` where the profiled model is differentiable.
+Whitening and singular-value decomposition retain minimum-norm trend fits when trend columns are dependent.
+They avoid normal equations. Trend rank changes can affect objective smoothness.
+
+`maximum_search_iterations` is a positive per-start limit, default 1,000. Providers receive the same requested limit.
+`search_step_tolerance` is positive and finite, default `1e-6`.
+It bounds the absolute maximum-coordinate likelihood gradient in log parameters.
+It also tests an accepted full-step norm against `tolerance*(1+norm(current_log_parameters))`.
+Native backtracking requires strict likelihood decrease and the Armijo inequality.
+A shortened displacement alone cannot establish convergence. The last accepted iterate still receives its gradient check.
+A stalled search can request up to 60 trial likelihood calls per iteration.
+Uncached representable trials factor covariance and solve the profiled trend. Their runtime cost is unmeasured.
+
+`with_covariance_optimizer(name, provider)` supplies a mutable optimizer over controlled log-coordinate objectives.
+The problem has no coordinate bounds. Each accepted candidate receives an independent likelihood check.
+Converged finite candidates can win. A line-search stop requires independently verified strict improvement over its start.
+Other nonconverged candidates cannot win.
+Actual controlled-objective calls remain separate from provider-reported counts.
+An undecodable returned log vector counts an attempted candidate validation without adding a likelihood evaluation.
+If the provider requested no likelihood, its primary likelihood count remains zero.
+Unrepresentable decoded settings report convergence failure. Valid settings with failed factorization retain a numerical failure kind.
+An observed start likelihood is reused for independent improvement checks without adding duplicate start history.
+`use_builtin_covariance_optimizer()` restores native BFGS for the next fit.
+See [GAUSSIAN_OPTIMIZERS.md](GAUSSIAN_OPTIMIZERS.md) for the provider and diagnostic contract.
+
+Configured recovery performs one complete reduced-family fit per failed output.
+`GaussianFallbackOptions` defaults to squared-exponential covariance, constant trend, data-based starts, and enabled optimization.
+Recovery uses primary standardization, uncertainty, optimizer, and numerical controls.
+It can replace both covariance and trend. It neither repeats family selection nor recursively recovers.
+Fallback settings validate before primary work. Invalid input and callback failures do not become successful recovery.
+Per-output diagnostics retain selected and fitted provenance, primary failures, actual fits, likelihood calls, rank, and optional history.
+Replacement fitting commits only after every output succeeds.
+
+Response uncertainty includes independent observation noise. Latent uncertainty excludes that noise.
+Both exclude uncertainty in fitted trend coefficients and hyperparameters.
+The scalar predictor checks `variance = prior - projection` in squared response units.
+Its negative-roundoff allowance is `256*EPSILON*max(abs(prior),abs(projection))`, without an absolute unit floor.
+It clamps only accepted roundoff-sized negative values to zero. Larger negative or nonfinite variances raise errors.
+This subtraction allowance does not certify an ill-conditioned covariance solve.
+Family selection uses finite conditional means without calculating unused posterior variances.
+Public uncertainty prediction retains its variance checks, even when that mean can be computed.
+Custom covariance owns its signal amplitude and supplies its actual self-covariance diagonal.
+Custom trend and covariance callbacks receive standardized designs when enabled.
+Self-covariance shape, finiteness, symmetry, and diagonal checks do not prove positive semidefiniteness.
+Callbacks need no universal thread-safety bound. Their captured state is not serialized or rolled back.
+Changing options or callbacks affects the next fit; fitted provenance describes the retained successful model.
+
+### Hierarchical stepwise regression
+
+`StepwiseLinearSurrogate` starts with an intercept and tests nested weighted least-squares models on raw coordinates.
+Partial F-tests use positive-weight observation counts and numerical rank differences for degrees of freedom.
+The defaults are `p_enter=0.05`, `p_remove=0.10`, and `StepwiseUpper::Interactions`.
+An interaction requires both main effects. Additions precede permitted removals.
+Strict probability thresholds govern changes; untestable or rank-deficient additions do not enter.
+Selected terms retain their ordered coordinate lists, coefficients, names, and actual least-squares fit counts.
+Optional history records accepted changes and their p-values.
+The removed feature-count, search-direction, cross-validation, and selected-feature interfaces have no aliases.
+Greedy significance selection does not establish the globally best model or predictive accuracy.
+
+### Random features and regression factories
+
+`RandomFeatureKernelSurrogate` approximates a Gaussian kernel with random Fourier features.
+Its epsilon-insensitive loss differs from kernel ridge's squared loss.
+It normalizes relative positive observation weights and uses unbiased weighted design spread.
+Default feature count is the next power of two at or above `32*dimensions`, capped at 32,768.
+Regularization defaults to `1/positive_weight_rows`.
+Epsilon defaults to active-response Hazen interquartile range divided by 13.49, or 0.1 for zero spread.
+Defaults use 1,000 iterations, tolerance `1e-4`, seed zero, and no history.
+A finite iteration-limited fit remains available with `converged=false`.
+Native random features and dual optimization can differ from scikit-learn's approximation.
+
+`RegressionFactorySurrogate` selects tree, ensemble, random-feature kernel, or network settings independently per output.
+Automatic search defaults to 50 trials and five balanced contiguous folds.
+It minimizes the equal-fold mean of original-unit, unweighted mean squared errors; the first exact tie wins.
+The default cost is `outputs*(50*5+1)` scalar estimator fits.
+`OneFit` preserves explicit settings and performs one fit per output.
+Candidate failures abort replacement and preserve the prior model.
+Selected settings and actual counts remain available without trial history.
+The native base estimators differ from scikit-learn algorithms.
+
+Linear, polynomial, generalized linear, kernel-ridge, and support-vector penalties retain absolute observation-weight scale.
+Unregularized linear, polynomial, and nonlinear least-squares fits are invariant to common positive weight scaling.
+Neural training normalizes weights to sum one and leaves biases unpenalized.
+Network size, starts, regularization, and iteration limits can change prediction quality.
+
+## Two-ray regional sampling
+
+`sample_limit_line_search` and `sample_exploration_line_search` accept a `CandidateRequest`, `SamplingTarget`, positive ray count,
+`LineSearchSamplingOptions`, optional borrowed `RaySamplingCallbacks`, and a mutable random source.
+They return `LineSearchSamplingResult`, which contains the existing `CandidateSelection` and independent sampling evidence.
+`CandidateSelection` retains its existing fields and semantics.
+These samplers need finite predicted means and retained training observations. Predictive uncertainty is optional.
+
+Both methods prefer observed starts in the requested response region. They use all observations if that region has no observation.
+They project selected starts into the proposal domain without changing historical observations.
+Default selection samples starts with replacement and draws each direction component uniformly from minus one to one.
+Directions are normalized after division by their largest absolute component. This preserves finite extreme direction scales.
+Mutable `RayStartSelector` and `RayDirectionSampler` collaborators can replace these choices without Send or Sync requirements.
+Capture collaborator settings in typed closures. Malformed indices, zero directions, and nonfinite matrices are input errors.
+
+Each method searches both directions from each start. The default probes progressively doubled steps toward the box boundary.
+Each direction permits 20 probing iterations, then 20 binary refinements of a detected membership change.
+The returned endpoint retains the initial membership state, which can be true or false.
+Optional linear or box-boundary probing and positive absolute step tolerance provide explicit alternative search controls.
+The recorded stop distinguishes a refinement limit, step tolerance, floating-point resolution, and no sampled state change.
+Multiple crossings and narrow regions can fall between probes. No sampled change does not prove constant membership along a ray.
+
+Limit sampling collects the two ray endpoints per start. It filters known and duplicate coordinates before final prediction and ranking.
+It divides response-boundary distances by the positive finite limit span, absolute upper limit, absolute lower limit, or one, in that order.
+The cutoff expands tenfold from `1e-6` to `1e-1` until an endpoint qualifies.
+It then maximizes distance from the nearest training observation under the selected core distance metric.
+If the maximum cutoff finds no endpoint, it keeps the closest finite endpoint and records `used_closest_boundary_fallback`.
+This fallback can exceed the maximum cutoff. Boundary sampling reports no requested-region membership or acquisition score.
+
+Exploration interpolates one random point across each two-endpoint chord.
+Two supplied limits define an inclusive interval. Only an upper limit selects its strict upper exterior.
+Only a lower limit selects its strict lower exterior. Boundary points do not belong to a one-sided region.
+After novelty filtering, exploration maximizes nearest-training distance among predicted regional candidates.
+If none belongs, it selects the largest signed response margin and reports outside-region membership and a regional fallback.
+The membership label describes a prediction; a later physical evaluation can disagree.
+Finite response subtraction that overflows the selected regional margin returns a numerical error before ranking.
+Configured infinite limits can still produce legitimate infinite margins. They do not trigger this arithmetic-overflow error.
+An exhausted novel pool returns zero rows and no selected membership labels.
+
+Diagnostics count actual predictor calls and rows across both rays and final candidate classification.
+Counts include duplicate ray starts, while final candidate classification excludes suppressed repeats.
+Optional ray evidence retains normalized directions, both brackets, and interpolation fractions.
+Optional histories retain each queried step, design, membership, and original ray index.
+Optional candidate evidence retains the final novel pool, predicted responses, and margins without calling distances acquisition scores.
+`LimitLineSearchStrategy` and `ExplorationLineSearchStrategy` implement `CandidateStrategy` and propose at most one design per call.
+Their `last_diagnostics` retain successful selection evidence. Exploration also retains `last_membership`.
+The default maximin distance uses original design coordinates and Euclidean distance, matching the Python sampler.
+Coordinate units and distance choices can change the selected design.
+
+## Regional random-pool sampling
+
+`sample_limit_random` and `sample_exploration_random` use the same request and target as the two-ray samplers.
+They accept a positive candidate count, `RegionalPoolOptions`, an optional mutable `BoxSamplingFunction`, and the random source.
+`RegionalSamplingResult` keeps the existing selection separate from selected membership and actual sampling diagnostics.
+
+Both routes bound observations from the requested response region, or all observations when none belongs.
+They project that bounding box into the proposal domain, then grow it by the configured fraction of domain side lengths.
+Growth defaults to `0.1`. The optional sampler receives this resulting box and must return exactly the requested finite bounded rows.
+Known and duplicate rows are removed before prediction when repeats are disabled.
+The limit route applies the same normalized cutoff, maximin selection, and explicit closest-boundary fallback as the ray route.
+The exploration route applies the same inclusive interval and strict one-sided membership rules.
+It selects the maximin regional candidate, or explicitly reports the closest-region fallback.
+
+`RegionalPoolStrategy` exposes both routes through `RegionalSamplingMode` and the existing candidate-strategy trait.
+Diagnostics retain effective controls and the actual sampling box even when candidate retention is disabled.
+Optional pool evidence retains raw proposals, novel candidates, predicted measures, margins, and membership.
+An exhausted novel pool performs no predictor query. Counts state actual predictor calls and rows.
+The core distance settings support explicit metric scales and covariance information without an implicit metric fallback.
+
+## Multistart optimal-acquisition sampling
+
+`sample_limit_optimal_acquisition` and `sample_exploration_optimal_acquisition` accept the existing request and scalar target,
+`OptimalSamplingOptions`, optional `OptimalSamplingCallbacks`, and the caller's mutable random source.
+The result keeps selected membership and `OptimalSamplingDiagnostics` separate from the unchanged `CandidateSelection`.
+The default optimizes all ten trial starts. Reducing that count reduces search coverage and can change the selected design.
+
+Limit sampling maximizes a selected-output acquisition. The default uses the Gaussian boundary margin and configured exploration factor.
+Exploration maximizes pure latent uncertainty under the predicted-region constraint.
+The optimizer uses closed constraints. Final regional classification rechecks the requested strict one-sided rule.
+Exploration rejects two absent limits before optimizer work.
+An optimizer endpoint on an excluded one-sided boundary does not become an admitted regional design.
+
+Native coordinate pattern search honors the constraint directly.
+Infeasible starts first reduce positive constraint residuals. Feasible states accept only feasible gain improvements.
+An unsuccessful step is halved. Step tolerance means local search completion; it does not establish global optimality.
+An infeasible final state reports nonconvergence even if the step tolerance was reached.
+The native default differs from SciPy SLSQP and does not claim identical paths or optima.
+
+`BoxSamplingFunction`, `LimitSamplingAcquisition`, and `SamplingAcquisitionOptimizer` replace starts, gains, and local optimization.
+The optimizer receives `SamplingAcquisitionProblem` with the actual gain and optional nonpositive constraint callbacks.
+Each trial returns `SamplingOptimizationTrial`, whose objective is negative acquisition.
+`SamplingOptimizationTrial::coordinates` supplies coordinates and objective without inventing work or convergence evidence.
+Unknown convergence remains `None`. `SamplingNonconvergence::Error` rejects explicit nonconvergence only.
+All callback and configuration errors propagate under either nonconvergence policy.
+Callbacks can capture typed settings without thread-safety bounds. Captured callback code and external state are not serialized or rolled back.
+
+A known refinement falls back to its novel original start, whose gain is then recomputed.
+Novelty filtering follows this recovery. Original optimizer trial reports remain unchanged in the diagnostics.
+Exploration ranks only feasible eligible results if any exist. Otherwise it selects the largest eligible gain and labels the fallback.
+Diagnostics count actual model calls and rows through gain, constraint, final regional classification, and recovered-start scoring.
+Separately reported optimizer counts and iterations remain optional. Combined convergence is false if any trial reports failure,
+true only when all trials report success, and unavailable otherwise.
+`CandidateSelection.optimizer_result` remains unavailable for this route because its fixed Boolean schema cannot express unknown callback convergence.
+The complete per-trial evidence is in `OptimalSamplingDiagnostics.trial_results`.
+Optional native search histories and candidate pools keep the defining optimizer and selection decisions inspectable.
+`OptimalRegionalStrategy` exposes these routes through the existing candidate-strategy trait.
+
+## Validation and selection
+
+`regression_metrics` computes weighted errors, bias, logarithmic errors, and explained variation per output.
+Zero-weight observations affect maximum error only.
+Undefined constant-response R-squared remains NaN.
+Linear and polynomial models supply their declared finite-basis predictor counts for adjusted R-squared.
+Adaptive, nonlinear, kernel, tree, and neural models leave that count unavailable.
+Their adjusted R-squared therefore remains NaN instead of using input width as a model-complexity estimate.
+Negative effective responses make logarithmic metrics unavailable and identify affected outputs.
+Scaled reductions accept representable roots and relative weights even when raw sums overflow.
+Mean squared error can be positive infinity. R-squared and explained variance can be negative infinity.
+These signals remain distinct from undefined NaN metrics and invalid-input failures.
+
+`cross_validate` predicts each accepted observation from a fresh model fitted without its held-out fold.
+It reconstructs original row order and fits a final model to all observations.
+Default folds are balanced and shuffled with seed zero.
+Explicit group labels keep related observations in the same held-out fold.
+Scoring weights and training weights are separate choices.
+Requesting training weights for an unsupported model returns an error.
+
+`select_model` compares heterogeneous model factories on identical validation partitions.
+It minimizes weighted mean squared error in original response units.
+Its default partition is deterministic modulo folds.
+Observation and output weights remain aligned with original accepted rows.
+Numerical candidate failures remain visible. Configuration failures propagate.
+A preflight fit budget bounds selection work.
+
+`select_model_with_policy` adds validated explicit training/validation plans and a mutable scalar loss callback.
+Grouped folds and weighted mean squared error remain the default through `select_model`.
+Explicit plans preserve original observation order and can omit additional rows from fold training.
+
+`cross_validate_with_weights` and `select_model_with_weights` separate fitting weights from diagnostic weights through `ValidationWeightOptions`.
+`ValidationTrainingWeights` selects an observation vector or a quadratic residual matrix `W`.
+Both forms address raw observation rows. Filtering and fold selection apply to both matrix axes.
+Matrix fitting uses `r^T W r` directly through `TrainableModel::fit_generalized`; unsupported models return an explicit error.
+The independent diagnostic vector controls reported metrics and default selection loss. Custom scalar loss owns its full formula.
+Each validation fold must retain positive diagnostic weight before any model factory or fit runs.
+Leave legacy `sample_weights` unset and `fit_with_sample_weights` false in these additive routes.
+Matrix-entry and planned-fit bounds limit allocation and fitting work. Results count actual attempted fits, including the final fit.
+Explicit plans, custom-loss preflight, and numerical candidate-failure evidence retain their existing contracts.
+The ordinary validation and selection routes keep their established defaults.
+See [VALIDATION.md](VALIDATION.md) for independent weight roles, matrix semantics, budgets, split rules, and callback failures.
+
+`validate_uncertainty_threshold` compares requirement labels from predictions and observed responses.
+It reports the largest absolute predicted score among observed classification errors.
+No observed error leaves the threshold `None` with `NoErrorsObserved`.
+`find_uncertainty_score` spends a bounded physical-row budget across predicted-score ranks.
+Unchecked candidates retain missing observed labels and NaN observed scores.
+Both routes use one frozen normalization scale for observations and predictions.
+Direct validation uses observed validation responses as its normalization reference.
+Score search uses retained training responses as its reference.
+Rank endpoints use half-away-from-zero rounding. Region-width validation occurs before search work.
+Search results retain the actual sampling box.
+These finite-sample error envelopes do not certify unchecked designs.
+
+## Sequential learning
+
+`train_active` evaluates supplied initial designs. `train_from_observations` reuses observed rows.
+Top-down and Bayesian uncertainty routes can sample initial designs uniformly.
+The older `train_with_initial_sampling` helper tries at most three batches.
+The configurable workflow samples initialization once and rejects an empty distinct result.
+Historical finite designs can lie outside narrowed proposal bounds. New physical designs must satisfy current bounds.
+The evaluation ledger records every physical design, including responses later discarded by fitting.
+Exact coordinate equality defines repeats. Nearby points remain distinct.
+Initialization consumes the physical evaluation budget; supplied observations do not consume new evaluations.
+
+`LearningRunOptions` defaults to 30 proposal iterations, ten initial evaluations, one response per batch,
+unlimited physical evaluations, no repeated evaluations, retained history, and no training-array snapshots.
+The removed model-fit and consecutive-empty-round caps have no aliases.
+Termination distinguishes completed iterations, evaluation-budget exhaustion, and no novel designs.
+Actual physical calls/rows, trainer calls, proposal rounds, and prediction work remain separate counts.
+`completed_rounds` counts productive physical updates; `proposal_rounds` also counts empty requested rounds.
+
+Candidate strategies expose random acquisitions, boundary margins, regional uncertainty, and top-down combinations.
+Boundary and exploration quotas rank independently; their scores can have different units.
+`gaussian_straddle_acquisition` is a response-unit margin, not a probability.
+The removed Gaussian misclassification-probability interface has no alias.
+General binding calls default its exploration factor to zero; optimal limit sampling defaults to 0.5.
+Expected improvement and probability of improvement retain their Gaussian distribution assumptions.
+Native bounded coordinate pattern search differs from SciPy SLSQP and does not certify a global optimum.
+
+Sampling entry points that accept an omitted count use
+`min(1_000_000, floor(53_687_091/(3*dimensions+8)))`.
+Zero dimensions and a resolved zero count are invalid. Positive explicit counts remain authoritative.
+Standalone `ClassifierActiveLearningOptions`, `ClassifierBoundaryOptions`, and explicit strategy records retain their own count fields.
+Their current defaults remain 1,000 where specified; the dimension rule does not replace every native strategy default.
+Classifier retry count is `max(C, min(10*C, 2_000_000, floor(67_108_864/(3*d+8))))`.
+Prediction work counts full initial and retry pools, including known rows.
+Novelty filtering precedes ranking and physical evaluation, rather than erasing already completed prediction work.
+
+## Configurable learning workflows
+
+`train_learning_workflow` accepts designs, observations, a fitted model, or sampled initialization.
+Fitted-model initialization reuses retained observations without another initial fit or physical call.
+Fresh-fit mode creates a model from all raw observations.
+Append-update mode uses the model's accepted training rows and its update behavior.
+Typed custom fitters receive the stage and paired arrays. Callback settings remain caller-owned.
+Basic fresh workflows default `retain_accepted_training_rows=false`.
+Bayesian and top-down append workflows retain accepted rows.
+Basic, Bayesian, and classifier routes stop at an empty requested round.
+Top-down defaults `stop_without_progress=false`, allowing later scheduled proposals.
+
+Snapshots default to `FullModels`, cadence one, and final retention.
+Each snapshot occurs before physical evaluation and model update.
+Sparse cadence follows productive update counts and retains update one.
+The final checkpoint keeps the last productive model without rewriting streamed records.
+Full models require an independent native snapshot provider; bindings install a deep-copy provider.
+Metrics, parameters, and periodic checkpoints remain explicit alternatives.
+Final checkpoints remain available even when an empty final round is omitted from history.
+Captured state must remain independent of later updates.
+Immutable `strategy_diagnostics` records retain each round's strategy evidence.
+The removed acquisition-state updater/settings interfaces have no aliases.
+Trace sinks can stream records without retained history.
+Snapshot failure prevents that round's physical work; earlier physical work cannot be undone.
+
+`ScheduledTopDownStrategy` owns its selector settings and defaults exploration to 0.5.
+It has no generic mutable acquisition-state object.
+`BayesianWorkflowStrategy` retains ten uncertainty starts per output and rechecks refined predictor values.
+Coordinate-only collaborators keep unknown convergence and work as `None`.
+`train_mapping_workflow` retains optional full response channels and typed metadata.
+Aggregates remain unavailable if historical batches lack a requested channel.
+Available zero-column channels remain distinct from missing channels.
+
+## Classification and scope
+
+`ClassificationPredicate` retains the selected response group and normalized limit arrays.
+A resumed fitted classifier requires a matching predicate before new work.
+Results retain the predicate so Boolean training labels keep their physical meaning.
+Signed-infinite responses remain raw observations and become exact Boolean labels before fitting.
+
+`LogisticClassifier` uses weighted damped Newton fitting.
+`SvmClassifier` uses native two-class dual fitting and one-class occupied-region bootstrap.
+Two-class defaults include balanced class priors and 50 hyperparameter trials with search seed zero.
+Fixed `C` or gamma requires `hyperparameter_trials=None`; defaults are `C=1` and `gamma=1/dimensions`.
+Minority classes with fewer than two rows bypass search. Each represented class needs positive total weight.
+Each search fold owns its preprocessing. Diagnostics retain selected settings, pooled score, folds, and actual estimator fits.
+The 50-trial search performs `min(5, rows)*50+1` internal fits when search is applicable.
+A workflow trainer call and its internal estimator fits are different counts.
+Centers, scales, and support vectors remain available in original-coordinate context.
+Decision margins are not calibrated probabilities or accuracy certificates.
+
+Native algorithms and random generators differ from Python implementations.
+Source integration remains under coordinated qualification; these descriptions do not establish runtime parity.
+Python plotting adapters and arbitrary scikit-learn delegation are outside this native numerical crate.
+
+## Local qualification
+
+Use the toolchain and shared build directory in `../../PORTING.md`.
+Run `cargo test -p designopt-surrogate` from the Rust workspace.
+Keep behavior output, static checks, and package qualification in separate artifact logs.
+Format only this crate's files while parallel work is active.
+
+## Dense numerical execution
+
+Regularized radial-basis kernel ridge fits can use a checked Cholesky solve instead of singular value decomposition (SVD).
+Cholesky factors a positive-definite matrix into a lower triangular factor and its transpose.
+The faster route must establish full numerical rank above the existing SVD cutoff and check the solve residual.
+Uncertain, singular, unregularized, or unsupported systems retain the SVD route.
+The weight scale, regularization, numerical-rank cutoff, and success-only fit commitment remain unchanged.
+Private radial training can reuse one symmetric triangle.
+The stable fallback keeps the original pair formula and coordinate order.
+
+An ordinary bounded radial system can first use direct squared differences for its training kernel.
+The rounded weighted matrix is compared with the ideal Gaussian kernel on the actual stored centers.
+That ideal kernel is positive semidefinite.
+Adding positive regularization makes its smallest eigenvalue at least alpha.
+Entrywise arithmetic bounds include both weight orders and the rounded regularized diagonal.
+Their row sums bound the matrix perturbation and give a lower singular-value bound for the original rounded system.
+The original rank cutoff, wide admission margin, response-range checks, and original-system residual budget remain authoritative.
+This argument assumes round-to-nearest arithmetic and ordinary-library relative errors within eight machine epsilons.
+The admitted domain excludes subnormal products, overflow, and uncertified exponent ranges.
+This is a platform-qualified assumption, not a universal Rust precision guarantee.
+Translated coordinates can qualify without the polynomial witness's origin-dependent limits.
+An uncertain comparison retains the stable matrix and its existing certificates or SVD solve.
+No approximate system is silently passed to the original SVD fallback.
+
+For stable ordinary systems, the rank certificate compares the rounded weighted matrix with a positive-semidefinite polynomial Gram matrix.
+A Gram matrix contains pairwise dot products. Positive polynomial coefficients preserve positive semidefiniteness through entrywise matrix products.
+This property is the Schur product theorem. Diagonal row weights preserve the same property.
+A bound on the matrix difference then gives a lower singular-value bound.
+A wide margin must separate that bound from the original rank cutoff.
+A checked approximate inverse provides a second certificate before the original SVD fallback.
+The solve residual bounds error relative to the exact rounded regularized system.
+That bound does not claim bit equality with the old SVD solution. Tests compare complete fits separately.
+Admitted radial predictions can construct kernel values with native matrix products.
+Cancellation and extreme-value guards use direct differences or the original stable kernel when required.
+The shared kernel used by support-vector models retains its existing arithmetic.
+
+Built-in Gaussian fitting evaluates each symmetric training pair once with independent stable norm lanes.
+Every pair keeps its coordinate order and the original half-plus-half averaging.
+The objective reads the fitted factor diagonal directly and reuses its existing coefficient solve.
+Custom covariance callbacks retain their full matrix calls and evaluation order.
+The symmetric route retains the current likelihood formula and its fitted-factor checks.
+
+Unit-signal built-in squared-exponential Gaussian prediction can process query panels with native matrix products.
+Nonunit signal amplitudes retain the checked scalar predictor. The amplitude-aware prediction extension is disabled.
+It computes posterior variance from `||L^-1 k||^2`, where `L L^T` is the fitted covariance matrix.
+This identity needs one triangular solve instead of two. Block updates reduce repeated scalar work.
+Covariance rounding must also satisfy variance checks, including for zero training responses.
+Mean checks include covariance, matrix-product, trend-addition, and output-rounding errors.
+Distinct-query uncertainty intervals must establish their ordering. Ambiguous cases use the original predictor.
+Identical queries retain ties only when their computed means and uncertainties also agree exactly.
+Small batches, custom covariance or trend callbacks, and numerically sensitive cases retain the original predictor.
+This keeps scalar acquisition searches and callback sequences on their existing numerical path.
+Covariance uses direct coordinate differences in one uniform mode for the whole call.
+Ordinary contiguous inputs reuse reciprocal length scales after one safe-range check.
+Strided and extreme inputs use guarded coordinate calculations. The shared numerical budgets remain unchanged.
+Covariance and solve storage is bounded by query panels. Scale, factor, and ordering checks use linear working storage.
+No prediction phase timer runs inside coordinate loops. High-level workflow timings remain available.
+
+These routes change floating-point formulas within validated numerical tolerances.
+Their admission checks preserve the stated mathematical objectives and explicit numerical-error signals.
+Historical numerical checks do not qualify the changed fitting defaults or newly integrated source.

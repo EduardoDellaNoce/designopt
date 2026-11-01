@@ -1,0 +1,571 @@
+//! Native constrained methods with original-model qualification and retained observations.
+use super::support::*;
+use crate::{
+    Args, BridgeError, BridgeResult, CallContext, Class, Getter, ObjectCell, ObjectRef, Operation,
+    Param, ParamKind as K, Registry, Value,
+};
+use designopt_point::PatternSearchOptions;
+use designopt_point::constrained::*;
+use ndarray::{Array1, Array2, ArrayView1};
+use std::rc::Rc;
+value_record!(CustomInnerResult {
+    point,
+    status,
+    n_iterations,
+    message
+});
+value_record!(ConstrainedIteration {
+    stationarity_threshold,
+    duality_gap,
+    slp,
+    sqp,
+    iteration,
+    point,
+    objective_value,
+    constraints,
+    constraint_violation,
+    stationarity,
+    complementarity,
+    inequality_multipliers,
+    equality_multipliers,
+    penalty_parameter,
+    inner_result,
+    program_result,
+    approximation_result,
+    moving_asymptotes,
+    counts,
+    elapsed_seconds
+});
+value_record!(ConstrainedOptimizationResult {
+    solver_status,
+    observation_witness,
+    initial_objective_value,
+    stationarity_threshold,
+    curvature_modification_count,
+    maximum_curvature_shift,
+    subproblem_failure,
+    mma_subproblem_failure,
+    budget_exhausted,
+    point,
+    objective_value,
+    final_constraints,
+    status,
+    success,
+    feasible,
+    final_checked,
+    converged,
+    message,
+    n_iterations,
+    counts,
+    rejected_evaluations,
+    finite_view_clips,
+    stationarity,
+    complementarity,
+    inequality_multipliers,
+    equality_multipliers,
+    elapsed_seconds,
+    history
+});
+value_record!(FeasibleStartResult {
+    point,
+    constraints,
+    success,
+    feasible,
+    final_checked,
+    status,
+    solver_status,
+    counts,
+    inner_results,
+    elapsed_seconds
+});
+value_record!(SlpDiagnostics {
+    move_limit,
+    penalty_weight,
+    merit_value,
+    predicted_merit_reduction,
+    actual_merit_reduction,
+    rejected_trials,
+    step
+});
+value_record!(SqpDiagnostics {
+    starting_point,
+    search_direction,
+    step_size,
+    line_search,
+    curvature_shift,
+    bfgs_update,
+    inequality_weights,
+    equality_weights
+});
+value_record!(MovingAsymptotesDiagnostics {
+    free_coordinates,
+    matching_point,
+    lower_poles,
+    upper_poles,
+    move_lower,
+    move_upper,
+    positive_coefficients,
+    negative_coefficients,
+    constant
+});
+value_record!(designopt_point::ObservationWitness {
+    point,
+    objective_value,
+    feasible,
+    constraint_violation
+});
+value_record!(designopt_point::BfgsUpdateRecord {
+    skipped,
+    damping,
+    curvature,
+    model_curvature
+});
+
+read_record!(CustomInnerResult {
+    point,
+    status,
+    n_iterations,
+    message
+});
+option_record!(StationarityOptions, "stationarity" { verify, tolerance, active_set_tolerance, radius, simplex_options });
+option_record!(AugmentedLagrangianOptions, "augmented_lagrangian" { common, initial_penalty, maximum_penalty, penalty_growth, required_progress });
+option_record!(SequentialOptions, "sequential" { common, move_limit, relative_move_limit,
+    move_limit_update, minimum_move_limit, initial_penalty_weight, optimality_tolerance,
+    simplex_options, use_bfgs, curvature_policy, minimum_subproblem_curvature, normalize_direction,
+    initial_inequality_multipliers, initial_equality_multipliers, quadratic_program_options, line_search_options });
+option_record!(MovingAsymptotesOptions, "moving-asymptotes" { common, initial_asymptote_fraction,
+    asymptote_update, asymptote_relaxation_exponent, move_limit_fraction, asymptote_distance_bounds,
+    raa0, artificial_linear_cost, artificial_quadratic_cost, subproblem_tolerance, subproblem_max_iterations });
+
+impl ToValue for ConstraintResiduals {
+    /// Own native signed physical residual vectors as a checked-class object.
+    fn value(&self) -> Value {
+        Value::Object(ObjectCell::new("ConstraintResiduals", self.clone()))
+    }
+}
+impl FromValue for ConstraintResiduals {
+    /// Convert between an owned typed boundary value and its exact native field domain.
+    fn read(value: &Value) -> BridgeResult<Self> {
+        value
+            .as_object()?
+            .with::<Self, _>(|state| Ok(state.clone()))
+    }
+}
+impl FromValue for ConstrainedOptions {
+    /// Convert between an owned typed boundary value and its exact native field domain.
+    fn read(value: &Value) -> BridgeResult<Self> {
+        common(value, Self::default())
+    }
+}
+impl FromValue for SqpCurvaturePolicy {
+    /// Convert between an owned typed boundary value and its exact native field domain.
+    fn read(value: &Value) -> BridgeResult<Self> {
+        match value.as_text()? {
+            "diagonal-shift" => Ok(Self::DiagonalShift),
+            "strict" => Ok(Self::Strict),
+            _ => Err(BridgeError::invalid(
+                "curvature_policy must be diagonal-shift or strict",
+            )),
+        }
+    }
+}
+impl ToValue for ConstrainedInnerResult {
+    /// Copy the actual inner result and tag its native method. Inner counts keep their own scope.
+    fn value(&self) -> Value {
+        let (method, value) = match self {
+            Self::LimitedMemoryBfgs(result) => ("limited_memory_bfgs", result.value()),
+            Self::PatternSearch(result) => ("pattern_search", result.value()),
+            Self::Custom(result) => ("custom", result.value()),
+        };
+        let Value::Record(mut entries) = value else {
+            unreachable!("inner result record")
+        };
+        entries.push(("method".into(), method.value()));
+        Value::Record(entries)
+    }
+}
+
+/// Read physical tolerance vectors. Empty absent families remain zero-length arrays.
+pub(super) fn tolerances(args: &Args) -> BridgeResult<ConstraintTolerances> {
+    Ok(ConstraintTolerances::new(
+        optional::<Array1<f64>>(args, "inequality_tolerances")?.unwrap_or_else(|| Array1::zeros(0)),
+        optional::<Array1<f64>>(args, "equality_tolerances")?.unwrap_or_else(|| Array1::zeros(0)),
+    )?)
+}
+
+/// Overlay named controls onto existing native defaults, retaining tightened constrained inner settings.
+fn overlay<T: ToValue + FromValue>(base: &T, value: &Value) -> BridgeResult<T> {
+    let Value::Record(mut entries) = base.value() else {
+        unreachable!("options record")
+    };
+    for (name, value) in value.as_record()? {
+        if let Some((_, current)) = entries.iter_mut().find(|(key, _)| key == name) {
+            *current = value.clone();
+        } else {
+            entries.push((name.clone(), value.clone()));
+        }
+    }
+    T::read(&Value::Record(entries))
+}
+
+/// Read inner solver selection before its overrides, regardless of record field order.
+fn inner(
+    value: &Value,
+    mut solver: ConstrainedInnerSolver,
+) -> BridgeResult<ConstrainedInnerSolver> {
+    if let Some(kind) = value.field("inner_solver")? {
+        solver = match kind.as_text()? {
+            "limited_memory_bfgs" => ConstrainedInnerSolver::default(),
+            "pattern_search" => {
+                ConstrainedInnerSolver::PatternSearch(PatternSearchOptions::default())
+            }
+            _ => {
+                return Err(BridgeError::invalid(
+                    "inner_solver must be limited_memory_bfgs or pattern_search",
+                ));
+            }
+        };
+    }
+    if let Some(value) = value.field("inner_options")? {
+        solver = match solver {
+            ConstrainedInnerSolver::LimitedMemoryBfgs(settings) => {
+                ConstrainedInnerSolver::LimitedMemoryBfgs(overlay(&settings, value)?)
+            }
+            ConstrainedInnerSolver::PatternSearch(settings) => {
+                ConstrainedInnerSolver::PatternSearch(overlay(&settings, value)?)
+            }
+        };
+    }
+    Ok(solver)
+}
+
+/// Override common controls while retaining the selected method's native defaults.
+fn common(value: &Value, mut options: ConstrainedOptions) -> BridgeResult<ConstrainedOptions> {
+    options.inner_solver = inner(value, options.inner_solver)?;
+    for (name, value) in Args::options(
+        value,
+        "constrained common",
+        &[
+            "inner_solver",
+            "inner_options",
+            "max_iterations",
+            "max_evaluations",
+            "objective_tolerance",
+            "stationarity",
+            "gradient_step",
+            "stationarity_tolerance",
+            "complementarity_tolerance",
+            "retain_history",
+            "history_stride",
+            "history_limit",
+        ],
+    )? {
+        match name.as_str() {
+            "inner_solver" | "inner_options" => {}
+            "max_iterations" => options.max_iterations = usize::read(value)?,
+            "max_evaluations" => options.max_evaluations = Option::<usize>::read(value)?,
+            "objective_tolerance" => options.objective_tolerance = f64::read(value)?,
+            "stationarity" => options.stationarity = StationarityOptions::read(value)?,
+            "gradient_step" => options.gradient_step = f64::read(value)?,
+            "stationarity_tolerance" => options.stationarity_tolerance = f64::read(value)?,
+            "complementarity_tolerance" => options.complementarity_tolerance = f64::read(value)?,
+            "retain_history" => options.retain_history = bool::read(value)?,
+            "history_stride" => options.history_stride = usize::read(value)?,
+            "history_limit" => options.history_limit = Option::<usize>::read(value)?,
+            _ => unreachable!("validated common control"),
+        }
+    }
+    Ok(options)
+}
+
+/// Own a host transform over one residual row. Native code validates its elementwise domain.
+fn transform(value: &Value, callbacks: &Rc<Callbacks>) -> BridgeResult<PenaltyFunction> {
+    let callback = value.as_callback()?.clone();
+    let callbacks = Rc::clone(callbacks);
+    Ok(PenaltyFunction::new(move |residuals| {
+        let row = Array2::from_shape_vec((1, residuals.len()), residuals.to_vec())
+            .map_err(|error| designopt_core::DesignOptError::InvalidInput(error.to_string()))?;
+        let result = callbacks.call::<Array2<f64>>(&callback, vec![row.value()], None)?;
+        if result.dim() != row.dim() {
+            return Err(designopt_core::DesignOptError::Evaluation(
+                "Constraint transform must retain the residual row shape".into(),
+            ));
+        }
+        Ok(result.row(0).to_owned())
+    }))
+}
+
+/// Validate physical residual families and own them as one combined callback result.
+fn residual_new(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
+    Ok(ConstraintResiduals::new(
+        optional::<Array1<f64>>(args, "inequality")?.unwrap_or_else(|| Array1::zeros(0)),
+        optional::<Array1<f64>>(args, "equality")?.unwrap_or_else(|| Array1::zeros(0)),
+    )?
+    .value())
+}
+object_getter!(residual_inequality, ConstraintResiduals, inequality);
+object_getter!(residual_equality, ConstraintResiduals, equality);
+/// Return the native maximum raw violation before physical tolerance subtraction.
+fn residual_violation(object: &ObjectRef, _: &mut CallContext) -> BridgeResult<Value> {
+    object.with::<ConstraintResiduals, _>(|values| Ok(values.violation().value()))
+}
+
+/// Run the selected native constrained method with original-model callbacks and diagnostics.
+/// Native code owns transformed merit, row admission, qualification, and retained witnesses.
+fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    let method = args.text("method")?;
+    if !matches!(
+        method,
+        "penalty"
+            | "log_barrier"
+            | "inverse_barrier"
+            | "augmented_lagrangian"
+            | "sequential_linear_programming"
+            | "sequential_quadratic_programming"
+            | "moving_asymptotes"
+    ) {
+        return Err(BridgeError::invalid("unknown native constrained method"));
+    }
+    super::constrained_callbacks::validate(method, args.optional("callbacks"))?;
+    let domain = bounds(args.required("bounds")?)?;
+    let initial = Array1::read(args.required("initial_point")?)?;
+    let settings_value = args
+        .optional("options")
+        .cloned()
+        .unwrap_or_else(|| Value::Record(vec![]));
+    let common_base = match method {
+        "sequential_linear_programming" | "sequential_quadratic_programming" => {
+            SequentialOptions::default().common
+        }
+        "moving_asymptotes" => MovingAsymptotesOptions::default().common,
+        "augmented_lagrangian" => AugmentedLagrangianOptions::default().common,
+        _ => ConstrainedOptions::default(),
+    };
+    let common = match settings_value.field("common")? {
+        Some(value) => common(value, common_base)?,
+        None => common_base,
+    };
+    let callbacks = Rc::new(Callbacks::new(context));
+    let mut augmented = if method == "augmented_lagrangian" {
+        AugmentedLagrangianOptions::read(&settings_value)?
+    } else {
+        AugmentedLagrangianOptions::default()
+    };
+    augmented.common = common.clone();
+    let mut sequential = if matches!(
+        method,
+        "sequential_linear_programming" | "sequential_quadratic_programming"
+    ) {
+        SequentialOptions::read(&settings_value)?
+    } else {
+        SequentialOptions::default()
+    };
+    sequential.common = common.clone();
+    let mut moving = if method == "moving_asymptotes" {
+        MovingAsymptotesOptions::read(&settings_value)?
+    } else {
+        MovingAsymptotesOptions::default()
+    };
+    moving.common = common.clone();
+    let mut penalty = PenaltyOptions {
+        common,
+        mode: match method {
+            "log_barrier" => PenaltyMode::LogBarrier,
+            "inverse_barrier" => PenaltyMode::InverseBarrier,
+            _ => PenaltyMode::Exterior,
+        },
+        ..Default::default()
+    };
+    if matches!(method, "penalty" | "log_barrier" | "inverse_barrier") {
+        for (name, value) in settings_value.as_record()? {
+            match name.as_str() {
+                "common" => {}
+                "duality_gap_tolerance" => penalty.duality_gap_tolerance = f64::read(value)?,
+                "initial_penalty_factor" => penalty.initial_penalty_factor = f64::read(value)?,
+                "factor_reduction" => penalty.factor_reduction = f64::read(value)?,
+                "penalty_function" if method == "penalty" => {
+                    penalty.penalty_function = Some(transform(value, &callbacks)?)
+                }
+                "barrier_function" if method != "penalty" => {
+                    penalty.barrier_function = Some(transform(value, &callbacks)?)
+                }
+                _ => {
+                    return Err(BridgeError::invalid(format!(
+                        "unknown {method} option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    let objective = args.callback("objective")?;
+    let constraint = args.callback("constraints")?;
+    let progress = args
+        .optional("progress")
+        .map(Value::as_callback)
+        .transpose()?;
+    let mut scalar =
+        |point: ArrayView1<'_, f64>| callbacks.call::<f64>(objective, vec![point.value()], None);
+    let mut residual = |point: ArrayView1<'_, f64>| {
+        callbacks.call::<ConstraintResiduals>(constraint, vec![point.value()], None)
+    };
+    let mut nonlinear = NonlinearConstraints::new(&mut residual, tolerances(args)?)?;
+    let mut observer = |record: &ConstrainedIteration| {
+        callbacks.observe(progress.expect("supplied progress"), record.value())
+    };
+    let progress = progress.map(|_| &mut observer as &mut ConstrainedProgressCallback<'_>);
+    let result = super::constrained_callbacks::with_callbacks(
+        args.optional("callbacks"),
+        &domain,
+        &callbacks,
+        |hooks| match method {
+            "augmented_lagrangian" => augmented_lagrangian_with_callbacks(
+                &mut scalar,
+                initial.view(),
+                &domain,
+                &mut nonlinear,
+                &augmented,
+                hooks,
+                progress,
+            ),
+            "sequential_linear_programming" | "sequential_quadratic_programming" => {
+                if method == "sequential_linear_programming" {
+                    sequential_linear_programming_with_callbacks(
+                        &mut scalar,
+                        initial.view(),
+                        &domain,
+                        &mut nonlinear,
+                        &sequential,
+                        hooks,
+                        progress,
+                    )
+                } else {
+                    sequential_quadratic_programming_with_callbacks(
+                        &mut scalar,
+                        initial.view(),
+                        &domain,
+                        &mut nonlinear,
+                        &sequential,
+                        hooks,
+                        progress,
+                    )
+                }
+            }
+            "moving_asymptotes" => method_of_moving_asymptotes_with_callbacks(
+                &mut scalar,
+                initial.view(),
+                &domain,
+                &mut nonlinear,
+                &moving,
+                hooks,
+                progress,
+            ),
+            _ => penalty_barrier_with_callbacks(
+                &mut scalar,
+                initial.view(),
+                &domain,
+                &mut nonlinear,
+                &penalty,
+                hooks,
+                progress,
+            ),
+        },
+    );
+    Ok(callbacks.finish(result)?.value())
+}
+
+/// Seek a physically feasible start with native residual work, restarts, and optional inner callbacks.
+fn feasible(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    super::constrained_callbacks::validate("feasible_start", args.optional("callbacks"))?;
+    let domain = bounds(args.required("bounds")?)?;
+    let initial = Array1::read(args.required("initial_point")?)?;
+    let mut settings = FeasibleStartOptions::default();
+    if let Some(value) = args.optional("options") {
+        settings.inner_solver = inner(value, settings.inner_solver)?;
+        for (name, value) in Args::options(
+            value,
+            "feasible-start",
+            &[
+                "inner_solver",
+                "inner_options",
+                "random_restarts",
+                "random_seed",
+                "max_evaluations",
+                "strict_margin",
+                "retain_history",
+            ],
+        )? {
+            match name.as_str() {
+                "inner_solver" | "inner_options" => {}
+                "random_restarts" => settings.random_restarts = usize::read(value)?,
+                "random_seed" => settings.random_seed = u64::read(value)?,
+                "max_evaluations" => settings.max_evaluations = Option::<usize>::read(value)?,
+                "strict_margin" => settings.strict_margin = f64::read(value)?,
+                "retain_history" => settings.retain_history = bool::read(value)?,
+                _ => unreachable!("validated feasible control"),
+            }
+        }
+    }
+    let callback = args.callback("constraints")?;
+    let callbacks = Callbacks::new(context);
+    let mut residual = |point: ArrayView1<'_, f64>| {
+        callbacks.call::<ConstraintResiduals>(callback, vec![point.value()], None)
+    };
+    let mut nonlinear = NonlinearConstraints::new(&mut residual, tolerances(args)?)?;
+    let result = super::constrained_callbacks::with_callbacks(
+        args.optional("callbacks"),
+        &domain,
+        &callbacks,
+        |hooks| {
+            feasible_start_with_callbacks(initial.view(), &domain, &mut nonlinear, &settings, hooks)
+        },
+    );
+    Ok(callbacks.finish(result)?.value())
+}
+
+/// Register physical residuals, constrained optimization, and residual-only feasible-start recovery.
+pub(super) fn register(registry: &mut Registry) {
+    registry.register_class(Class { name: "ConstraintResiduals", doc: "Physical signed inequalities and equalities. NaN is invalid; native signed-infinity rules remain.",
+        constructor: Some(Operation { name: "ConstraintResiduals", family: "point", doc: "Own optional rank-one residual families; omission means an empty family.",
+            params: &[Param { name: "inequality", kind: K::Any, required: false, keyword_only: false, default_doc: Some("None") },
+                Param { name: "equality", kind: K::Any, required: false, keyword_only: false, default_doc: Some("None") }], run: residual_new }), methods: &[],
+        getters: &[Getter { name: "inequality", doc: "Copied physical inequalities.", get: residual_inequality },
+            Getter { name: "equality", doc: "Copied physical equalities.", get: residual_equality },
+            Getter { name: "violation", doc: "Maximum positive inequality or absolute equality before tolerances.", get: residual_violation }] }).expect("unique ConstraintResiduals");
+    add(
+        registry,
+        "optimize_constrained",
+        const {
+            &[
+                p("method", K::Text),
+                p("objective", K::Callback),
+                p("constraints", K::Callback),
+                p("initial_point", K::RealArray),
+                p("bounds", K::Object),
+                k("inequality_tolerances", K::Any, "None"),
+                k("equality_tolerances", K::Any, "None"),
+                k("options", K::Any, "None"),
+                k("progress", K::Any, "None"),
+                k("callbacks", K::Any, "None"),
+            ]
+        },
+        "Select native penalty, barrier, augmented Lagrangian, SLP, SQP, or moving asymptotes. Preserve original physical callbacks, shared budgets, separate inner merit counts, solver_status, feasible=None, retained witnesses, and diagnostics. Scalar derivative/inner scopes expose point.objective; Jacobian scopes expose point.constraints.",
+        solve,
+    );
+    add(
+        registry,
+        "find_feasible_start",
+        const {
+            &[
+                p("constraints", K::Callback),
+                p("initial_point", K::RealArray),
+                p("bounds", K::Object),
+                k("inequality_tolerances", K::Any, "None"),
+                k("equality_tolerances", K::Any, "None"),
+                k("options", K::Any, "None"),
+                k("callbacks", K::Any, "None"),
+            ]
+        },
+        "Seek a feasible native start with residual-only work and optional counted custom inner optimization. Failed local recovery does not prove infeasibility.",
+        feasible,
+    );
+}

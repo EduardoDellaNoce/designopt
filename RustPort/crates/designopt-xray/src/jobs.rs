@@ -1,0 +1,294 @@
+//! Run one copied calculation at a time, with cooperative cancellation and elapsed-time checks.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use crate::{
+    EvaluatorRegistry, OptimizationResult, ProjectionResult, Result, SamplingDiagnostics,
+    SamplingOutcome, XRayDomain, XRayError, compute_optimization, compute_projections_with_sampler,
+};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, TryRecvError},
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+
+/// Actual input rows from successful evaluator calls, completed pairs, and completed solver iterations.
+/// These counters never predict progress inside model code or an unfinished solver stage.
+#[derive(Debug, Clone, Default)]
+pub struct JobProgress {
+    pub evaluated_rows: usize,
+    pub completed_pairs: usize,
+    pub completed_iterations: usize,
+    pub elapsed_seconds: f64,
+    pub sampling: SamplingDiagnostics,
+}
+
+/// Shared cancellation and progress state with a cooperative elapsed-time limit.
+/// Checks cannot interrupt an evaluator call or native code already running in that call.
+#[derive(Clone)]
+pub struct JobControl {
+    cancel: Arc<AtomicBool>,
+    progress: Arc<Mutex<JobProgress>>,
+    start: Instant,
+    limit: Duration,
+}
+
+impl JobControl {
+    /// Start a control clock from a finite positive number of seconds; return an error for invalid durations.
+    pub fn new(maximum_seconds: f64) -> Result<Self> {
+        let limit = Duration::try_from_secs_f64(maximum_seconds).map_err(|_| {
+            XRayError::InvalidInput(
+                "deadline seconds must be finite, nonnegative, and representable".into(),
+            )
+        })?;
+        if limit.is_zero() {
+            return Err(XRayError::InvalidInput(
+                "deadline seconds must be positive".into(),
+            ));
+        }
+        Ok(Self {
+            cancel: Arc::new(AtomicBool::new(false)),
+            progress: Arc::new(Mutex::new(JobProgress::default())),
+            start: Instant::now(),
+            limit,
+        })
+    }
+    /// Request cancellation. The worker observes this request at the next cooperative check.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+    /// Report an explicit cancellation request independently of elapsed time.
+    pub fn cancellation_requested(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
+    }
+    /// Return a typed cancellation or deadline failure, prioritizing explicit cancellation.
+    pub fn check(&self) -> Result<()> {
+        if self.cancel.load(Ordering::Acquire) {
+            return Err(XRayError::Cancelled);
+        }
+        if self.start.elapsed() >= self.limit {
+            return Err(XRayError::DeadlineExceeded);
+        }
+        Ok(())
+    }
+    /// Copy actual completed counts and current elapsed seconds. Poisoning reports a worker error.
+    pub fn progress(&self) -> Result<JobProgress> {
+        let mut progress = self
+            .progress
+            .lock()
+            .map_err(|_| XRayError::Worker("progress lock poisoned".into()))?
+            .clone();
+        progress.elapsed_seconds = self.start.elapsed().as_secs_f64();
+        Ok(progress)
+    }
+    /// Increment returned evaluator work or a completed algorithm stage, including returned work discarded after cancellation.
+    pub(crate) fn advance(&self, rows: usize, pairs: usize, iterations: usize) -> Result<()> {
+        let mut p = self
+            .progress
+            .lock()
+            .map_err(|_| XRayError::Worker("progress lock poisoned".into()))?;
+        p.evaluated_rows = p
+            .evaluated_rows
+            .checked_add(rows)
+            .ok_or_else(|| XRayError::Worker("row count overflow".into()))?;
+        p.completed_pairs += pairs;
+        p.completed_iterations += iterations;
+        Ok(())
+    }
+    /// Record one returned sampler call, including work later discarded after cancellation or invalid output.
+    pub(crate) fn record_sampling(&self, outcome: &SamplingOutcome) -> Result<()> {
+        self.progress
+            .lock()
+            .map_err(|_| XRayError::Worker("progress lock poisoned".into()))?
+            .sampling
+            .record(outcome)
+    }
+}
+
+/// Select a complete projection refresh or box solution space optimization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobKind {
+    Projections,
+    Optimization,
+}
+
+/// A complete worker result. The live session must still verify its producing configuration.
+#[derive(Debug)]
+pub enum JobResult {
+    Projections(Box<ProjectionResult>),
+    Optimization(Box<OptimizationResult>),
+}
+
+/// A finished job's original result and independently available final work evidence.
+/// Progress is captured in the worker after calculation, before the worker returns.
+/// Cancellation and calculation errors do not discard completed counts.
+#[derive(Debug)]
+pub struct JobCompletion {
+    /// The same success or failure that `XRayWorker::poll` returns.
+    pub result: Result<JobResult>,
+    /// Final counts and elapsed seconds, or an independent progress failure.
+    /// A poisoned progress lock or an uncaught shutdown panic makes this evidence unavailable.
+    pub progress: Result<JobProgress>,
+}
+
+struct ActiveJob {
+    receiver: Receiver<Result<JobResult>>,
+    handle: JoinHandle<Result<JobProgress>>,
+    control: JobControl,
+    kind: JobKind,
+}
+
+/// Own at most one worker. No result can change the live session without an explicit commit.
+#[derive(Default)]
+pub struct XRayWorker {
+    active: Option<ActiveJob>,
+}
+
+impl XRayWorker {
+    /// Return whether a job still owns this worker, including cancelled model calls that have not returned.
+    pub fn is_busy(&self) -> bool {
+        self.active.is_some()
+    }
+    /// Return the active operation, or None after a complete result has been read.
+    pub fn kind(&self) -> Option<JobKind> {
+        self.active.as_ref().map(|x| x.kind)
+    }
+    /// Return actual progress for an active calculation, or None when idle.
+    pub fn progress(&self) -> Result<Option<JobProgress>> {
+        self.active
+            .as_ref()
+            .map(|x| x.control.progress())
+            .transpose()
+    }
+    /// Request cancellation without blocking the caller or claiming that the model call has stopped.
+    pub fn cancel(&self) {
+        if let Some(job) = &self.active {
+            job.control.cancel();
+        }
+    }
+    /// Start one job against a copied domain using a fresh registered Rust model instance.
+    /// Reject concurrent starts. Factory construction runs in the worker and its panic becomes a typed failure.
+    pub fn start(
+        &mut self,
+        kind: JobKind,
+        domain: &XRayDomain,
+        registry: &EvaluatorRegistry,
+        seed: u64,
+    ) -> Result<()> {
+        if self.is_busy() {
+            return Err(XRayError::Worker(
+                "a previous calculation still owns the worker".into(),
+            ));
+        }
+        domain.config().validate()?;
+        if kind == JobKind::Projections {
+            domain.config().plan_workload()?;
+        } else if domain.config().sample_data.is_some() {
+            return Err(XRayError::InvalidInput(
+                "stored observations use trim_stored_box, not model optimization".into(),
+            ));
+        }
+        let control = JobControl::new(domain.config().limits.maximum_wall_time_seconds)?;
+        let domain = registry.snapshot_for_job(domain)?;
+        control.check()?;
+        let registry = registry.clone();
+        let worker_control = control.clone();
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::Builder::new()
+            .name("designopt-xray".into())
+            .spawn(move || {
+                let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if domain.config().sample_data.is_some() {
+                        return crate::compute_stored_projections(&domain, seed, &worker_control)
+                            .map(|result| JobResult::Projections(Box::new(result)));
+                    }
+                    let mut evaluator = registry.create_for_domain(&domain)?;
+                    match kind {
+                        JobKind::Projections => {
+                            let mut sampler = registry.samplers.create_for_domain(&domain)?;
+                            compute_projections_with_sampler(
+                                &domain,
+                                evaluator.as_mut(),
+                                sampler.as_mut(),
+                                seed,
+                                &worker_control,
+                            )
+                            .map(|result| JobResult::Projections(Box::new(result)))
+                        }
+                        JobKind::Optimization => {
+                            compute_optimization(&domain, evaluator.as_mut(), seed, &worker_control)
+                                .map(|result| JobResult::Optimization(Box::new(result)))
+                        }
+                    }
+                }))
+                .unwrap_or_else(|_| {
+                    Err(XRayError::Worker(
+                        "registered evaluator or calculation panicked".into(),
+                    ))
+                });
+                let _ = sender.send(answer);
+                // Return the final snapshot through join, independently of the calculation result.
+                // The caller's later polling delay must not increase completion elapsed time.
+                worker_control.progress()
+            })
+            .map_err(|e| XRayError::Worker(e.to_string()))?;
+        self.active = Some(ActiveJob {
+            receiver,
+            handle,
+            control,
+            kind,
+        });
+        Ok(())
+    }
+    /// Read a completed result without waiting. Explicit cancellation discards queued results too.
+    /// Completion-time checks enforce deadlines independently of when the caller reads the message.
+    /// None means idle or unfinished. An evaluator that never returns can keep the worker active indefinitely.
+    pub fn poll(&mut self) -> Option<Result<JobResult>> {
+        self.poll_completion().map(|completion| completion.result)
+    }
+    /// Read a finished job's result and final progress without waiting for running model code.
+    /// None means idle or unfinished. A completion releases ownership only after joining the finished worker.
+    /// The result preserves `poll` cancellation, panic, and disconnect semantics.
+    /// Progress remains independent of job errors. Its elapsed time excludes the caller's polling delay.
+    /// An uncaught shutdown panic returns a progress error because no final snapshot can be recovered.
+    pub fn poll_completion(&mut self) -> Option<JobCompletion> {
+        let active = self.active.as_ref()?;
+        if !active.handle.is_finished() {
+            return None;
+        }
+        let result = match active.receiver.try_recv() {
+            Ok(value) => value,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err(XRayError::Worker(
+                "worker disconnected before returning a result".into(),
+            )),
+        };
+        let job = self.active.take().expect("active job was just inspected");
+        let result = if job.control.cancellation_requested() {
+            Err(XRayError::Cancelled)
+        } else {
+            result
+        };
+        Some(match job.handle.join() {
+            Ok(progress) => JobCompletion { result, progress },
+            Err(_) => JobCompletion {
+                result: Err(XRayError::Worker("worker panicked before shutdown".into())),
+                progress: Err(XRayError::Worker(
+                    "final progress unavailable because worker panicked before shutdown".into(),
+                )),
+            },
+        })
+    }
+}
+
+impl Drop for XRayWorker {
+    /// Request cancellation on close without blocking the GUI. Rust cannot kill an in-process model thread.
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}

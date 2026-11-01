@@ -1,0 +1,31 @@
+//! Approximate acceptable design regions using explicit sampled evidence.
+//! Finite samples do not certify feasibility at unsampled designs.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+pub mod evaluation;
+pub mod model_work;
+mod models;
+mod trimming;
+mod workflow;
+
+pub mod batch;
+pub mod component_strategies;
+pub mod components;
+pub mod family;
+pub mod purity;
+
+pub use purity::{PurityRegion, SolutionSpacePurityEstimate, estimate_solution_space_purity};
+
+pub use models::*;
+pub use trimming::{
+    box_measure_minimum_length, box_measure_minimum_length_with_weights, box_measure_volume,
+    box_measure_volume_with_reference, box_measure_volume_with_weights, make_box_lean, trim_box,
+    trim_box_with_measure, trimming_order, trimming_order_with,
+};
+pub use workflow::{
+    growth_rate_multiplier, label_evaluation, label_evaluation_with_callbacks,
+    label_evaluation_with_policy, optimize_box, optimize_box_seeded, optimize_box_with,
+    optimize_box_with_work,
+};

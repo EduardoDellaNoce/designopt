@@ -1,0 +1,914 @@
+//! Native components options and operation handlers.
+
+use super::component_strategies::{HostWholeTrimmer, cut_rank, pass_rank, strategy_limits};
+use super::dynamic_regions::scoped;
+use super::evidence::to_value;
+use super::model_work::Evaluator;
+use super::regions::{geometry_options, measure_options, sampling_options};
+use super::regions::{region_values, regions_value};
+use super::shared::*;
+use crate::*;
+use designopt_regions::{
+    CornerSearch, CornerTrimmingOptions, PlanarTrimmingOptions, ReferenceDesigns,
+};
+use designopt_sso::component_strategies::*;
+use designopt_sso::components::*;
+use designopt_sso::{BoxOrdering, RandomProvenance};
+use designopt_sso::{
+    GrowthAdaptation, LeannessPolicy, RequirementSpace, TrimmingOrderMode, TrimmingPasses,
+};
+use ndarray::{Array1, ArrayView1};
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+
+/// Parse an optional fixed or repeat-last count schedule without numeric-to-integer coercion.
+fn count_schedule(value: &Value) -> BridgeResult<Option<ComponentCountSchedule>> {
+    if matches!(value, Value::None) {
+        return Ok(None);
+    }
+    if let Value::Record(entries) = value {
+        if entries.len() != 1 {
+            return Err(BridgeError::invalid(
+                "a count schedule needs exactly fixed or values",
+            ));
+        }
+        if let Some(value) = value.field("fixed")? {
+            return Ok(Some(ComponentCountSchedule::Fixed(read(value)?)));
+        }
+        if let Some(value) = value.field("values")? {
+            return Ok(Some(ComponentCountSchedule::Values(read(value)?)));
+        }
+        return Err(BridgeError::invalid(
+            "a count schedule needs fixed or values",
+        ));
+    }
+    Ok(Some(if matches!(value, Value::Int(_) | Value::UInt(_)) {
+        ComponentCountSchedule::Fixed(read(value)?)
+    } else {
+        ComponentCountSchedule::Values(read(value)?)
+    }))
+}
+
+/// Read planar_options inputs with strict typed values and unchanged native defaults.
+pub(super) fn planar_options(dictionary: Option<&Value>) -> BridgeResult<PlanarTrimmingOptions> {
+    let mut options = PlanarTrimmingOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary.as_record()? {
+            let name = key.clone();
+            match name.as_str() {
+                "reference_designs" => {
+                    options.reference_designs = match value.as_text()? {
+                        "all" => ReferenceDesigns::All,
+                        "keep" => ReferenceDesigns::Keep,
+                        "boundary" => ReferenceDesigns::Boundary,
+                        "center" => ReferenceDesigns::Center,
+                        _ => {
+                            return Err(BridgeError::invalid(format!(
+                                "invalid reference_designs: {}",
+                                value.as_text()?
+                            )));
+                        }
+                    }
+                }
+                "trimming_slack" => options.trimming_slack = read(value)?,
+                "consider_only_keep_in_slack" => options.consider_only_keep_in_slack = read(value)?,
+                "normalize_variables" => options.normalize_variables = read(value)?,
+                "tolerance" => options.tolerance = read(value)?,
+                "maximum_candidates" => options.maximum_candidates = read(value)?,
+                _ => {
+                    return Err(BridgeError::invalid(format!(
+                        "unknown planar_options option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Read corner_options inputs with strict typed values and unchanged native defaults.
+pub(super) fn corner_options(dictionary: Option<&Value>) -> BridgeResult<CornerTrimmingOptions> {
+    let mut options = CornerTrimmingOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary.as_record()? {
+            let name = key.clone();
+            match name.as_str() {
+                "corners_to_test" => {
+                    options.corners_to_test = match value.as_text()? {
+                        "all" => CornerSearch::All,
+                        "away" => CornerSearch::Away,
+                        _ => {
+                            return Err(BridgeError::invalid(format!(
+                                "invalid corners_to_test: {}",
+                                value.as_text()?
+                            )));
+                        }
+                    }
+                }
+                "trimming_slack" => options.trimming_slack = read(value)?,
+                "consider_only_keep_in_slack" => options.consider_only_keep_in_slack = read(value)?,
+                "normalize_variables" => options.normalize_variables = read(value)?,
+                "maximum_candidates" => options.maximum_candidates = read(value)?,
+                _ => {
+                    return Err(BridgeError::invalid(format!(
+                        "unknown corner_options option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Read trimming_options inputs with strict typed values and unchanged native defaults.
+pub(super) fn trimming_options(
+    dictionary: Option<&Value>,
+) -> BridgeResult<ComponentTrimmingOptions> {
+    let mut options = ComponentTrimmingOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary.as_record()? {
+            let name = key.clone();
+            match name.as_str() {
+                "ranking" => {
+                    options.ranking = match value.as_text()? {
+                        "sample_counts" => ComponentCutRanking::SampleCounts,
+                        "viable_then_measure" => ComponentCutRanking::ViableThenMeasure,
+                        _ => {
+                            return Err(BridgeError::invalid(format!(
+                                "invalid ranking: {}",
+                                value.as_text()?
+                            )));
+                        }
+                    }
+                }
+                "passes" => {
+                    let choice = value.as_text()?;
+                    options.passes = TrimmingPasses::from_name(choice).ok_or_else(|| {
+                        BridgeError::invalid(format!("invalid passes: {}", choice))
+                    })?;
+                }
+                "order" => {
+                    let choice = value.as_text()?;
+                    options.order = TrimmingOrderMode::from_name(choice).ok_or_else(|| {
+                        BridgeError::invalid(format!("invalid order: {}", choice))
+                    })?;
+                }
+                "maximum_passes" => options.maximum_passes = read(value)?,
+                "maximum_candidates" => options.maximum_candidates = read(value)?,
+                "planar" => options.planar = planar_options(Some(value))?,
+                "corner" => options.corner = corner_options(Some(value))?,
+                "geometry_work" => options.geometry_work = geometry_options(Some(value))?,
+                "measure" => options.measure = measure_options(Some(value))?,
+                "retain_diagnostics" => options.retain_diagnostics = read(value)?,
+                _ => {
+                    return Err(BridgeError::invalid(format!(
+                        "unknown trimming_options option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Read sso_options inputs with strict typed values and unchanged native defaults.
+pub(super) fn sso_options(dictionary: Option<&Value>) -> BridgeResult<ComponentSsoOptions> {
+    let mut options = ComponentSsoOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary.as_record()? {
+            let name = key.clone();
+            match name.as_str() {
+                "phase_policy" => {
+                    options.phase_policy = match value.as_text()? {
+                        "source" => ComponentPhasePolicy::Source,
+                        "native" => ComponentPhasePolicy::Native,
+                        _ => {
+                            return Err(BridgeError::invalid(format!(
+                                "invalid phase_policy: {}",
+                                value.as_text()?
+                            )));
+                        }
+                    }
+                }
+                "growth_policy" => {
+                    options.growth_policy = match value.as_text()? {
+                        "source" => ComponentGrowthPolicy::Source,
+                        "purity_ratio" => ComponentGrowthPolicy::PurityRatio,
+                        _ => {
+                            return Err(BridgeError::invalid(format!(
+                                "invalid growth_policy: {}",
+                                value.as_text()?
+                            )));
+                        }
+                    }
+                }
+                "sample_schedule" => options.sample_schedule = count_schedule(value)?,
+                "exploration_samples" => options.exploration_samples = count_schedule(value)?,
+                "consolidation_samples" => options.consolidation_samples = count_schedule(value)?,
+                "minimum_padding_schedule" => {
+                    options.minimum_padding_schedule = count_schedule(value)?
+                }
+                "maximum_padding_schedule" => {
+                    options.maximum_padding_schedule = count_schedule(value)?
+                }
+                "maximum_exploration_evaluations" => {
+                    options.maximum_exploration_evaluations = read(value)?
+                }
+                "maximum_consolidation_evaluations" => {
+                    options.maximum_consolidation_evaluations = read(value)?
+                }
+                "fixed_exploration_iterations" => {
+                    options.fixed_exploration_iterations = read(value)?
+                }
+                "fixed_consolidation_iterations" => {
+                    options.fixed_consolidation_iterations = read(value)?
+                }
+                "consolidation_purity" => options.consolidation_purity = read(value)?,
+                "exploration_purity" => options.exploration_purity = read(value)?,
+                "exploration_geometry_tolerance" => {
+                    options.exploration_geometry_tolerance = read(value)?
+                }
+                "save_geometry_change" => options.save_geometry_change = read(value)?,
+                "do_not_adapt_on_full_purity" => options.do_not_adapt_on_full_purity = read(value)?,
+                "minimum_purity_for_adaptation" => {
+                    options.minimum_purity_for_adaptation = read(value)?
+                }
+                "maximum_purity_for_adaptation" => {
+                    options.maximum_purity_for_adaptation = read(value)?
+                }
+                "minimum_growth_factor" => options.minimum_growth_factor = read(value)?,
+                "maximum_growth_factor" => options.maximum_growth_factor = read(value)?,
+                "growth_adaptation" => {
+                    let choice = value.as_text()?;
+                    options.growth_adaptation =
+                        GrowthAdaptation::from_name(choice).ok_or_else(|| {
+                            BridgeError::invalid(format!("invalid growth_adaptation: {}", choice))
+                        })?;
+                }
+                "apply_leanness" => {
+                    let choice = value.as_text()?;
+                    options.apply_leanness =
+                        LeannessPolicy::from_name(choice).ok_or_else(|| {
+                            BridgeError::invalid(format!("invalid apply_leanness: {}", choice))
+                        })?;
+                }
+                "use_padding" => options.use_padding = read(value)?,
+                "minimum_padding" => options.minimum_padding = read(value)?,
+                "maximum_padding" => options.maximum_padding = read(value)?,
+                "shape_exploration" => {
+                    options.shape_exploration = if matches!(value, Value::None) {
+                        None
+                    } else {
+                        Some(match value.as_text()? {
+                            "simple" => ComponentShapeType::Simple,
+                            "advanced" => ComponentShapeType::Advanced,
+                            _ => {
+                                return Err(BridgeError::invalid(format!(
+                                    "invalid shape_exploration: {}",
+                                    value.as_text()?
+                                )));
+                            }
+                        })
+                    }
+                }
+                "shape_consolidation" => {
+                    options.shape_consolidation = if matches!(value, Value::None) {
+                        None
+                    } else {
+                        Some(match value.as_text()? {
+                            "simple" => ComponentShapeType::Simple,
+                            "advanced" => ComponentShapeType::Advanced,
+                            _ => {
+                                return Err(BridgeError::invalid(format!(
+                                    "invalid shape_consolidation: {}",
+                                    value.as_text()?
+                                )));
+                            }
+                        })
+                    }
+                }
+                "shape_samples_useful_exploration" => {
+                    options.shape_samples_useful_exploration = read(value)?
+                }
+                "shape_samples_useful_consolidation" => {
+                    options.shape_samples_useful_consolidation = read(value)?
+                }
+                "reuse_previous_samples" => options.reuse_previous_samples = read(value)?,
+                "retain_padding_samples" => options.retain_padding_samples = read(value)?,
+                "retain_shape_samples" => options.retain_shape_samples = read(value)?,
+                "retain_trimming_samples" => options.retain_trimming_samples = read(value)?,
+                "requirement_space" => {
+                    let choice = value.as_text()?;
+                    options.requirement_space =
+                        RequirementSpace::from_name(choice).ok_or_else(|| {
+                            BridgeError::invalid(format!("invalid requirement_space: {}", choice))
+                        })?;
+                }
+                "number_samples" => options.number_samples = read(value)?,
+                "maximum_iterations" => options.maximum_iterations = read(value)?,
+                "maximum_exploration_iterations" => {
+                    options.maximum_exploration_iterations = read(value)?
+                }
+                "maximum_consolidation_iterations" => {
+                    options.maximum_consolidation_iterations = read(value)?
+                }
+                "maximum_function_evaluations" => {
+                    options.maximum_function_evaluations = read(value)?
+                }
+                "growth_rate" => options.growth_rate = read(value)?,
+                "adaptive_growth" => options.adaptive_growth = read(value)?,
+                "minimum_growth_rate" => options.minimum_growth_rate = read(value)?,
+                "maximum_growth_rate" => options.maximum_growth_rate = read(value)?,
+                "target_accepted_fraction" => options.target_accepted_fraction = read(value)?,
+                "minimum_purity_reset" => options.minimum_purity_reset = read(value)?,
+                "stop_on_pure_consolidation" => options.stop_on_pure_consolidation = read(value)?,
+                "sampling" => options.sampling = sampling_options(Some(value))?,
+                "trimming" => options.trimming = trimming_options(Some(value))?,
+                "retain_iterations" => options.retain_iterations = read(value)?,
+                "retain_samples" => options.retain_samples = read(value)?,
+                "retain_evaluations" => options.retain_evaluations = read(value)?,
+                "retain_regions" => options.retain_regions = read(value)?,
+                "retain_trimming" => options.retain_trimming = read(value)?,
+                _ => {
+                    return Err(BridgeError::invalid(format!(
+                        "unknown sso_options option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Own a canonical native component layout with zero-based full-design coordinates.
+pub(super) fn layout_value(layout: &ComponentLayout) -> Value {
+    Value::Object(ObjectCell::new("ComponentLayout", layout.clone()))
+}
+/// Read checked canonical layout state. Native construction already validated a complete disjoint partition.
+pub(super) fn layout(value: &Value) -> BridgeResult<ComponentLayout> {
+    cloned(value)
+}
+/// Preserve all native trimming evidence, including timings and applied_box_components from Wave 1.
+pub(super) fn trim_value(result: &ComponentTrimResult) -> BridgeResult<Value> {
+    let mut value = to_value(result)?;
+    set(
+        &mut value,
+        "candidate_regions",
+        regions_value(&result.candidate_regions),
+    )?;
+    Ok(value)
+}
+/// Preserve all native leanness evidence and reusable selected region geometry.
+fn lean_value(result: &ComponentLeannessResult) -> BridgeResult<Value> {
+    let mut value = to_value(result)?;
+    set(
+        &mut value,
+        "candidate_regions",
+        regions_value(&result.candidate_regions),
+    )?;
+    Ok(value)
+}
+/// Copy actual iteration work and timings. Disabled optional evidence remains None.
+fn iteration_value(result: &ComponentIterationRecord) -> BridgeResult<Value> {
+    let mut value = to_value(result)?;
+    set(
+        &mut value,
+        "regions_before",
+        result
+            .regions_before
+            .as_ref()
+            .map(|value| regions_value(value))
+            .unwrap_or(Value::None),
+    )?;
+    set(
+        &mut value,
+        "regions_after",
+        result
+            .regions_after
+            .as_ref()
+            .map(|value| regions_value(value))
+            .unwrap_or(Value::None),
+    )?;
+    set(
+        &mut value,
+        "evaluation",
+        result
+            .evaluation
+            .as_ref()
+            .map(evaluation_value)
+            .unwrap_or(Value::None),
+    )?;
+    set(
+        &mut value,
+        "trimming",
+        result
+            .trimming
+            .as_ref()
+            .map(trim_value)
+            .transpose()?
+            .unwrap_or(Value::None),
+    )?;
+    set(
+        &mut value,
+        "leanness",
+        result
+            .leanness
+            .as_ref()
+            .map(lean_value)
+            .transpose()?
+            .unwrap_or(Value::None),
+    )?;
+    Ok(value)
+}
+/// Copy complete native component results without changing optional measures or result signals.
+pub(super) fn result_value(result: &ComponentOptimizationResult) -> BridgeResult<Value> {
+    let mut value = to_value(result)?;
+    set(
+        &mut value,
+        "candidate_regions",
+        regions_value(&result.candidate_regions),
+    )?;
+    set(
+        &mut value,
+        "initial_regions",
+        regions_value(&result.initial_regions),
+    )?;
+    set(&mut value, "design_space", box_value(&result.design_space))?;
+    set(
+        &mut value,
+        "component_layout",
+        layout_value(&result.component_layout),
+    )?;
+    set(
+        &mut value,
+        "final_leanness",
+        result
+            .final_leanness
+            .as_ref()
+            .map(lean_value)
+            .transpose()?
+            .unwrap_or(Value::None),
+    )?;
+    set(
+        &mut value,
+        "iterations",
+        Value::List(
+            result
+                .iterations
+                .iter()
+                .map(iteration_value)
+                .collect::<BridgeResult<_>>()?,
+        ),
+    )?;
+    Ok(value)
+}
+/// Validate a nonempty complete disjoint coordinate partition and retain local coordinate order.
+fn layout_new(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
+    Ok(layout_value(&ComponentLayout::new(
+        read(args.required("indices")?)?,
+        args.usize("dimension")?,
+    )?))
+}
+/// Return copied ordered full-design coordinate lists.
+fn layout_indices(object: &ObjectRef, _context: &mut CallContext) -> BridgeResult<Value> {
+    object.with::<ComponentLayout, _>(|value| to_value(value.indices()))
+}
+/// Return the native positive full-design dimension.
+fn layout_dimension(object: &ObjectRef, _context: &mut CallContext) -> BridgeResult<Value> {
+    object.with::<ComponentLayout, _>(|value| to_value(&value.dimension()))
+}
+/// Return the native component count.
+fn layout_count(object: &ObjectRef, _context: &mut CallContext) -> BridgeResult<Value> {
+    object.with::<ComponentLayout, _>(|value| to_value(&value.n_components()))
+}
+/// Project a matching native box into one component's ordered local coordinates.
+fn project_box(object: &ObjectRef, args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
+    let bounds = design_box(args.required("bounds")?)?;
+    object.with::<ComponentLayout, _>(|value| {
+        Ok(box_value(
+            &value.project_box(&bounds, args.usize("component")?)?,
+        ))
+    })
+}
+/// Return native component defaults without resolving optional phase budgets.
+fn defaults(_args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
+    to_value(&ComponentSsoOptions::default())
+}
+/// Resolve phase iteration counts through the native planner, schedules, and evaluation budgets.
+fn phase_iterations(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
+    to_value(&sso_options(args.optional("options"))?.phase_iterations()?)
+}
+/// Initialize concrete native component geometry after numeric seed growth validation.
+fn initialize(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
+    let initial = design_box(args.required("initial")?)?;
+    let domain = design_box(args.required("domain")?)?;
+    let layout = layout(args.required("layout")?)?;
+    sso_options(args.optional("options"))?.validate_numeric_seed(&initial)?;
+    let names = args
+        .optional("kinds")
+        .map(read::<Vec<String>>)
+        .transpose()?
+        .unwrap_or_else(|| vec!["bounding_box".into(); layout.n_components()]);
+    let kinds = names
+        .iter()
+        .map(|name| match name.as_str() {
+            "bounding_box" => Ok(ComponentRegionKind::BoundingBox),
+            "convex_hull" => Ok(ComponentRegionKind::ConvexHull),
+            "planar" => Ok(ComponentRegionKind::Planar),
+            "corner_removal" => Ok(ComponentRegionKind::CornerRemoval),
+            _ => Err(BridgeError::invalid(format!("invalid region kind: {name}"))),
+        })
+        .collect::<BridgeResult<Vec<_>>>()?;
+    Ok(regions_value(&initialize_component_regions(
+        &initial,
+        &domain,
+        &layout,
+        &kinds,
+        &geometry_options(args.optional("geometry_work"))?,
+    )?))
+}
+/// Activate copied frozen regions for this operation before entering native provider work.
+pub(super) fn prepared_regions(
+    value: &Value,
+    context: &CallContext,
+) -> BridgeResult<PreparedRegions> {
+    let regions = region_values(value)?;
+    let mut activation = Activation::default();
+    for region in &regions {
+        activation.append(scoped(region, context));
+    }
+    Ok(PreparedRegions {
+        regions,
+        _activation: activation,
+    })
+}
+/// Frozen region copies with operation-scoped observational callback state.
+pub(super) struct PreparedRegions {
+    regions: Vec<designopt_regions::Region>,
+    _activation: Activation,
+}
+impl std::ops::Deref for PreparedRegions {
+    type Target = [designopt_regions::Region];
+    /// Borrow copied native geometry while its callback latch guards remain active.
+    fn deref(&self) -> &Self::Target {
+        &self.regions
+    }
+}
+/// Trim native component geometry against aligned finite full-design evidence.
+fn trim(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    let regions = prepared_regions(args.required("regions")?, context)?;
+    let layout = layout(args.required("layout")?)?;
+    let samples = matrix(args.required("samples")?)?;
+    let acceptable: Array1<bool> = read(args.required("acceptable")?)?;
+    let useful: Array1<bool> = read(args.required("useful")?)?;
+    let scores = vector(args.required("scores")?)?;
+    trim_value(&trim_components(
+        &regions,
+        &layout,
+        samples.view(),
+        acceptable.view(),
+        useful.view(),
+        scores.view(),
+        &trimming_options(args.optional("options"))?,
+        &mut ChaCha8Rng::seed_from_u64(default(args, "seed", 0u64)?),
+    )?)
+}
+/// Draw region-feasible full-design rows through native sampling and declared custom providers.
+fn sample(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    let regions = prepared_regions(args.required("regions")?, context)?;
+    let layout = layout(args.required("layout")?)?;
+    to_value(&sample_individual_feasible(
+        &regions,
+        &layout,
+        args.usize("count")?,
+        &mut ChaCha8Rng::seed_from_u64(default(args, "seed", 0u64)?),
+        &sampling_options(args.optional("options"))?,
+    )?)
+}
+/// Assemble auxiliary boundary-evidence rows through native simple or advanced complement sampling.
+fn shapes(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    let regions = prepared_regions(args.required("regions")?, context)?;
+    let layout = layout(args.required("layout")?)?;
+    let kind = match args
+        .optional("shape_type")
+        .map(Value::as_text)
+        .transpose()?
+        .unwrap_or("advanced")
+    {
+        "simple" => ComponentShapeType::Simple,
+        "advanced" => ComponentShapeType::Advanced,
+        _ => {
+            return Err(BridgeError::invalid(
+                "shape_type must be simple or advanced",
+            ));
+        }
+    };
+    to_value(&sample_component_shapes(
+        &regions,
+        &layout,
+        kind,
+        &mut ChaCha8Rng::seed_from_u64(default(args, "seed", 0u64)?),
+        &sampling_options(args.optional("options"))?,
+    )?)
+}
+/// Remove non-useful evaluated evidence while native code protects initially joint acceptable/useful rows.
+fn lean(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    let regions = prepared_regions(args.required("regions")?, context)?;
+    let layout = layout(args.required("layout")?)?;
+    let data = ComponentTrimData {
+        samples: matrix(args.required("samples")?)?,
+        acceptable: read(args.required("acceptable")?)?,
+        useful: read(args.required("useful")?)?,
+        score: vector(args.required("scores")?)?,
+        is_auxiliary: read(args.required("is_auxiliary")?)?,
+    };
+    lean_value(&make_components_lean(
+        &regions,
+        &layout,
+        &data,
+        &trimming_options(args.optional("options"))?,
+    )?)
+}
+/// Optimize a Cartesian product through native growth, sampling, evaluation, and qualified component strategies.
+fn optimize(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    let regions = prepared_regions(args.required("initial_regions")?, context)?;
+    let layout = layout(args.required("layout")?)?;
+    let domain = design_box(args.required("domain")?)?;
+    let options = sso_options(args.optional("options"))?;
+    let mut evaluator = Evaluator::new(args.required("evaluator")?, context)?;
+    let seed = default(args, "seed", 0u64)?;
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let latch = context.failure_latch.clone();
+    let slot = LatchSlot::default();
+    slot.activate(context);
+    let progress = args
+        .optional("progress")
+        .map(|value| value.as_callback().cloned())
+        .transpose()?;
+    let cut = args
+        .optional("cut_ranker")
+        .map(|value| value.as_callback().cloned())
+        .transpose()?;
+    let component = args
+        .optional("component_ranker")
+        .map(|value| value.as_callback().cloned())
+        .transpose()?;
+    let pass = args
+        .optional("pass_ranker")
+        .map(|value| value.as_callback().cloned())
+        .transpose()?;
+    let ordering = args
+        .optional("ordering")
+        .map(|value| value.as_callback().cloned())
+        .transpose()?;
+    let mut whole = args
+        .optional("trimmer")
+        .map(|value| HostWholeTrimmer::new(value, &slot, context))
+        .transpose()?;
+    let mut observed = |record: &ComponentIterationRecord| {
+        let result = iteration_value(record)
+            .and_then(|value| {
+                slot.invoke(
+                    progress.as_ref().expect("supplied progress callback"),
+                    vec![value],
+                )
+            })
+            .and_then(|value| value.as_bool());
+        match result {
+            Ok(stop) => stop,
+            Err(error) => {
+                latch.capture(HostFailure::new(error.message));
+                true
+            }
+        }
+    };
+    let mut cut_callback = |diagnostic: &mut ComponentCutDiagnostic<'_>| {
+        cut_rank(
+            cut.as_ref().expect("supplied cut ranker"),
+            diagnostic,
+            &latch,
+        )
+    };
+    let mut component_callback = |diagnostic: &mut ComponentCutDiagnostic<'_>| {
+        cut_rank(
+            component.as_ref().expect("supplied component ranker"),
+            diagnostic,
+            &latch,
+        )
+    };
+    let mut pass_callback = |diagnostic: &mut ComponentPassDiagnostic<'_>| {
+        pass_rank(
+            pass.as_ref().expect("supplied pass ranker"),
+            diagnostic,
+            &latch,
+        )
+    };
+    let mut order = |scores: ArrayView1<'_, f64>| {
+        to_value(&scores.to_owned())
+            .and_then(|value| {
+                slot.invoke(
+                    ordering.as_ref().expect("supplied ordering callback"),
+                    vec![value],
+                )
+            })
+            .and_then(|value| read::<Vec<Vec<usize>>>(&value))
+            .map_err(native_callback)
+    };
+    let mut callbacks = ComponentSsoCallbacks {
+        progress: progress
+            .as_ref()
+            .map(|_| &mut observed as &mut ComponentProgress<'_>),
+        ordering: ordering
+            .as_ref()
+            .map(|_| &mut order as &mut dyn BoxOrdering),
+        trimming: ComponentTrimmingStrategies {
+            trimmer: whole
+                .as_mut()
+                .map(|value| value as &mut dyn ComponentWholeTrimmer),
+            rankings: ComponentRankingStrategies {
+                cut: cut
+                    .as_ref()
+                    .map(|_| &mut cut_callback as &mut ComponentCutRanker<'_>),
+                component: component
+                    .as_ref()
+                    .map(|_| &mut component_callback as &mut ComponentCutRanker<'_>),
+                pass: pass
+                    .as_ref()
+                    .map(|_| &mut pass_callback as &mut ComponentPassRanker<'_>),
+            },
+            limits: strategy_limits(args.optional("strategy_limits"))?,
+        },
+        ..ComponentSsoCallbacks::default()
+    };
+    let result = optimize_components_with_callbacks(
+        &mut evaluator,
+        &regions,
+        &domain,
+        &layout,
+        &options,
+        &mut rng,
+        &mut callbacks,
+    );
+    latch.check()?;
+    let mut result = result?;
+    result.random_provenance = Some(RandomProvenance {
+        algorithm: "ChaCha8Rng (rand_chacha 0.9)".into(),
+        seed,
+    });
+    result_value(&result)
+}
+/// Register complete native component geometry, sampling, trimming, and optimization workflows.
+pub(super) fn register(registry: &mut Registry) {
+    use ParamKind::*;
+    registry
+        .register_class(const { Class {
+            name: "ComponentLayout",
+            doc: "Ordered complete disjoint partition of zero-based full-design coordinates.",
+            constructor: Some(Operation {
+                name: "ComponentLayout",
+                family: "sso_regions",
+                doc: "Validate nonempty components covering each coordinate exactly once.",
+                params: &[p("indices", List), p("dimension", UInt)],
+                run: layout_new,
+            }),
+            methods: &[Method {
+                name: "project_box",
+                doc: "Project a matching box into one component's ordered local coordinates.",
+                params: &[p("bounds", Object), p("component", UInt)],
+                run: project_box,
+            }],
+            getters: &[
+                Getter {
+                    name: "indices",
+                    doc: "Independent ordered coordinate lists.",
+                    get: layout_indices,
+                },
+                Getter {
+                    name: "dimension",
+                    doc: "Positive full-design width.",
+                    get: layout_dimension,
+                },
+                Getter {
+                    name: "n_components",
+                    doc: "Positive component count.",
+                    get: layout_count,
+                },
+            ],
+        } })
+        .expect("unique component layout class");
+    for operation in const {
+        [
+            Operation {
+                name: "component_sso_defaults",
+                family: "sso_regions",
+                doc: "Return native component defaults without changing optional phase limits.",
+                params: &[],
+                run: defaults,
+            },
+            Operation {
+                name: "component_phase_iterations",
+                family: "sso_regions",
+                doc: "Resolve counts through the native phase planner and actual configured schedules/budgets.",
+                params: &[k("options", Optional(&Record), "None")],
+                run: phase_iterations,
+            },
+            Operation {
+                name: "initialize_component_regions",
+                family: "sso_regions",
+                doc: "Initialize native concrete geometry after numeric seed growth validation.",
+                params: &[
+                    p("initial", Object),
+                    p("domain", Object),
+                    p("layout", Object),
+                    o("kinds", Optional(&List), "None"),
+                    k("geometry_work", Optional(&Record), "None"),
+                    k("options", Optional(&Record), "None"),
+                ],
+                run: initialize,
+            },
+            Operation {
+                name: "trim_components",
+                family: "sso_regions",
+                doc: "Trim native component geometry against finite aligned evidence. Return actual work, timings, residuals, and completeness.",
+                params: &[
+                    p("regions", List),
+                    p("layout", Object),
+                    p("samples", RealArray),
+                    p("acceptable", BoolArray),
+                    p("useful", BoolArray),
+                    p("scores", RealArray),
+                    k("options", Optional(&Record), "None"),
+                    k("seed", UInt, "0"),
+                ],
+                run: trim,
+            },
+            Operation {
+                name: "sample_individual_feasible",
+                family: "sso_regions",
+                doc: "Draw region-feasible full designs and preserve partial output plus actual local work.",
+                params: &[
+                    p("regions", List),
+                    p("layout", Object),
+                    p("count", UInt),
+                    k("options", Optional(&Record), "None"),
+                    k("seed", UInt, "0"),
+                ],
+                run: sample,
+            },
+            Operation {
+                name: "sample_component_shapes",
+                family: "sso_regions",
+                doc: "Assemble auxiliary boundary-evidence rows without evaluating a model. These rows need not belong to the full product.",
+                params: &[
+                    p("regions", List),
+                    p("layout", Object),
+                    k("shape_type", Text, "advanced"),
+                    k("options", Optional(&Record), "None"),
+                    k("seed", UInt, "0"),
+                ],
+                run: shapes,
+            },
+            Operation {
+                name: "make_components_lean",
+                family: "sso_regions",
+                doc: "Remove non-useful evaluated evidence while preserving native protected rows and actual residual evidence.",
+                params: &[
+                    p("regions", List),
+                    p("layout", Object),
+                    p("samples", RealArray),
+                    p("acceptable", BoolArray),
+                    p("useful", BoolArray),
+                    p("scores", RealArray),
+                    p("is_auxiliary", BoolArray),
+                    k("options", Optional(&Record), "None"),
+                ],
+                run: lean,
+            },
+            Operation {
+                name: "optimize_components",
+                family: "sso_regions",
+                doc: "Run native component growth, sampling, evaluation, and trimming. Lazy ranking probes use synchronous callback scope requests. Finite sampled purity never certifies unsampled feasibility.",
+                params: &[
+                    p("evaluator", Any),
+                    p("initial_regions", List),
+                    p("domain", Object),
+                    p("layout", Object),
+                    k("options", Optional(&Record), "None"),
+                    k("seed", UInt, "0"),
+                    k("progress", Optional(&Callback), "None"),
+                    k("trimmer", Optional(&Callback), "None"),
+                    k("cut_ranker", Optional(&Callback), "None"),
+                    k("component_ranker", Optional(&Callback), "None"),
+                    k("pass_ranker", Optional(&Callback), "None"),
+                    k("ordering", Optional(&Callback), "None"),
+                    k("strategy_limits", Optional(&Record), "None"),
+                ],
+                run: optimize,
+            },
+        ]
+    } {
+        registry
+            .register_operation(operation)
+            .expect("unique component operation");
+    }
+}

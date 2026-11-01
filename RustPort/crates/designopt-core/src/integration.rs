@@ -1,0 +1,517 @@
+//! Fixed-grid explicit Runge-Kutta integration for coupled ordinary differential equations.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use std::time::Instant;
+
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice, array};
+use serde::{Deserialize, Serialize};
+
+use crate::{DesignOptError, Result};
+
+/// A coefficient table for an explicit Runge-Kutta method.
+/// Stages use only earlier stage derivatives. This removes the need for an implicit equation solver.
+#[derive(Debug, Clone, Serialize)]
+pub struct RungeKuttaTableau {
+    coefficients: Array2<f64>,
+    weights: Array1<f64>,
+    nodes: Array1<f64>,
+}
+
+impl RungeKuttaTableau {
+    /// Construct a finite, nonempty explicit tableau from stage coefficients, final weights, and time nodes.
+    /// The square coefficient matrix must be strictly lower triangular.
+    /// Require each row sum to equal its time node and final weights to sum to one, within `1e-12`.
+    /// These checks establish consistency and explicitness. They do not establish a higher convergence order.
+    pub fn new(
+        coefficients: Array2<f64>,
+        weights: Array1<f64>,
+        nodes: Array1<f64>,
+    ) -> Result<Self> {
+        let stages = weights.len();
+        if stages == 0
+            || coefficients.dim() != (stages, stages)
+            || nodes.len() != stages
+            || coefficients
+                .iter()
+                .chain(weights.iter())
+                .chain(nodes.iter())
+                .any(|value| !value.is_finite())
+        {
+            return Err(DesignOptError::InvalidInput(
+                "Runge-Kutta tableau requires finite, nonempty, consistent dimensions".into(),
+            ));
+        }
+        for row in 0..stages {
+            if (row..stages).any(|column| coefficients[(row, column)] != 0.0) {
+                return Err(DesignOptError::InvalidInput(
+                    "explicit Runge-Kutta coefficients must be strictly lower triangular".into(),
+                ));
+            }
+            let sum: f64 = coefficients.row(row).iter().sum();
+            if !sum.is_finite() || (sum - nodes[row]).abs() > 1e-12 * nodes[row].abs().max(1.0) {
+                return Err(DesignOptError::InvalidInput(
+                    "Runge-Kutta stage row sums must equal time nodes".into(),
+                ));
+            }
+        }
+        let weight_sum = weights.sum();
+        if !weight_sum.is_finite() || (weight_sum - 1.0).abs() > 1e-12 {
+            return Err(DesignOptError::InvalidInput(
+                "Runge-Kutta final weights must sum to one".into(),
+            ));
+        }
+        Ok(Self {
+            coefficients,
+            weights,
+            nodes,
+        })
+    }
+
+    /// Return the positive number of derivative stages used in each time interval.
+    pub fn stages(&self) -> usize {
+        self.weights.len()
+    }
+
+    /// Return the strictly lower triangular stage coefficient matrix.
+    pub fn coefficients(&self) -> &Array2<f64> {
+        &self.coefficients
+    }
+
+    /// Return the final stage weights, which sum to one.
+    pub fn weights(&self) -> &Array1<f64> {
+        &self.weights
+    }
+
+    /// Return the stage time fractions relative to each integration interval.
+    pub fn nodes(&self) -> &Array1<f64> {
+        &self.nodes
+    }
+}
+
+/// Built-in explicit integration methods. Orders apply to sufficiently smooth, resolved differential equations.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RungeKuttaMethod {
+    /// First-order forward Euler. This matches the original integration default.
+    #[default]
+    ForwardEuler,
+    /// Second-order explicit trapezoidal method.
+    Heun,
+    /// Second-order explicit midpoint method.
+    Midpoint,
+    /// Third-order Kutta method.
+    ThirdOrder,
+    /// Classical fourth-order method.
+    FourthOrder,
+    /// Fourth-order three-eighths method.
+    ThreeEighths,
+    /// Fixed-step fifth-order Dormand-Prince. No adaptive error control is applied.
+    DormandPrince5,
+}
+
+impl RungeKuttaMethod {
+    /// Return the finite coefficient table for the selected built-in method.
+    pub fn tableau(self) -> RungeKuttaTableau {
+        let (coefficients, weights, nodes) = match self {
+            Self::ForwardEuler => (array![[0.0]], array![1.0], array![0.0]),
+            Self::Heun => (
+                array![[0.0, 0.0], [1.0, 0.0]],
+                array![0.5, 0.5],
+                array![0.0, 1.0],
+            ),
+            Self::Midpoint => (
+                array![[0.0, 0.0], [0.5, 0.0]],
+                array![0.0, 1.0],
+                array![0.0, 0.5],
+            ),
+            Self::ThirdOrder => (
+                array![[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [-1.0, 2.0, 0.0]],
+                array![1.0 / 6.0, 4.0 / 6.0, 1.0 / 6.0],
+                array![0.0, 0.5, 1.0],
+            ),
+            Self::FourthOrder => (
+                array![
+                    [0.0, 0.0, 0.0, 0.0],
+                    [0.5, 0.0, 0.0, 0.0],
+                    [0.0, 0.5, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0]
+                ],
+                array![1.0 / 6.0, 1.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0],
+                array![0.0, 0.5, 0.5, 1.0],
+            ),
+            Self::ThreeEighths => (
+                array![
+                    [0.0, 0.0, 0.0, 0.0],
+                    [1.0 / 3.0, 0.0, 0.0, 0.0],
+                    [-1.0 / 3.0, 1.0, 0.0, 0.0],
+                    [1.0, -1.0, 1.0, 0.0]
+                ],
+                array![1.0 / 8.0, 3.0 / 8.0, 3.0 / 8.0, 1.0 / 8.0],
+                array![0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0],
+            ),
+            Self::DormandPrince5 => (
+                array![
+                    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    [1.0 / 5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    [3.0 / 40.0, 9.0 / 40.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    [44.0 / 45.0, -56.0 / 15.0, 32.0 / 9.0, 0.0, 0.0, 0.0, 0.0],
+                    [
+                        19372.0 / 6561.0,
+                        -25360.0 / 2187.0,
+                        64448.0 / 6561.0,
+                        -212.0 / 729.0,
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    [
+                        9017.0 / 3168.0,
+                        -355.0 / 33.0,
+                        46732.0 / 5247.0,
+                        49.0 / 176.0,
+                        -5103.0 / 18656.0,
+                        0.0,
+                        0.0
+                    ],
+                    [
+                        35.0 / 384.0,
+                        0.0,
+                        500.0 / 1113.0,
+                        125.0 / 192.0,
+                        -2187.0 / 6784.0,
+                        11.0 / 84.0,
+                        0.0
+                    ]
+                ],
+                array![
+                    35.0 / 384.0,
+                    0.0,
+                    500.0 / 1113.0,
+                    125.0 / 192.0,
+                    -2187.0 / 6784.0,
+                    11.0 / 84.0,
+                    0.0
+                ],
+                array![0.0, 1.0 / 5.0, 3.0 / 10.0, 4.0 / 5.0, 8.0 / 9.0, 1.0, 1.0],
+            ),
+        };
+        RungeKuttaTableau {
+            coefficients,
+            weights,
+            nodes,
+        }
+    }
+}
+
+/// Integration settings retain the supplied time grid without adaptive refinement.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct IntegrationOptions {
+    /// Built-in method. Defaults to forward Euler.
+    pub method: RungeKuttaMethod,
+    /// Optional custom explicit tableau. This overrides `method`.
+    pub tableau: Option<RungeKuttaTableau>,
+    /// Maximum derivative calls. `None` means no explicit evaluation limit.
+    pub max_evaluations: Option<usize>,
+    /// Retain every evaluated stage state and derivative.
+    pub retain_stage_history: bool,
+}
+
+/// Ordinary termination of fixed-grid integration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IntegrationTermination {
+    /// Every requested time was reached.
+    FinalTimeReached,
+    /// The derivative budget could not complete the next interval.
+    EvaluationBudgetExhausted,
+}
+
+/// Optional derivative-stage evidence.
+#[derive(Debug, Clone, Serialize)]
+pub struct IntegrationStage {
+    /// Zero-based interval index in the supplied time grid.
+    pub interval: usize,
+    /// Zero-based stage index in the selected tableau.
+    pub stage: usize,
+    /// Physical time at the stage.
+    pub time: f64,
+    /// Full coupled state at the stage.
+    pub state: Array1<f64>,
+    /// Validated state derivative returned by the callback.
+    pub derivative: Array1<f64>,
+}
+
+/// Completed time rows and states, with numerical-work evidence.
+#[derive(Debug, Clone, Serialize)]
+pub struct IntegrationResult {
+    /// Reached time points, including the initial time.
+    pub times: Array1<f64>,
+    /// State rows corresponding to `times`, with one state coordinate per column.
+    pub states: Array2<f64>,
+    /// Number of derivative callback evaluations.
+    pub evaluations: usize,
+    /// Number of additional model calls used to evaluate auxiliary outputs at stored points.
+    pub output_evaluations: usize,
+    /// Optional finite sample-major auxiliary outputs at reached times.
+    pub outputs: Option<Array2<f64>>,
+    /// Reason integration stopped. A budget stop returns a completed prefix of the grid.
+    pub termination: IntegrationTermination,
+    /// Total execution time in seconds.
+    pub elapsed_seconds: f64,
+    /// Optional stage states and derivatives.
+    pub history: Option<Vec<IntegrationStage>>,
+}
+
+/// Integrate a finite vector ordinary differential equation at strictly increasing requested times.
+///
+/// The mutable callback receives `(state, external_input, time)` and returns a finite derivative vector.
+/// Its derivative length must equal the nonempty initial state length.
+/// Optional external inputs have one row per requested time and any number of columns.
+/// Hold each interval's starting input row constant at all internal stages. Without inputs, pass an empty vector.
+/// Return reached times and sample-major state rows. A single time returns the initial state without derivative calls.
+///
+/// Each interval uses one explicit Runge-Kutta step. The full coupled state participates in every stage.
+/// No error estimate adjusts the time grid. Accuracy and stability require suitably spaced requested times.
+/// A derivative budget stops before an incomplete interval. Invalid shapes and numerical failures return typed errors.
+pub fn integrate_ode_runge_kutta<F>(
+    ode: &mut F,
+    times: ArrayView1<'_, f64>,
+    initial_state: ArrayView1<'_, f64>,
+    external_input: Option<ArrayView2<'_, f64>>,
+    options: &IntegrationOptions,
+) -> Result<IntegrationResult>
+where
+    F: for<'a, 'b> FnMut(ArrayView1<'a, f64>, ArrayView1<'b, f64>, f64) -> Result<Array1<f64>>,
+{
+    if times.is_empty()
+        || initial_state.is_empty()
+        || times
+            .iter()
+            .chain(initial_state.iter())
+            .any(|value| !value.is_finite())
+        || times.iter().zip(times.iter().skip(1)).any(|(a, b)| a >= b)
+    {
+        return Err(DesignOptError::InvalidInput(
+            "integration requires increasing finite times and a nonempty finite initial state"
+                .into(),
+        ));
+    }
+    if let Some(input) = external_input
+        && (input.nrows() != times.len() || input.iter().any(|value| !value.is_finite()))
+    {
+        return Err(DesignOptError::InvalidInput(
+            "external inputs require finite values and one row per requested time".into(),
+        ));
+    }
+    let started = Instant::now();
+    let built_in = options.method.tableau();
+    let tableau = options.tableau.as_ref().unwrap_or(&built_in);
+    let mut states = Array2::zeros((times.len(), initial_state.len()));
+    states.row_mut(0).assign(&initial_state);
+    let mut derivatives = Array2::<f64>::zeros((tableau.stages(), initial_state.len()));
+    let empty_input = Array1::<f64>::zeros(0);
+    let mut evaluations = 0usize;
+    let mut completed = 1;
+    let mut history = options.retain_stage_history.then(Vec::new);
+    let mut termination = IntegrationTermination::FinalTimeReached;
+    for interval in 0..times.len() - 1 {
+        let budget = options.max_evaluations.unwrap_or(usize::MAX);
+        if tableau.stages() > budget.saturating_sub(evaluations) {
+            termination = IntegrationTermination::EvaluationBudgetExhausted;
+            break;
+        }
+        let step = times[interval + 1] - times[interval];
+        if !step.is_finite() {
+            return Err(DesignOptError::Numerical(
+                "time interval exceeds the finite numerical range".into(),
+            ));
+        }
+        let base = states.row(interval).to_owned();
+        let input = external_input
+            .as_ref()
+            .map_or(empty_input.view(), |values| values.row(interval));
+        for stage in 0..tableau.stages() {
+            let mut state = base.clone();
+            for earlier in 0..stage {
+                let scale = step * tableau.coefficients[(stage, earlier)];
+                for coordinate in 0..state.len() {
+                    state[coordinate] += scale * derivatives[(earlier, coordinate)];
+                }
+            }
+            let fraction = tableau.nodes[stage];
+            let time = times[interval] * (1.0 - fraction) + times[interval + 1] * fraction;
+            if !time.is_finite() || state.iter().any(|value| !value.is_finite()) {
+                return Err(DesignOptError::Numerical(
+                    "Runge-Kutta stage state or time is not finite".into(),
+                ));
+            }
+            let derivative = ode(state.view(), input, time)?;
+            evaluations += 1;
+            if derivative.len() != initial_state.len()
+                || derivative.iter().any(|value| !value.is_finite())
+            {
+                return Err(DesignOptError::Evaluation(
+                    "ODE derivative must be finite and match the state dimension".into(),
+                ));
+            }
+            derivatives.row_mut(stage).assign(&derivative);
+            if let Some(history) = &mut history {
+                history.push(IntegrationStage {
+                    interval,
+                    stage,
+                    time,
+                    state,
+                    derivative,
+                });
+            }
+        }
+        let mut next = base;
+        for stage in 0..tableau.stages() {
+            let scale = step * tableau.weights[stage];
+            for coordinate in 0..next.len() {
+                next[coordinate] += scale * derivatives[(stage, coordinate)];
+            }
+        }
+        if next.iter().any(|value| !value.is_finite()) {
+            return Err(DesignOptError::Numerical(
+                "integrated state is not representable as finite values".into(),
+            ));
+        }
+        states.row_mut(interval + 1).assign(&next);
+        completed += 1;
+    }
+    Ok(IntegrationResult {
+        times: times
+            .slice_axis(Axis(0), Slice::from(..completed))
+            .to_owned(),
+        states: states
+            .slice_axis(Axis(0), Slice::from(..completed))
+            .to_owned(),
+        evaluations,
+        output_evaluations: 0,
+        outputs: None,
+        termination,
+        elapsed_seconds: started.elapsed().as_secs_f64(),
+        history,
+    })
+}
+
+/// An ordinary differential equation derivative and an optional auxiliary output vector.
+#[derive(Debug, Clone, Serialize)]
+pub struct OdeEvaluation {
+    derivative: Array1<f64>,
+    output: Option<Array1<f64>>,
+}
+
+impl OdeEvaluation {
+    /// Construct finite derivative and optional auxiliary vectors returned by a native ODE model.
+    /// The integrator separately checks the derivative length and consistent auxiliary width.
+    pub fn new(derivative: Array1<f64>, output: Option<Array1<f64>>) -> Result<Self> {
+        if derivative.iter().any(|value| !value.is_finite())
+            || output
+                .as_ref()
+                .is_some_and(|values| values.iter().any(|value| !value.is_finite()))
+        {
+            return Err(DesignOptError::Evaluation(
+                "ODE derivative and auxiliary outputs must be finite".into(),
+            ));
+        }
+        Ok(Self { derivative, output })
+    }
+
+    /// Return the finite derivative vector without copying it.
+    pub fn derivative(&self) -> &Array1<f64> {
+        &self.derivative
+    }
+
+    /// Return the optional finite auxiliary vector without copying it.
+    pub fn output(&self) -> Option<&Array1<f64>> {
+        self.output.as_ref()
+    }
+}
+
+/// Rule for requesting model auxiliary outputs at stored integration points.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AuxiliaryOutputPolicy {
+    /// Detect available outputs for multi-time requests. Single-time requests remain state-only.
+    #[default]
+    Auto,
+    /// Require auxiliary output vectors at every reached time, including a single initial time.
+    Required,
+    /// Skip all additional auxiliary-output model evaluations.
+    Disabled,
+}
+
+/// Integrate a finite ODE model and optionally sample auxiliary outputs at the reached time rows.
+///
+/// Inputs and numerical integration follow `integrate_ode_runge_kutta`.
+/// The mutable model returns `OdeEvaluation`, containing its derivative and optional auxiliary values.
+/// Extra output evaluations use each stored state, exact stored time, and that time's external-input row.
+/// These input rows can differ from the values held during the preceding interval.
+///
+/// `Auto` detects outputs only for multi-time requests, following the Python default.
+/// `Required` also evaluates and validates outputs for a single initial time.
+/// Output presence and width must remain constant. Disabled output evaluation makes no extra calls.
+/// The derivative budget controls derivative stages. Additional output calls are counted separately in `output_evaluations`.
+pub fn integrate_ode_runge_kutta_with_outputs<F>(
+    ode: &mut F,
+    times: ArrayView1<'_, f64>,
+    initial_state: ArrayView1<'_, f64>,
+    external_input: Option<ArrayView2<'_, f64>>,
+    options: &IntegrationOptions,
+    output_policy: AuxiliaryOutputPolicy,
+) -> Result<IntegrationResult>
+where
+    F: for<'a, 'b> FnMut(ArrayView1<'a, f64>, ArrayView1<'b, f64>, f64) -> Result<OdeEvaluation>,
+{
+    let mut result = {
+        let mut derivative = |state: ArrayView1<'_, f64>, input: ArrayView1<'_, f64>, time: f64| {
+            Ok(ode(state, input, time)?.derivative)
+        };
+        integrate_ode_runge_kutta(
+            &mut derivative,
+            times,
+            initial_state,
+            external_input,
+            options,
+        )?
+    };
+    if output_policy == AuxiliaryOutputPolicy::Disabled
+        || (output_policy == AuxiliaryOutputPolicy::Auto && times.len() == 1)
+    {
+        return Ok(result);
+    }
+    let started = Instant::now();
+    let empty_input = Array1::<f64>::zeros(0);
+    let mut values = Vec::new();
+    let mut width = None;
+    for row in 0..result.times.len() {
+        let input = external_input
+            .as_ref()
+            .map_or(empty_input.view(), |inputs| inputs.row(row));
+        let evaluation = ode(result.states.row(row), input, result.times[row])?;
+        result.output_evaluations += 1;
+        let Some(output) = evaluation.output else {
+            if row == 0 && output_policy == AuxiliaryOutputPolicy::Auto {
+                result.elapsed_seconds += started.elapsed().as_secs_f64();
+                return Ok(result);
+            }
+            return Err(DesignOptError::Evaluation(
+                "ODE auxiliary outputs must be returned consistently when requested".into(),
+            ));
+        };
+        if width.is_some_and(|width| width != output.len()) {
+            return Err(DesignOptError::Evaluation(
+                "ODE auxiliary output width must remain constant".into(),
+            ));
+        }
+        width = Some(output.len());
+        values.extend(output.iter().copied());
+    }
+    result.outputs = Some(
+        Array2::from_shape_vec((result.times.len(), width.unwrap_or(0)), values)
+            .map_err(|error| DesignOptError::Numerical(error.to_string()))?,
+    );
+    result.elapsed_seconds += started.elapsed().as_secs_f64();
+    Ok(result)
+}

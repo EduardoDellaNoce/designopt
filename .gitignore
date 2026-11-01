@@ -5,6 +5,12 @@ RESULTS/
 .artifacts/
 # Separate reports
 .agent-docs/
+# Rust workspace build products and local dependency cache
+RustPort/target/
+RustPort/.cargo-home/
+.cargo-home/
+RustPort/.venv/
+RustPort/dist/
 
 # Python caches (stored temporary data), isolated package environments, builds, and generated reports
 __pycache__/

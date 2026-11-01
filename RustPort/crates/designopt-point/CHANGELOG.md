@@ -1,0 +1,143 @@
+# Changelog
+
+## Unreleased
+
+- Add benchmark study `regime`, `output_names`, and `output_units` metadata without changing formulas or search limits.
+  State the all-good regime explicitly for `Levy-2` and entries with unbounded response limits.
+  Name the micro-actuator displacement and voltage columns with their physical units.
+  Validate output metadata widths and keep catalogue records native; no new binding exports are added.
+
+- Report failed elastic SLP subproblems as `NumericalError` while retaining the complete inner result.
+  Preserve the last accepted observation and keep inner work limits separate from the outer evaluation budget.
+- Include bound-width coordinate scales in simplex final primal-feasibility allowances.
+  Reject material narrow-interval violations and accept residuals within a wide-coordinate allowance.
+  Preserve pivot decisions, exact recession checks, conservative nonfinite checks, and QP qualification.
+  This cross-language tolerance agreement permits larger absolute residuals on wider domains.
+  It does not bound native tableau rounding.
+  Apply the same allowance to actual linear callback residuals. Narrow-domain residuals that previously passed can now reject an optimum.
+  Exclude unrelated zero-coefficient coordinates from row normalization to prevent extreme scales from hiding a violation.
+
+- Add `EvaluationCounts::named_counts` for a shared allocation-free projection of actual and unavailable counters.
+- Own constrained callback applicability in `ConstrainedCallbacks::supports_control`.
+  Keep host error messages, callback admission, and numerical behavior unchanged.
+
+- Record supplied analytic gradient and Hessian providers as available before initial objective admission.
+  Count attempts before invocation, including errors and budget interruption. Keep completed derivatives and physical work counts separate.
+
+### Shared domains, counts, and qualification
+
+- Add PointBounds with outward infinite endpoints for applicable methods.
+  Keep finite-box requirements explicit for sampling and simplex geometry.
+- Admit each real endpoint's objective before its combined constraints; reserve complete stencil batches separately per channel.
+  Retain invoked objective work after late residual denial, actual callback batches, and optional analytic attempts.
+- Preserve observation identity through final qualification.
+  Completed physical infeasibility changes nominal Converged/Optimal to Infeasible in both status and solver_status.
+  Budget denial preserves nominal solver_status, reports unavailable required evidence, and prevents success.
+
+### Local and constrained methods
+
+- Default first-derivative steps to cube-root epsilon, second-derivative steps to 1e-4, and typical scales to one.
+  Add scalar/vector controls, known-center reuse, and combined gradient/Hessian probes.
+- Use blocked-component relative stationarity, Powell-damped Hessian updates, absolute initial line steps,
+  strict observed golden selection, and explicit custom-search rejection.
+- Add optional residual-solver bounds while retaining direct singular-value-decomposition solves.
+- Replace fixed constrained descriptions with feasible-direction stationarity, elastic SLP ratio acceptance,
+  shifted-curvature SQP, and the artificial-variable MMA subproblem.
+  Retain rejected searches, curvature changes, and failed subproblem evidence. Remove obsolete schemas without aliases.
+- Accept genuine bound-only native SQP models through `NonlinearConstraints::bound_only`.
+  Keep the same bound quadratic program and final stationarity verification without adding a residual row.
+  Preserve the nonempty admission rules of the other constrained methods.
+- Honor true custom MMA stops at infeasible completed endpoints. Keep default stopping feasibility requirements.
+- Separate pole-interior MMA callback probes from bounded returned selections, including artificial-variable bounds.
+- Return NoRepresentableProgress for rounded move/pole collisions before constructing a subproblem.
+- Keep recovery's required final residual reservation while allowing restarts after inner merit limits.
+  Stop further restarts after a recovery-satisfying observed probe, including after a custom inner own-limit error.
+- Return NumericalError for unavailable internal physical derivatives without hiding callback exceptions.
+- Use unlimited final residual rechecks only for feasibility qualification; retain accepted objective and final_constraints witnesses.
+  Require accepted-witness and fresh feasibility together. Either infeasible verdict prevents success.
+  This conservative stateful-callback rule explicitly extends the target's fresh-only feasibility field.
+
+### Programs and populations
+
+- Default simplex to Dantzig pivots and QP feasibility preparation to 100 iterations.
+  Retain scaled preparation programs, unavailable Phase-I feasibility, and callback endpoint qualification.
+- Check complete original-model KKT evidence before a rounded QP trial reports `NoRepresentableProgress`.
+  Return `Optimal` only when no recession ray is proposed and the configured certificate checks pass.
+  Require the full tangent step to round back to the accepted point and no material multiplier to require release.
+  A shortened blocking step alone cannot qualify the endpoint as optimal.
+  Keep tolerance values, coordinate-scale stopping checks, and completed-step counts unchanged.
+- Return unresolved coefficient outputs as finite constants with explicit evidence and Python warnings.
+  Validate nominal probes before callbacks and use four independent validation designs by default.
+- Adopt target differential-evolution donor/crossover reuse, particle-swarm width-scaled velocity defaults,
+  singleton genetic decisions, finite-only fitness, and total-row generation accounting.
+- Retain forced crossover coordinates, reused observation flags, planned initial rows, and denied Pareto verification evidence.
+
+## Native parity continuation — 2026-10-22
+
+- Repair default coefficient geometry for rounded ordinary intervals and movable subnormal intervals. Derive probe radii from represented centers and round inward when needed.
+- Preserve representable mixed coefficients and symmetric quadratic contributions with binary-scaled products and quotients across recovery, transformations, evaluation, and validation.
+- Return `NumericalError` when a nonzero complete product overflows or rounds to zero. This preserves truthful failure at unsupported scales.
+
+- Add direct guarded BFGS Hessian updates with both relative curvature checks and explicit applied/skipped evidence.
+- Add finite scale-aware step classification with returned norm/tolerance diagnostics, scaled norms, and explicit unsupported-range errors.
+- Add typed constrained derivative and policy providers through additive entry points.
+- Use actual counted derivative contexts and independent objective/residual budget flags.
+- Add custom coefficient/inner solvers with physical endpoint checks and standalone reciprocal MMA preserving fixed coordinates.
+- Add typed bounded affine/quadratic callback recovery with stable grouped outputs, fixed-coordinate handling, original-coordinate coefficients, bounded batches, and optional probe metadata.
+- Add separate independent sampled validation evidence, variation checks that exclude objective constants, and actual callback row/batch counts for recovery and validation.
+- Add callback LP/QP workflows over the existing native solvers. Failed model validation retains its evidence and prevents a solve. Coefficient certificates do not prove callback polynomial identity.
+- Align Levenberg-Marquardt acceptance thresholds with Python's `[0,0.25)` domain. This prevents rejection policies that leave ordinary damping unchanged.
+
+- Unify native and custom line-search history with optional scalar values, phase labels, and actual working intervals.
+- Preserve unevaluated interpolation records during native-to-custom conversion. Keep callback phase names without replacing their evidence.
+- Add scalar-aware gradient and Hessian callback adapters without changing solver signatures or point-only analytic callbacks.
+- Count custom derivative probes against the solver objective budget. Preserve budget termination when a callback swallows a blocked-probe error.
+- Align the trust-region default trial limit with current Python: 100 instead of the previous native 200. This can stop earlier with a lower-quality endpoint; an explicit larger limit remains available.
+- Add feasibility-first constrained pattern polling with actual signed residual evidence, per-residual tolerances, independent objective/residual caps, and explicit rejection handling.
+- Preserve zero-length golden-search phase and its zero working interval without additional objective calls.
+
+## 0.1.0 — 2026-10-22
+
+- Add native projected limited-memory BFGS for finite scalar objectives and finite boxes.
+- Accept stateful mutable Rust objectives, optional analytic gradients, and progress callbacks.
+- Add bound-aware three-point numerical gradients, Armijo backtracking, one restart, and guarded curvature pairs.
+- Return separate termination, box-feasibility, objective-count, gradient-count, and stationarity evidence.
+- Add optional objective budgets, elapsed time, and retained history with spacing and recent-record limits.
+- Add derivative-free bounded pattern search with first-improvement or complete polling and reproducible optional poll randomization.
+- Require a complete unsuccessful poll for mesh convergence. Preserve budget-interrupted poll evidence without claiming convergence.
+- Compute projected-gradient norms from available bound distances. Preserve nonzero derivatives when coordinate-step subtraction rounds away.
+- Add native steepest descent, Fletcher-Reeves nonlinear conjugate gradients, dense guarded inverse-BFGS quasi-Newton, and checked modified Newton.
+- Add bounded numerical Hessians, stateful analytic Hessians, standalone golden-section/Armijo line searches, and custom conjugacy/convergence/progress callbacks.
+- Distinguish progress stops from first-order convergence through `Stalled` and stable stationarity verification.
+- Add native trust-region trials with truncated conjugate gradients, bounded Cauchy comparison, actual/predicted reduction, and Hessian reuse after rejection.
+- Add mirrored normalized Nelder-Mead updates with fixed-coordinate exclusion, rank-loss rebuilding, dual geometric/scalar-spread stopping, and partial initialization/shrink budget evidence.
+- Add bounded vector-response numerical Jacobians with mutable callbacks, fixed-coordinate zeros, finite-width validation, and optional center-response reuse.
+- Stop explicitly when a finite trust-model reduction ratio overflows. Do not hide unavailable agreement behind ordinary rejected iterations.
+- Add custom mutable line-search callbacks through additive local-method entry points. Verify selected endpoints independently and share exact objective budgets.
+- Preserve custom selected multipliers independently of line-search completion, including intentional non-improving choices. Keep native default safeguards unchanged.
+
+- Add native differential evolution, particle swarm, genetic search, covariance matrix adaptation,
+  direct sampling, and Pareto search with explicit generators, hard budgets, and optional diagnostic records.
+- Add simplex linear programming, convex active-set quadratic programming, Gauss-Newton,
+  and Levenberg-Marquardt with original-coordinate feasibility and numerical evidence.
+- Add physical feasible-start recovery, penalty/barrier, augmented Lagrangian, sequential linear/quadratic
+  programming, and reciprocal moving-asymptotes models with independent final physical checks.
+- Preserve extreme-scale bound residuals and reject uncertain quadratic recession certificates.
+- Attempt representable Newton displacements after unsuccessful endpoint optimality checks.
+- Exclude fixed coordinates from moving-asymptotes poles and reciprocal arithmetic.
+
+Projected limited-memory BFGS does not implement L-BFGS-B.
+General nonlinear constraint checks belong to the explicit constrained entry points.
+
+- Add target-aware objective scalarization with checked broadcast options, signed weights, explicit term selection, linear/quadratic/signed-worst aggregation, and optional selected-term diagnostics. Require positive objective width and reject unsupported finite arithmetic explicitly.
+
+### Population continuation
+
+- Add physical residual constraints and integer domains for native swarm, genetic search, full-covariance adaptation, and Pareto search.
+- Add missing-row sampling, immutable convergence state, native genetic callback stages, and standalone genetic operators.
+- Preserve separate original objective/residual hard caps and feasible-first original-model incumbent evidence.
+- Budget independent final Pareto residual checks and separate observed archives from physically verified returned tradeoffs.
+- Retain final archive rejections with their original residuals. Expose exact or relative violation-rank ties independently of physical tolerances.
+- Add explicit summed residual-excess ranking while preserving the existing maximum-excess default.
+- Add explicit direct-sampling sweep policies, generated-mode initial rows, and benchmark registry study metadata.
+- Add real-valued Michalewicz steepness with explicit errors for non-real or nonfinite outputs.

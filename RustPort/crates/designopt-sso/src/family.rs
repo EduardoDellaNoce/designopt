@@ -1,0 +1,1372 @@
+//! Group product variants and optimize shared component designs in native Rust.
+//!
+//! An assignment is a set partition. Equal labels select variants that share one design.
+//! A commonality pattern is a Boolean vector that selects one possible group.
+//! Exact box intersections can prove emptiness. A finite search miss cannot prove emptiness.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use designopt_core::{DesignBox, DesignOptError, Result, score_deficits};
+use designopt_regions::CandidateRegion;
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use rand::{Rng, RngCore};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
+
+/// Canonical labels of a set partition, stored in product-variant order.
+/// The first label is zero. Each later label is at most the previous maximum plus one.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+pub struct AssignmentScheme {
+    groups: Vec<usize>,
+}
+
+impl AssignmentScheme {
+    /// Validate canonical nonnegative labels and return their owned assignment.
+    /// Empty input describes the single partition of an empty variant set.
+    pub fn new(groups: Vec<usize>) -> Result<Self> {
+        let mut next_label = 0;
+        for &group in &groups {
+            if group > next_label {
+                return Err(DesignOptError::InvalidInput(
+                    "assignment labels must form a zero-based restricted-growth string".into(),
+                ));
+            }
+            if group == next_label {
+                next_label += 1;
+            }
+        }
+        Ok(Self { groups })
+    }
+
+    /// Relabel arbitrary nonnegative identifiers in first-occurrence order.
+    /// Return the same partition with unique canonical labels.
+    pub fn canonicalize(labels: &[usize]) -> Self {
+        let mut mapping = BTreeMap::new();
+        let groups = labels
+            .iter()
+            .map(|label| {
+                let next = mapping.len();
+                *mapping.entry(*label).or_insert(next)
+            })
+            .collect();
+        Self { groups }
+    }
+
+    /// Return one canonical group label per product variant.
+    pub fn groups(&self) -> &[usize] {
+        &self.groups
+    }
+
+    /// Return the number of nonempty groups, or zero for an empty partition.
+    pub fn number_of_groups(&self) -> usize {
+        self.groups.iter().max().map_or(0, |value| value + 1)
+    }
+
+    /// Return the variant indices of each group in canonical label order.
+    pub fn memberships(&self) -> Vec<Vec<usize>> {
+        let mut members = vec![Vec::new(); self.number_of_groups()];
+        for (variant, &group) in self.groups.iter().enumerate() {
+            members[group].push(variant);
+        }
+        members
+    }
+}
+
+/// Repeatable ordering for lazy set-partition enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AssignmentOrder {
+    /// Increase group count first, then increase canonical labels lexicographically.
+    ByGroups,
+    /// Increase canonical labels lexicographically without sorting group counts.
+    RestrictedGrowth,
+}
+
+/// One depth-first search frame for canonical assignment generation.
+#[derive(Debug, Clone)]
+struct AssignmentFrame {
+    position: usize,
+    maximum: usize,
+    candidate: usize,
+}
+
+/// Lazy canonical partitions with memory proportional to variant count and supplied restrictions.
+/// No Bell-number calculation or complete collection is required before the first result.
+#[derive(Debug, Clone)]
+pub struct AssignmentIter {
+    labels: Vec<usize>,
+    stack: Vec<AssignmentFrame>,
+    order: AssignmentOrder,
+    target_groups: usize,
+    allowed: Option<Vec<Vec<bool>>>,
+    empty_pending: bool,
+}
+
+impl AssignmentIter {
+    /// Enumerate every partition of `n_variants` in the selected order.
+    /// The empty set produces one empty assignment. Callers can stop after any prefix.
+    pub fn new(n_variants: usize, order: AssignmentOrder) -> Self {
+        Self {
+            labels: vec![0; n_variants],
+            stack: if n_variants == 0 {
+                Vec::new()
+            } else {
+                vec![AssignmentFrame {
+                    position: 1,
+                    maximum: 0,
+                    candidate: 0,
+                }]
+            },
+            order,
+            target_groups: 1,
+            allowed: None,
+            empty_pending: n_variants == 0,
+        }
+    }
+
+    /// Enumerate partitions whose complete groups occur in `patterns`.
+    /// Each nonempty Boolean row has `n_variants` entries. Empty pattern input admits no nonempty partition.
+    /// Partial groups prune only when no allowed row can extend them without changing assigned labels.
+    pub fn restricted(
+        n_variants: usize,
+        patterns: &[Vec<bool>],
+        order: AssignmentOrder,
+    ) -> Result<Self> {
+        validate_patterns(patterns, n_variants)?;
+        let mut iterator = Self::new(n_variants, order);
+        iterator.allowed = Some(patterns.to_vec());
+        Ok(iterator)
+    }
+
+    /// Check whether every prefix group can still become one supplied allowed pattern.
+    /// Assigned variants cannot move groups. Unassigned variants remain available for extension.
+    fn prefix_allowed(&self, position: usize, maximum: usize) -> bool {
+        self.allowed.as_ref().is_none_or(|patterns| {
+            (0..=maximum).all(|group| {
+                patterns.iter().any(|pattern| {
+                    (0..position).all(|index| pattern[index] == (self.labels[index] == group))
+                })
+            })
+        })
+    }
+}
+
+impl Iterator for AssignmentIter {
+    type Item = AssignmentScheme;
+
+    /// Return the next canonical partition, or `None` after complete traversal.
+    /// Iterative depth-first search keeps the defining label decisions visible and avoids recursive stack growth.
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.empty_pending {
+            self.empty_pending = false;
+            return Some(AssignmentScheme { groups: Vec::new() });
+        }
+        loop {
+            while let Some(frame) = self.stack.pop() {
+                let groups = frame.maximum + 1;
+                if self.order == AssignmentOrder::ByGroups
+                    && (groups > self.target_groups
+                        || groups + self.labels.len() - frame.position < self.target_groups)
+                {
+                    continue;
+                }
+                if !self.prefix_allowed(frame.position, frame.maximum) {
+                    continue;
+                }
+                if frame.position == self.labels.len() {
+                    return Some(AssignmentScheme {
+                        groups: self.labels.clone(),
+                    });
+                }
+                if frame.candidate > frame.maximum + 1 {
+                    continue;
+                }
+                self.stack.push(AssignmentFrame {
+                    candidate: frame.candidate + 1,
+                    ..frame.clone()
+                });
+                self.labels[frame.position] = frame.candidate;
+                self.stack.push(AssignmentFrame {
+                    position: frame.position + 1,
+                    maximum: frame.maximum.max(frame.candidate),
+                    candidate: 0,
+                });
+            }
+            if self.order != AssignmentOrder::ByGroups || self.target_groups >= self.labels.len() {
+                return None;
+            }
+            self.target_groups += 1;
+            self.stack.push(AssignmentFrame {
+                position: 1,
+                maximum: 0,
+                candidate: 0,
+            });
+        }
+    }
+}
+
+/// Count partitions of `n_elements` into each possible group count using checked `u128` arithmetic.
+/// Entry `k` is the Stirling number S(n,k). The empty set has S(0,0)=1.
+/// The recurrence S(n,k)=k*S(n-1,k)+S(n-1,k-1) inserts the last element into an old or new group.
+pub fn stirling_numbers(n_elements: usize) -> Result<Vec<u128>> {
+    let mut row = vec![1_u128];
+    for size in 1..=n_elements {
+        let mut next = vec![0_u128; size + 1];
+        for groups in 1..=size {
+            next[groups] = row
+                .get(groups)
+                .copied()
+                .unwrap_or(0)
+                .checked_mul(groups as u128)
+                .and_then(|value| value.checked_add(row[groups - 1]))
+                .ok_or_else(|| DesignOptError::Numerical("Stirling count exceeds u128".into()))?;
+        }
+        row = next;
+    }
+    Ok(row)
+}
+
+/// Return the Bell number, the count of all set partitions of `n_elements`.
+/// Checked `u128` arithmetic returns an error when the exact integer is not representable.
+pub fn bell_number(n_elements: usize) -> Result<u128> {
+    stirling_numbers(n_elements)?
+        .into_iter()
+        .try_fold(0_u128, |sum, value| {
+            sum.checked_add(value)
+                .ok_or_else(|| DesignOptError::Numerical("Bell count exceeds u128".into()))
+        })
+}
+
+/// Collect every canonical partition without an item-count cap.
+/// Use AssignmentIter when only a prefix is needed. Allocation failure is not a work-budget result.
+pub fn all_assignment_schemes(
+    n_variants: usize,
+    order: AssignmentOrder,
+) -> Result<Vec<AssignmentScheme>> {
+    Ok(AssignmentIter::new(n_variants, order).collect())
+}
+
+/// Lazy index combinations in lexicographic order, without an integer bit-mask width limit.
+#[derive(Debug, Clone)]
+struct Combinations {
+    n: usize,
+    current: Option<Vec<usize>>,
+}
+
+impl Combinations {
+    /// Initialize k-element combinations of indices 0 through n-1. Invalid k gives an empty stream.
+    fn new(n: usize, k: usize) -> Self {
+        Self {
+            n,
+            current: (k <= n).then(|| (0..k).collect()),
+        }
+    }
+}
+
+impl Iterator for Combinations {
+    type Item = Vec<usize>;
+
+    /// Yield the current combination, then increase its rightmost movable index.
+    fn next(&mut self) -> Option<Self::Item> {
+        let output = self.current.clone()?;
+        let k = output.len();
+        if let Some(position) = (0..k).rev().find(|&i| output[i] < self.n - k + i) {
+            let next = self.current.as_mut().expect("current combination exists");
+            next[position] += 1;
+            for i in position + 1..k {
+                next[i] = next[i - 1] + 1;
+            }
+        } else {
+            self.current = None;
+        }
+        Some(output)
+    }
+}
+
+/// Lazy Boolean vectors with an exact number of selected entries.
+#[derive(Debug, Clone)]
+pub struct BinaryVectorIter {
+    n_elements: usize,
+    combinations: Combinations,
+}
+
+impl BinaryVectorIter {
+    /// Enumerate length-n Boolean vectors with k true entries in active-index lexicographic order.
+    /// k greater than n produces no vectors. n=k=0 produces one empty vector.
+    pub fn new(n_elements: usize, n_ones: usize) -> Self {
+        Self {
+            n_elements,
+            combinations: Combinations::new(n_elements, n_ones),
+        }
+    }
+}
+
+impl Iterator for BinaryVectorIter {
+    type Item = Vec<bool>;
+
+    /// Return one independently owned Boolean vector, or `None` after the final combination.
+    fn next(&mut self) -> Option<Self::Item> {
+        self.combinations.next().map(|indices| {
+            let mut pattern = vec![false; self.n_elements];
+            for index in indices {
+                pattern[index] = true;
+            }
+            pattern
+        })
+    }
+}
+
+/// Lazy nonempty sharing patterns, ordered by decreasing selected-member count.
+/// Within a count, false entries increase lexicographically as in Boolean-product order.
+#[derive(Debug, Clone)]
+pub struct CommonalityPatternIter {
+    n_variants: usize,
+    minimum_members: usize,
+    inactive_count: usize,
+    combinations: Combinations,
+}
+
+impl CommonalityPatternIter {
+    /// Enumerate every nonempty subset. Optionally omit one-variant subsets.
+    /// Memory grows with n_variants. No power-of-two allocation or bit-width limit is required.
+    pub fn new(n_variants: usize, exclude_singletons: bool) -> Self {
+        Self {
+            n_variants,
+            minimum_members: if exclude_singletons { 2 } else { 1 },
+            inactive_count: 0,
+            combinations: Combinations::new(n_variants, 0),
+        }
+    }
+}
+
+impl Iterator for CommonalityPatternIter {
+    type Item = Vec<bool>;
+
+    /// Return the next pattern, or `None` after every requested cardinality.
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if self.inactive_count > self.n_variants.saturating_sub(self.minimum_members)
+                || self.n_variants < self.minimum_members
+            {
+                return None;
+            }
+            if let Some(inactive) = self.combinations.next() {
+                let mut pattern = vec![true; self.n_variants];
+                for index in inactive {
+                    pattern[index] = false;
+                }
+                return Some(pattern);
+            }
+            self.inactive_count += 1;
+            self.combinations = Combinations::new(self.n_variants, self.inactive_count);
+        }
+    }
+}
+
+/// Collect all nonempty commonality patterns without an item-count cap.
+/// Singleton exclusion removes one-member rows. The lazy iterator avoids a machine-word bit-mask limit.
+pub fn all_commonality_patterns(
+    n_variants: usize,
+    exclude_singletons: bool,
+) -> Result<Vec<Vec<bool>>> {
+    Ok(CommonalityPatternIter::new(n_variants, exclude_singletons).collect())
+}
+
+/// Add one selected member to each Boolean row, then remove duplicate rows.
+/// Input rows have one common width. Output keeps lexicographic Boolean order.
+pub fn increase_binary_cardinality(patterns: &[Vec<bool>]) -> Result<Vec<Vec<bool>>> {
+    let width = patterns.first().map_or(0, Vec::len);
+    if patterns.iter().any(|pattern| pattern.len() != width) {
+        return Err(DesignOptError::InvalidInput(
+            "binary vectors must have one common width".into(),
+        ));
+    }
+    let mut output = BTreeSet::new();
+    for pattern in patterns {
+        for index in 0..width {
+            if !pattern[index] {
+                let mut extended = pattern.clone();
+                extended[index] = true;
+                output.insert(extended);
+            }
+        }
+    }
+    Ok(output.into_iter().collect())
+}
+
+/// Validate nonempty Boolean pattern rows against a declared variant width.
+/// An empty pattern collection is valid and admits no groups.
+fn validate_patterns(patterns: &[Vec<bool>], width: usize) -> Result<()> {
+    if patterns
+        .iter()
+        .any(|pattern| pattern.len() != width || !pattern.iter().any(|value| *value))
+    {
+        Err(DesignOptError::InvalidInput(
+            "patterns must be nonempty rows matching the variant count".into(),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// Logical termination of a family operation. Completion describes work, not global optimality.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FamilyTermination {
+    /// The requested discrete/native schedule ended, or a caller bounded algorithm returned normally.
+    /// This does not certify numerical convergence or optimality.
+    Complete,
+    /// The explicit assignment limit prevented more work.
+    AssignmentLimit,
+    /// The explicit pattern-query limit prevented more work.
+    PatternLimit,
+    /// The explicit common-design search limit prevented another search.
+    CommonDesignLimit,
+    /// The explicit row-region classification limit prevented another classification.
+    ClassificationLimit,
+    /// The explicit candidate-evaluation limit prevented another evaluation.
+    EvaluationLimit,
+    /// A caller predicate requested termination before more work.
+    Cancelled,
+    /// A finite heuristic did not find another verified witness.
+    SearchMiss,
+    /// A requested verified witness was found before the full search schedule ended.
+    WitnessFound,
+}
+
+/// Actual work performed by one operation, independent of diagnostic-history retention.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FamilyDiagnostics {
+    /// Processed discrete assignment schemes, including exact infeasible schemes.
+    pub assignment_evaluations: usize,
+    /// Subset queries, including cache hits, or sampled pattern-selection batches in random grouping.
+    pub pattern_checks: usize,
+    /// Started common-design searches, excluding cache hits and exact subset pruning.
+    pub common_design_searches: usize,
+    /// Classified design-region pairs. A batch of n rows in m regions costs n*m cells.
+    pub classification_cells: usize,
+    /// Candidate rows scored during common-design search.
+    pub scored_rows: usize,
+    /// Family objective callback calls.
+    pub objective_evaluations: usize,
+    /// User constraint callback calls.
+    pub constraint_evaluations: usize,
+    /// Reused conclusive subset answers within the current operation.
+    pub cache_hits: usize,
+    /// Certified failed subsets that pruned a containing query.
+    pub failed_superset_prunes: usize,
+    /// Failed complete-group searches that caused clique backtracking.
+    pub backtracking_steps: usize,
+    /// Completed singleton fallback passes while several variants remained.
+    pub singleton_fallbacks: usize,
+    /// Retained conclusive subset and assignment records in this call.
+    pub cache_entries: usize,
+    /// Requested and resolved clique methods, when applicable.
+    pub requested_method: Option<String>,
+    pub selected_method: Option<String>,
+    /// Product and selected component variant counts, when applicable.
+    pub number_product_variants: Option<usize>,
+    pub number_component_variants: Option<usize>,
+    /// Total elapsed wall time in seconds.
+    pub elapsed_seconds: f64,
+}
+
+/// Checked work increment. Return a numerical error instead of wrapping a diagnostic counter.
+fn add_count(counter: &mut usize, increment: usize) -> Result<()> {
+    *counter = counter
+        .checked_add(increment)
+        .ok_or_else(|| DesignOptError::Numerical("family work counter overflow".into()))?;
+    Ok(())
+}
+
+/// Exact intersection of nonempty finite boxes with one common dimension.
+/// Return `None` exactly when a coordinate's maximum lower bound exceeds its minimum upper bound.
+/// Inclusive faces retain touching and fixed-coordinate intersections.
+pub fn intersect_boxes(boxes: &[DesignBox]) -> Result<Option<DesignBox>> {
+    let dimension = validate_boxes(boxes)?;
+    let mut lower = boxes[0].lower().clone();
+    let mut upper = boxes[0].upper().clone();
+    for bounds in &boxes[1..] {
+        for coordinate in 0..dimension {
+            lower[coordinate] = lower[coordinate].max(bounds.lower()[coordinate]);
+            upper[coordinate] = upper[coordinate].min(bounds.upper()[coordinate]);
+        }
+    }
+    if lower.iter().zip(&upper).any(|(a, b)| a > b) {
+        Ok(None)
+    } else {
+        Ok(Some(DesignBox::new(lower, upper)?))
+    }
+}
+
+/// Return the smallest axis-aligned box containing all nonempty input boxes.
+/// Every box has the same positive dimension and finite ordered endpoints.
+pub fn all_inclusive_bounds(boxes: &[DesignBox]) -> Result<DesignBox> {
+    let dimension = validate_boxes(boxes)?;
+    let mut lower = boxes[0].lower().clone();
+    let mut upper = boxes[0].upper().clone();
+    for bounds in &boxes[1..] {
+        for coordinate in 0..dimension {
+            lower[coordinate] = lower[coordinate].min(bounds.lower()[coordinate]);
+            upper[coordinate] = upper[coordinate].max(bounds.upper()[coordinate]);
+        }
+    }
+    DesignBox::new(lower, upper)
+}
+
+/// Require at least one box and one common dimension, then return that dimension.
+fn validate_boxes(boxes: &[DesignBox]) -> Result<usize> {
+    let Some(first) = boxes.first() else {
+        return Err(DesignOptError::InvalidInput(
+            "at least one product box is required".into(),
+        ));
+    };
+    if boxes
+        .iter()
+        .any(|bounds| bounds.dimension() != first.dimension())
+    {
+        return Err(DesignOptError::InvalidInput(
+            "product boxes must have one common dimension".into(),
+        ));
+    }
+    Ok(first.dimension())
+}
+
+/// Validate component coordinate lists. Components can overlap, but each list is nonempty and contains no duplicates.
+fn validate_components(components: &[Vec<usize>], dimension: usize) -> Result<()> {
+    if components.iter().any(|component| {
+        component.is_empty()
+            || component.iter().any(|index| *index >= dimension)
+            || component.iter().copied().collect::<BTreeSet<_>>().len() != component.len()
+    }) {
+        return Err(DesignOptError::InvalidInput(
+            "component coordinates must be nonempty, unique, and in range".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Project one box into a nonempty ordered list of coordinate indices.
+fn project_box(bounds: &DesignBox, coordinates: &[usize]) -> Result<DesignBox> {
+    DesignBox::new(
+        Array1::from_iter(coordinates.iter().map(|&i| bounds.lower()[i])),
+        Array1::from_iter(coordinates.iter().map(|&i| bounds.upper()[i])),
+    )
+}
+
+/// A complete grouping and each group's exact intersection in canonical label order.
+#[derive(Debug, Clone, Serialize)]
+pub struct BoxGrouping {
+    /// Group of each variant in original variant order.
+    pub assignment: AssignmentScheme,
+    /// Exact intersection of every group's projected boxes.
+    pub shared_boxes: Vec<DesignBox>,
+    /// True only for the one-dimensional greedy stabbing algorithm.
+    pub minimum_group_count_certified: bool,
+}
+
+/// Group finite ordered intervals with the fewest shared designs.
+/// Input holds one `[lower, upper]` pair per variant. Empty input returns an empty grouping.
+/// Select the largest remaining lower endpoint and remove every interval that contains it.
+/// Moving any required stabbing point to that endpoint preserves all intervals it previously hit.
+/// Repeating this exchange argument proves the minimum group count in one dimension.
+pub fn group_intervals(intervals: &[[f64; 2]]) -> Result<BoxGrouping> {
+    if intervals
+        .iter()
+        .any(|[lower, upper]| !lower.is_finite() || !upper.is_finite() || lower > upper)
+    {
+        return Err(DesignOptError::InvalidInput(
+            "interval endpoints must be finite and ordered".into(),
+        ));
+    }
+    if intervals.is_empty() {
+        return Ok(BoxGrouping {
+            assignment: AssignmentScheme::canonicalize(&[]),
+            shared_boxes: Vec::new(),
+            minimum_group_count_certified: true,
+        });
+    }
+    let boxes = intervals
+        .iter()
+        .map(|[a, b]| DesignBox::new(Array1::from_vec(vec![*a]), Array1::from_vec(vec![*b])))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(group_boxes(&boxes, Some(&[vec![0]]))?.remove(0))
+}
+
+/// Greedily group product boxes independently for each requested component.
+/// `None` or an empty coordinate list makes each coordinate a separate component.
+/// Process coordinates in caller order. In each coordinate, retain boxes containing the largest selected lower endpoint.
+/// Recompute exact intersections after selection because later coordinates can remove an earlier endpoint's owner.
+/// The result minimizes group count for one-dimensional components only. Coordinate order can change multidimensional results.
+pub fn group_boxes(
+    boxes: &[DesignBox],
+    component_indices: Option<&[Vec<usize>]>,
+) -> Result<Vec<BoxGrouping>> {
+    if boxes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let dimension = validate_boxes(boxes)?;
+    let default_components: Vec<Vec<usize>> = (0..dimension).map(|i| vec![i]).collect();
+    let components = component_indices
+        .filter(|indices| !indices.is_empty())
+        .unwrap_or(&default_components);
+    validate_components(components, dimension)?;
+    let mut output = Vec::new();
+    for coordinates in components {
+        let mut remaining: Vec<usize> = (0..boxes.len()).collect();
+        let mut labels = vec![0; boxes.len()];
+        let mut intersections = Vec::new();
+        while !remaining.is_empty() {
+            let mut selected = remaining.clone();
+            for &coordinate in coordinates {
+                let endpoint = selected
+                    .iter()
+                    .map(|&i| boxes[i].lower()[coordinate])
+                    .fold(f64::NEG_INFINITY, f64::max);
+                selected.retain(|&i| boxes[i].upper()[coordinate] >= endpoint);
+            }
+            let projected = selected
+                .iter()
+                .map(|&i| project_box(&boxes[i], coordinates))
+                .collect::<Result<Vec<_>>>()?;
+            let intersection = intersect_boxes(&projected)?.ok_or_else(|| {
+                DesignOptError::Numerical(
+                    "greedy box grouping lost its shared stabbing point".into(),
+                )
+            })?;
+            for &variant in &selected {
+                labels[variant] = intersections.len();
+            }
+            intersections.push(intersection);
+            remaining.retain(|i| !selected.contains(i));
+        }
+        let assignment = AssignmentScheme::canonicalize(&labels);
+        let mut order = Vec::new();
+        for label in labels {
+            if !order.contains(&label) {
+                order.push(label);
+            }
+        }
+        output.push(BoxGrouping {
+            assignment,
+            shared_boxes: order
+                .into_iter()
+                .map(|group| intersections[group].clone())
+                .collect(),
+            minimum_group_count_certified: coordinates.len() == 1,
+        });
+    }
+    Ok(output)
+}
+
+/// A tested sharing pattern and its exact projected box intersection.
+#[derive(Debug, Clone, Serialize)]
+pub struct BoxCommonalityEntry {
+    /// One selected-member flag per original variant.
+    pub pattern: Vec<bool>,
+    /// `None` certifies an empty intersection for this tested pattern.
+    pub intersection: Option<DesignBox>,
+}
+
+/// Tested commonality entries. Untested patterns are absent, never marked infeasible.
+#[derive(Debug, Clone, Serialize)]
+pub struct BoxCommonalityResult {
+    /// Coordinates in the component's local order.
+    pub coordinates: Vec<usize>,
+    /// All processed patterns, including proven empty intersections.
+    pub entries: Vec<BoxCommonalityEntry>,
+    /// Why traversal ended. Only Complete means every requested pattern was tested.
+    pub termination: FamilyTermination,
+    /// Actual pattern work and elapsed wall time.
+    pub diagnostics: FamilyDiagnostics,
+}
+
+/// Test exact box commonality for each component with an optional operation-wide pattern budget.
+/// `patterns=None` lazily enumerates all nonempty subsets. Explicit rows must match the variant count.
+/// Count one processed pattern per component. A zero limit performs no intersection work.
+/// A cancellation predicate runs before each pattern. The result retains tested entries and marks partial traversal.
+pub fn box_commonality(
+    boxes: &[DesignBox],
+    component_indices: Option<&[Vec<usize>]>,
+    patterns: Option<&[Vec<bool>]>,
+    evaluation_budget: Option<usize>,
+    mut cancellation: Option<&mut dyn FnMut() -> bool>,
+) -> Result<Vec<BoxCommonalityResult>> {
+    let dimension = validate_boxes(boxes)?;
+    if let Some(rows) = patterns {
+        validate_patterns(rows, boxes.len())?;
+    }
+    let default_components: Vec<Vec<usize>> = (0..dimension).map(|i| vec![i]).collect();
+    let components = component_indices
+        .filter(|indices| !indices.is_empty())
+        .unwrap_or(&default_components);
+    validate_components(components, dimension)?;
+    let mut output = Vec::new();
+    let mut processed = 0;
+    let mut stopped = None;
+    for coordinates in components {
+        let started = Instant::now();
+        let mut entries = Vec::new();
+        let rows: Box<dyn Iterator<Item = Vec<bool>> + '_> = match patterns {
+            Some(rows) => Box::new(rows.iter().cloned()),
+            None => Box::new(CommonalityPatternIter::new(boxes.len(), false)),
+        };
+        let mut termination = stopped.unwrap_or(FamilyTermination::Complete);
+        if stopped.is_none() {
+            for pattern in rows {
+                if cancellation.as_mut().is_some_and(|callback| callback()) {
+                    termination = FamilyTermination::Cancelled;
+                    break;
+                }
+                if evaluation_budget.is_some_and(|limit| processed >= limit) {
+                    termination = FamilyTermination::PatternLimit;
+                    break;
+                }
+                let selected = boxes
+                    .iter()
+                    .zip(&pattern)
+                    .filter(|(_, active)| **active)
+                    .map(|(bounds, _)| project_box(bounds, coordinates))
+                    .collect::<Result<Vec<_>>>()?;
+                entries.push(BoxCommonalityEntry {
+                    pattern,
+                    intersection: intersect_boxes(&selected)?,
+                });
+                add_count(&mut processed, 1)?;
+            }
+        }
+        if termination != FamilyTermination::Complete {
+            stopped = Some(termination);
+        }
+        let diagnostics = FamilyDiagnostics {
+            pattern_checks: entries.len(),
+            elapsed_seconds: started.elapsed().as_secs_f64(),
+            ..FamilyDiagnostics::default()
+        };
+        output.push(BoxCommonalityResult {
+            coordinates: coordinates.clone(),
+            entries,
+            termination,
+            diagnostics,
+        });
+    }
+    Ok(output)
+}
+
+/// Return concatenated exact group intersections for one component assignment.
+/// Blocks follow canonical group labels, then caller coordinate order. An empty group intersection returns `None`.
+pub fn box_assignment_bounds(
+    boxes: &[DesignBox],
+    coordinates: &[usize],
+    assignment: &AssignmentScheme,
+) -> Result<Option<DesignBox>> {
+    let dimension = validate_boxes(boxes)?;
+    validate_components(&[coordinates.to_vec()], dimension)?;
+    if assignment.groups.len() != boxes.len() {
+        return Err(DesignOptError::InvalidInput(
+            "assignment width must equal product box count".into(),
+        ));
+    }
+    let mut lower = Vec::new();
+    let mut upper = Vec::new();
+    for members in assignment.memberships() {
+        for &coordinate in coordinates {
+            let a = members
+                .iter()
+                .map(|&i| boxes[i].lower()[coordinate])
+                .fold(f64::NEG_INFINITY, f64::max);
+            let b = members
+                .iter()
+                .map(|&i| boxes[i].upper()[coordinate])
+                .fold(f64::INFINITY, f64::min);
+            if a > b {
+                return Ok(None);
+            }
+            lower.push(a);
+            upper.push(b);
+        }
+    }
+    Ok(Some(DesignBox::new(
+        Array1::from_vec(lower),
+        Array1::from_vec(upper),
+    )?))
+}
+
+/// Pack pattern-row values into canonical group blocks for one assignment.
+/// `values` has one row per pattern. Each group must match one unique pattern exactly.
+/// Return one row per assignment group with the same value columns.
+pub fn vectors_for_assignment_scheme(
+    assignment: &AssignmentScheme,
+    patterns: &[Vec<bool>],
+    values: ArrayView2<'_, f64>,
+) -> Result<Array2<f64>> {
+    validate_patterns(patterns, assignment.groups.len())?;
+    if patterns.len() != values.nrows() {
+        return Err(DesignOptError::InvalidInput(
+            "values require one row per pattern".into(),
+        ));
+    }
+    let mut output = Array2::zeros((assignment.number_of_groups(), values.ncols()));
+    for group in 0..assignment.number_of_groups() {
+        let matching: Vec<usize> = patterns
+            .iter()
+            .enumerate()
+            .filter_map(|(index, pattern)| {
+                pattern
+                    .iter()
+                    .enumerate()
+                    .all(|(i, value)| *value == (assignment.groups[i] == group))
+                    .then_some(index)
+            })
+            .collect();
+        if matching.len() != 1 {
+            return Err(DesignOptError::InvalidInput(
+                "each assignment group requires exactly one matching pattern".into(),
+            ));
+        }
+        output.row_mut(group).assign(&values.row(matching[0]));
+    }
+    Ok(output)
+}
+
+/// Evidence status of a common-design search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SearchOutcome {
+    /// A finite design passed every membership and constraint check.
+    Feasible,
+    /// Certified outer membership boxes have an empty intersection.
+    CertifiedInfeasible,
+    /// Finite search found no verified design. Supersets remain eligible for search.
+    SearchMiss,
+}
+
+/// Native continuous search strategy. Both methods are finite heuristics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContinuousSearchMethod {
+    /// One local native sequential quadratic programming solve; high-level APIs supply raw residual channels.
+    SequentialQuadraticProgramming,
+    /// Differential evolution with random difference mutation and binomial crossover.
+    DifferentialEvolution,
+    /// Coordinate polling with shrinking domain-relative steps.
+    CoordinatePoll,
+}
+
+/// Controls for finite native continuous search on a finite box.
+/// The default differential-evolution schedule retains a thorough stochastic search choice.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContinuousSearchOptions {
+    /// Requested native method.
+    pub method: ContinuousSearchMethod,
+    /// Maximum complete mutation generations or coordinate-poll iterations.
+    pub maximum_iterations: usize,
+    /// Maximum candidate rows, including known candidates and the initial midpoint.
+    pub maximum_evaluations: Option<usize>,
+    /// Differential-evolution population multiplier per nonfixed coordinate; at least four members are used.
+    pub population_per_dimension: usize,
+    /// Differential-evolution difference scale in (0,2].
+    pub mutation_factor: f64,
+    /// Probability of accepting a mutant coordinate in `[0,1]`. One free coordinate always crosses over.
+    pub crossover_probability: f64,
+    /// Initial coordinate-poll step as a fraction of each box width.
+    pub initial_step: f64,
+    /// Coordinate-poll stopping threshold as a fraction of each box width.
+    pub minimum_step: f64,
+    /// Coordinate-poll step multiplier after an unsuccessful poll, in (0,1).
+    pub step_contraction: f64,
+    /// Stop at the first fully verified feasible row instead of optimizing its ranking score.
+    pub stop_when_feasible: bool,
+    /// Retain each actually evaluated trial, including infeasible proposals.
+    pub retain_history: bool,
+}
+
+impl Default for ContinuousSearchOptions {
+    /// Use differential evolution with 100 generations and 15 population members per free coordinate.
+    fn default() -> Self {
+        Self {
+            method: ContinuousSearchMethod::DifferentialEvolution,
+            maximum_iterations: 100,
+            maximum_evaluations: None,
+            population_per_dimension: 15,
+            mutation_factor: 0.8,
+            crossover_probability: 0.7,
+            initial_step: 0.25,
+            minimum_step: 1e-8,
+            step_contraction: 0.5,
+            stop_when_feasible: false,
+            retain_history: false,
+        }
+    }
+}
+
+impl ContinuousSearchOptions {
+    /// Validate finite step and mutation controls. Zero iterations or evaluations deliberately permit an unrun search.
+    pub fn validate(&self) -> Result<()> {
+        if self.population_per_dimension == 0
+            || !self.mutation_factor.is_finite()
+            || self.mutation_factor <= 0.0
+            || self.mutation_factor > 2.0
+            || !self.crossover_probability.is_finite()
+            || !(0.0..=1.0).contains(&self.crossover_probability)
+            || !self.initial_step.is_finite()
+            || self.initial_step <= 0.0
+            || self.initial_step > 1.0
+            || !self.minimum_step.is_finite()
+            || self.minimum_step <= 0.0
+            || self.minimum_step > self.initial_step
+            || !self.step_contraction.is_finite()
+            || self.step_contraction <= 0.0
+            || self.step_contraction >= 1.0
+        {
+            return Err(DesignOptError::InvalidInput(
+                "invalid native continuous-search controls".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// One actually evaluated continuous-search trial.
+#[derive(Debug, Clone, Serialize)]
+pub struct FamilyTrial {
+    /// Finite candidate design in local coordinate order.
+    pub design: Array1<f64>,
+    /// Ranking objective. Positive infinity is an unavailable or rejected cost.
+    pub objective: f64,
+    /// True only after every authoritative membership and constraint check passed.
+    pub feasible: bool,
+    /// Nonnegative aggregate rejection measure. Zero alone does not establish membership.
+    pub violation: f64,
+    /// Raw inequality residuals, separate from the aggregate violation.
+    pub inequality: Vec<f64>,
+    /// Raw equality residuals, before absolute values or tolerance.
+    pub equality: Vec<f64>,
+}
+
+/// Continuous-search output, retaining feasible incumbents independently from diagnostic proposals.
+#[derive(Debug, Clone, Serialize)]
+pub struct ContinuousSearchResult {
+    /// Lowest-cost verified feasible trial, if any.
+    pub best: Option<FamilyTrial>,
+    /// Best ranking trial, useful when no feasible design was found.
+    pub best_proposal: Option<FamilyTrial>,
+    /// Actual evaluated candidate rows.
+    pub evaluations: usize,
+    /// Completed generations or polls. A stopped partial generation does not count as completed.
+    pub iterations: usize,
+    /// Logical stop reason. Complete does not certify a global optimum.
+    pub termination: FamilyTermination,
+    /// Optional chronological trial history, independent of work counts.
+    pub history: Option<Vec<FamilyTrial>>,
+}
+
+/// Return whether one verified or diagnostic trial ranks before another.
+/// Feasible rows always outrank infeasible rows. Among infeasible rows, violation precedes objective.
+fn trial_better(candidate: &FamilyTrial, incumbent: &FamilyTrial) -> bool {
+    match (candidate.feasible, incumbent.feasible) {
+        (true, false) => true,
+        (false, true) => false,
+        (true, true) => candidate.objective < incumbent.objective,
+        (false, false) => {
+            candidate.violation < incumbent.violation
+                || (candidate.violation == incumbent.violation
+                    && candidate.objective < incumbent.objective)
+        }
+    }
+}
+
+/// Compute a finite midpoint without adding two potentially overflowing endpoints.
+fn midpoint(bounds: &DesignBox) -> Array1<f64> {
+    Array1::from_iter(
+        bounds
+            .lower()
+            .iter()
+            .zip(bounds.upper())
+            .map(|(&a, &b)| a * 0.5 + b * 0.5),
+    )
+}
+
+/// Draw one finite point from a finite box, including extreme endpoints and fixed coordinates.
+/// Convex interpolation avoids computing a possibly overflowing interval width.
+fn random_design<R: Rng>(bounds: &DesignBox, rng: &mut R) -> Array1<f64> {
+    Array1::from_iter(bounds.lower().iter().zip(bounds.upper()).map(|(&a, &b)| {
+        let fraction: f64 = rng.random();
+        ((1.0 - fraction) * a + fraction * b).clamp(a, b)
+    }))
+}
+
+/// Evaluate and retain one bounded trial after checking the row cap and cancellation predicate.
+/// Callback output must be non-NaN and contain a finite unchanged design with a nonnegative violation.
+fn evaluate_trial(
+    design: Array1<f64>,
+    options: &ContinuousSearchOptions,
+    result: &mut ContinuousSearchResult,
+    evaluator: &mut impl FnMut(&Array1<f64>) -> Result<(f64, bool, f64)>,
+    cancellation: &mut Option<&mut dyn FnMut() -> bool>,
+) -> Result<Option<FamilyTrial>> {
+    if cancellation.as_mut().is_some_and(|callback| callback()) {
+        result.termination = FamilyTermination::Cancelled;
+        return Ok(None);
+    }
+    if options
+        .maximum_evaluations
+        .is_some_and(|limit| result.evaluations >= limit)
+    {
+        result.termination = FamilyTermination::EvaluationLimit;
+        return Ok(None);
+    }
+    let (objective, feasible, violation) = evaluator(&design)?;
+    if objective.is_nan()
+        || violation.is_nan()
+        || violation < 0.0
+        || (feasible && (!objective.is_finite() || violation != 0.0))
+    {
+        return Err(DesignOptError::Evaluation(
+            "trial scores must be non-NaN; feasible trials need finite cost and zero violation"
+                .into(),
+        ));
+    }
+    let trial = FamilyTrial {
+        design,
+        objective,
+        feasible,
+        violation,
+        inequality: Vec::new(),
+        equality: Vec::new(),
+    };
+    add_count(&mut result.evaluations, 1)?;
+    if result
+        .best_proposal
+        .as_ref()
+        .is_none_or(|prior| trial_better(&trial, prior))
+    {
+        result.best_proposal = Some(trial.clone());
+    }
+    if trial.feasible
+        && result
+            .best
+            .as_ref()
+            .is_none_or(|prior| trial.objective < prior.objective)
+    {
+        result.best = Some(trial.clone());
+    }
+    if let Some(history) = result.history.as_mut() {
+        history.push(trial.clone());
+    }
+    if trial.feasible && options.stop_when_feasible {
+        result.termination = FamilyTermination::WitnessFound;
+    }
+    Ok(Some(trial))
+}
+
+/// Search a finite box using a native finite continuous heuristic and an explicit random generator.
+/// `known_designs` contains finite in-box starts. Each callback returns `(objective, feasible, nonnegative_violation)`.
+/// Known designs are evaluated first, then the midpoint, then the requested native search.
+/// Feasibility ranks before cost. Search never replaces a verified incumbent with an unverified proposal.
+/// Differential evolution uses DE/rand/1/bin. Coordinate polling can miss disconnected feasible sets and nonlocal improvements.
+pub fn search_bounded<R: Rng>(
+    bounds: &DesignBox,
+    known_designs: &[Array1<f64>],
+    options: &ContinuousSearchOptions,
+    rng: &mut R,
+    mut evaluator: impl FnMut(&Array1<f64>) -> Result<(f64, bool, f64)>,
+    mut cancellation: Option<&mut dyn FnMut() -> bool>,
+) -> Result<ContinuousSearchResult> {
+    options.validate()?;
+    for design in known_designs {
+        if design.len() != bounds.dimension()
+            || design.iter().enumerate().any(|(i, value)| {
+                !value.is_finite() || *value < bounds.lower()[i] || *value > bounds.upper()[i]
+            })
+        {
+            return Err(DesignOptError::InvalidInput(
+                "known designs must be finite in-box vectors of the search dimension".into(),
+            ));
+        }
+    }
+    let mut result = ContinuousSearchResult {
+        best: None,
+        best_proposal: None,
+        evaluations: 0,
+        iterations: 0,
+        termination: FamilyTermination::Complete,
+        history: options.retain_history.then(Vec::new),
+    };
+    let center = midpoint(bounds);
+    let additional_center = (!known_designs.contains(&center)).then_some(center);
+    for design in known_designs.iter().cloned().chain(additional_center) {
+        let Some(_) = evaluate_trial(
+            design,
+            options,
+            &mut result,
+            &mut evaluator,
+            &mut cancellation,
+        )?
+        else {
+            return Ok(result);
+        };
+        if result.termination == FamilyTermination::WitnessFound {
+            return Ok(result);
+        }
+    }
+    let free: Vec<usize> = (0..bounds.dimension())
+        .filter(|&i| bounds.lower()[i] < bounds.upper()[i])
+        .collect();
+    if free.is_empty() || options.maximum_iterations == 0 {
+        return Ok(result);
+    }
+    match options.method {
+        ContinuousSearchMethod::SequentialQuadraticProgramming => {
+            return Err(DesignOptError::InvalidInput("sequential quadratic programming requires the raw residual channels of a high-level family subproblem".into()));
+        }
+        ContinuousSearchMethod::DifferentialEvolution => {
+            let size = options
+                .population_per_dimension
+                .checked_mul(free.len())
+                .ok_or_else(|| {
+                    DesignOptError::InvalidInput(
+                        "differential-evolution population size overflow".into(),
+                    )
+                })?
+                .max(4);
+            // Keep the best supplied start. Other population members explore the complete box.
+            let mut population = vec![result.best_proposal.clone().expect("a start was evaluated")];
+            while population.len() < size {
+                let design = random_design(bounds, rng);
+                let Some(trial) = evaluate_trial(
+                    design,
+                    options,
+                    &mut result,
+                    &mut evaluator,
+                    &mut cancellation,
+                )?
+                else {
+                    return Ok(result);
+                };
+                population.push(trial);
+                if result.termination == FamilyTermination::WitnessFound {
+                    return Ok(result);
+                }
+            }
+            for _ in 0..options.maximum_iterations {
+                // Deferred updates make a generation's donor population independent of target order.
+                let mut next_population = population.clone();
+                for target in 0..size {
+                    let mut donors = Vec::with_capacity(3);
+                    while donors.len() < 3 {
+                        let index = rng.random_range(0..size);
+                        if index != target && !donors.contains(&index) {
+                            donors.push(index);
+                        }
+                    }
+                    let forced = free[rng.random_range(0..free.len())];
+                    let mut candidate = population[target].design.clone();
+                    for &coordinate in &free {
+                        if coordinate == forced
+                            || rng.random::<f64>() < options.crossover_probability
+                        {
+                            // Mutate normalized coordinates to avoid subtracting extreme finite endpoints.
+                            let a = bounds.lower()[coordinate];
+                            let b = bounds.upper()[coordinate];
+                            let scale = a.abs().max(b.abs()).max(f64::MIN_POSITIVE);
+                            let low = a / scale;
+                            let span = b / scale - low;
+                            let value = |index: usize| {
+                                (population[index].design[coordinate] / scale - low) / span
+                            };
+                            let fraction = value(donors[0])
+                                + options.mutation_factor * (value(donors[1]) - value(donors[2]));
+                            let fraction = if (0.0..=1.0).contains(&fraction) {
+                                fraction
+                            } else {
+                                rng.random()
+                            };
+                            candidate[coordinate] = (1.0 - fraction) * a + fraction * b;
+                        }
+                    }
+                    let Some(trial) = evaluate_trial(
+                        candidate,
+                        options,
+                        &mut result,
+                        &mut evaluator,
+                        &mut cancellation,
+                    )?
+                    else {
+                        return Ok(result);
+                    };
+                    if trial_better(&trial, &population[target]) {
+                        next_population[target] = trial;
+                    }
+                    if result.termination == FamilyTermination::WitnessFound {
+                        return Ok(result);
+                    }
+                }
+                population = next_population;
+                add_count(&mut result.iterations, 1)?;
+            }
+        }
+        ContinuousSearchMethod::CoordinatePoll => {
+            let mut current = result.best_proposal.clone().expect("a start was evaluated");
+            let mut step = options.initial_step;
+            for _ in 0..options.maximum_iterations {
+                let mut improved = false;
+                for &coordinate in &free {
+                    for direction in [-1.0, 1.0] {
+                        let mut candidate = current.design.clone();
+                        let a = bounds.lower()[coordinate];
+                        let b = bounds.upper()[coordinate];
+                        let change = step * b - step * a;
+                        candidate[coordinate] =
+                            (candidate[coordinate] + direction * change).clamp(a, b);
+                        if candidate[coordinate] == current.design[coordinate] {
+                            continue;
+                        }
+                        let Some(trial) = evaluate_trial(
+                            candidate,
+                            options,
+                            &mut result,
+                            &mut evaluator,
+                            &mut cancellation,
+                        )?
+                        else {
+                            return Ok(result);
+                        };
+                        if trial_better(&trial, &current) {
+                            current = trial;
+                            improved = true;
+                        }
+                        if result.termination == FamilyTermination::WitnessFound {
+                            return Ok(result);
+                        }
+                    }
+                }
+                add_count(&mut result.iterations, 1)?;
+                if !improved {
+                    step *= options.step_contraction;
+                    if step < options.minimum_step {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// Separate raw inequality and equality residual vectors for a complete family subproblem.
+#[derive(Debug, Clone, Default)]
+pub struct FamilyConstraints {
+    /// Inequality residuals, including signed infinity but excluding NaN.
+    pub inequalities: Vec<f64>,
+    /// Equality residuals, including infinity but excluding NaN.
+    pub equalities: Vec<f64>,
+}
+
+/// Internal residual callback on a finite local or packed subproblem vector.
+pub(super) type SubproblemResidualFunction<'a> =
+    dyn FnMut(ArrayView1<'_, f64>) -> Result<FamilyConstraints> + 'a;
+
+/// Return stable Euclidean residual violation with explicit inequality and equality tolerances.
+/// Negative infinity deactivates an inequality. Any infinite equality rejects the design.
+fn constraint_violation(
+    values: &FamilyConstraints,
+    inequality_tolerance: f64,
+    equality_tolerance: f64,
+) -> Result<f64> {
+    if values
+        .inequalities
+        .iter()
+        .chain(&values.equalities)
+        .any(|value| value.is_nan())
+    {
+        return Err(DesignOptError::Evaluation(
+            "family constraint residuals cannot contain NaN".into(),
+        ));
+    }
+    let mut violation = 0.0_f64;
+    for value in &values.inequalities {
+        violation = violation.hypot((value - inequality_tolerance).max(0.0));
+    }
+    for value in &values.equalities {
+        violation = violation.hypot((value.abs() - equality_tolerance).max(0.0));
+    }
+    Ok(violation)
+}
+
+/// Check region dimensions and return their common positive width.
+fn validate_regions(regions: &[&dyn CandidateRegion]) -> Result<usize> {
+    let Some(first) = regions.first() else {
+        return Err(DesignOptError::InvalidInput(
+            "at least one component region is required".into(),
+        ));
+    };
+    let dimension = first.bounds().dimension();
+    if regions.iter().any(|region| {
+        region.bounds().dimension() != dimension
+            || region.sampling_box().dimension() != dimension
+            || region
+                .membership_box()
+                .is_some_and(|bounds| bounds.dimension() != dimension)
+    }) {
+        return Err(DesignOptError::InvalidInput(
+            "component regions must have one common dimension".into(),
+        ));
+    }
+    Ok(dimension)
+}
+
+/// Map detailed native stopping evidence to the public family completion vocabulary.
+fn stop_reason(termination: FamilyTermination) -> FamilyStopReason {
+    match termination {
+        FamilyTermination::Complete | FamilyTermination::WitnessFound => {
+            FamilyStopReason::Completed
+        }
+        FamilyTermination::Cancelled => FamilyStopReason::Cancelled,
+        _ => FamilyStopReason::EvaluationBudget,
+    }
+}
+
+/// Add actual work and discrete decision counts without changing either algorithm's history policy.
+fn merge_diagnostics(total: &mut FamilyDiagnostics, current: &FamilyDiagnostics) -> Result<()> {
+    add_count(
+        &mut total.assignment_evaluations,
+        current.assignment_evaluations,
+    )?;
+    add_count(&mut total.pattern_checks, current.pattern_checks)?;
+    add_count(
+        &mut total.common_design_searches,
+        current.common_design_searches,
+    )?;
+    add_count(
+        &mut total.classification_cells,
+        current.classification_cells,
+    )?;
+    add_count(&mut total.scored_rows, current.scored_rows)?;
+    add_count(
+        &mut total.objective_evaluations,
+        current.objective_evaluations,
+    )?;
+    add_count(
+        &mut total.constraint_evaluations,
+        current.constraint_evaluations,
+    )?;
+    add_count(&mut total.cache_hits, current.cache_hits)?;
+    add_count(
+        &mut total.failed_superset_prunes,
+        current.failed_superset_prunes,
+    )?;
+    add_count(&mut total.backtracking_steps, current.backtracking_steps)?;
+    add_count(&mut total.singleton_fallbacks, current.singleton_fallbacks)?;
+    Ok(())
+}
+
+mod common;
+mod enumeration;
+mod grouping;
+mod optimization;
+mod verification;
+
+pub use common::*;
+pub use enumeration::*;
+pub use grouping::*;
+pub use optimization::*;
+pub use verification::*;

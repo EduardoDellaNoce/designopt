@@ -1,0 +1,953 @@
+//! Checked component layouts, native component optimization, and retained sampled evidence.
+
+use super::component_strategies::{
+    PythonWholeTrimmer, cut_rank, pass_rank, strategy_limits as parse_strategy_limits,
+};
+use super::dynamic_regions::{finish_native, take_region_error};
+use super::regions::{
+    PyCandidateRegion, geometry_options, measure_options, sampling_options, to_python,
+};
+use super::scalars::checked_extract;
+use super::{
+    BooleanArray1, PyDesignBox, PyDesignEvaluation, RealArray1, RealArray2, callback_failure,
+    native_error,
+};
+use designopt_core::{DesignEvaluation, DesignEvaluator, Result};
+use designopt_regions::{
+    CornerSearch, CornerTrimmingOptions, PlanarTrimmingOptions, ReferenceDesigns, Region,
+};
+use designopt_sso::component_strategies::{
+    ComponentCutDiagnostic, ComponentCutRanker, ComponentPassDiagnostic, ComponentPassRanker,
+    ComponentRankingStrategies, ComponentTrimmingStrategies, ComponentWholeTrimmer,
+};
+use designopt_sso::components::*;
+use designopt_sso::{
+    GrowthAdaptation, LeannessPolicy, RandomProvenance, RequirementSpace, TrimmingOrderMode,
+    TrimmingPasses,
+};
+use ndarray::ArrayView2;
+use numpy::IntoPyArray;
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList};
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+use std::cell::RefCell;
+
+/// Copy a sequence of checked immutable region wrappers into independent native geometry.
+pub(super) fn region_values(regions: &Bound<'_, PyAny>) -> PyResult<Vec<Region>> {
+    regions
+        .try_iter()?
+        .map(|value| {
+            Ok(value?
+                .extract::<PyRef<'_, PyCandidateRegion>>()?
+                .inner
+                .clone())
+        })
+        .collect()
+}
+
+/// Copy native concrete geometry into immutable Python wrappers in the same component order.
+pub(super) fn regions_to_python<'py>(
+    py: Python<'py>,
+    regions: &[Region],
+) -> PyResult<Bound<'py, PyList>> {
+    let output = PyList::empty(py);
+    for region in regions {
+        output.append(PyCandidateRegion {
+            inner: region.clone(),
+        })?;
+    }
+    Ok(output)
+}
+
+/// Ordered, complete disjoint partition of zero-based full-design coordinate indices.
+#[pyclass(name = "ComponentLayout", frozen, module = "designopt_rust")]
+#[derive(Clone)]
+pub(super) struct PyComponentLayout {
+    pub(super) inner: ComponentLayout,
+}
+#[pymethods]
+impl PyComponentLayout {
+    /// Validate nonempty components covering every coordinate exactly once; preserve local coordinate order.
+    #[new]
+    fn new(
+        #[pyo3(from_py_with = checked_extract)] indices: Vec<Vec<usize>>,
+        #[pyo3(from_py_with = checked_extract)] dimension: usize,
+    ) -> PyResult<Self> {
+        Ok(Self {
+            inner: ComponentLayout::new(indices, dimension).map_err(native_error)?,
+        })
+    }
+    /// Return independent ordered zero-based index lists.
+    #[getter]
+    fn indices(&self) -> Vec<Vec<usize>> {
+        self.inner.indices().to_vec()
+    }
+    /// Return the positive complete-design coordinate count.
+    #[getter]
+    fn dimension(&self) -> usize {
+        self.inner.dimension()
+    }
+    /// Return the positive component count.
+    #[getter]
+    fn n_components(&self) -> usize {
+        self.inner.n_components()
+    }
+    /// Project a matching finite box to one checked component's local coordinate order.
+    fn project_box(
+        &self,
+        bounds: &PyDesignBox,
+        #[pyo3(from_py_with = checked_extract)] component: usize,
+    ) -> PyResult<PyDesignBox> {
+        Ok(PyDesignBox {
+            inner: self
+                .inner
+                .project_box(&bounds.inner, component)
+                .map_err(native_error)?,
+        })
+    }
+}
+
+/// Parse an optional fixed or repeat-last count schedule, preserving None as unavailable.
+fn count_schedule(value: &Bound<'_, PyAny>) -> PyResult<Option<ComponentCountSchedule>> {
+    if value.is_none() {
+        return Ok(None);
+    }
+    if let Ok(dictionary) = value.cast::<PyDict>() {
+        if dictionary.len() != 1 {
+            return Err(PyValueError::new_err(
+                "a count schedule needs exactly fixed or values",
+            ));
+        }
+        if let Some(value) = dictionary.get_item("fixed")? {
+            return Ok(Some(ComponentCountSchedule::Fixed(checked_extract(
+                &value,
+            )?)));
+        }
+        if let Some(value) = dictionary.get_item("values")? {
+            return Ok(Some(ComponentCountSchedule::Values(checked_extract(
+                &value,
+            )?)));
+        }
+        return Err(PyValueError::new_err(
+            "a count schedule needs fixed or values",
+        ));
+    }
+    let numpy = PyModule::import(value.py(), "numpy")?;
+    let dimensions: usize = numpy
+        .call_method1("asarray", (value,))?
+        .getattr("ndim")?
+        .extract()?;
+    if dimensions == 0 {
+        Ok(Some(ComponentCountSchedule::Fixed(checked_extract(value)?)))
+    } else {
+        Ok(Some(ComponentCountSchedule::Values(checked_extract(
+            value,
+        )?)))
+    }
+}
+
+/// Read PlanarTrimmingOptions overrides with strict scalar types and unchanged omitted native defaults.
+pub(super) fn planar_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<PlanarTrimmingOptions> {
+    let mut options = PlanarTrimmingOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary {
+            let name: String = key.extract()?;
+            match name.as_str() {
+                "reference_designs" => {
+                    options.reference_designs = match value.extract::<String>()?.as_str() {
+                        "all" => ReferenceDesigns::All,
+                        "keep" => ReferenceDesigns::Keep,
+                        "boundary" => ReferenceDesigns::Boundary,
+                        "center" => ReferenceDesigns::Center,
+                        _ => {
+                            return Err(PyValueError::new_err(format!(
+                                "invalid reference_designs: {value}"
+                            )));
+                        }
+                    }
+                }
+                "trimming_slack" => options.trimming_slack = checked_extract(&value)?,
+                "consider_only_keep_in_slack" => {
+                    options.consider_only_keep_in_slack = checked_extract(&value)?
+                }
+                "normalize_variables" => options.normalize_variables = checked_extract(&value)?,
+                "tolerance" => options.tolerance = checked_extract(&value)?,
+                "maximum_candidates" => options.maximum_candidates = checked_extract(&value)?,
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown planar_options option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Read CornerTrimmingOptions overrides with strict scalar types and unchanged omitted native defaults.
+pub(super) fn corner_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<CornerTrimmingOptions> {
+    let mut options = CornerTrimmingOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary {
+            let name: String = key.extract()?;
+            match name.as_str() {
+                "corners_to_test" => {
+                    options.corners_to_test = match value.extract::<String>()?.as_str() {
+                        "all" => CornerSearch::All,
+                        "away" => CornerSearch::Away,
+                        _ => {
+                            return Err(PyValueError::new_err(format!(
+                                "invalid corners_to_test: {value}"
+                            )));
+                        }
+                    }
+                }
+                "trimming_slack" => options.trimming_slack = checked_extract(&value)?,
+                "consider_only_keep_in_slack" => {
+                    options.consider_only_keep_in_slack = checked_extract(&value)?
+                }
+                "normalize_variables" => options.normalize_variables = checked_extract(&value)?,
+                "maximum_candidates" => options.maximum_candidates = checked_extract(&value)?,
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown corner_options option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Read ComponentTrimmingOptions overrides with strict scalar types and unchanged omitted native defaults.
+pub(super) fn trimming_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<ComponentTrimmingOptions> {
+    let mut options = ComponentTrimmingOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary {
+            let name: String = key.extract()?;
+            match name.as_str() {
+                "ranking" => {
+                    options.ranking = match value.extract::<String>()?.as_str() {
+                        "sample_counts" => ComponentCutRanking::SampleCounts,
+                        "viable_then_measure" => ComponentCutRanking::ViableThenMeasure,
+                        _ => {
+                            return Err(PyValueError::new_err(format!("invalid ranking: {value}")));
+                        }
+                    }
+                }
+                "passes" => {
+                    let choice = value.extract::<String>()?;
+                    options.passes = TrimmingPasses::from_name(&choice)
+                        .ok_or_else(|| PyValueError::new_err(format!("invalid passes: {value}")))?;
+                }
+                "order" => {
+                    let choice = value.extract::<String>()?;
+                    options.order = TrimmingOrderMode::from_name(&choice)
+                        .ok_or_else(|| PyValueError::new_err(format!("invalid order: {value}")))?;
+                }
+                "maximum_passes" => options.maximum_passes = checked_extract(&value)?,
+                "maximum_candidates" => options.maximum_candidates = checked_extract(&value)?,
+                "planar" => options.planar = planar_options(Some(value.cast::<PyDict>()?))?,
+                "corner" => options.corner = corner_options(Some(value.cast::<PyDict>()?))?,
+                "geometry_work" => {
+                    options.geometry_work = geometry_options(Some(value.cast::<PyDict>()?))?
+                }
+                "measure" => options.measure = measure_options(Some(value.cast::<PyDict>()?))?,
+                "retain_diagnostics" => options.retain_diagnostics = checked_extract(&value)?,
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown trimming_options option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Read ComponentSsoOptions overrides with strict scalar types and unchanged omitted native defaults.
+pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<ComponentSsoOptions> {
+    let mut options = ComponentSsoOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary {
+            let name: String = key.extract()?;
+            match name.as_str() {
+                "phase_policy" => {
+                    options.phase_policy = match value.extract::<String>()?.as_str() {
+                        "source" => ComponentPhasePolicy::Source,
+                        "native" => ComponentPhasePolicy::Native,
+                        _ => {
+                            return Err(PyValueError::new_err(format!(
+                                "invalid phase_policy: {value}"
+                            )));
+                        }
+                    }
+                }
+                "growth_policy" => {
+                    options.growth_policy = match value.extract::<String>()?.as_str() {
+                        "source" => ComponentGrowthPolicy::Source,
+                        "purity_ratio" => ComponentGrowthPolicy::PurityRatio,
+                        _ => {
+                            return Err(PyValueError::new_err(format!(
+                                "invalid growth_policy: {value}"
+                            )));
+                        }
+                    }
+                }
+                "sample_schedule" => options.sample_schedule = count_schedule(&value)?,
+                "exploration_samples" => options.exploration_samples = count_schedule(&value)?,
+                "consolidation_samples" => options.consolidation_samples = count_schedule(&value)?,
+                "minimum_padding_schedule" => {
+                    options.minimum_padding_schedule = count_schedule(&value)?
+                }
+                "maximum_padding_schedule" => {
+                    options.maximum_padding_schedule = count_schedule(&value)?
+                }
+                "maximum_exploration_evaluations" => {
+                    options.maximum_exploration_evaluations = checked_extract(&value)?
+                }
+                "maximum_consolidation_evaluations" => {
+                    options.maximum_consolidation_evaluations = checked_extract(&value)?
+                }
+                "fixed_exploration_iterations" => {
+                    options.fixed_exploration_iterations = checked_extract(&value)?
+                }
+                "fixed_consolidation_iterations" => {
+                    options.fixed_consolidation_iterations = checked_extract(&value)?
+                }
+                "consolidation_purity" => options.consolidation_purity = checked_extract(&value)?,
+                "exploration_purity" => options.exploration_purity = checked_extract(&value)?,
+                "exploration_geometry_tolerance" => {
+                    options.exploration_geometry_tolerance = checked_extract(&value)?
+                }
+                "save_geometry_change" => options.save_geometry_change = checked_extract(&value)?,
+                "do_not_adapt_on_full_purity" => {
+                    options.do_not_adapt_on_full_purity = checked_extract(&value)?
+                }
+                "minimum_purity_for_adaptation" => {
+                    options.minimum_purity_for_adaptation = checked_extract(&value)?
+                }
+                "maximum_purity_for_adaptation" => {
+                    options.maximum_purity_for_adaptation = checked_extract(&value)?
+                }
+                "minimum_growth_factor" => options.minimum_growth_factor = checked_extract(&value)?,
+                "maximum_growth_factor" => options.maximum_growth_factor = checked_extract(&value)?,
+                "growth_adaptation" => {
+                    let choice = value.extract::<String>()?;
+                    options.growth_adaptation =
+                        GrowthAdaptation::from_name(&choice).ok_or_else(|| {
+                            PyValueError::new_err(format!("invalid growth_adaptation: {value}"))
+                        })?;
+                }
+                "apply_leanness" => {
+                    let choice = value.extract::<String>()?;
+                    options.apply_leanness =
+                        LeannessPolicy::from_name(&choice).ok_or_else(|| {
+                            PyValueError::new_err(format!("invalid apply_leanness: {value}"))
+                        })?;
+                }
+                "use_padding" => options.use_padding = checked_extract(&value)?,
+                "minimum_padding" => options.minimum_padding = checked_extract(&value)?,
+                "maximum_padding" => options.maximum_padding = checked_extract(&value)?,
+                "shape_exploration" => {
+                    options.shape_exploration = if value.is_none() {
+                        None
+                    } else {
+                        Some(match value.extract::<String>()?.as_str() {
+                            "simple" => ComponentShapeType::Simple,
+                            "advanced" => ComponentShapeType::Advanced,
+                            _ => {
+                                return Err(PyValueError::new_err(format!(
+                                    "invalid shape_exploration: {value}"
+                                )));
+                            }
+                        })
+                    }
+                }
+                "shape_consolidation" => {
+                    options.shape_consolidation = if value.is_none() {
+                        None
+                    } else {
+                        Some(match value.extract::<String>()?.as_str() {
+                            "simple" => ComponentShapeType::Simple,
+                            "advanced" => ComponentShapeType::Advanced,
+                            _ => {
+                                return Err(PyValueError::new_err(format!(
+                                    "invalid shape_consolidation: {value}"
+                                )));
+                            }
+                        })
+                    }
+                }
+                "shape_samples_useful_exploration" => {
+                    options.shape_samples_useful_exploration = checked_extract(&value)?
+                }
+                "shape_samples_useful_consolidation" => {
+                    options.shape_samples_useful_consolidation = checked_extract(&value)?
+                }
+                "reuse_previous_samples" => {
+                    options.reuse_previous_samples = checked_extract(&value)?
+                }
+                "retain_padding_samples" => {
+                    options.retain_padding_samples = checked_extract(&value)?
+                }
+                "retain_shape_samples" => options.retain_shape_samples = checked_extract(&value)?,
+                "retain_trimming_samples" => {
+                    options.retain_trimming_samples = checked_extract(&value)?
+                }
+                "requirement_space" => {
+                    let choice = value.extract::<String>()?;
+                    options.requirement_space =
+                        RequirementSpace::from_name(&choice).ok_or_else(|| {
+                            PyValueError::new_err(format!("invalid requirement_space: {value}"))
+                        })?;
+                }
+                "number_samples" => options.number_samples = checked_extract(&value)?,
+                "maximum_iterations" => options.maximum_iterations = checked_extract(&value)?,
+                "maximum_exploration_iterations" => {
+                    options.maximum_exploration_iterations = checked_extract(&value)?
+                }
+                "maximum_consolidation_iterations" => {
+                    options.maximum_consolidation_iterations = checked_extract(&value)?
+                }
+                "maximum_function_evaluations" => {
+                    options.maximum_function_evaluations = checked_extract(&value)?
+                }
+                "growth_rate" => options.growth_rate = checked_extract(&value)?,
+                "adaptive_growth" => options.adaptive_growth = checked_extract(&value)?,
+                "minimum_growth_rate" => options.minimum_growth_rate = checked_extract(&value)?,
+                "maximum_growth_rate" => options.maximum_growth_rate = checked_extract(&value)?,
+                "target_accepted_fraction" => {
+                    options.target_accepted_fraction = checked_extract(&value)?
+                }
+                "minimum_purity_reset" => options.minimum_purity_reset = checked_extract(&value)?,
+                "stop_on_pure_consolidation" => {
+                    options.stop_on_pure_consolidation = checked_extract(&value)?
+                }
+                "sampling" => options.sampling = sampling_options(Some(value.cast::<PyDict>()?))?,
+                "trimming" => options.trimming = trimming_options(Some(value.cast::<PyDict>()?))?,
+                "retain_iterations" => options.retain_iterations = checked_extract(&value)?,
+                "retain_samples" => options.retain_samples = checked_extract(&value)?,
+                "retain_evaluations" => options.retain_evaluations = checked_extract(&value)?,
+                "retain_regions" => options.retain_regions = checked_extract(&value)?,
+                "retain_trimming" => options.retain_trimming = checked_extract(&value)?,
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown sso_options option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// Retain the original Python exception from a copied sample-major model callback.
+pub(super) struct PythonEvaluator<'a, 'py> {
+    pub(super) py: Python<'py>,
+    pub(super) callback: Bound<'py, PyAny>,
+    pub(super) errors: &'a RefCell<Option<PyErr>>,
+}
+impl DesignEvaluator for PythonEvaluator<'_, '_> {
+    /// Return a copied checked deficit record for owned finite input rows, preserving original callback failures.
+    fn evaluate(&mut self, samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
+        match self
+            .callback
+            .call1((samples.to_owned().into_pyarray(self.py),))
+            .and_then(|value| {
+                Ok(value
+                    .extract::<PyRef<'_, PyDesignEvaluation>>()?
+                    .inner
+                    .clone())
+            }) {
+            Ok(value) => Ok(value),
+            Err(error) => callback_failure(self.errors, error),
+        }
+    }
+}
+
+/// Copy a result's native fields and replace reusable geometry with checked immutable wrappers.
+pub(super) fn trim_to_python<'py>(
+    py: Python<'py>,
+    result: &ComponentTrimResult,
+) -> PyResult<Bound<'py, PyDict>> {
+    let record = to_python(py, result)?
+        .into_bound(py)
+        .cast_into::<PyDict>()?;
+    record.set_item(
+        "candidate_regions",
+        regions_to_python(py, &result.candidate_regions)?,
+    )?;
+    Ok(record)
+}
+
+/// Preserve all native leanness evidence and expose the selected reusable region geometry.
+fn lean_to_python<'py>(
+    py: Python<'py>,
+    result: &ComponentLeannessResult,
+) -> PyResult<Bound<'py, PyDict>> {
+    let record = to_python(py, result)?
+        .into_bound(py)
+        .cast_into::<PyDict>()?;
+    record.set_item(
+        "candidate_regions",
+        regions_to_python(py, &result.candidate_regions)?,
+    )?;
+    Ok(record)
+}
+
+/// Copy unconditional iteration counts and timings, with None for disabled optional evidence.
+fn iteration_to_python<'py>(
+    py: Python<'py>,
+    result: &ComponentIterationRecord,
+) -> PyResult<Bound<'py, PyDict>> {
+    let record = to_python(py, result)?
+        .into_bound(py)
+        .cast_into::<PyDict>()?;
+    record.set_item(
+        "regions_before",
+        result
+            .regions_before
+            .as_ref()
+            .map(|value| regions_to_python(py, value))
+            .transpose()?,
+    )?;
+    record.set_item(
+        "regions_after",
+        result
+            .regions_after
+            .as_ref()
+            .map(|value| regions_to_python(py, value))
+            .transpose()?,
+    )?;
+    record.set_item(
+        "evaluation",
+        result.evaluation.as_ref().map(|value| PyDesignEvaluation {
+            inner: value.clone(),
+        }),
+    )?;
+    record.set_item(
+        "trimming",
+        result
+            .trimming
+            .as_ref()
+            .map(|value| trim_to_python(py, value))
+            .transpose()?,
+    )?;
+    record.set_item(
+        "leanness",
+        result
+            .leanness
+            .as_ref()
+            .map(|value| lean_to_python(py, value))
+            .transpose()?,
+    )?;
+    Ok(record)
+}
+
+/// Copy final geometry, native termination and work counters, and all requested diagnostic evidence.
+pub(super) fn result_to_python<'py>(
+    py: Python<'py>,
+    result: &ComponentOptimizationResult,
+) -> PyResult<Bound<'py, PyDict>> {
+    let record = to_python(py, result)?
+        .into_bound(py)
+        .cast_into::<PyDict>()?;
+    record.set_item(
+        "candidate_regions",
+        regions_to_python(py, &result.candidate_regions)?,
+    )?;
+    record.set_item(
+        "initial_regions",
+        regions_to_python(py, &result.initial_regions)?,
+    )?;
+    record.set_item(
+        "design_space",
+        PyDesignBox {
+            inner: result.design_space.clone(),
+        },
+    )?;
+    record.set_item(
+        "component_layout",
+        PyComponentLayout {
+            inner: result.component_layout.clone(),
+        },
+    )?;
+    record.set_item(
+        "final_leanness",
+        result
+            .final_leanness
+            .as_ref()
+            .map(|value| lean_to_python(py, value))
+            .transpose()?,
+    )?;
+    let iterations = PyList::empty(py);
+    for iteration in &result.iterations {
+        iterations.append(iteration_to_python(py, iteration)?)?;
+    }
+    record.set_item("iterations", iterations)?;
+    Ok(record)
+}
+
+/// Return native component options without resolving or changing optional phase limits.
+#[pyfunction]
+fn component_sso_defaults(py: Python<'_>) -> PyResult<Py<PyAny>> {
+    to_python(py, &ComponentSsoOptions::default())
+}
+
+/// Resolve optional phase counts through the native planner, including sample schedules and evaluation budgets.
+#[pyfunction(signature = (*, options=None))]
+fn component_phase_iterations(options: Option<&Bound<'_, PyDict>>) -> PyResult<(usize, usize)> {
+    sso_options(options)?
+        .phase_iterations()
+        .map_err(native_error)
+}
+
+/// Initialize concrete component geometry from contained finite seed/domain boxes and a complete layout.
+/// Kinds contains one native geometry name per component. None selects bounding_box for each component.
+/// Check numeric seed growth under options before constructing any region. Explicit Region inputs bypass this entry point.
+#[pyfunction(name = "initialize_component_regions", signature = (initial, domain, layout, kinds=None, *, geometry_work=None, options=None))]
+fn py_initialize<'py>(
+    py: Python<'py>,
+    initial: &PyDesignBox,
+    domain: &PyDesignBox,
+    layout: &PyComponentLayout,
+    #[pyo3(from_py_with = checked_extract)] kinds: Option<Vec<String>>,
+    geometry_work: Option<&Bound<'_, PyDict>>,
+    options: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Bound<'py, PyList>> {
+    sso_options(options)?
+        .validate_numeric_seed(&initial.inner)
+        .map_err(native_error)?;
+    let kinds = kinds.unwrap_or_else(|| vec!["bounding_box".into(); layout.inner.n_components()]);
+    let kinds = kinds
+        .iter()
+        .map(|kind| match kind.as_str() {
+            "bounding_box" => Ok(ComponentRegionKind::BoundingBox),
+            "convex_hull" => Ok(ComponentRegionKind::ConvexHull),
+            "planar" => Ok(ComponentRegionKind::Planar),
+            "corner_removal" => Ok(ComponentRegionKind::CornerRemoval),
+            _ => Err(PyValueError::new_err(format!(
+                "invalid region kind: {kind}"
+            ))),
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    regions_to_python(
+        py,
+        &initialize_component_regions(
+            &initial.inner,
+            &domain.inner,
+            &layout.inner,
+            &kinds,
+            &geometry_options(geometry_work)?,
+        )
+        .map_err(native_error)?,
+    )
+}
+
+/// Grow, sample, evaluate, and trim a Cartesian product of native component regions.
+/// Evaluator receives owned sample-major float64 arrays and returns DesignEvaluation.
+/// Progress receives independent iteration evidence; a strict Boolean True requests an ordinary stop.
+/// Optional trimming rankers request lazy measures through owned generator messages. A whole trimmer returns proposed geometry.
+/// Native code controls original work caps, validates containment and membership, and retains unknown completion separately.
+/// Return native counts, termination, geometry status, selected regions, and optional diagnostics.
+/// Finite sampled purity does not certify feasibility between evaluated designs.
+#[pyfunction(name = "optimize_components", signature = (evaluator, initial_regions, domain, layout, *, options=None, seed=0, progress=None, trimmer=None, cut_ranker=None, component_ranker=None, pass_ranker=None, ordering=None, strategy_limits=None))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Python keywords expose distinct model, geometry, and callback controls."
+)]
+fn py_optimize_components<'py>(
+    py: Python<'py>,
+    evaluator: Bound<'py, PyAny>,
+    initial_regions: &Bound<'py, PyAny>,
+    domain: &PyDesignBox,
+    layout: &PyComponentLayout,
+    options: Option<&Bound<'py, PyDict>>,
+    #[pyo3(from_py_with = checked_extract)] seed: u64,
+    progress: Option<Bound<'py, PyAny>>,
+    trimmer: Option<Bound<'py, PyAny>>,
+    cut_ranker: Option<Bound<'py, PyAny>>,
+    component_ranker: Option<Bound<'py, PyAny>>,
+    pass_ranker: Option<Bound<'py, PyAny>>,
+    ordering: Option<Bound<'py, PyAny>>,
+    strategy_limits: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let options = sso_options(options)?;
+    let regions = region_values(initial_regions)?;
+    let errors = RefCell::new(None);
+    let returned_regions = RefCell::new(Vec::new());
+    let mut evaluator = PythonEvaluator {
+        py,
+        callback: evaluator,
+        errors: &errors,
+    };
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut observed = |record: &ComponentIterationRecord| {
+        let result = iteration_to_python(py, record)
+            .and_then(|value| {
+                progress
+                    .as_ref()
+                    .expect("supplied progress callback")
+                    .call1((value,))
+            })
+            .and_then(|value| checked_extract::<bool>(&value));
+        match result {
+            Ok(stop) => stop,
+            Err(error) => {
+                let _: Result<()> = callback_failure(&errors, error);
+                true
+            }
+        }
+    };
+    let mut whole = trimmer.map(|callback| PythonWholeTrimmer {
+        callback,
+        errors: &errors,
+        returned_regions: &returned_regions,
+    });
+    let mut cut = |value: &mut ComponentCutDiagnostic<'_>| {
+        cut_rank(
+            cut_ranker.as_ref().expect("supplied cut ranker"),
+            value,
+            &errors,
+        )
+    };
+    let mut component = |value: &mut ComponentCutDiagnostic<'_>| {
+        cut_rank(
+            component_ranker
+                .as_ref()
+                .expect("supplied component ranker"),
+            value,
+            &errors,
+        )
+    };
+    let mut pass = |value: &mut ComponentPassDiagnostic<'_>| {
+        pass_rank(
+            pass_ranker.as_ref().expect("supplied pass ranker"),
+            value,
+            &errors,
+        )
+    };
+    let mut order = |scores: ndarray::ArrayView1<'_, f64>| {
+        let result = ordering
+            .as_ref()
+            .expect("supplied ordering callback")
+            .call1((scores.to_owned().into_pyarray(py),))
+            .and_then(|value| checked_extract::<Vec<Vec<usize>>>(&value));
+        match result {
+            Ok(value) => Ok(value),
+            Err(error) => callback_failure(&errors, error),
+        }
+    };
+    let mut callbacks = ComponentSsoCallbacks {
+        progress: progress
+            .as_ref()
+            .map(|_| &mut observed as &mut ComponentProgress<'_>),
+        ordering: ordering
+            .as_ref()
+            .map(|_| &mut order as &mut dyn designopt_sso::BoxOrdering),
+        trimming: ComponentTrimmingStrategies {
+            trimmer: whole
+                .as_mut()
+                .map(|value| value as &mut dyn ComponentWholeTrimmer),
+            rankings: ComponentRankingStrategies {
+                cut: cut_ranker
+                    .as_ref()
+                    .map(|_| &mut cut as &mut ComponentCutRanker<'_>),
+                component: component_ranker
+                    .as_ref()
+                    .map(|_| &mut component as &mut ComponentCutRanker<'_>),
+                pass: pass_ranker
+                    .as_ref()
+                    .map(|_| &mut pass as &mut ComponentPassRanker<'_>),
+            },
+            limits: parse_strategy_limits(strategy_limits)?,
+        },
+        ..ComponentSsoCallbacks::default()
+    };
+    let result = optimize_components_with_callbacks(
+        &mut evaluator,
+        &regions,
+        &domain.inner,
+        &layout.inner,
+        &options,
+        &mut rng,
+        &mut callbacks,
+    );
+    if let Some(error) = errors.borrow_mut().take() {
+        return Err(error);
+    }
+    if let Some(error) = take_region_error(returned_regions.borrow().iter()) {
+        return Err(error);
+    }
+    let mut result = finish_native(result, &regions)?;
+    result.random_provenance = Some(RandomProvenance {
+        algorithm: "ChaCha8Rng (rand_chacha 0.9)".into(),
+        seed,
+    });
+    result_to_python(py, &result)
+}
+
+/// Trim native component geometry against finite full-design samples and aligned Boolean labels/scores.
+/// Return reusable regions, actual residual exclusions, search completion, geometry status, and optional cut evidence.
+#[pyfunction(name = "trim_components", signature = (regions, layout, samples, acceptable, useful, scores, *, options=None, seed=0))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The aligned numerical evidence has distinct documented meanings."
+)]
+fn py_trim_components<'py>(
+    py: Python<'py>,
+    regions: &Bound<'py, PyAny>,
+    layout: &PyComponentLayout,
+    samples: RealArray2,
+    acceptable: BooleanArray1,
+    useful: BooleanArray1,
+    scores: RealArray1,
+    options: Option<&Bound<'py, PyDict>>,
+    #[pyo3(from_py_with = checked_extract)] seed: u64,
+) -> PyResult<Bound<'py, PyDict>> {
+    let owned_regions = region_values(regions)?;
+    trim_to_python(
+        py,
+        &finish_native(
+            trim_components(
+                &owned_regions,
+                &layout.inner,
+                samples.as_array(),
+                acceptable.0.view(),
+                useful.0.view(),
+                scores.as_array(),
+                &trimming_options(options)?,
+                &mut ChaCha8Rng::seed_from_u64(seed),
+            ),
+            &owned_regions,
+        )?,
+    )
+}
+
+/// Draw region-feasible full-design rows through native component sampling and declared custom providers.
+/// Return partial output and actual local proposal/filler counts if a configured work cap stops sampling.
+/// Dynamic provider distributions need not be uniform or independent.
+#[pyfunction(name = "sample_individual_feasible", signature = (regions, layout, count, *, options=None, seed=0))]
+fn py_sample_components(
+    py: Python<'_>,
+    regions: &Bound<'_, PyAny>,
+    layout: &PyComponentLayout,
+    #[pyo3(from_py_with = checked_extract)] count: usize,
+    options: Option<&Bound<'_, PyDict>>,
+    #[pyo3(from_py_with = checked_extract)] seed: u64,
+) -> PyResult<Py<PyAny>> {
+    let owned_regions = region_values(regions)?;
+    to_python(
+        py,
+        &finish_native(
+            sample_individual_feasible(
+                &owned_regions,
+                &layout.inner,
+                count,
+                &mut ChaCha8Rng::seed_from_u64(seed),
+                &sampling_options(options)?,
+            ),
+            &owned_regions,
+        )?,
+    )
+}
+
+/// Assemble full-design boundary-evidence rows without evaluating a model.
+/// Simple fills absent coordinates uniformly. Advanced inserts each component's shape into feasible complements.
+/// These auxiliary rows need not belong to the full region product or satisfy model requirements.
+#[pyfunction(name = "sample_component_shapes", signature = (regions, layout, *, shape_type="advanced", options=None, seed=0))]
+fn py_sample_shapes(
+    py: Python<'_>,
+    regions: &Bound<'_, PyAny>,
+    layout: &PyComponentLayout,
+    shape_type: &str,
+    options: Option<&Bound<'_, PyDict>>,
+    #[pyo3(from_py_with = checked_extract)] seed: u64,
+) -> PyResult<Py<PyAny>> {
+    let kind = match shape_type {
+        "simple" => ComponentShapeType::Simple,
+        "advanced" => ComponentShapeType::Advanced,
+        _ => {
+            return Err(PyValueError::new_err(
+                "shape_type must be simple or advanced",
+            ));
+        }
+    };
+    let owned_regions = region_values(regions)?;
+    to_python(
+        py,
+        &finish_native(
+            sample_component_shapes(
+                &owned_regions,
+                &layout.inner,
+                kind,
+                &mut ChaCha8Rng::seed_from_u64(seed),
+                &sampling_options(options)?,
+            ),
+            &owned_regions,
+        )?,
+    )
+}
+
+/// Register complete component geometry, sampling, trimming, and optimization interfaces.
+pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<PyComponentLayout>()?;
+    module.add_function(wrap_pyfunction!(component_sso_defaults, module)?)?;
+    module.add_function(wrap_pyfunction!(component_phase_iterations, module)?)?;
+    module.add_function(wrap_pyfunction!(py_initialize, module)?)?;
+    module.add_function(wrap_pyfunction!(py_optimize_components, module)?)?;
+    module.add_function(wrap_pyfunction!(py_trim_components, module)?)?;
+    module.add_function(wrap_pyfunction!(py_sample_components, module)?)?;
+    module.add_function(wrap_pyfunction!(py_sample_shapes, module)?)?;
+    module.add_function(wrap_pyfunction!(py_make_components_lean, module)?)?;
+    Ok(())
+}
+
+/// Remove non-useful evaluated evidence while protecting every initially joint acceptable/useful evaluated row.
+/// Auxiliary shape/padding rows are neither protected nor requested for removal. Return actual native cut and residual evidence.
+#[pyfunction(name = "make_components_lean", signature = (regions, layout, samples, acceptable, useful, scores, is_auxiliary, *, options=None))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Aligned evaluated and auxiliary evidence have independent mathematical meanings."
+)]
+fn py_make_components_lean<'py>(
+    py: Python<'py>,
+    regions: &Bound<'py, PyAny>,
+    layout: &PyComponentLayout,
+    samples: RealArray2,
+    acceptable: BooleanArray1,
+    useful: BooleanArray1,
+    scores: RealArray1,
+    is_auxiliary: BooleanArray1,
+    options: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let data = ComponentTrimData {
+        samples: samples.0,
+        acceptable: acceptable.0,
+        useful: useful.0,
+        score: scores.0,
+        is_auxiliary: is_auxiliary.0,
+    };
+    let owned_regions = region_values(regions)?;
+    lean_to_python(
+        py,
+        &finish_native(
+            make_components_lean(
+                &owned_regions,
+                &layout.inner,
+                &data,
+                &trimming_options(options)?,
+            ),
+            &owned_regions,
+        )?,
+    )
+}

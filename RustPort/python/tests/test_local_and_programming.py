@@ -1,0 +1,240 @@
+"""Protect local stationarity, callback failures, and native program certificates."""
+
+from collections.abc import Generator
+from traceback import extract_tb
+from typing import Literal
+import unittest
+
+import numpy as np
+from numpy.typing import ArrayLike
+
+from designopt_rust import (
+    DesignBox, LinearProgram, QuadraticProgram, limited_memory_bfgs, optimize_gradient,
+    solve_linear_program, solve_quadratic_program, trust_region, ackley, branin,
+)
+from designopt_rust.contracts import (
+    FloatArray, GradientMethod, GradientOptimizationResult, LocalOptions,
+    PointOptimizationResult, TrustRegionResult,
+)
+
+
+class NativeLocalAndProgrammingBehavior(unittest.TestCase):
+    """Check public candidates and independent numerical result evidence."""
+
+    def test_program_pivot_policy_and_preparation_evidence_describe_partial_work(self) -> None:
+        """One pivot exposes the selected rule; a denied repair keeps its supplied start."""
+        program = LinearProgram([-1.0, -2.0], [0.0, 0.0], [1.0, 1.0])
+        pivot_cases: tuple[tuple[Literal["dantzig", "bland"], list[float]], ...] = (
+            ("dantzig", [0.0, 1.0]), ("bland", [1.0, 0.0]),
+        )
+        for rule, point in pivot_cases:
+            result = solve_linear_program(program, options={"max_iterations": 1, "pivot_rule": rule})
+            self.assertEqual(result["status"], "max_iterations")
+            np.testing.assert_allclose(result["point"], point, atol=1e-12)
+        quadratic = QuadraticProgram([[1.0]], [0.0], [-3.0], [3.0],
+            constraints={"inequality_matrix": [[-1.0]], "inequality_rhs": [-1.0]})
+        stopped = solve_quadratic_program(quadratic, [-2.5], options={"feasibility_max_iterations": 0})
+        self.assertEqual(stopped["status"], "max_iterations")
+        self.assertEqual(stopped["n_iterations"], 0)
+        np.testing.assert_allclose(stopped["point"], [-2.5], atol=0.0)
+        self.assertIsNotNone(stopped["preparation_result"])
+
+    def test_benchmark_coefficients_change_values_and_reject_nonfinite_controls(self) -> None:
+        """Explicit coefficients change the landscape while omitted values keep published defaults."""
+        np.testing.assert_allclose(ackley([[1.0, 1.0]], a=10.0), [1.8126924692201816], rtol=1e-14)
+        np.testing.assert_allclose(branin([[0.0, 0.0]], a=2.0), [91.60211264227026], rtol=1e-14)
+        with self.assertRaises(ValueError):
+            ackley([[1.0]], c=np.inf)
+
+    def test_local_direction_methods_keep_stationarity_and_work_counts_truthful(self) -> None:
+        """Each selected native direction method minimizes the same bounded smooth scalar."""
+        methods: tuple[GradientMethod, ...] = ("steepest_descent", "conjugate_gradient", "quasi_newton", "modified_newton")
+        bounds = DesignBox([0.0], [1.0])
+        for method in methods:
+            calls = 0
+
+            def scalar(point: FloatArray) -> float:
+                """Return the full finite quadratic and count actual callback work."""
+                nonlocal calls
+                calls += 1
+                return float((point[0] - 0.25) ** 2)
+
+            def gradient(point: FloatArray) -> FloatArray:
+                """Return the complete analytic scalar gradient."""
+                return np.array([2.0 * (point[0] - 0.25)])
+
+            def hessian(point: FloatArray) -> FloatArray:
+                """Return the full symmetric positive-definite scalar Hessian."""
+                return np.array([[2.0]])
+
+            with self.subTest(method=method):
+                options: LocalOptions = {
+                    "max_iterations": 200, "objective_tolerance": 0.0,
+                    "gradient_tolerance": 1e-5, "line_search": {"kind": "armijo", "max_iterations": 80},
+                    "retain_derivatives": False, "retain_line_search": False,
+                }
+                result = optimize_gradient(method, scalar, [0.9], bounds, gradient=gradient,
+                    hessian=hessian if method == "modified_newton" else None,
+                    options=options)
+                self.assertTrue(result["success"], result["message"])
+                self.assertTrue(result["feasible"])
+                self.assertEqual(result["method"], method)
+                self.assertEqual(result["counts"]["objective"], calls)
+                np.testing.assert_allclose(result["point"], [0.25], atol=1e-4)
+                norm = result["projected_gradient_norm"]
+                assert norm is not None
+                self.assertLessEqual(norm, 1e-5)
+                for record in result["history"]:
+                    self.assertIsNone(record["gradient"])
+                    self.assertIsNone(record["line_search"])
+
+    def test_convergence_callback_error_preserves_identity_without_more_python_model_work(self) -> None:
+        """A bool-only native stop callback still propagates its original Python failure."""
+        sentinel = LookupError("convergence callback failed")
+        failed = False
+        later_calls: list[bool] = []
+
+        def scalar(point: FloatArray) -> float:
+            """Record any model work after the convergence callback already failed."""
+            if failed:
+                later_calls.append(True)
+            return float((point[0] - 0.25) ** 2)
+
+        def convergence(old: float, new: float, iteration: int) -> bool:
+            """Raise one retained exception instead of returning a progress decision."""
+            nonlocal failed
+            failed = True
+            raise sentinel
+
+        with self.assertRaises(LookupError) as context:
+            optimize_gradient("quasi_newton", scalar, [0.9], DesignBox([0.0], [1.0]), convergence=convergence)
+        self.assertIs(context.exception, sentinel)
+        self.assertEqual(later_calls, [])
+
+    def test_programs_keep_optimality_infeasibility_and_unboundedness_distinct(self) -> None:
+        """Small coefficient models return valid numerical certificates or explicit failure evidence."""
+        bounded = solve_linear_program(LinearProgram([-1.0], [0.0], [1.0]))
+        self.assertTrue(bounded["success"])
+        self.assertEqual(bounded["status"], "optimal")
+        np.testing.assert_allclose(bounded["point"], [1.0], atol=1e-9)
+        self.assertLessEqual(bounded["evidence"]["primal_residual"], 1e-9)
+        unbounded = solve_linear_program(LinearProgram([-1.0], [0.0], [np.inf]))
+        self.assertFalse(unbounded["success"])
+        self.assertEqual(unbounded["status"], "unbounded")
+        self.assertIsNotNone(unbounded["unbounded_ray"])
+        impossible = solve_linear_program(LinearProgram([0.0], [-np.inf], [np.inf], constraints={
+            "inequality_matrix": [[1.0], [-1.0]], "inequality_rhs": [0.0, -1.0],
+        }))
+        self.assertFalse(impossible["success"])
+        self.assertEqual(impossible["status"], "infeasible")
+        certificate = impossible["infeasibility_certificate"]
+        assert certificate is not None
+        self.assertGreater(certificate["contradiction"], 0.0)
+        quadratic = solve_quadratic_program(QuadraticProgram([[1.0]], [-0.5], [0.0], [1.0]), [0.9], options={"retain_history": False})
+        self.assertTrue(quadratic["success"], quadratic["message"])
+        self.assertEqual(quadratic["status"], "optimal")
+        np.testing.assert_allclose(quadratic["point"], [0.25], atol=1e-9)
+        self.assertEqual(quadratic["history"], [])
+
+    def test_local_derivative_generators_use_actual_counted_objective_contexts(self) -> None:
+        """Limited-memory, Newton, and trust-region providers observe real bounded scalar work."""
+        methods: tuple[Literal["limited_memory_bfgs", "modified_newton", "trust_region"], ...] = (
+            "limited_memory_bfgs", "modified_newton", "trust_region",
+        )
+        for method in methods:
+            calls = 0
+            requests = 0
+
+            def scalar(point: FloatArray) -> float:
+                """Count physical objective work and mutate only its independent callback array."""
+                nonlocal calls
+                calls += 1
+                value = float((point[0] - 0.25) ** 2)
+                point[:] = 999.0
+                return value
+
+            def gradient(point: FloatArray) -> Generator[FloatArray, float, FloatArray]:
+                """Observe the original scalar through a counted request, then return its exact derivative."""
+                nonlocal requests
+                requests += 1
+                value = yield point.copy()
+                self.assertAlmostEqual(value, float((point[0] - 0.25) ** 2))
+                derivative = np.array([2.0 * (point[0] - 0.25)])
+                point[:] = 999.0
+                return derivative
+
+            def hessian(point: FloatArray) -> Generator[FloatArray, float, FloatArray]:
+                """Observe a separate counted original scalar and return the known symmetric Hessian."""
+                nonlocal requests
+                requests += 1
+                value = yield point.copy()
+                self.assertAlmostEqual(value, float((point[0] - 0.25) ** 2))
+                return np.array([[2.0]])
+
+            result: PointOptimizationResult | GradientOptimizationResult | TrustRegionResult
+            if method == "limited_memory_bfgs":
+                result = limited_memory_bfgs(scalar, [0.9], DesignBox([0.0], [1.0]), gradient=gradient)
+            elif method == "modified_newton":
+                result = optimize_gradient(method, scalar, [0.9], DesignBox([0.0], [1.0]),
+                    gradient=gradient, hessian=hessian)
+            else:
+                result = trust_region(scalar, [0.9], DesignBox([0.0], [1.0]), gradient=gradient, hessian=hessian)
+            with self.subTest(method=method):
+                self.assertTrue(result["success"], result["message"])
+                np.testing.assert_allclose(result["point"], [0.25], atol=1e-5)
+                self.assertEqual(result["counts"]["objective"], calls)
+                self.assertGreater(requests, 0)
+                self.assertGreaterEqual(calls, requests)
+
+    def test_local_derivative_work_limits_close_generators_and_preserve_python_failures(self) -> None:
+        """Blocked provider requests retain native budget stops; send failures retain their original exception."""
+        closed: list[bool] = []
+
+        def blocked(point: FloatArray) -> Generator[FloatArray, float, FloatArray]:
+            """Keep a suspended request observable through deterministic generator cleanup."""
+            try:
+                yield point.copy()
+                return np.array([1.0])
+            finally:
+                closed.append(True)
+
+        result = limited_memory_bfgs(lambda point: float(point[0] ** 2), [0.5], DesignBox([0.0], [1.0]),
+            gradient=blocked, options={"max_evaluations": 1})
+        self.assertEqual(result["status"], "max_evaluations")
+        self.assertEqual(result["counts"]["objective"], 1)
+        self.assertFalse(result["success"])
+        self.assertEqual(closed, [True])
+        sentinel = LookupError("local counted derivative failed")
+
+        def failed(point: FloatArray) -> Generator[FloatArray, float, FloatArray]:
+            """Raise the same exception after one successful counted scalar request."""
+            yield point.copy()
+            raise sentinel
+
+        with self.assertRaises(LookupError) as context:
+            limited_memory_bfgs(lambda point: float(point[0] ** 2), [0.5], DesignBox([0.0], [1.0]), gradient=failed)
+        self.assertIs(context.exception, sentinel)
+
+        class FailedArray:
+            """Raise one retained Python exception when native derivative-result parsing requests an array."""
+
+            def __array__(self, dtype: np.dtype[np.float64] | None = None, copy: bool | None = None) -> FloatArray:
+                """Reject conversion without changing the original callback exception instance."""
+                raise sentinel
+
+        def failed_result(point: FloatArray) -> Generator[FloatArray, float, ArrayLike]:
+            """Return an array provider whose conversion raises after a counted native scalar request."""
+            yield point.copy()
+            return FailedArray()
+
+        try:
+            limited_memory_bfgs(lambda point: float(point[0] ** 2), [0.5], DesignBox([0.0], [1.0]), gradient=failed_result)
+        except LookupError as error:
+            self.assertIs(error, sentinel)
+            self.assertIn("__array__", [frame.name for frame in extract_tb(error.__traceback__)])
+        else:
+            self.fail("derivative return-array parsing must preserve its original Python exception")
+
+
+if __name__ == "__main__":
+    unittest.main()

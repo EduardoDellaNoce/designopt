@@ -1,0 +1,67 @@
+// Current compiled C API macro definitions, copied from preserved source context.
+macro_rules! export {
+    ($(#[$doc:meta])* fn $name:ident($($arg:ident: $ty:ty),* $(,)?) error = $error:expr;
+        outputs = [$($output:ident),+ $(,)?]; $body:block) => {
+        $(#[$doc])*
+        ///
+        /// # Safety
+        /// Follow designopt.h pointer validity, ownership, and nonalias rules.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name($($arg: $ty),*) -> Status {
+            // SAFETY: The caller supplies valid output slots. Clear each valid
+            // slot before rejecting a detectable error-output alignment fault.
+            // The caller still owns foreign allocation validity and nonaliasing.
+            unsafe { boundary_prepared($error, || {
+                let mut first = None;
+                $(if let Err(fault) = clear($output) {
+                    if first.is_none() { first = Some(fault); }
+                })+
+                match first { Some(fault) => Err(fault), None => Ok(()) }
+            }, || $body) }
+        }
+    };
+    ($(#[$doc:meta])* fn $name:ident($($arg:ident: $ty:ty),* $(,)?) error = $error:expr; $body:block) => {
+        $(#[$doc])*
+        ///
+        /// # Safety
+        /// Follow designopt.h pointer validity, ownership, and nonalias rules.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name($($arg: $ty),*) -> Status {
+            // SAFETY: The foreign caller guarantees the documented pointer
+            // storage contract. The body checks handles, sizes, and threads.
+            unsafe { boundary($error, || $body) }
+        }
+    };
+}
+
+
+macro_rules! scalar_accessor {
+    ($name:ident, $ty:ty, $variant:ident, $convert:expr, $label:literal) => {
+        export! {
+            #[doc = concat!("Read an exact ", $label, " value into caller storage; reject other kinds.")]
+            fn $name(v: *const DoptValue, out: *mut $ty) error = ptr::null_mut(); {
+                pointers::span(out, 1)?;
+                let value = handles::with::<StoredValue, _>(v as usize, Kind::Value, |v| match &v.value {
+                    Value::$variant(value) => Ok(($convert)(*value)),
+                    _ => Err(Fault::expected($label)),
+                })?;
+                pointers::put(out, value)
+            }
+        }
+    };
+}
+
+// Only source syntax is checked. These fixture bodies are never compiled or executed.
+export! {
+    fn dopt_plain() error = ptr::null_mut(); { Ok(()) }
+}
+export! {
+    fn dopt_prepared(out: *mut *mut DoptValue) error = ptr::null_mut(); outputs = [out]; { Ok(()) }
+}
+export! {
+    fn dopt_multiple_outputs(first: *mut *mut DoptValue, second: *mut *mut DoptValue,)
+        error = ptr::null_mut(); outputs = [first, second,]; { Ok(()) }
+}
+scalar_accessor!(dopt_scalar, u8, Bool, u8::from, "Bool");
+#[unsafe(no_mangle)]
+pub extern "C" fn dopt_direct() -> u32 { 0 }

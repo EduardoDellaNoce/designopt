@@ -1,0 +1,18 @@
+[package]
+name = "designopt-plotting"
+description = "Native SVG exports for numerical optimization and engineering data"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+designopt-core = { path = "../designopt-core" }
+ndarray.workspace = true
+tempfile = "3"
+
+[dev-dependencies]
+quick-xml = "0.39"
+
+[lints]
+workspace = true

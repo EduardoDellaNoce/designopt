@@ -1,0 +1,153 @@
+"""Protect original-model constrained evidence and callback failures across native transformations."""
+
+import unittest
+
+import numpy as np
+
+from designopt_rust import ConstraintResiduals, DesignBox, PointBounds, find_feasible_start, optimize_constrained
+from designopt_rust.contracts import ConstrainedMethod, FloatArray
+
+
+class NativeConstrainedBehavior(unittest.TestCase):
+    """Check physical results independently of transformed inner solver success."""
+
+    def test_initial_constraint_denial_preserves_charged_partial_objective(self) -> None:
+        """A one-row limit preserves only the target-approved objective-only result fields."""
+        methods: tuple[ConstrainedMethod, ...] = ("penalty", "augmented_lagrangian",
+            "sequential_linear_programming", "sequential_quadratic_programming", "moving_asymptotes")
+
+        def forbidden(point: FloatArray) -> ConstraintResiduals:
+            """Fail if the exhausted ledger invokes the constraint callback."""
+            self.fail("one-row limit must deny the initial constraint callback")
+
+        for method in methods:
+            with self.subTest(method=method):
+                result = optimize_constrained(method, lambda x: 7.0, forbidden, [0.0],
+                    PointBounds([-1.0], [1.0]), inequality_tolerances=[1e-6],
+                    options={"common": {"max_evaluations": 1}})
+                self.assertEqual(result["status"], "max_evaluations")
+                self.assertEqual(result["counts"]["objective"], 1)
+                self.assertEqual(result["counts"]["constraints"], 0)
+                expected = None if method in ("penalty", "augmented_lagrangian") else 7.0
+                self.assertEqual(result["objective_value"], expected)
+                self.assertIsNone(result["final_constraints"])
+                self.assertIsNone(result["feasible"])
+                self.assertFalse(result["success"] or result["final_checked"])
+
+    def test_outward_infinite_bounds_preserve_the_half_plane_optimum(self) -> None:
+        """Finite relative moves and unbounded quadratic models reach the analytic projection."""
+        methods: tuple[ConstrainedMethod, ...] = ("sequential_linear_programming",
+            "sequential_quadratic_programming", "augmented_lagrangian", "penalty")
+        for method in methods:
+            with self.subTest(method=method):
+                result = optimize_constrained(method,
+                    lambda x: float((x[0] - 2.0) ** 2 + (x[1] + 1.0) ** 2),
+                    lambda x: ConstraintResiduals([x[0] + x[1]]), [0.0, 0.0],
+                    PointBounds.unbounded(2), inequality_tolerances=[1e-6])
+                np.testing.assert_allclose(result["point"], [1.5, -1.5], atol=1e-4)
+                self.assertIs(result["feasible"], True)
+
+    def test_sequential_models_keep_original_counts_and_model_solver_evidence(self) -> None:
+        """Native affine and quadratic subproblems reach the same active physical constraint."""
+        methods: tuple[ConstrainedMethod, ...] = ("sequential_linear_programming", "sequential_quadratic_programming")
+        for method in methods:
+            with self.subTest(method=method):
+                result = optimize_constrained(method, lambda point: float((point[0] - 1.0) ** 2),
+                    lambda point: ConstraintResiduals([point[0] - 0.5]), [0.0],
+                    DesignBox([-2.0], [2.0]), inequality_tolerances=[1e-6],
+                    options={"simplex_options": {"retain_history": True}} if method == "sequential_linear_programming" else {"quadratic_program_options": {"retain_history": True}})
+                self.assertTrue(result["success"], result["message"])
+                np.testing.assert_allclose(result["point"], [0.5], atol=2e-6)
+                self.assertTrue(result["final_checked"])
+                self.assertGreater(result["counts"]["subproblems"], 0)
+                self.assertTrue(any(record["program_result"] is not None for record in result["history"]))
+
+    def test_feasible_start_separates_residual_recovery_from_objective_optimization(self) -> None:
+        """A strict interior start uses only residual calls and retains absent zero-budget evidence."""
+        calls = 0
+
+        def residuals(point: FloatArray) -> ConstraintResiduals:
+            """Count original residual calls for the one-dimensional feasible half interval."""
+            nonlocal calls
+            calls += 1
+            return ConstraintResiduals([point[0] - 0.5])
+
+        result = find_feasible_start(residuals, [0.9], DesignBox([0.0], [1.0]),
+            inequality_tolerances=[1e-6], options={"strict_margin": 0.1, "random_restarts": 0})
+        self.assertTrue(result["success"])
+        self.assertTrue(result["feasible"] and result["final_checked"])
+        self.assertEqual(result["counts"]["objective"], 0)
+        self.assertEqual(result["counts"]["constraints"], calls)
+        assert result["constraints"] is not None
+        self.assertLessEqual(result["constraints"].inequality[0], -0.1)
+        empty = find_feasible_start(residuals, [0.9], DesignBox([0.0], [1.0]),
+            inequality_tolerances=[1e-6], options={"max_evaluations": 0})
+        self.assertIsNone(empty["constraints"])
+        self.assertIsNone(empty["feasible"])
+        self.assertEqual(empty["status"], "max_evaluations")
+        self.assertFalse(empty["success"] or empty["final_checked"])
+
+    def test_transformations_keep_physical_objectives_and_verified_endpoints(self) -> None:
+        """Native penalty, barrier, and multiplier updates reach the known active-constraint optimum."""
+        methods: tuple[ConstrainedMethod, ...] = ("penalty", "log_barrier", "augmented_lagrangian")
+        for method in methods:
+            objective_calls = 0
+            constraint_calls = 0
+
+            def scalar(point: FloatArray) -> float:
+                """Return the physical scalar before any native transformation."""
+                nonlocal objective_calls
+                objective_calls += 1
+                return float((point[0] - 1.0) ** 2)
+
+            def residuals(point: FloatArray) -> ConstraintResiduals:
+                """Return the physical upper-bound residual and count actual invocations."""
+                nonlocal constraint_calls
+                constraint_calls += 1
+                return ConstraintResiduals([point[0] - 0.5])
+
+            with self.subTest(method=method):
+                result = optimize_constrained(method, scalar, residuals, [0.0], DesignBox([-2.0], [2.0]), inequality_tolerances=[1e-6])
+                self.assertTrue(result["success"], result["message"])
+                self.assertTrue(result["final_checked"] and result["feasible"] and result["converged"])
+                np.testing.assert_allclose(result["point"], [0.5], atol=3e-6)
+                assert result["objective_value"] is not None
+                self.assertAlmostEqual(result["objective_value"], 0.25, delta=3e-6)
+                self.assertEqual(result["counts"]["objective"], objective_calls)
+                self.assertEqual(result["counts"]["constraints"], constraint_calls)
+                for record in result["history"]:
+                    self.assertIsNotNone(record["inner_result"])
+                    self.assertIsNone(record["program_result"])
+
+    def test_zero_budget_and_callback_failure_do_not_create_physical_evidence(self) -> None:
+        """No callback runs at zero budget; callback exceptions retain their exact identity."""
+        def unexpected(point: FloatArray) -> float:
+            """Fail if the zero objective budget permits model work."""
+            self.fail("zero objective budget must prevent model work")
+
+        def residuals(point: FloatArray) -> ConstraintResiduals:
+            """Return a finite residual for a later error-preservation probe."""
+            return ConstraintResiduals([point[0]])
+
+        bounds = DesignBox([-1.0], [1.0])
+        result = optimize_constrained("penalty", unexpected, residuals, [0.0], bounds,
+            inequality_tolerances=[1e-6], options={"common": {"max_evaluations": 0}})
+        self.assertEqual(result["status"], "max_evaluations")
+        self.assertIsNone(result["objective_value"])
+        self.assertIsNone(result["final_constraints"])
+        self.assertIsNone(result["feasible"])
+        self.assertFalse(result["success"] or result["feasible"] or result["final_checked"])
+        sentinel = LookupError("physical constraint callback failed")
+
+        def failed_residuals(point: FloatArray) -> ConstraintResiduals:
+            """Raise one specific exception through the native constraint adapter."""
+            raise sentinel
+
+        with self.assertRaises(LookupError) as context:
+            optimize_constrained("penalty", lambda point: float(point[0] ** 2), failed_residuals,
+                [0.0], bounds, inequality_tolerances=[1e-6])
+        self.assertIs(context.exception, sentinel)
+
+
+if __name__ == "__main__":
+    unittest.main()

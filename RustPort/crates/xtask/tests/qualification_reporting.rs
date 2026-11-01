@@ -1,0 +1,683 @@
+//! Protect CLI validation, current package discovery, and truthful failed-command reports.
+
+use serde_json::Value;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+struct Fixture {
+    root: PathBuf,
+}
+
+impl Fixture {
+    /// Create an isolated Rust workspace below the test artifact directory.
+    /// The returned fixture owns every created file and removes them when dropped.
+    fn new() -> Self {
+        let target = env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(env::temp_dir);
+        // Keep nested linker paths short without changing any system long-path setting.
+        let output = target
+            .ancestors()
+            .find(|path| path.file_name().is_some_and(|name| name == ".artifacts"))
+            .unwrap_or(&target);
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos();
+        let root = output.join(format!(
+            "xtq-{}-{:?}-{nonce:x}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir_all(root.join("RustPort")).expect("create test workspace");
+        fs::create_dir(root.join(".artifacts")).expect("create artifact root");
+        fs::write(
+            root.join("RustPort/Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"2\"\n",
+        )
+        .expect("write workspace manifest");
+        let fixture = Self { root };
+        fixture.add_package("native_first", "");
+        fixture.add_package("optional_python", "[features]\npython = []\n");
+        fixture
+    }
+
+    /// Add a small library package with optional manifest content to this fixture.
+    /// Inputs are fixture-controlled names and TOML text. No compiler process runs here.
+    fn add_package(&self, name: &str, extra_manifest: &str) {
+        let package = self.root.join("RustPort/crates").join(name);
+        fs::create_dir_all(package.join("src")).expect("create package source folder");
+        fs::write(package.join("Cargo.toml"), format!("[package]\nname = {name:?}\nversion = \"0.1.0\"\nedition = \"2024\"\n{extra_manifest}"))
+            .expect("write package manifest");
+        fs::write(package.join("src/lib.rs"), "//! Fixture library.\n")
+            .expect("write package source");
+    }
+
+    /// Run a command with fixture-local outputs and supplied extra arguments.
+    /// Return captured process output. The child process alone receives local environment settings.
+    fn execute(&self, action: &str, folder: &str, extra: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .arg(action)
+            .arg("--manifest-path")
+            .arg(self.root.join("RustPort/Cargo.toml"))
+            .arg("--artifacts")
+            .arg(self.root.join(".artifacts").join(folder))
+            .arg("--offline")
+            .arg("--cargo")
+            .arg(env!("CARGO"))
+            .args(extra)
+            .output()
+            .expect("run qualification CLI")
+    }
+
+    /// Read a fixture result JSON file and return its parsed value.
+    /// Invalid or missing evidence fails the calling test.
+    fn report(&self, folder: &str) -> Value {
+        serde_json::from_slice(
+            &fs::read(
+                self.root
+                    .join(".artifacts")
+                    .join(folder)
+                    .join("results.json"),
+            )
+            .expect("result file exists"),
+        )
+        .expect("result JSON is valid")
+    }
+}
+
+impl Drop for Fixture {
+    /// Remove all fixture files after a test, including during unwinding.
+    /// The owned path is a unique folder created by Fixture::new.
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Invalid CLI options return a usage error before running any check.
+/// This test supplies conflicting policies and an unknown lane, and checks their diagnostics.
+#[test]
+fn invalid_options_reject_conflicting_policies_and_unknown_lanes() {
+    for options in [
+        vec![
+            "inventory",
+            "--artifacts",
+            "unused",
+            "--fail-fast",
+            "--continue-all",
+        ],
+        vec!["inventory", "--artifacts", "unused", "--lane", "unknown"],
+        vec!["inventory"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .args(options)
+            .output()
+            .expect("run CLI");
+        assert_eq!(output.status.code(), Some(2));
+        assert!(
+            !output.stderr.is_empty(),
+            "invalid input needs a diagnostic"
+        );
+    }
+}
+
+/// Inventory discovers newly added packages and excludes optional Python packages by default.
+/// A disposable workspace has no Git metadata. No package list is supplied to the runner.
+#[test]
+fn inventory_discovers_current_packages_without_git_metadata() {
+    let fixture = Fixture::new();
+    fixture.add_package(
+        "native_added_later",
+        "[dependencies]\nnative_first = { path = \"../native_first\" }\n",
+    );
+    assert!(!fixture.root.join(".git").exists());
+    let output = fixture.execute("inventory", "current", &[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = fixture.report("current");
+    assert_eq!(report["status"], "passed");
+    assert_eq!(
+        report["selected_packages"],
+        serde_json::json!(["native_added_later", "native_first"])
+    );
+    let packages = report["packages"].as_array().expect("package inventory");
+    let added = packages
+        .iter()
+        .find(|package| package["name"] == "native_added_later")
+        .expect("new package");
+    assert_eq!(
+        added["workspace_dependencies"],
+        serde_json::json!(["native_first"])
+    );
+    assert!(
+        packages
+            .iter()
+            .any(|package| package["name"] == "optional_python" && package["lane"] == "python")
+    );
+    let repeated = fixture.execute("inventory", "current", &[]);
+    assert_eq!(
+        repeated.status.code(),
+        Some(2),
+        "existing evidence must not be overwritten"
+    );
+}
+
+/// An explicit target directory receives actual Cargo products and appears in the result.
+/// A small headless binary proves the override reaches both compilation and entry-point execution.
+#[test]
+fn explicit_target_directory_receives_cargo_products_and_is_reported() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.root.join("RustPort/crates/native_first/src/main.rs"),
+        "/// Report successful headless execution.\nfn main() { println!(\"target override binary ran\"); }\n",
+    )
+    .expect("write headless fixture binary");
+    let target = fixture.root.join(".artifacts/short-build");
+    let output = fixture.execute(
+        "test",
+        "target-override",
+        &[
+            "--package",
+            "native_first",
+            "--target-dir",
+            target.to_str().expect("fixture target path"),
+        ],
+    );
+    let report = fixture.report("target-override");
+    assert!(
+        output.status.success(),
+        "{}\n{report}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        Path::new(
+            report["target_directory"]
+                .as_str()
+                .expect("reported target")
+        ),
+        target.canonicalize().expect("created target directory")
+    );
+    assert!(
+        target
+            .join("debug")
+            .join(format!("native_first{}", env::consts::EXE_SUFFIX))
+            .is_file(),
+        "Cargo must put the executable in the selected directory"
+    );
+    assert!(
+        !fixture
+            .root
+            .join(".artifacts/target-override/build")
+            .exists(),
+        "the default directory must remain unused"
+    );
+}
+
+/// A missing Cargo executable returns failure and retains a machine-readable launch error.
+/// The test injects a nonexistent path. It changes no process-wide environment or tool installation.
+#[test]
+fn missing_required_product_records_failure_without_a_success_signal() {
+    let fixture = Fixture::new();
+    let missing = fixture.root.join("missing-cargo-executable");
+    let output = fixture.execute(
+        "inventory",
+        "missing-product",
+        &["--cargo", missing.to_str().expect("fixture path")],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let report = fixture.report("missing-product");
+    assert_eq!(report["status"], "failed");
+    assert_eq!(report["steps"][0]["status"], "failed");
+    assert!(report["steps"][0]["exit_code"].is_null());
+    assert!(
+        report["steps"][0]["error"]
+            .as_str()
+            .expect("launch error")
+            .contains("missing-cargo-executable")
+    );
+    for stream in ["stdout", "stderr"] {
+        let path = report["steps"][0][stream].as_str().expect("log path");
+        assert!(Path::new(path).is_file(), "both output logs must exist");
+    }
+}
+
+/// Failed behavior tests stop later checks by default, while continued checking retains failures.
+/// Two tiny packages provide one deliberate compile error and one independent passing test target.
+#[test]
+fn failure_policy_controls_later_checks_without_hiding_failure() {
+    let fixture = Fixture::new();
+    fixture.add_package("native_second", "");
+    fs::write(
+        fixture.root.join("RustPort/crates/native_first/src/lib.rs"),
+        "compile_error!(\"intentional test fixture failure\");\n",
+    )
+    .expect("write deliberate compile error");
+    for (folder, policy, expected_later) in [
+        ("fail-fast", "--fail-fast", "not_run"),
+        ("continued", "--continue-all", "passed"),
+    ] {
+        let output = fixture.execute("test", folder, &[policy]);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report = fixture.report(folder);
+        assert_eq!(report["status"], "failed");
+        let steps = report["steps"].as_array().expect("command results");
+        let first = steps
+            .iter()
+            .find(|step| step["label"] == "native_first: behavior tests")
+            .expect("first test command");
+        assert_eq!(first["status"], "failed");
+        assert_eq!(first["exit_code"], 101);
+        let later = steps
+            .iter()
+            .find(|step| step["label"] == "native_second: behavior tests")
+            .expect("later test command");
+        let diagnostic = later["stderr"]
+            .as_str()
+            .and_then(|path| fs::read_to_string(path).ok())
+            .unwrap_or_default();
+        assert_eq!(later["status"], expected_later, "{diagnostic}");
+    }
+}
+
+/// Native selection rejects an optional Python workspace dependency activated by a default feature.
+/// The fixture supplies dependency metadata only. No Python package or interpreter is needed.
+#[test]
+fn native_inventory_rejects_default_enabled_python_dependency() {
+    let fixture = Fixture::new();
+    fixture.add_package("native_first", "[dependencies]\noptional_python = { path = \"../optional_python\", optional = true }\n[features]\ndefault = [\"dep:optional_python\"]\n");
+    let output = fixture.execute("inventory", "default-python", &[]);
+    assert_eq!(output.status.code(), Some(1));
+    let report = fixture.report("default-python");
+    assert_eq!(report["status"], "failed");
+    assert!(
+        report["error"]
+            .as_str()
+            .expect("selection diagnostic")
+            .contains("requires optional_python from lane python")
+    );
+}
+
+/// Explicit foreign selection discovers the bridge and C API without selecting native or Python packages.
+/// A small workspace without Git metadata also verifies that default native selection excludes both foreign packages.
+#[test]
+fn foreign_inventory_selects_declared_packages_and_preserves_native_selection() {
+    let fixture = Fixture::new();
+    fixture.add_package("designopt-core", "");
+    fixture.add_package("designopt-bridge", "[package.metadata.qualification]\nlane = \"foreign\"\n[dependencies]\ndesignopt-core = { path = \"../designopt-core\" }\n");
+    fixture.add_package("designopt-capi", "[package.metadata.qualification]\nlane = \"foreign\"\n[dependencies]\ndesignopt-bridge = { path = \"../designopt-bridge\" }\n");
+    assert!(!fixture.root.join(".git").exists());
+    for (folder, extra, expected) in [
+        (
+            "foreign-current",
+            vec!["--lane", "foreign"],
+            serde_json::json!(["designopt-bridge", "designopt-capi"]),
+        ),
+        (
+            "native-with-foreign",
+            vec![],
+            serde_json::json!(["designopt-core", "native_first"]),
+        ),
+    ] {
+        let output = fixture.execute("inventory", folder, &extra);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report = fixture.report(folder);
+        assert_eq!(report["status"], "passed");
+        assert_eq!(report["selected_packages"], expected);
+    }
+}
+
+/// A C API dependency cannot bypass the bridge, including through an optional renamed edge.
+/// Current Cargo metadata identifies the real dependency. Inventory fails before any compilation or runtime command.
+#[test]
+fn foreign_inventory_rejects_a_declared_dependency_outside_the_capi_boundary() {
+    let fixture = Fixture::new();
+    fixture.add_package("designopt-core", "");
+    fixture.add_package(
+        "designopt-bridge",
+        "[package.metadata.qualification]\nlane = \"foreign\"\n",
+    );
+    fixture.add_package("designopt-capi", "[package.metadata.qualification]\nlane = \"foreign\"\n[dependencies]\ndesignopt-bridge = { path = \"../designopt-bridge\" }\nnative_alias = { package = \"designopt-core\", path = \"../designopt-core\", optional = true }\n");
+    let output = fixture.execute(
+        "inventory",
+        "foreign-wrong-boundary",
+        &["--lane", "foreign"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let report = fixture.report("foreign-wrong-boundary");
+    assert_eq!(report["status"], "failed");
+    let diagnostic = report["error"].as_str().expect("boundary diagnostic");
+    assert!(
+        diagnostic.contains("designopt-capi declares forbidden dependency designopt-core"),
+        "{diagnostic}"
+    );
+    assert!(diagnostic.contains("native_alias"), "{diagnostic}");
+    assert!(
+        report["steps"]
+            .as_array()
+            .expect("steps")
+            .iter()
+            .all(|step| step["group"] == "inventory")
+    );
+}
+
+/// Declared headless binaries run without options despite optional GUI support and retain unsuccessful exit codes.
+/// Two fixture binaries prove automatic discovery, the runtime policy, continued execution, and failure propagation.
+#[test]
+fn native_binary_discovery_runs_entry_points_and_preserves_exit_codes() {
+    let fixture = Fixture::new();
+    fixture.add_package("native_first", "[features]\ndefault = []\ngui = []\n[package.metadata.qualification]\nbinary_runtime = \"headless\"\n");
+    let binary_directory = fixture.root.join("RustPort/crates/native_first/src/bin");
+    fs::create_dir(&binary_directory).expect("create binary source folder");
+    fs::write(
+        binary_directory.join("first_discovered.rs"),
+        "/// Return a deliberate fixture exit code.\nfn main() { std::process::exit(7); }\n",
+    )
+    .expect("write unsuccessful native binary");
+    fs::write(binary_directory.join("newly_added.rs"), "/// Require no command-line options and report execution.\nfn main() { assert_eq!(std::env::args_os().count(), 1); println!(\"new binary ran with no options\"); }\n")
+        .expect("write newly added native binary");
+    let output = fixture.execute(
+        "test",
+        "binary-qualification",
+        &["--package", "native_first", "--continue-all"],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = fixture.report("binary-qualification");
+    assert_eq!(report["status"], "failed");
+    let steps = report["steps"].as_array().expect("command results");
+    let unsuccessful = steps
+        .iter()
+        .find(|step| step["label"] == "native_first: binary first_discovered")
+        .expect("automatically discovered unsuccessful binary");
+    assert_eq!(unsuccessful["status"], "failed");
+    assert_eq!(unsuccessful["exit_code"], 7);
+    let successful = steps
+        .iter()
+        .find(|step| step["label"] == "native_first: binary newly_added")
+        .expect("automatically discovered new binary");
+    let diagnostic = fs::read_to_string(successful["stderr"].as_str().expect("stderr log"))
+        .expect("read binary diagnostic");
+    assert_eq!(successful["status"], "passed", "{diagnostic}");
+    let stdout = fs::read_to_string(successful["stdout"].as_str().expect("stdout log"))
+        .expect("read binary output");
+    assert!(stdout.contains("new binary ran with no options"));
+}
+
+/// A headless engine remains native while its optional GUI receives an explicit qualification lane.
+/// Local fixture crates verify dependency selection, GUI feature activation, and unexecuted GUI-capable binaries.
+#[test]
+fn headless_engine_and_optional_gui_have_separate_qualification_configurations() {
+    let fixture = Fixture::new();
+    fixture.add_package(
+        "eframe",
+        "[package.metadata.qualification]\nlane = \"gui\"\n",
+    );
+    fs::write(
+        fixture.root.join("RustPort/crates/eframe/src/lib.rs"),
+        "//! Local graphical dependency fixture.\npub const READY: bool = true;\n",
+    )
+    .expect("write graphical dependency fixture");
+    fixture.add_package("native_engine", "[dependencies]\neframe = { path = \"../eframe\", optional = true }\n[features]\ndefault = []\ngui = [\"dep:eframe\"]\n");
+    fs::write(fixture.root.join("RustPort/crates/native_engine/src/lib.rs"), "//! Headless numerical engine fixture.\n#[cfg(all(test, feature = \"gui\"))]\nmod tests {\n    /// Check that the explicit GUI lane activates its optional dependency.\n    #[test]\n    fn optional_gui_dependency_is_active() { assert!(eframe::READY); }\n}\n")
+        .expect("write optional graphical feature check");
+    fs::write(fixture.root.join("RustPort/crates/native_engine/src/main.rs"), "/// Fail if qualification invokes this GUI-capable runtime without explicit instructions.\nfn main() { std::process::exit(9); }\n")
+        .expect("write GUI-capable binary guard");
+    fixture.add_package(
+        "native_application",
+        "[dependencies]\nnative_engine = { path = \"../native_engine\" }\n",
+    );
+    let inventory = fixture.execute("inventory", "headless-inventory", &[]);
+    assert!(
+        inventory.status.success(),
+        "{}",
+        String::from_utf8_lossy(&inventory.stderr)
+    );
+    let report = fixture.report("headless-inventory");
+    let selected = report["selected_packages"]
+        .as_array()
+        .expect("selected packages");
+    assert!(selected.contains(&serde_json::json!("native_engine")));
+    assert!(selected.contains(&serde_json::json!("native_application")));
+    assert!(!selected.contains(&serde_json::json!("eframe")));
+    let engine = report["packages"]
+        .as_array()
+        .expect("package inventory")
+        .iter()
+        .find(|package| package["name"] == "native_engine")
+        .expect("headless engine metadata");
+    assert_eq!(engine["lane"], "native");
+    assert_eq!(
+        engine["available_lanes"],
+        serde_json::json!(["native", "gui"])
+    );
+    for (folder, extra, expects_gui) in [
+        ("headless-tests", vec!["--package", "native_engine"], false),
+        (
+            "gui-tests",
+            vec!["--package", "native_engine", "--lane", "gui"],
+            true,
+        ),
+    ] {
+        let output = fixture.execute("test", folder, &extra);
+        let report = fixture.report(folder);
+        assert!(
+            output.status.success(),
+            "{}\n{report}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let steps = report["steps"].as_array().expect("command results");
+        assert!(!steps.iter().any(|step| {
+            step["label"]
+                .as_str()
+                .is_some_and(|label| label.contains(": binary "))
+        }));
+        let behavior = steps
+            .iter()
+            .find(|step| step["label"] == "native_engine: behavior tests")
+            .expect("engine behavior command");
+        let stdout = fs::read_to_string(behavior["stdout"].as_str().expect("stdout log"))
+            .expect("read engine evidence");
+        assert_eq!(
+            stdout.contains("optional_gui_dependency_is_active"),
+            expects_gui
+        );
+    }
+    fixture.add_package(
+        "native_application",
+        "[dependencies]\nnative_engine = { path = \"../native_engine\", features = [\"gui\"] }\n",
+    );
+    let invalid = fixture.execute(
+        "inventory",
+        "unexpected-gui",
+        &["--package", "native_application"],
+    );
+    assert_eq!(invalid.status.code(), Some(1));
+    let report = fixture.report("unexpected-gui");
+    assert!(
+        report["error"]
+            .as_str()
+            .expect("GUI activation error")
+            .contains("activates GUI")
+    );
+}
+
+/// Package qualification builds featureless and native feature-required examples without running them.
+/// A small fixture checks actual executables, per-example feature arguments, and unchanged default library controls.
+#[test]
+fn package_examples_enable_required_native_features_and_preserve_default_builds() {
+    let fixture = Fixture::new();
+    fixture.add_package("native_first", "[features]\ndefault = []\ncatalogue = []\n[[example]]\nname = \"catalogue\"\nrequired-features = [\"catalogue\"]\n");
+    let examples = fixture.root.join("RustPort/crates/native_first/examples");
+    fs::create_dir(&examples).expect("create example folder");
+    fs::write(examples.join("plain.rs"), "/// Compile only. Execution must not occur.\nfn main() { panic!(\"example must not execute\"); }\n").expect("write featureless example");
+    fs::write(examples.join("catalogue.rs"), "#[cfg(not(feature = \"catalogue\"))]\ncompile_error!(\"catalogue feature was not enabled\");\n/// Compile only. Execution must not occur.\nfn main() { panic!(\"example must not execute\"); }\n").expect("write feature-required example");
+    let output = fixture.execute("package", "native-examples", &["--package", "native_first"]);
+    let report = fixture.report("native-examples");
+    assert!(
+        output.status.success(),
+        "{}\n{report}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let steps = report["steps"].as_array().expect("command evidence");
+    for (name, features) in [
+        ("plain", None),
+        ("catalogue", Some("native_first/catalogue")),
+    ] {
+        let step = steps
+            .iter()
+            .find(|step| step["label"] == format!("native_first: {name}"))
+            .expect("example command");
+        assert_eq!(step["status"], "passed");
+        let arguments = step["arguments"].as_array().expect("command arguments");
+        let feature_position = arguments
+            .iter()
+            .position(|argument| argument == "--features");
+        assert_eq!(
+            feature_position.map(|index| arguments[index + 1].as_str().expect("feature argument")),
+            features
+        );
+        let product = Path::new(
+            report["target_directory"]
+                .as_str()
+                .expect("target directory"),
+        )
+        .join("release/examples")
+        .join(format!("{name}{}", env::consts::EXE_SUFFIX));
+        assert!(
+            product.is_file(),
+            "required example product missing: {}",
+            product.display()
+        );
+    }
+    let library = steps
+        .iter()
+        .find(|step| step["label"] == "native_first: release build")
+        .expect("default library command");
+    assert!(
+        !library["arguments"]
+            .as_array()
+            .expect("library arguments")
+            .iter()
+            .any(|argument| argument == "--features")
+    );
+    assert!(!steps.iter().any(|step| step["arguments"][0] == "run"));
+}
+
+/// Native example features cannot activate renamed GUI or Python dependencies, including an external transitive alias.
+/// Pure Rust marker crates fail compilation if reached. Guard rejection must occur before a featureful build.
+#[test]
+fn native_example_features_reject_runtime_dependencies_before_build_and_preserve_policy() {
+    let fixture = Fixture::new();
+    for name in ["eframe", "pyo3", "numpy"] {
+        fixture.add_package(
+            name,
+            "[package.metadata.qualification]\nlane = \"native\"\n",
+        );
+        fs::write(
+            fixture
+                .root
+                .join("RustPort/crates")
+                .join(name)
+                .join("src/lib.rs"),
+            "compile_error!(\"a forbidden runtime dependency was compiled\");\n",
+        )
+        .expect("write forbidden dependency marker");
+    }
+    let external = fixture.root.join("external_bridge");
+    fs::create_dir_all(external.join("src")).expect("create external bridge source");
+    fs::write(external.join("Cargo.toml"), "[package]\nname = \"external_bridge\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n[dependencies]\narray_api = { package = \"numpy\", path = \"../RustPort/crates/numpy\", optional = true }\n[features]\ndefault = []\nbinding = [\"dep:array_api\"]\n").expect("write external bridge manifest");
+    fs::write(
+        external.join("src/lib.rs"),
+        "//! External dependency fixture.\n",
+    )
+    .expect("write external bridge library");
+    fixture.add_package("native_first", "[package.metadata.qualification]\nlane = \"native\"\n[dependencies]\ndisplay_api = { package = \"eframe\", path = \"../eframe\", optional = true }\npython_api = { package = \"pyo3\", path = \"../pyo3\", optional = true }\nbridge_alias = { package = \"external_bridge\", path = \"../../../external_bridge\", optional = true, default-features = false }\n[features]\ndefault = []\nneeds_gui = [\"dep:display_api\"]\nneeds_python = [\"dep:python_api\"]\nneeds_transitive_python = [\"bridge_alias/binding\"]\n[[example]]\nname = \"forbidden_gui\"\nrequired-features = [\"needs_gui\"]\n[[example]]\nname = \"forbidden_python\"\nrequired-features = [\"needs_python\"]\n[[example]]\nname = \"forbidden_transitive\"\nrequired-features = [\"needs_transitive_python\"]\n");
+    let examples = fixture.root.join("RustPort/crates/native_first/examples");
+    fs::create_dir(&examples).expect("create guarded example folder");
+    for name in [
+        "forbidden_gui",
+        "forbidden_python",
+        "forbidden_transitive",
+        "z_independent",
+    ] {
+        fs::write(examples.join(format!("{name}.rs")), "/// Compile only. Execution must not occur.\nfn main() { panic!(\"example must not execute\"); }\n").expect("write guarded example");
+    }
+    for (folder, policy, later_status) in [
+        ("guard-fast", "--fail-fast", "not_run"),
+        ("guard-all", "--continue-all", "passed"),
+    ] {
+        let output = fixture.execute("package", folder, &["--package", "native_first", policy]);
+        assert_eq!(output.status.code(), Some(1));
+        let report = fixture.report(folder);
+        let steps = report["steps"].as_array().expect("guard command evidence");
+        let gui = steps
+            .iter()
+            .find(|step| step["label"] == "native_first: forbidden_gui")
+            .expect("GUI refusal");
+        assert_eq!(gui["status"], "failed");
+        assert!(gui["exit_code"].is_null(), "the refused build must not run");
+        assert!(
+            gui["error"]
+                .as_str()
+                .expect("GUI diagnostic")
+                .contains("activates GUI")
+        );
+        let later = steps
+            .iter()
+            .find(|step| step["label"] == "native_first: z_independent")
+            .expect("independent example");
+        assert_eq!(later["status"], later_status);
+        if policy == "--continue-all" {
+            for name in ["forbidden_python", "forbidden_transitive"] {
+                let blocked = steps
+                    .iter()
+                    .find(|step| step["label"] == format!("native_first: {name}"))
+                    .expect("Python refusal");
+                assert_eq!(blocked["status"], "failed");
+                assert!(blocked["exit_code"].is_null());
+                assert!(
+                    blocked["error"]
+                        .as_str()
+                        .expect("Python diagnostic")
+                        .contains("activates Python")
+                );
+            }
+            assert!(
+                steps.iter().any(|step| step["label"]
+                    == "native_first: native example feature metadata"
+                    && step["status"] == "passed"),
+                "external transitive dependencies need resolved metadata"
+            );
+        }
+        assert!(!steps.iter().any(|step| step["arguments"][0] == "run"));
+        assert!(
+            !steps.iter().any(|step| step["arguments"][0] == "build"
+                && step["arguments"]
+                    .as_array()
+                    .is_some_and(|arguments| arguments
+                        .iter()
+                        .any(|argument| argument == "--features"))
+                && step["exit_code"].is_number()),
+            "no forbidden featureful build may start"
+        );
+    }
+}

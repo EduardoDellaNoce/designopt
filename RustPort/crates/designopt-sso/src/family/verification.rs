@@ -1,0 +1,588 @@
+//! Verify bounded family subproblems independently of the selected solver.
+//!
+//! Inequalities use `c <= tolerance`. Equalities use `abs(h) <= tolerance`.
+//! Bounds and membership stay exact. Solver observations do not select the returned design.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use super::*;
+use designopt_point::PointBounds;
+use designopt_point::constrained::{
+    ConstraintResiduals, ConstraintTolerances, NonlinearConstraints, SequentialOptions,
+    sequential_quadratic_programming,
+};
+use std::cell::{Cell, RefCell};
+
+/// Default absolute allowance for family inequality and equality residuals.
+pub const DEFAULT_FEASIBILITY_TOLERANCE: f64 = 1e-6;
+
+/// Source selected after independently checking the start and final proposal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckSource {
+    /// The final proposal strictly improves the verified start, or the start failed.
+    Candidate,
+    /// The verified start wins, including an exact cost tie.
+    Incumbent,
+    /// Neither checked design is available and feasible.
+    None,
+}
+
+/// First failed decision in physical verification, in evaluation order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RejectionReason {
+    /// No finite design was supplied.
+    InvalidDesign,
+    /// A coordinate lies outside an exact bound.
+    Bounds,
+    /// A region rejects the design independently of its score magnitude.
+    Membership,
+    /// An equality residual is infinite.
+    InvalidNonlinearResidual,
+    /// A raw inequality exceeds the feasibility tolerance.
+    NonlinearInequality,
+    /// An absolute equality residual exceeds the feasibility tolerance.
+    NonlinearEquality,
+    /// The independently recomputed cost is not finite.
+    InvalidCost,
+}
+
+/// One independently verified design and the physical evidence that was available.
+/// Missing residuals mean an earlier decision prevented their evaluation.
+#[derive(Debug, Clone, Serialize)]
+pub struct SubproblemCheck {
+    /// Finite checked vector, or the unavailable proposal.
+    pub design: Option<Array1<f64>>,
+    /// True exactly when all physical checks and the finite cost passed.
+    pub accepted: bool,
+    /// First rejection, absent for an accepted design.
+    pub rejection_reason: Option<RejectionReason>,
+    /// Recomputed finite cost, available only after acceptance.
+    pub cost: Option<f64>,
+    /// Raw inequality residuals. Signed infinities retain their physical meanings.
+    pub inequality: Option<Vec<f64>>,
+    /// Raw equality residuals, before taking absolute values.
+    pub equality: Option<Vec<f64>>,
+}
+
+/// Selection evidence that remains available without a solver history.
+#[derive(Debug, Clone, Serialize)]
+pub struct SubproblemEvidence {
+    /// Selected checked source.
+    pub source: CheckSource,
+    /// Check of the final solver proposal.
+    pub candidate: Option<SubproblemCheck>,
+    /// Check of the supplied or prepared start.
+    pub incumbent: Option<SubproblemCheck>,
+    /// Group-preparation or ordinary stop explanation, when no pair of checks ran.
+    pub reason: Option<String>,
+}
+
+impl SubproblemEvidence {
+    /// Describe an unavailable solve without inventing a checked design or residual.
+    pub fn unavailable(reason: impl Into<String>) -> Self {
+        Self {
+            source: CheckSource::None,
+            candidate: None,
+            incumbent: None,
+            reason: Some(reason.into()),
+        }
+    }
+}
+
+/// One completion vocabulary for discrete family operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FamilyStopReason {
+    /// Every requested entry was processed. This does not prove global optimality.
+    Completed,
+    /// The explicit operation budget prevented the next entry.
+    EvaluationBudget,
+    /// A caller predicate stopped the operation.
+    Cancelled,
+}
+
+/// Select the same ranking rule for retained witnesses and random sampled groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SampleRanking {
+    /// Prefer the deepest worst member margin.
+    #[default]
+    WorstCase,
+    /// Prefer the negative magnitude of the aggregate deficit score.
+    Cumulative,
+}
+
+/// Mutable scalar objective on a finite local or packed design vector.
+pub type FamilyObjective<'a> = dyn FnMut(ArrayView1<'_, f64>) -> Result<f64> + 'a;
+/// Mutable inequality-only physical callback on one component design.
+pub type VariantConstraint<'a> = dyn FnMut(ArrayView1<'_, f64>) -> Result<Vec<f64>> + 'a;
+/// Mutable physical residual callback on the complete family design and its assignment.
+pub type CompleteFamilyConstraint<'a> =
+    dyn FnMut(ArrayView1<'_, f64>, &AssignmentScheme) -> Result<FamilyConstraints> + 'a;
+/// Mutable custom score on one sample-major batch. Return one non-NaN score per row.
+pub type CommonScore<'a> = dyn FnMut(ArrayView2<'_, f64>) -> Result<Array1<f64>> + 'a;
+/// Optional finite guidance residuals for a common-design solver.
+pub type MembershipResidual<'a> =
+    dyn FnMut(ArrayView1<'_, f64>, &[&dyn CandidateRegion]) -> Result<Vec<f64>> + 'a;
+
+/// Callbacks for one bounded subproblem. Raw verification stays separate from solver views.
+pub(super) struct VerificationModel<'a> {
+    pub bounds: &'a DesignBox,
+    pub tolerance: f64,
+    pub objective: &'a mut FamilyObjective<'a>,
+    pub residuals: &'a mut SubproblemResidualFunction<'a>,
+    pub membership: &'a mut dyn FnMut(ArrayView1<'_, f64>) -> Result<bool>,
+}
+
+/// Require a finite nonnegative absolute residual tolerance.
+pub fn validate_feasibility_tolerance(tolerance: f64) -> Result<()> {
+    if !tolerance.is_finite() || tolerance < 0.0 {
+        return Err(DesignOptError::InvalidInput(
+            "feasibility_tolerance must be finite and nonnegative".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Reject NaN residuals while retaining inactive and rejected infinite inequalities.
+pub(super) fn validate_residuals(values: &FamilyConstraints) -> Result<()> {
+    if values
+        .inequalities
+        .iter()
+        .chain(&values.equalities)
+        .any(|value| value.is_nan())
+    {
+        return Err(DesignOptError::Evaluation(
+            "family constraint residuals must not contain NaN".into(),
+        ));
+    }
+    Ok(())
+}
+
+impl VerificationModel<'_> {
+    /// Check exact bounds and membership before raw residuals, then evaluate the true cost.
+    fn check(&mut self, point: Option<&Array1<f64>>) -> Result<SubproblemCheck> {
+        let mut checked = SubproblemCheck {
+            design: point.cloned(),
+            accepted: false,
+            rejection_reason: Some(RejectionReason::InvalidDesign),
+            cost: None,
+            inequality: None,
+            equality: None,
+        };
+        let Some(point) = point else {
+            return Ok(checked);
+        };
+        if point.len() != self.bounds.dimension() {
+            return Err(DesignOptError::InvalidInput(
+                "optimizer design width does not match the subproblem".into(),
+            ));
+        }
+        if point.iter().any(|value| !value.is_finite()) {
+            return Ok(checked);
+        }
+        if point
+            .iter()
+            .enumerate()
+            .any(|(i, &value)| value < self.bounds.lower()[i] || value > self.bounds.upper()[i])
+        {
+            checked.rejection_reason = Some(RejectionReason::Bounds);
+            return Ok(checked);
+        }
+        if !(self.membership)(point.view())? {
+            checked.rejection_reason = Some(RejectionReason::Membership);
+            return Ok(checked);
+        }
+        let residuals = (self.residuals)(point.view())?;
+        validate_residuals(&residuals)?;
+        let rejection = if residuals.equalities.iter().any(|value| !value.is_finite()) {
+            Some(RejectionReason::InvalidNonlinearResidual)
+        } else if residuals
+            .inequalities
+            .iter()
+            .any(|&value| value > self.tolerance)
+        {
+            Some(RejectionReason::NonlinearInequality)
+        } else if residuals
+            .equalities
+            .iter()
+            .any(|value| value.abs() > self.tolerance)
+        {
+            Some(RejectionReason::NonlinearEquality)
+        } else {
+            None
+        };
+        checked.inequality = Some(residuals.inequalities);
+        checked.equality = Some(residuals.equalities);
+        if rejection.is_some() {
+            checked.rejection_reason = rejection;
+            return Ok(checked);
+        }
+        let cost = (self.objective)(point.view())?;
+        if !cost.is_finite() {
+            checked.rejection_reason = Some(RejectionReason::InvalidCost);
+            return Ok(checked);
+        }
+        checked.accepted = true;
+        checked.rejection_reason = None;
+        checked.cost = Some(cost);
+        Ok(checked)
+    }
+
+    /// Observe one solver query without choosing it as the returned design.
+    fn observe(&mut self, point: &Array1<f64>) -> Result<FamilyTrial> {
+        if point.len() != self.bounds.dimension()
+            || point.iter().enumerate().any(|(i, &value)| {
+                !value.is_finite()
+                    || value < self.bounds.lower()[i]
+                    || value > self.bounds.upper()[i]
+            })
+        {
+            return Err(DesignOptError::InvalidInput(
+                "solver queries must be finite in-bound vectors of the subproblem width".into(),
+            ));
+        }
+        let raw = (self.residuals)(point.view())?;
+        validate_residuals(&raw)?;
+        let member = (self.membership)(point.view())?;
+        let objective = (self.objective)(point.view())?;
+        if objective.is_nan() || objective == f64::NEG_INFINITY {
+            return Err(DesignOptError::Evaluation(
+                "optimizer objective must not contain NaN or negative infinity".into(),
+            ));
+        }
+        let violation = constraint_violation(&raw, self.tolerance, self.tolerance)?;
+        Ok(FamilyTrial {
+            design: point.clone(),
+            objective,
+            feasible: member && violation == 0.0 && objective.is_finite(),
+            violation: if member { violation } else { f64::INFINITY },
+            inequality: raw.inequalities,
+            equality: raw.equalities,
+        })
+    }
+}
+
+/// Independently checked subproblem result, including raw solver output and optional history.
+pub(super) struct VerifiedSubproblem {
+    pub design: Option<Array1<f64>>,
+    pub cost: Option<f64>,
+    pub evidence: SubproblemEvidence,
+    pub search: ContinuousSearchResult,
+    pub output: Option<ContinuousOptimizerOutput>,
+}
+
+/// Solve one bounded subproblem, then verify only its start and final proposal.
+/// Native derivative queries and adapter observations never become implicit final proposals.
+pub(super) fn solve_subproblem<R: Rng>(
+    model: VerificationModel<'_>,
+    initial: &Array1<f64>,
+    options: &ContinuousSearchOptions,
+    rng: &mut R,
+    mut adapter: Option<&mut dyn FamilyContinuousOptimizer>,
+    cancellation: &mut Option<&mut dyn FnMut() -> bool>,
+) -> Result<VerifiedSubproblem> {
+    options.validate()?;
+    validate_feasibility_tolerance(model.tolerance)?;
+    if initial.len() != model.bounds.dimension()
+        || initial.iter().enumerate().any(|(i, &value)| {
+            !value.is_finite() || value < model.bounds.lower()[i] || value > model.bounds.upper()[i]
+        })
+    {
+        return Err(DesignOptError::InvalidInput(
+            "initial_design must be a finite vector inside the subproblem bounds".into(),
+        ));
+    }
+    let bounds = model.bounds;
+    let tolerance = model.tolerance;
+    let calls = RefCell::new(model);
+    let evaluated = Cell::new(0_usize);
+    let stop = Cell::new(FamilyTermination::Complete);
+    let cancel = RefCell::new(cancellation);
+    let admit = || -> Result<()> {
+        if cancel
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|callback| callback())
+        {
+            stop.set(FamilyTermination::Cancelled);
+        } else if options
+            .maximum_evaluations
+            .is_some_and(|limit| evaluated.get() >= limit)
+        {
+            stop.set(FamilyTermination::EvaluationLimit);
+        }
+        if stop.get() != FamilyTermination::Complete {
+            return Err(DesignOptError::Evaluation(
+                "family solver stopped before another callback".into(),
+            ));
+        }
+        evaluated.set(
+            evaluated
+                .get()
+                .checked_add(1)
+                .ok_or_else(|| DesignOptError::Numerical("family solver count overflow".into()))?,
+        );
+        Ok(())
+    };
+    let mut history = options.retain_history.then(Vec::new);
+    let mut iterations = 0;
+    let mut output = None;
+    let solved: Result<Option<Array1<f64>>> = if let Some(adapter) = adapter.as_mut() {
+        let mut observe = |point: ArrayView1<'_, f64>| {
+            if let Err(error) = admit() {
+                if stop.get() != FamilyTermination::Complete {
+                    return Ok(None);
+                }
+                return Err(error);
+            }
+            let trial = calls.borrow_mut().observe(&point.to_owned())?;
+            if let Some(history) = history.as_mut() {
+                history.push(trial.clone());
+            }
+            Ok(Some(trial))
+        };
+        let result = adapter.optimize(
+            ContinuousOptimizerRequest {
+                bounds,
+                initial_designs: std::slice::from_ref(initial),
+                options,
+                feasibility_tolerance: tolerance,
+            },
+            rng,
+            &mut observe,
+        );
+        result.map(|raw| {
+            let proposal = raw.proposal.clone();
+            output = Some(raw);
+            proposal
+        })
+    } else if options.method == ContinuousSearchMethod::SequentialQuadraticProgramming {
+        (|| {
+            if options.maximum_iterations == 0 || bounds.lower() == bounds.upper() {
+                return Ok(Some(initial.clone()));
+            }
+            admit()?;
+            let widths = {
+                let values = (calls.borrow_mut().residuals)(initial.view())?;
+                validate_residuals(&values)?;
+                (values.inequalities.len(), values.equalities.len())
+            };
+            let mut objective = |point: ArrayView1<'_, f64>| {
+                admit()?;
+                let value = (calls.borrow_mut().objective)(point)?;
+                if value.is_nan() || value == f64::NEG_INFINITY {
+                    return Err(DesignOptError::Evaluation(
+                        "optimizer objective must not contain NaN or negative infinity".into(),
+                    ));
+                }
+                Ok(value)
+            };
+            let mut residuals = |point: ArrayView1<'_, f64>| {
+                admit()?;
+                let values = (calls.borrow_mut().residuals)(point)?;
+                validate_residuals(&values)?;
+                if (values.inequalities.len(), values.equalities.len()) != widths {
+                    return Err(DesignOptError::Evaluation(
+                        "family constraint widths changed during a solve".into(),
+                    ));
+                }
+                let finite = values.inequalities.into_iter().map(|value| {
+                    if value == f64::NEG_INFINITY {
+                        -1.0
+                    } else if value == f64::INFINITY {
+                        1.0
+                    } else {
+                        value
+                    }
+                });
+                ConstraintResiduals::new(
+                    Array1::from_iter(finite),
+                    Array1::from_vec(values.equalities),
+                )
+            };
+            let mut constraints = if widths == (0, 0) {
+                // A family with only exact box bounds has no nonlinear residual rows.
+                // Keep the selected SQP algorithm and its actual objective unchanged.
+                NonlinearConstraints::bound_only(&mut residuals)
+            } else {
+                NonlinearConstraints::new(
+                    &mut residuals,
+                    ConstraintTolerances::uniform(widths.0, widths.1, tolerance)?,
+                )?
+            };
+            let settings = SequentialOptions {
+                common: designopt_point::constrained::ConstrainedOptions {
+                    max_iterations: options.maximum_iterations,
+                    retain_history: options.retain_history,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            // Copy the same finite endpoints into the point solver's broader bounds type.
+            // Physical verification below still uses the original exact family bounds.
+            let solver_bounds = PointBounds::from(bounds);
+            let result = sequential_quadratic_programming(
+                &mut objective,
+                initial.view(),
+                &solver_bounds,
+                &mut constraints,
+                &settings,
+                None,
+            )?;
+            iterations = result.n_iterations;
+            output = Some(ContinuousOptimizerOutput {
+                proposal: Some(result.point.clone()),
+                reported_iterations: Some(result.n_iterations),
+                detail: Some(result.message),
+            });
+            Ok(Some(result.point))
+        })()
+    } else {
+        let mut native_options = options.clone();
+        native_options.maximum_evaluations = None;
+        let result = search_bounded(
+            bounds,
+            std::slice::from_ref(initial),
+            &native_options,
+            rng,
+            |point| {
+                admit()?;
+                let trial = calls.borrow_mut().observe(point)?;
+                if let Some(history) = history.as_mut() {
+                    history.push(trial.clone());
+                }
+                Ok((trial.objective, trial.feasible, trial.violation))
+            },
+            None,
+        );
+        result.map(|run| {
+            iterations = run.iterations;
+            run.best.or(run.best_proposal).map(|trial| trial.design)
+        })
+    };
+    let proposal = match solved {
+        Ok(proposal) => proposal,
+        Err(_) if stop.get() != FamilyTermination::Complete => None,
+        Err(error) => return Err(error),
+    };
+    if proposal
+        .as_ref()
+        .is_some_and(|point| point.len() != bounds.dimension())
+    {
+        return Err(DesignOptError::InvalidInput(
+            "optimizer design width does not match the subproblem".into(),
+        ));
+    }
+    let mut evidence = SubproblemEvidence::unavailable(match stop.get() {
+        FamilyTermination::Cancelled => "cancelled",
+        _ => "evaluation-budget",
+    });
+    if stop.get() == FamilyTermination::Complete {
+        let incumbent = match admit() {
+            Ok(()) => Some(calls.borrow_mut().check(Some(initial))?),
+            Err(error) if stop.get() == FamilyTermination::Complete => return Err(error),
+            Err(_) => None,
+        };
+        let candidate = if proposal.is_none() {
+            Some(calls.borrow_mut().check(None)?)
+        } else if stop.get() == FamilyTermination::Complete {
+            match admit() {
+                Ok(()) => Some(calls.borrow_mut().check(proposal.as_ref())?),
+                Err(error) if stop.get() == FamilyTermination::Complete => return Err(error),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        evidence = SubproblemEvidence {
+            source: CheckSource::None,
+            incumbent,
+            candidate,
+            reason: match stop.get() {
+                FamilyTermination::Complete => None,
+                FamilyTermination::Cancelled => Some("cancelled".into()),
+                _ => Some("evaluation-budget".into()),
+            },
+        };
+        if evidence
+            .incumbent
+            .as_ref()
+            .is_some_and(|check| check.accepted)
+        {
+            evidence.source = CheckSource::Incumbent;
+        }
+        if let Some(candidate) = evidence.candidate.as_ref().filter(|check| check.accepted) {
+            let incumbent_cost = evidence
+                .incumbent
+                .as_ref()
+                .and_then(|check| check.cost)
+                .unwrap_or(f64::INFINITY);
+            if candidate.cost.is_some_and(|cost| cost < incumbent_cost) {
+                evidence.source = CheckSource::Candidate;
+            }
+        }
+    }
+    let selected = match evidence.source {
+        CheckSource::Candidate => evidence.candidate.as_ref(),
+        CheckSource::Incumbent => evidence.incumbent.as_ref(),
+        CheckSource::None => None,
+    };
+    let design = selected.and_then(|check| check.design.clone());
+    let cost = selected.and_then(|check| check.cost);
+    let best = selected.map(|check| FamilyTrial {
+        design: check.design.clone().expect("accepted design exists"),
+        objective: check.cost.expect("accepted cost exists"),
+        feasible: true,
+        violation: 0.0,
+        inequality: check.inequality.clone().unwrap_or_default(),
+        equality: check.equality.clone().unwrap_or_default(),
+    });
+    Ok(VerifiedSubproblem {
+        design,
+        cost,
+        evidence,
+        output,
+        search: ContinuousSearchResult {
+            best,
+            best_proposal: None,
+            evaluations: evaluated.get(),
+            iterations,
+            termination: stop.get(),
+            history,
+        },
+    })
+}
+
+impl Serialize for FamilyStopReason {
+    /// Preserve the public hyphenated stop words without native enum-tag normalization.
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(match self {
+            Self::Completed => "completed",
+            Self::EvaluationBudget => "evaluation-budget",
+            Self::Cancelled => "cancelled",
+        })
+    }
+}
+
+impl Serialize for RejectionReason {
+    /// Preserve the documented rejection vocabulary in every evidence serializer.
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(match self {
+            Self::InvalidDesign => "invalid-design",
+            Self::Bounds => "bounds",
+            Self::Membership => "membership",
+            Self::InvalidNonlinearResidual => "invalid-nonlinear-residual",
+            Self::NonlinearInequality => "nonlinear-inequality",
+            Self::NonlinearEquality => "nonlinear-equality",
+            Self::InvalidCost => "invalid-cost",
+        })
+    }
+}

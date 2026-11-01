@@ -1,0 +1,547 @@
+//! Native regression families and exact option controls.
+use super::*;
+/// Keep concrete models so their distinct fit evidence remains available.
+#[derive(Clone)]
+pub(crate) enum NativeFamily {
+    Linear(LinearSurrogate),
+    Polynomial(PolynomialSurrogate),
+    Gaussian(Box<GaussianProcessSurrogate>),
+    Radial(RadialBasisSurrogate),
+    Kernel(KernelRidgeSurrogate),
+    SupportVector(SupportVectorSurrogate),
+    Tree(RegressionTreeSurrogate),
+    Ensemble(EnsembleTreeSurrogate),
+    Neural(NeuralNetworkSurrogate),
+    Nonlinear(NonlinearSurrogate),
+    Stepwise(StepwiseLinearSurrogate),
+    RandomFeature(Box<RandomFeatureKernelSurrogate>),
+    Factory(Box<RegressionFactorySurrogate>),
+}
+
+impl NativeFamily {
+    /// Borrow the object-safe native training and prediction protocol.
+    pub(crate) fn model(&self) -> &dyn SurrogateModel {
+        match self {
+            Self::Linear(model) => model,
+            Self::Polynomial(model) => model,
+            Self::Gaussian(model) => model.as_ref(),
+            Self::Radial(model) => model,
+            Self::Kernel(model) => model,
+            Self::SupportVector(model) => model,
+            Self::Tree(model) => model,
+            Self::Ensemble(model) => model,
+            Self::Neural(model) => model,
+            Self::Nonlinear(model) => model,
+            Self::Stepwise(model) => model,
+            Self::RandomFeature(model) => model.as_ref(),
+            Self::Factory(model) => model.as_ref(),
+        }
+    }
+    /// Borrow the native model mutably for transactional fit or append-and-refit updates.
+    pub(crate) fn model_mut(&mut self) -> &mut dyn SurrogateModel {
+        match self {
+            Self::Linear(model) => model,
+            Self::Polynomial(model) => model,
+            Self::Gaussian(model) => model.as_mut(),
+            Self::Radial(model) => model,
+            Self::Kernel(model) => model,
+            Self::SupportVector(model) => model,
+            Self::Tree(model) => model,
+            Self::Ensemble(model) => model,
+            Self::Neural(model) => model,
+            Self::Nonlinear(model) => model,
+            Self::Stepwise(model) => model,
+            Self::RandomFeature(model) => model.as_mut(),
+            Self::Factory(model) => model.as_mut(),
+        }
+    }
+}
+
+/// Construct a native family with explicit named controls and unchanged native defaults.
+pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<NativeFamily> {
+    match kind {
+        "linear" => {
+            let mut options = LinearOptions::default();
+            if let Some(dictionary) = dictionary {
+                for (key, value) in dictionary.as_record()? {
+                    let name = key.clone();
+                    match name.as_str() {
+                        "include_intercept" => options.include_intercept = checked_extract(value)?,
+                        "ridge" => options.ridge = checked_extract(value)?,
+                        "relative_tolerance" => {
+                            options.relative_tolerance = checked_extract(value)?
+                        }
+                        _ => {
+                            return Err(BridgeError::invalid(format!(
+                                "unknown linear option: {name}"
+                            )));
+                        }
+                    }
+                }
+            }
+            Ok(NativeFamily::Linear(LinearSurrogate::new(options)))
+        }
+        "polynomial" => {
+            let mut options = PolynomialOptions::default();
+            if let Some(dictionary) = dictionary {
+                for (key, value) in dictionary.as_record()? {
+                    let name = key.clone();
+                    match name.as_str() {
+                        "degree" => options.degree = checked_extract(value)?,
+                        "maximum_terms" => options.maximum_terms = checked_extract(value)?,
+                        "maximum_feature_bytes" => {
+                            options.maximum_feature_bytes = checked_extract(value)?
+                        }
+                        "ridge" => options.ridge = checked_extract(value)?,
+                        "relative_tolerance" => {
+                            options.relative_tolerance = checked_extract(value)?
+                        }
+                        _ => {
+                            return Err(BridgeError::invalid(format!(
+                                "unknown polynomial option: {name}"
+                            )));
+                        }
+                    }
+                }
+            }
+            Ok(NativeFamily::Polynomial(PolynomialSurrogate::new(options)))
+        }
+        "gaussian_process" => super::gaussian_optimizer::construct_model(dictionary),
+        "radial_basis" => {
+            let mut options = RadialBasisOptions::default();
+            if let Some(dictionary) = dictionary {
+                for (key, value) in dictionary.as_record()? {
+                    let name = key.clone();
+                    match name.as_str() {
+                        "basis" => {
+                            options.basis = match checked_extract::<String>(value)?.as_str() {
+                                "gaussian" => RadialBasis::Gaussian,
+                                "inverse_multiquadric" => RadialBasis::InverseMultiquadric,
+                                "multiquadric" => RadialBasis::Multiquadric,
+                                "linear" => RadialBasis::Linear,
+                                "cubic" => RadialBasis::Cubic,
+                                "thin_plate_spline" => RadialBasis::ThinPlateSpline,
+                                _ => return Err(BridgeError::invalid("unknown radial basis")),
+                            }
+                        }
+                        "tail" => {
+                            options.tail = match checked_extract::<String>(value)?.as_str() {
+                                "none" => RadialTail::None,
+                                "constant" => RadialTail::Constant,
+                                "linear" => RadialTail::Linear,
+                                _ => {
+                                    return Err(BridgeError::invalid(
+                                        "unknown radial polynomial tail",
+                                    ));
+                                }
+                            }
+                        }
+                        "shape" => options.shape = checked_extract(value)?,
+                        "smoothing" => options.smoothing = checked_extract(value)?,
+                        "standardize" => options.standardize = checked_extract(value)?,
+                        _ => {
+                            return Err(BridgeError::invalid(format!(
+                                "unknown radial-basis option: {name}"
+                            )));
+                        }
+                    }
+                }
+            }
+            Ok(NativeFamily::Radial(RadialBasisSurrogate::new(options)))
+        }
+        "kernel_ridge" => {
+            let mut settings = KernelRidgeOptions::default();
+            if let Some(dictionary) = dictionary {
+                for (key, value) in dictionary.as_record()? {
+                    let name = key.clone();
+                    match name.as_str() {
+                        "alpha" => settings.alpha = checked_extract(value)?,
+                        "gamma" => settings.gamma = checked_extract(value)?,
+                        "degree" => settings.degree = checked_extract(value)?,
+                        "coefficient" => settings.coefficient = checked_extract(value)?,
+                        "standardize" => settings.standardize = checked_extract(value)?,
+                        "kernel" => settings.kernel = parse_regression_kernel(value)?,
+                        _ => {
+                            return Err(BridgeError::invalid(format!(
+                                "unknown kernel_ridge option: {name}"
+                            )));
+                        }
+                    }
+                }
+            }
+            Ok(NativeFamily::Kernel(KernelRidgeSurrogate::new(settings)))
+        }
+        "support_vector_regression" => {
+            let mut settings = SupportVectorRegressionOptions::default();
+            if let Some(dictionary) = dictionary {
+                for (key, value) in dictionary.as_record()? {
+                    let name = key.clone();
+                    match name.as_str() {
+                        "c" => settings.c = checked_extract(value)?,
+                        "epsilon" => settings.epsilon = checked_extract(value)?,
+                        "gamma" => settings.gamma = checked_extract(value)?,
+                        "degree" => settings.degree = checked_extract(value)?,
+                        "coefficient" => settings.coefficient = checked_extract(value)?,
+                        "standardize" => settings.standardize = checked_extract(value)?,
+                        "maximum_iterations" => {
+                            settings.maximum_iterations = checked_extract(value)?
+                        }
+                        "objective_tolerance" => {
+                            settings.objective_tolerance = checked_extract(value)?
+                        }
+                        "allow_nonconvergence" => {
+                            settings.allow_nonconvergence = checked_extract(value)?
+                        }
+                        "retain_history" => settings.retain_history = checked_extract(value)?,
+                        "kernel" => settings.kernel = parse_regression_kernel(value)?,
+                        _ => {
+                            return Err(BridgeError::invalid(format!(
+                                "unknown support_vector_regression option: {name}"
+                            )));
+                        }
+                    }
+                }
+            }
+            Ok(NativeFamily::SupportVector(SupportVectorSurrogate::new(
+                settings,
+            )))
+        }
+        "regression_tree" => {
+            let mut settings = RegressionTreeOptions::default();
+            if let Some(dictionary) = dictionary {
+                for (key, value) in dictionary.as_record()? {
+                    let name = key.clone();
+                    match name.as_str() {
+                        "maximum_depth" => settings.maximum_depth = checked_extract(value)?,
+                        "minimum_samples_split" => {
+                            settings.minimum_samples_split = checked_extract(value)?
+                        }
+                        "minimum_samples_leaf" => {
+                            settings.minimum_samples_leaf = checked_extract(value)?
+                        }
+                        "maximum_features" => settings.maximum_features = checked_extract(value)?,
+                        "minimum_impurity_decrease" => {
+                            settings.minimum_impurity_decrease = checked_extract(value)?
+                        }
+                        "seed" => settings.seed = checked_extract(value)?,
+                        _ => {
+                            return Err(BridgeError::invalid(format!(
+                                "unknown regression_tree option: {name}"
+                            )));
+                        }
+                    }
+                }
+            }
+            Ok(NativeFamily::Tree(RegressionTreeSurrogate::new(settings)))
+        }
+        "neural_network" => {
+            let mut settings = NeuralNetworkOptions::default();
+            if let Some(dictionary) = dictionary {
+                for (key, value) in dictionary.as_record()? {
+                    let name = key.clone();
+                    match name.as_str() {
+                        "hidden_layer_sizes" => {
+                            settings.hidden_layer_sizes = checked_extract(value)?
+                        }
+                        "standardize_inputs" => {
+                            settings.standardize_inputs = checked_extract(value)?
+                        }
+                        "standardize_outputs" => {
+                            settings.standardize_outputs = checked_extract(value)?
+                        }
+                        "l2_regularization" => settings.l2_regularization = checked_extract(value)?,
+                        "maximum_iterations" => {
+                            settings.maximum_iterations = checked_extract(value)?
+                        }
+                        "gradient_tolerance" => {
+                            settings.gradient_tolerance = checked_extract(value)?
+                        }
+                        "loss_tolerance" => settings.loss_tolerance = checked_extract(value)?,
+                        "initial_weight_scale" => {
+                            settings.initial_weight_scale = checked_extract(value)?
+                        }
+                        "seed" => settings.seed = checked_extract(value)?,
+                        "memory" => settings.memory = checked_extract(value)?,
+                        "maximum_parameters" => {
+                            settings.maximum_parameters = checked_extract(value)?
+                        }
+                        "initialize_output_least_squares" => {
+                            settings.initialize_output_least_squares = checked_extract(value)?
+                        }
+                        "allow_nonconvergence" => {
+                            settings.allow_nonconvergence = checked_extract(value)?
+                        }
+                        "retain_history" => settings.retain_history = checked_extract(value)?,
+                        "activation" => {
+                            settings.activation = match checked_extract::<String>(value)?.as_str() {
+                                "tanh" => NeuralActivation::Tanh,
+                                "logistic" => NeuralActivation::Logistic,
+                                "relu" => NeuralActivation::Relu,
+                                "identity" => NeuralActivation::Identity,
+                                _ => {
+                                    return Err(BridgeError::invalid("unknown neural activation"));
+                                }
+                            }
+                        }
+                        "connections" => {
+                            settings.connections = match checked_extract::<String>(value)?.as_str()
+                            {
+                                "feed_forward" => NeuralConnections::FeedForward,
+                                "cascade_forward" => NeuralConnections::CascadeForward,
+                                _ => {
+                                    return Err(BridgeError::invalid("unknown neural connections"));
+                                }
+                            }
+                        }
+                        _ => {
+                            return Err(BridgeError::invalid(format!(
+                                "unknown neural_network option: {name}"
+                            )));
+                        }
+                    }
+                }
+            }
+            if settings.connections == NeuralConnections::CascadeForward
+                && !dictionary
+                    .map(|d| d.field("l2_regularization").map(|v| v.is_some()))
+                    .transpose()?
+                    .unwrap_or(false)
+            {
+                settings.l2_regularization = 0.0;
+            }
+            Ok(NativeFamily::Neural(NeuralNetworkSurrogate::new(settings)))
+        }
+        "nonlinear" => {
+            let mut settings = NonlinearOptions::default();
+            if let Some(dictionary) = dictionary {
+                for (key, value) in dictionary.as_record()? {
+                    let name = key.clone();
+                    match name.as_str() {
+                        "initial_parameters" => {
+                            settings.initial_parameters = checked_extract(value)?
+                        }
+                        "parameter_bounds" => settings.parameter_bounds = checked_extract(value)?,
+                        "maximum_iterations" => {
+                            settings.maximum_iterations = checked_extract(value)?
+                        }
+                        "gradient_tolerance" => {
+                            settings.gradient_tolerance = checked_extract(value)?
+                        }
+                        "step_tolerance" => settings.step_tolerance = checked_extract(value)?,
+                        "loss_tolerance" => settings.loss_tolerance = checked_extract(value)?,
+                        "initial_damping" => settings.initial_damping = checked_extract(value)?,
+                        "difference_step" => settings.difference_step = checked_extract(value)?,
+                        "retain_history" => settings.retain_history = checked_extract(value)?,
+                        "fit_failure_action" => {
+                            settings.fit_failure_action = parse_failure_action(value)?
+                        }
+                        _ => {
+                            return Err(BridgeError::invalid(format!(
+                                "unknown nonlinear option: {name}"
+                            )));
+                        }
+                    }
+                }
+            }
+            Ok(NativeFamily::Nonlinear(NonlinearSurrogate::new(settings)))
+        }
+        "stepwise_linear" => {
+            let mut settings = StepwiseLinearOptions::default();
+            if let Some(dictionary) = dictionary {
+                for (key, value) in dictionary.as_record()? {
+                    let name = key.clone();
+                    match name.as_str() {
+                        "p_enter" => settings.p_enter = checked_extract(value)?,
+                        "p_remove" => settings.p_remove = checked_extract(value)?,
+                        "retain_history" => settings.retain_history = checked_extract(value)?,
+                        "upper" => {
+                            settings.upper = match checked_extract::<String>(value)?.as_str() {
+                                "linear" => StepwiseUpper::Linear,
+                                "interactions" => StepwiseUpper::Interactions,
+                                _ => {
+                                    return Err(BridgeError::invalid(
+                                        "upper must be linear or interactions",
+                                    ));
+                                }
+                            }
+                        }
+                        _ => {
+                            return Err(BridgeError::invalid(format!(
+                                "unknown stepwise_linear option: {name}"
+                            )));
+                        }
+                    }
+                }
+            }
+            if !(0.0 < settings.p_enter
+                && settings.p_enter < settings.p_remove
+                && settings.p_remove < 1.0)
+            {
+                return Err(BridgeError::invalid(
+                    "stepwise thresholds require 0 < p_enter < p_remove < 1",
+                ));
+            }
+            Ok(NativeFamily::Stepwise(StepwiseLinearSurrogate::new(
+                settings,
+            )))
+        }
+        "random_feature_kernel" => Ok(NativeFamily::RandomFeature(Box::new(
+            RandomFeatureKernelSurrogate::new(random_feature_options(dictionary)?),
+        ))),
+        "regression_factory" => regression_factory(dictionary),
+        "ensemble_tree" => {
+            let mut settings = EnsembleTreeOptions::default();
+            if let Some(dictionary) = dictionary {
+                for (key, value) in dictionary.as_record()? {
+                    let name = key.clone();
+                    match name.as_str() {
+                        "trees" => settings.trees = checked_extract(value)?,
+                        "bootstrap" => settings.bootstrap = checked_extract(value)?,
+                        "seed" => settings.seed = checked_extract(value)?,
+                        "tree" => {
+                            let dictionary = value;
+                            let NativeFamily::Tree(tree) =
+                                construct("regression_tree", Some(dictionary))?
+                            else {
+                                unreachable!()
+                            };
+                            settings.tree = tree.options;
+                        }
+                        _ => {
+                            return Err(BridgeError::invalid(format!(
+                                "unknown ensemble_tree option: {name}"
+                            )));
+                        }
+                    }
+                }
+            }
+            Ok(NativeFamily::Ensemble(EnsembleTreeSurrogate::new(settings)))
+        }
+        _ => Err(BridgeError::invalid("unknown native surrogate kind")),
+    }
+}
+
+/// Parse the distinct epsilon-insensitive random-feature learner, leaving kernel ridge options unchanged.
+fn random_feature_options(dictionary: Option<&Value>) -> BridgeResult<RandomFeatureKernelOptions> {
+    let mut settings = RandomFeatureKernelOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary.as_record()? {
+            let name = key.clone();
+            match name.as_str() {
+                "kernel_scale" => settings.kernel_scale = checked_extract(value)?,
+                "n_components" => settings.n_components = checked_extract(value)?,
+                "regularization" => settings.regularization = checked_extract(value)?,
+                "epsilon" => settings.epsilon = checked_extract(value)?,
+                "maximum_iterations" => settings.maximum_iterations = checked_extract(value)?,
+                "tolerance" => settings.tolerance = checked_extract(value)?,
+                "seed" => settings.seed = checked_extract(value)?,
+                "retain_history" => settings.retain_history = checked_extract(value)?,
+                _ => {
+                    return Err(BridgeError::invalid(format!(
+                        "unknown random_feature_kernel option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(settings)
+}
+
+/// Construct one supported factory base family from complete native estimator options.
+fn factory_family(kind: &str, dictionary: Option<&Value>) -> BridgeResult<RegressionFactoryFamily> {
+    if !matches!(
+        kind,
+        "regression_tree" | "ensemble_tree" | "random_feature_kernel" | "neural_network"
+    ) {
+        return Err(BridgeError::invalid(
+            "factory family must be regression_tree, ensemble_tree, random_feature_kernel, or neural_network",
+        ));
+    }
+    match construct(kind, dictionary)? {
+        NativeFamily::Tree(model) => Ok(RegressionFactoryFamily::Tree(model.options)),
+        NativeFamily::Ensemble(model) => Ok(RegressionFactoryFamily::Ensemble(model.options)),
+        NativeFamily::RandomFeature(model) => Ok(RegressionFactoryFamily::Kernel(model.options)),
+        NativeFamily::Neural(model) => Ok(RegressionFactoryFamily::Network(model.options)),
+        _ => unreachable!("factory family names were checked before construction"),
+    }
+}
+
+/// Parse automatic/default, explicit one-fit, or ordered-candidate factory policies.
+/// Candidate dictionaries contain complete native settings for the chosen family; they are not sklearn parameter aliases.
+fn regression_factory(dictionary: Option<&Value>) -> BridgeResult<NativeFamily> {
+    let mut settings = RegressionFactoryOptions::default();
+    let mut family = "regression_tree".to_owned();
+    let mut estimator_options = None;
+    let mut candidate_options = None;
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary.as_record()? {
+            let name = key.clone();
+            match name.as_str() {
+                "family" => family = checked_extract(value)?,
+                "search" => {
+                    settings.search = match checked_extract::<String>(value)?.as_str() {
+                        "auto" => RegressionFactorySearch::Automatic,
+                        "none" => RegressionFactorySearch::OneFit,
+                        _ => {
+                            return Err(BridgeError::invalid(
+                                "factory search must be auto or none; use candidates for explicit ordered settings",
+                            ));
+                        }
+                    }
+                }
+                "trials" => settings.trials = checked_extract(value)?,
+                "folds" => settings.folds = checked_extract(value)?,
+                "seed" => settings.seed = checked_extract(value)?,
+                "retain_history" => settings.retain_history = checked_extract(value)?,
+                "estimator_options" => estimator_options = Some(value.clone()),
+                "candidates" => candidate_options = Some(value),
+                _ => {
+                    return Err(BridgeError::invalid(format!(
+                        "unknown regression_factory option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    settings.family = factory_family(&family, estimator_options.as_ref())?;
+    if let Some(candidate_options) = candidate_options {
+        if matches!(settings.search, RegressionFactorySearch::OneFit) {
+            return Err(BridgeError::invalid(
+                "factory candidates cannot be combined with search=none",
+            ));
+        }
+        let mut candidates = Vec::new();
+        for candidate in candidate_options.as_list()? {
+            candidates.push(factory_family(&family, Some(candidate))?);
+        }
+        if candidates.is_empty() {
+            return Err(BridgeError::invalid("factory candidates must be nonempty"));
+        }
+        settings.search = RegressionFactorySearch::Candidates(candidates);
+    }
+    Ok(NativeFamily::Factory(Box::new(
+        RegressionFactorySurrogate::new(settings),
+    )))
+}
+
+/// Parse a native regression kernel without changing kernel-specific numerical restrictions.
+fn parse_regression_kernel(value: &Value) -> BridgeResult<RegressionKernel> {
+    match checked_extract::<String>(value)?.as_str() {
+        "linear" => Ok(RegressionKernel::Linear),
+        "radial_basis" => Ok(RegressionKernel::RadialBasis),
+        "polynomial" => Ok(RegressionKernel::Polynomial),
+        "sigmoid" => Ok(RegressionKernel::Sigmoid),
+        _ => Err(BridgeError::invalid("unknown regression kernel")),
+    }
+}
+
+/// Parse the explicit numerical recovery policy.
+fn parse_failure_action(value: &Value) -> BridgeResult<FitFailureAction> {
+    match checked_extract::<String>(value)?.as_str() {
+        "error" => Ok(FitFailureAction::Error),
+        "fallback" => Ok(FitFailureAction::Fallback),
+        _ => Err(BridgeError::invalid(
+            "fit_failure_action must be error or fallback",
+        )),
+    }
+}

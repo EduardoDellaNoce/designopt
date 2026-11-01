@@ -1,0 +1,233 @@
+# Native numerical SVG plots
+
+`designopt-plotting` returns self-contained scalable vector graphics (SVG) text.
+It does not open windows, call a browser, or start another language runtime.
+Inputs use `f64` values and `ndarray` 0.17 views.
+
+Numerical rendering functions accept `&PlotOptions` and return `designopt_core::Result<SvgPlot>`.
+Geometry extraction functions return inspectable numerical data before rendering.
+`SvgPlot { svg, plotted, skipped }` contains the document and numerical item counts.
+Use `plot.write(path)` to save it. The destination directory must already exist.
+The writer completes a unique temporary file beside the destination, then replaces the destination directory entry.
+Handled write or publication failures preserve the previous destination. Temporary files are removed on drop.
+There is no fixed output-size cap. File-system capacity and supported path operations still apply.
+Replacement changes the directory entry: an existing symbolic link is replaced, and its target remains unchanged.
+This single-file publication does not provide crash durability or coordinate concurrent writers.
+On Unix, the published file keeps the temporary file's owner-only mode (0600).
+Replacement does not preserve the previous destination's permissions.
+Counts describe emitted finite data, including data outside explicit axes.
+Explicit axes clip the data group. They do not change the input data.
+`skipped` counts omitted nonfinite items. Invalid dimensions and limits return errors.
+
+## Plot functions
+
+| Function | Inputs and meaning |
+| --- | --- |
+| `scatter_svg` | Two-column sample rows and optional Boolean labels. Green means true. Orange means false. |
+| `scatter_svg_colored` | Two-column samples with one RGB color per row. Caller defines categories. |
+| `scatter_svg_colored_with_boxes` | Colored samples with finite `BoxOverlay` rectangles using the same axes. Counts describe samples only. |
+| `history_svg` | Values at equally spaced record indices `0,1,2,...`. Nonfinite values break the connecting line. |
+| `history_xy_svg` | Values at supplied iteration, evaluation-count, time, or other coordinates, with an explicit ordering rule. |
+| `intervals_svg` | Matching lower and upper slices. Each interval occupies its input index on the vertical axis. |
+| `boxes_svg` | Matching two-column lower and upper matrices, with one projected box per row. |
+| `heatmap_svg` | Strictly increasing x/y cell edges and a matrix with y cells per row and x cells per column. |
+| `heatmap_with_colorbar_svg` | The same sampled cells with a labeled scalar color key and units. |
+| `population_svg` | Objective rows, two objective column indices, and optional caller-supplied ranks. |
+| `surrogate_svg` | Observed/predicted slices and optional nonnegative standard deviations. Includes the identity line. |
+| `truss_svg` | Node rows, zero-based member endpoints, two projection axes, optional member scalars, and optional displacements. |
+| `diagnostic_svg` | Labeled explicit-coordinate curves/scatter, shaded bounds, and horizontal/vertical reference lines. |
+| `contour_svg` | Extracted two-dimensional scalar-level segments with per-level legend labels. |
+| `scene3d_svg` | Inspectable points, lines, triangles, and labels under an orthographic camera. |
+| `truss_diagnostic_svg` | Undeformed/deformed overlays, area widths, member response colors, scalar key, and optional member numbers. |
+| `scatter_matrix_svg` | Pairwise sample-column projections in a bounded panel grid. |
+| `svg_grid` | A grid of generated numerical SVG panels with independent clipping and summed counts. |
+| `ellipse_svg` | Rotated ellipse or circle from center, radii, and explicit chord count. |
+
+Use `BoxOverlay { lower: [x_low,y_low], upper: [x_high,y_high], color: [r,g,b] }` for solution rectangles.
+Overlays retain caller-defined geometric meaning. They do not classify samples.
+Automatic axes include these rectangles.
+
+`PlotOptions` exposes `title`, `x_label`, `y_label`, `width`, `height`, `x_limits`, `y_limits`, and `max_points`.
+Use `PlotOptions::default()` for a 900 by 600 pixel dark plot and 100000-item input limit.
+Image width must be at least 240 pixels. Height must be at least 200 pixels.
+There is no fixed upper image-size cap; dimensions must remain representable.
+Optional axis bounds must be finite and strictly increasing.
+The item limit rejects oversized input. No silent sampling changes solution detail.
+
+```rust
+use designopt_plotting::{PlotOptions, scatter_svg};
+use ndarray::array;
+
+let points = array![[0.0, 1.0], [1.0, 2.0], [f64::NAN, 3.0]];
+let plot = scatter_svg(points.view(), Some(&[true, false, false]), &PlotOptions::default())?;
+assert_eq!((plot.plotted, plot.skipped), (2, 1));
+# Ok::<(), designopt_core::DesignOptError>(())
+```
+
+## Explicit history coordinates
+
+Use `history_xy_svg(coordinates, values, order, options)` when retained records have nonuniform spacing.
+Both slices must have equal lengths within `PlotOptions.max_points`.
+The function retains supplied coordinate values and units. It does not sort or renumber records.
+For coordinates `[1,10,20]`, the first horizontal interval spans nine units and the second spans ten units.
+Set `x_label` to the chosen metric, such as `Iteration`, `Cumulative model evaluations`, or `Elapsed time (s)`.
+
+`HistoryOrder::StrictlyIncreasing` requires each finite coordinate to exceed the preceding finite coordinate.
+It is the default ordering rule. `HistoryOrder::Nondecreasing` also allows repeated coordinates.
+Repeated counts can occur when a retained record performs no additional model evaluations.
+Rounded time measurements can also repeat. Repeated coordinates produce vertical segments when both values are finite.
+Ordering checks include coordinates whose objective value is missing.
+A nonfinite coordinate is unavailable and is excluded from the ordering comparison.
+The next finite coordinate is still compared with the preceding finite coordinate across that gap.
+
+A nonfinite coordinate or value omits one record and increases `skipped` once.
+It also breaks the line. Missing records do not become zero, and no line crosses the missing record.
+Automatic horizontal bounds include every finite supplied coordinate, including records with missing values.
+Thus a missing first objective does not move the horizontal range to the next record.
+Vertical bounds use finite values with finite coordinates.
+Explicit axis limits still clip the plot through the existing `PlotOptions` contract.
+An empty history remains valid with zero plotted and skipped records.
+
+```rust
+use designopt_plotting::{HistoryOrder, PlotOptions, history_xy_svg};
+
+let iterations = [1.0, 10.0, 20.0];
+let objective = [3.0, f64::NAN, 1.0];
+let options = PlotOptions { x_label: "Iteration".into(), y_label: "Objective".into(), ..Default::default() };
+let plot = history_xy_svg(&iterations, &objective, HistoryOrder::StrictlyIncreasing, &options)?;
+assert_eq!((plot.plotted, plot.skipped), (2, 1));
+# Ok::<(), designopt_core::DesignOptError>(())
+```
+
+The separate `history_svg(values, options)` function keeps equally spaced record-index behavior.
+Use it when record order itself is the intended horizontal coordinate.
+
+## Labeled diagnostics and scientific panels
+
+`diagnostic_svg(series, bands, references, options)` combines numerical evidence on shared axes.
+`Series2d` holds a legend label, `[x,y]` records, RGB color, and `SeriesStyle`.
+Styles include scatter, lines, and lines with markers.
+`CoordinateOrder` supports `AsProvided`, `StrictlyIncreasing`, and `Nondecreasing`.
+`AsProvided` supports trajectories with unordered x values, such as purity versus measure.
+Other policies check every finite x coordinate, including records whose y value is missing.
+No policy sorts, fills, or renumbers records.
+`Band2d` holds `[x,lower,upper]` records, label, color, and order policy.
+`ReferenceLine` supplies a labeled horizontal or vertical coordinate, such as a target or phase change.
+Finite band lower bounds cannot exceed upper bounds. Missing records split each curve and band.
+Automatic x bounds include finite coordinates with missing responses.
+Counts include series and band records once each. Reference lines do not count as observations.
+The combined record count must fit `max_points`. The combined layer count cannot exceed 64.
+Long legend labels are abbreviated. SVG titles retain complete labels.
+An overflowing legend returns an error. Increase figure height or split the figure into panels.
+
+This route covers retained SSO metrics, batch comparisons, surrogate sections, and uncertainty envelopes.
+The caller selects actual record coordinates and supplies missing evidence explicitly.
+It also selects uncertainty bounds. Shading alone does not establish probability calibration.
+`svg_grid(plots, columns)` combines at most 64 generated panels and 64 MiB of source SVG.
+Child view boxes retain their axes and spacing. Independent identifiers prevent cross-panel clipping errors.
+Counts sum child counts. Repeated observations count once per displayed panel.
+`scatter_matrix_svg` renders distinct column pairs with supplied names and optional lower-triangle selection.
+Its total repeated sample records must fit `max_points`.
+Cross-validation output panels can similarly combine individual `surrogate_svg` results with `svg_grid`.
+
+## Sampled boundaries and spatial scenes
+
+`level_crossings_1d`, `contours_2d`, and `isosurfaces_3d` use supplied coordinate nodes and scalar values.
+Coordinates must be finite and strictly increasing. Levels must be finite and distinct, with at most 64 levels.
+Two-dimensional values use `[y,x]` indexing. Three-dimensional values use `[z,y,x]` indexing.
+`FieldLimits` bounds nodes, cell/level pairs, and generated primitives independently.
+Defaults allow one million of each. Excessive work returns an error without silent coarsening.
+
+One-dimensional crossings use linear interpolation. Exact on-level nodes appear once.
+Constant on-level intervals return their supplied nodes. Missing scalar values break intervals.
+Two-dimensional extraction splits each cell along its lower-left/upper-right diagonal.
+This fixed triangulation resolves saddle ambiguity. It can differ from bilinear contour placement.
+`ContourData` contains distinct `ContourSegment { level, points }` values and omitted source-cell counts.
+Three-dimensional extraction splits each voxel into six tetrahedra along the 000-to-111 diagonal.
+This method is marching tetrahedra. Linear edge intersections produce triangles for the scalar level.
+`IsosurfaceData` contains `LevelTriangle { level, points }` values and omitted voxel counts.
+Triangles do not claim outward model normals. Flat on-level volumes have no unique internal boundary.
+Any nonfinite corner omits the entire cell or voxel, once across all requested levels.
+The extracted geometry describes a piecewise-linear sampled interpolant.
+It does not bound the original model error or certify feasibility between evaluated samples.
+Use finer caller-supplied sampling when the model needs greater boundary resolution.
+`contour_svg` reports emitted segments and missing source cells.
+`isosurface_scene` creates colored triangles while leaving missing-cell evidence in the source data.
+It accepts at most one million triangles and 64 levels.
+
+`Scene3d` contains inspectable `Point3d`, `Line3d`, `Triangle3d`, and `Label3d` vectors.
+These primitives support classifier samples/support markers, spatial trajectories, hull facets, and candidate-region boundaries.
+`Camera3d` sets finite azimuth/elevation, original axis labels, and optional independent axis normalization.
+The default retains relative physical lengths. SVG screen axes state dimensionless camera coordinates.
+An orientation triad identifies the original axes. Uniform screen scaling preserves projected shape.
+Rendering uses parallel viewing rays, called orthographic projection.
+Mean-depth sorting approximates occlusion. Intersecting triangles can render with imperfect occlusion.
+Missing primitives are omitted and counted once. Combined primitive count, including labels, must fit `max_points`.
+`ellipsoid_scene` builds a bounded surface from a center and three semi-axis vectors.
+Equal orthogonal semi-axis vectors produce a sphere. Segment counts control the approximation detail.
+
+## Structural diagnostic diagrams
+
+`TrussData` borrows finite 2D/3D nodes, member indices, optional positive areas, responses, and displacements.
+`TrussPlotOptions` controls deformation scale, line widths, member numbers, node markers, response label/range, and camera.
+`truss_diagnostic_svg` retains the undeformed geometry as dashed reference lines when displacement data exist.
+It draws the supplied scaled deformation and does not recompute equilibrium or member responses.
+Without a minimum width, member widths scale from zero area to the maximum supplied area.
+A small display floor keeps members visible. With a minimum width, area extrema map to the chosen width extrema.
+Equal areas use the maximum width. Areas must be positive and finite.
+Finite response colors saturate outside explicit response limits. The scalar key states the color range and units.
+Nonfinite responses omit their displayed members. Dashed undeformed references remain visible.
+Returned counts describe members, excluding references, markers, and labels.
+The complete generated primitive count must still fit `max_points`.
+
+## Native workflow boundary
+
+Numerical evidence, sampling, and solver-state retention belong to their numerical workflows.
+This crate draws supplied records and surfaces without reconstructing missing solver states.
+It does not emulate Matplotlib figure/artist objects, GUI callbacks, or rendered GIF rotation.
+For a rotating view, callers can export native SVG frames with successive camera angles.
+No Python runtime is required. The existing record-index history and projected-truss APIs retain their original behavior.
+
+## Numerical interpretation
+
+Axes use a linear map. Scaled coordinate arithmetic avoids opposite-sign span overflow.
+A constant coordinate gets a visible axis range. An empty plot uses `[0,1]` axes.
+Labels are XML escaped, and invalid XML characters are rejected.
+Nonfinite data stay omitted. They do not become zero or get joined across history gaps.
+Fixed intervals and boxes stay visible as endpoints, lines, or points.
+
+Heatmaps display supplied cell values without interpolation.
+The color-key variant uses the same finite scalar extrema. All-missing fields have no numerical color key.
+Population ranks come from the caller. The plot does not compute dominance.
+Surrogate intervals show one supplied standard deviation. They do not prove probability calibration.
+Truss plots display supplied member data and displacements. They do not solve structural equations.
+All projected plots hide unselected coordinates. They cannot certify a full-dimensional feasible region.
+
+## Local qualification
+
+Run behavior tests with `cargo test -p designopt-plotting` from the Rust workspace.
+Run static checks separately with `cargo clippy -p designopt-plotting --all-targets -- -D warnings`.
+Tests parse SVG XML and check missing data, category colors, shapes, and extreme coordinates.
+They do not use a window or browser.
+
+## Candidate-region slices
+
+`candidate_slice`, `candidate_slice_svg`, and `candidate_slice_scene` query a region classifier on a structured slice.
+The call fixes omitted coordinates. `CandidatePlotOptions` controls spacing, queried-node admission, and callback batching.
+Default fractional spacing is 0.001 in one or two displayed dimensions and 0.01 in three.
+Each displayed axis includes `ceil(1/step_size)+1` nodes.
+`maximum_grid_points` defaults to 2,000,000 queried nodes.
+`membership_batch_size` defaults to 10,000 rows. Either limit can be `None`.
+The node cap excludes synthetic outside layers. Planning checks counts before grid allocation.
+
+Membership labels determine inside/outside status. Scores locate crossings between differently labeled nodes.
+One dimension joins inside intervals. Two dimensions use marching squares with mean-corner-sign saddle decisions.
+Three dimensions use six-tetrahedron cell subdivision.
+In two and three dimensions, accepted exact-zero scores become `-spacing(border)`.
+This preprocessing can shift a crossing by nearly one grid step for very small neighboring scores.
+Affine exactness therefore requires unchanged, sign-consistent scores.
+Boundary-vertex bounds do not certify triangle interiors or features smaller than the grid.
+A fixed planar three-dimensional envelope gives one sheet; line or point envelopes give no triangles.
+The renderer does not widen fixed geometry.
+`CandidateSliceData` retains detached geometry and actual node/batch counts.
+Existing data-only contour and isosurface APIs keep their separate interpolation and `FieldLimits` contracts.

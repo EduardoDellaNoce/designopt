@@ -1,0 +1,571 @@
+//! Behavioral qualification of native response fits and numerical result signals.
+
+use designopt_surrogate::*;
+use ndarray::{Array2, array};
+
+/// Compare finite numerical values with a direct absolute error bound.
+fn close(actual: f64, expected: f64, tolerance: f64) {
+    assert!(
+        actual.is_finite() && (actual - expected).abs() <= tolerance,
+        "{actual} != {expected} within {tolerance}"
+    );
+}
+
+/// A weighted finite-row fit recovers the line and preserves it after a failed replacement fit.
+#[test]
+fn linear_weights_filter_rows_and_preserve_successful_state() {
+    let x = array![[0.0], [1.0], [2.0], [f64::NAN]];
+    let y = array![[1.0], [3.0], [5.0], [100.0]];
+    let w = array![1.0, 2.0, 1.0, 7.0];
+    let mut model = LinearSurrogate::default();
+    model
+        .fit_weighted(x.view(), y.view(), Some(w.view()))
+        .unwrap();
+    close(
+        model.predict(array![[0.5]].view()).unwrap().mean[[0, 0]],
+        2.0,
+        1e-12,
+    );
+    assert_eq!(model.training_data().unwrap().accepted_rows, vec![0, 1, 2]);
+    assert_eq!(model.diagnostics.as_ref().unwrap().rank, 2);
+    assert!(
+        model
+            .predict(array![[0.5]].view())
+            .unwrap()
+            .standard_deviation
+            .is_none()
+    );
+    assert!(
+        model
+            .fit(array![[f64::NAN]].view(), array![[1.0]].view())
+            .is_err()
+    );
+    close(
+        model.predict(array![[0.5]].view()).unwrap().mean[[0, 0]],
+        2.0,
+        1e-12,
+    );
+    model
+        .update(array![[3.0]].view(), array![[7.0]].view())
+        .unwrap();
+    close(
+        model.predict(array![[4.0]].view()).unwrap().mean[[0, 0]],
+        9.0,
+        1e-12,
+    );
+    model.options.include_intercept = false;
+    close(
+        model.predict(array![[0.0]].view()).unwrap().mean[[0, 0]],
+        1.0,
+        1e-12,
+    );
+}
+
+/// Rank-deficient linear least squares uses a minimum-norm coefficient vector.
+#[test]
+fn linear_minimum_norm_and_correlated_observation_weights_are_usable() {
+    let x = array![[1.0, 1.0], [2.0, 2.0]];
+    let y = array![[2.0], [4.0]];
+    let mut model = LinearSurrogate::new(LinearOptions {
+        include_intercept: false,
+        ..LinearOptions::default()
+    });
+    model
+        .fit_generalized(x.view(), y.view(), array![[2.0, 0.5], [0.5, 1.0]].view())
+        .unwrap();
+    let beta = model.coefficients().unwrap();
+    close(beta[[0, 0]], 1.0, 1e-12);
+    close(beta[[1, 0]], 1.0, 1e-12);
+    assert!(
+        model
+            .fit_generalized(x.view(), y.view(), array![[1.0, 2.0], [2.0, 1.0]].view())
+            .is_err()
+    );
+}
+
+/// A total-degree quadratic reproduces interactions and preserves empty prediction widths.
+#[test]
+fn polynomial_basis_recovers_interactions_and_enforces_term_budget() {
+    let x = Array2::from_shape_fn((9, 2), |(i, j)| {
+        if j == 0 {
+            (i / 3) as f64 - 1.0
+        } else {
+            (i % 3) as f64 - 1.0
+        }
+    });
+    let y = Array2::from_shape_fn((9, 2), |(i, j)| {
+        if j == 0 {
+            2.0 + x[[i, 0]].powi(2) + 3.0 * x[[i, 0]] * x[[i, 1]]
+        } else {
+            x[[i, 1]] - x[[i, 0]]
+        }
+    });
+    let mut model = PolynomialSurrogate::default();
+    model.fit(x.view(), y.view()).unwrap();
+    let p = model.predict(array![[0.2, -0.3]].view()).unwrap();
+    close(p.mean[[0, 0]], 1.86, 1e-12);
+    close(p.mean[[0, 1]], -0.5, 1e-12);
+    assert_eq!(
+        model
+            .predict(Array2::zeros((0, 2)).view())
+            .unwrap()
+            .mean
+            .dim(),
+        (0, 2)
+    );
+    assert_eq!(
+        model.predict_selected(x.view(), &[]).unwrap().mean.dim(),
+        (9, 0)
+    );
+    assert!(polynomial_exponents(20, 20, 100).is_err());
+}
+
+/// Every kernel satisfies a closed-form one-observation posterior and response-noise identity.
+#[test]
+fn gaussian_process_distinguishes_response_and_latent_variance_for_all_kernels() {
+    for kernel in [
+        GaussianKernel::SquaredExponential,
+        GaussianKernel::Exponential,
+        GaussianKernel::Matern32,
+        GaussianKernel::Matern52,
+        GaussianKernel::RationalQuadratic,
+    ] {
+        let mut model = GaussianProcessSurrogate::new(GaussianProcessOptions {
+            kernel,
+            basis: GaussianBasis::Zero,
+            standardize: false,
+            kernel_candidates: None,
+            basis_candidates: None,
+            length_scales: vec![1.0],
+            signal_standard_deviation: Some(1.0),
+            noise_standard_deviation: Some(0.5),
+            noise_standard_deviation_lower_bound: Some(1e-3),
+            optimize_hyperparameters: false,
+            ..GaussianProcessOptions::default()
+        });
+        model
+            .fit(array![[0.0]].view(), array![[0.0]].view())
+            .unwrap();
+        assert!(model.n_predictors().is_none());
+        let response = model.predict(array![[0.0], [1e100]].view()).unwrap();
+        let latent = model.predict_latent(array![[0.0], [1e100]].view()).unwrap();
+        close(
+            latent.standard_deviation.as_ref().unwrap()[[0, 0]].powi(2),
+            0.2,
+            1e-13,
+        );
+        for i in 0..2 {
+            close(
+                response.standard_deviation.as_ref().unwrap()[[i, 0]].powi(2)
+                    - latent.standard_deviation.as_ref().unwrap()[[i, 0]].powi(2),
+                0.25,
+                1e-12,
+            );
+        }
+        close(
+            latent.standard_deviation.as_ref().unwrap()[[1, 0]],
+            1.0,
+            1e-12,
+        );
+        assert_eq!(response.uncertainty_kind, Some(UncertaintyKind::Response));
+        assert_eq!(latent.uncertainty_kind, Some(UncertaintyKind::Latent));
+    }
+}
+
+/// A failed optimizer triggers configured fitted recovery. Invalid deviations preserve the last successful fit.
+#[test]
+fn gaussian_process_reports_fallback_and_keeps_the_last_valid_fit() {
+    let mut model = GaussianProcessSurrogate::new(GaussianProcessOptions {
+        kernel_candidates: None,
+        basis_candidates: None,
+        fallback_options: GaussianFallbackOptions {
+            optimize_hyperparameters: false,
+            ..Default::default()
+        },
+        standardize: false,
+        ..Default::default()
+    })
+    .with_covariance_optimizer(
+        "nonconverged fixture",
+        |_: &mut GaussianCovarianceProblem<'_>| {
+            Ok(GaussianCovarianceSolution::nonconverged(
+                "fixture iteration limit",
+            ))
+        },
+    )
+    .unwrap();
+    model
+        .fit(array![[0.0], [0.0]].view(), array![[1.0], [1.0]].view())
+        .unwrap();
+    let diagnostics = &model.diagnostics.as_ref().unwrap().outputs[0];
+    assert!(diagnostics.used_fallback);
+    assert!(diagnostics.primary_failure.is_some());
+    close(
+        model.predict(array![[0.0]].view()).unwrap().mean[[0, 0]],
+        1.0,
+        1e-10,
+    );
+    model.options.noise_standard_deviation = Some(-1.0);
+    assert!(
+        model
+            .fit(array![[0.0]].view(), array![[3.0]].view())
+            .is_err()
+    );
+    close(
+        model.predict(array![[0.0]].view()).unwrap().mean[[0, 0]],
+        1.0,
+        1e-10,
+    );
+}
+
+/// Each radial basis interpolates distinct observations. Polynomial tails reproduce affine trends.
+#[test]
+fn radial_models_interpolate_and_reject_singular_centers() {
+    let x = array![[-1.0], [0.0], [1.0]];
+    let y = array![[-1.0], [1.0], [3.0]];
+    for basis in [
+        RadialBasis::Gaussian,
+        RadialBasis::InverseMultiquadric,
+        RadialBasis::Multiquadric,
+        RadialBasis::Linear,
+        RadialBasis::Cubic,
+        RadialBasis::ThinPlateSpline,
+    ] {
+        let mut model = RadialBasisSurrogate::new(RadialBasisOptions {
+            basis,
+            tail: RadialTail::Linear,
+            ..RadialBasisOptions::default()
+        });
+        model.fit(x.view(), y.view()).unwrap();
+        close(
+            model.predict(array![[0.25]].view()).unwrap().mean[[0, 0]],
+            1.5,
+            1e-11,
+        );
+    }
+    let mut model = RadialBasisSurrogate::default();
+    assert!(
+        model
+            .fit(array![[0.0], [0.0]].view(), array![[0.0], [1.0]].view())
+            .is_err()
+    );
+}
+
+/// Weighted diagnostics exclude zero-weight rows except maximum error and retain undefined-ratio signals.
+#[test]
+fn regression_metrics_keep_weighting_and_undefined_signals_truthful() {
+    let metrics = regression_metrics(
+        array![[1.0], [3.0], [-10.0]].view(),
+        array![[0.0], [2.0], [100.0]].view(),
+        Some(array![1.0, 1.0, 0.0].view()),
+        Some(1),
+    )
+    .unwrap();
+    close(metrics.mae[0], 1.0, 1e-12);
+    close(metrics.maximum_error[0], 110.0, 1e-12);
+    close(metrics.r_squared[0], 0.0, 1e-12);
+    close(metrics.explained_variance[0], 1.0, 1e-12);
+    assert!(metrics.invalid_log_outputs.is_empty());
+    assert!(metrics.adjusted_r_squared[0].is_nan());
+    let constant = regression_metrics(
+        array![[2.0], [2.0]].view(),
+        array![[2.0], [2.0]].view(),
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(constant.r_squared[0].is_nan());
+}
+
+/// Held-out predictions remain in original order, and quadratic model selection uses original-unit error.
+#[test]
+fn cross_validation_preserves_rows_and_selects_the_better_model() {
+    let x = Array2::from_shape_fn((12, 1), |(i, _)| i as f64 / 11.0);
+    let y = x.mapv(|v| 1.0 + v * v);
+    let options = CrossValidationOptions {
+        folds: 3,
+        sample_weights: Some(Array1::from_iter((1..=12).map(|i| i as f64))),
+        fit_with_sample_weights: true,
+        ..CrossValidationOptions::default()
+    };
+    let result =
+        cross_validate(PolynomialSurrogate::default, x.view(), y.view(), &options).unwrap();
+    assert_eq!(result.model_fits, 4);
+    for i in 0..12 {
+        close(result.predictions[[i, 0]], y[[i, 0]], 1e-11);
+    }
+    let mut candidates = vec![
+        ModelCandidate::new("linear", || Box::new(LinearSurrogate::default())),
+        ModelCandidate::new("quadratic", || Box::new(PolynomialSurrogate::default())),
+    ];
+    let result = select_model(
+        &mut candidates,
+        x.view(),
+        y.view(),
+        &ModelSelectionOptions {
+            validation: options,
+            ..ModelSelectionOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(result.selected_index, 1);
+    assert_eq!(result.model_fits, 7);
+}
+
+use ndarray::Array1;
+
+/// Native nonlinear least squares fits a custom exponential response and reports configured numerical recovery.
+#[test]
+fn nonlinear_custom_responses_fit_and_fallbacks_remain_visible() {
+    use std::rc::Rc;
+    let x = Array2::from_shape_fn((10, 1), |(i, _)| i as f64 / 9.0);
+    let y = x.mapv(|v| 1.7 * (0.8 * v).exp());
+    let response: NonlinearResponse =
+        Rc::new(|p, x| Ok(x.column(0).mapv(|v| p[0] * (p[1] * v).exp())));
+    let mut model = NonlinearSurrogate::with_response(
+        NonlinearOptions {
+            initial_parameters: vec![1.0, 0.0],
+            fit_failure_action: FitFailureAction::Error,
+            ..NonlinearOptions::default()
+        },
+        response.clone(),
+        None,
+    )
+    .unwrap();
+    model.fit(x.view(), y.view()).unwrap();
+    close(
+        model.predict(array![[0.4]].view()).unwrap().mean[[0, 0]],
+        1.7 * 0.32_f64.exp(),
+        1e-7,
+    );
+    assert!(!model.diagnostics[0].used_fallback);
+    let mut fallback = NonlinearSurrogate::with_response(
+        NonlinearOptions {
+            initial_parameters: vec![1.0, 0.0],
+            maximum_iterations: 1,
+            ..NonlinearOptions::default()
+        },
+        response,
+        None,
+    )
+    .unwrap();
+    fallback.fit(x.view(), y.view()).unwrap();
+    assert!(fallback.diagnostics[0].used_fallback);
+    assert!(fallback.diagnostics[0].primary_failure.is_some());
+}
+
+/// Kernel ridge has its analytic one-point solution and does not invent predictive uncertainty.
+#[test]
+fn kernel_ridge_observation_weights_have_the_stated_regularization_scale() {
+    let mut model = KernelRidgeSurrogate::new(KernelRidgeOptions {
+        alpha: 1.0,
+        standardize: false,
+        ..KernelRidgeOptions::default()
+    });
+    model
+        .fit_weighted(
+            array![[0.0]].view(),
+            array![[3.0]].view(),
+            Some(array![2.0].view()),
+        )
+        .unwrap();
+    let prediction = model.predict(array![[0.0]].view()).unwrap();
+    close(prediction.mean[[0, 0]], 2.0, 1e-12);
+    assert!(prediction.standard_deviation.is_none());
+}
+
+/// Trees recover a step and forests reproduce seed-controlled ensembles without probabilistic uncertainty claims.
+#[test]
+fn weighted_trees_and_bootstrap_forests_predict_piecewise_responses() {
+    let x = array![[0.0], [0.2], [0.8], [1.0]];
+    let y = array![[1.0], [1.0], [5.0], [5.0]];
+    let mut tree = RegressionTreeSurrogate::default();
+    tree.fit(x.view(), y.view()).unwrap();
+    let prediction = tree.predict(array![[0.1], [0.9]].view()).unwrap();
+    close(prediction.mean[[0, 0]], 1.0, 1e-12);
+    close(prediction.mean[[1, 0]], 5.0, 1e-12);
+    assert_eq!(tree.node_counts, vec![3]);
+    let options = EnsembleTreeOptions {
+        trees: 12,
+        ..EnsembleTreeOptions::default()
+    };
+    let mut first = EnsembleTreeSurrogate::new(options.clone());
+    let mut second = EnsembleTreeSurrogate::new(options);
+    first.fit(x.view(), y.view()).unwrap();
+    second.fit(x.view(), y.view()).unwrap();
+    assert_eq!(
+        first.predict(x.view()).unwrap(),
+        second.predict(x.view()).unwrap()
+    );
+}
+
+/// Native epsilon-insensitive regression recovers a line within the requested response tolerance.
+#[test]
+fn support_vector_regression_fits_a_known_line_and_exposes_dual_evidence() {
+    let x = array![[-2.0], [-1.0], [0.0], [1.0], [2.0]];
+    let y = x.mapv(|v| 1.0 + 2.0 * v);
+    let mut model = SupportVectorSurrogate::new(SupportVectorRegressionOptions {
+        kernel: RegressionKernel::Linear,
+        c: 10.0,
+        epsilon: 0.0,
+        standardize: false,
+        ..SupportVectorRegressionOptions::default()
+    });
+    model.fit(x.view(), y.view()).unwrap();
+    close(
+        model.predict(array![[0.3]].view()).unwrap().mean[[0, 0]],
+        1.6,
+        1e-7,
+    );
+    assert!(model.diagnostics[0].converged);
+    assert!(model.diagnostics[0].equality_residual < 1e-12);
+    let mut constant = SupportVectorSurrogate::default();
+    constant
+        .fit(array![[0.0]].view(), array![[3.0]].view())
+        .unwrap();
+    close(
+        constant.predict(array![[2.0]].view()).unwrap().mean[[0, 0]],
+        3.0,
+        1e-12,
+    );
+}
+
+/// Both network connection patterns fit a smooth response and reproduce their seeded initialization/training path.
+#[test]
+fn native_neural_networks_fit_nonlinear_responses_with_reproducible_seeds() {
+    let x = Array2::from_shape_fn((15, 1), |(i, _)| -1.0 + i as f64 / 7.0);
+    let y = x.mapv(|v| (1.7 * v).sin());
+    for connections in [
+        NeuralConnections::FeedForward,
+        NeuralConnections::CascadeForward,
+    ] {
+        let options = NeuralNetworkOptions {
+            hidden_layer_sizes: vec![4, 3],
+            connections,
+            l2_regularization: 1e-8,
+            maximum_iterations: 300,
+            ..NeuralNetworkOptions::default()
+        };
+        let mut first = NeuralNetworkSurrogate::new(options.clone());
+        let mut second = NeuralNetworkSurrogate::new(options);
+        first.fit(x.view(), y.view()).unwrap();
+        second.fit(x.view(), y.view()).unwrap();
+        let query = array![[-0.4], [0.3]];
+        let p = first.predict(query.view()).unwrap();
+        close(p.mean[[0, 0]], (-0.68_f64).sin(), 2e-2);
+        close(p.mean[[1, 0]], 0.51_f64.sin(), 2e-2);
+        assert_eq!(p, second.predict(query.view()).unwrap());
+        assert!(p.standard_deviation.is_none());
+    }
+}
+
+/// A candidate whose squared score overflows cannot prevent selection of a healthy finite-loss model.
+#[test]
+fn model_selection_excludes_numerical_scoring_failures_with_evidence() {
+    let x = array![[0.0], [0.0]];
+    let y = array![[1e155], [1e155]];
+    let mut candidates = vec![
+        ModelCandidate::new("zero response", || {
+            Box::new(LinearSurrogate::new(LinearOptions {
+                include_intercept: false,
+                ..LinearOptions::default()
+            }))
+        }),
+        ModelCandidate::new("constant response", || Box::new(LinearSurrogate::default())),
+    ];
+    let options = ModelSelectionOptions {
+        validation: CrossValidationOptions {
+            folds: 2,
+            shuffle: false,
+            ..CrossValidationOptions::default()
+        },
+        ..ModelSelectionOptions::default()
+    };
+    let selected = select_model(&mut candidates, x.view(), y.view(), &options).unwrap();
+    assert_eq!(selected.selected_index, 1);
+    assert!(selected.scores[0].loss.is_none());
+    assert!(
+        selected.scores[0]
+            .numerical_failure
+            .as_ref()
+            .unwrap()
+            .contains("MSE")
+    );
+    assert_eq!(selected.scores[1].loss, Some(0.0));
+    assert!(selected.model.predict(array![[0.0]].view()).unwrap().mean[[0, 0]].is_finite());
+}
+
+/// Ridge regularization preserves the absolute observation-weight scale in vector, generalized, and polynomial fits.
+#[test]
+fn ridge_objectives_preserve_absolute_observation_weights() {
+    let mut linear = LinearSurrogate::new(LinearOptions {
+        include_intercept: false,
+        ridge: 1.0,
+        ..LinearOptions::default()
+    });
+    linear
+        .fit_weighted(
+            array![[1.0]].view(),
+            array![[2.0]].view(),
+            Some(array![4.0].view()),
+        )
+        .unwrap();
+    close(linear.coefficients().unwrap()[[0, 0]], 1.6, 1e-12);
+    linear
+        .fit_generalized(
+            array![[1.0]].view(),
+            array![[2.0]].view(),
+            array![[4.0]].view(),
+        )
+        .unwrap();
+    close(linear.coefficients().unwrap()[[0, 0]], 1.6, 1e-12);
+    let mut polynomial = PolynomialSurrogate::new(PolynomialOptions {
+        degree: 1,
+        ridge: 1.0,
+        ..PolynomialOptions::default()
+    });
+    polynomial
+        .fit_weighted(
+            array![[-1.0], [0.0], [1.0]].view(),
+            array![[-2.0], [0.0], [2.0]].view(),
+            Some(array![4.0, 4.0, 4.0].view()),
+        )
+        .unwrap();
+    close(
+        polynomial.predict(array![[1.0]].view()).unwrap().mean[[0, 0]],
+        16.0 / 9.0,
+        1e-12,
+    );
+}
+
+/// Extreme finite length and alpha scales preserve representable Gaussian covariance limits.
+#[test]
+fn gaussian_kernels_preserve_extreme_finite_scaled_distances_and_large_alpha_limits() {
+    let large_alpha = GaussianKernel::RationalQuadratic
+        .covariance(
+            array![0.0].view(),
+            array![1.0].view(),
+            array![1.0].view(),
+            1e308,
+        )
+        .unwrap();
+    close(large_alpha, (-0.5_f64).exp(), 1e-12);
+    let opposite = GaussianKernel::SquaredExponential
+        .covariance(
+            array![1e308].view(),
+            array![-1e308].view(),
+            array![1e308].view(),
+            1.0,
+        )
+        .unwrap();
+    close(opposite, (-2.0_f64).exp(), 1e-12);
+    let slow_decay = GaussianKernel::RationalQuadratic
+        .covariance(
+            array![1e308].view(),
+            array![-1e308].view(),
+            array![1e-308].view(),
+            1e-308,
+        )
+        .unwrap();
+    close(slow_decay, 1.0, 1e-12);
+}

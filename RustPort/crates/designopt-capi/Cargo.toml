@@ -1,0 +1,27 @@
+[package]
+name = "designopt-capi"
+description = "Stable C ABI for the safe DesignOpt operation bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+name = "designopt_c"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[[bin]]
+name = "designopt-describe"
+path = "src/bin/designopt-describe.rs"
+
+[dependencies]
+designopt-bridge = { path = "../designopt-bridge" }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[package.metadata.qualification]
+lane = "foreign"

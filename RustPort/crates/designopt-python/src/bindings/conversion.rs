@@ -1,0 +1,91 @@
+//! Convert measured responses through the native checked deficit policy.
+
+use super::{RealArray2, RealArrayDyn, native_error, scalar_or_vector};
+use designopt_core::{DeficitConversionPolicy, measure_to_deficit};
+use numpy::{IntoPyArray, PyArray1, PyArray2};
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+
+/// Read native response-conversion controls from an optional Python dictionary.
+pub(super) fn policy_from_python(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<DeficitConversionPolicy> {
+    let mut policy = DeficitConversionPolicy::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary {
+            let name: String = key.extract()?;
+            if name == "normalize_with_measure" {
+                policy.normalize_with_measure = super::scalars::checked_extract(&value)?;
+                continue;
+            }
+            let vector = if value.is_none() {
+                None
+            } else {
+                scalar_or_vector(Some(value.extract::<RealArrayDyn>()?), &name)?
+            };
+            match name.as_str() {
+                "lower_limit" => policy.lower_limit = vector,
+                "upper_limit" => policy.upper_limit = vector,
+                "normalization_factor" => policy.normalization_factor = vector,
+                "weight" => policy.weight = vector,
+                "weight_lower_limit" => policy.weight_lower_limit = vector,
+                "weight_upper_limit" => policy.weight_upper_limit = vector,
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown deficit conversion option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(policy)
+}
+
+/// Convert sample-by-response measurements into normalized signed deficits.
+///
+/// Return (deficits, normalization_factors). Options are real scalars or vectors;
+/// a single entry broadcasts to all responses. Omitted limits use lower=-inf and
+/// upper=0. NaN limit entries disable that side. Positive finite normalization
+/// factors and weights are required; NaN factors request automatic normalization.
+/// Positive deficits violate a limit. Inactive requirements return -inf.
+/// Automatic observed scaling is optional and depends on the complete input batch.
+#[pyfunction(name = "measure_to_deficit", signature = (measure, *, lower_limit=None, upper_limit=None, normalization_factor=None, weight=None, weight_lower_limit=None, weight_upper_limit=None, normalize_with_measure=false))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Separate Python keyword controls keep the conversion policy visible."
+)]
+#[allow(
+    clippy::type_complexity,
+    reason = "The explicit tuple documents the deficit matrix and factor vector."
+)]
+fn py_measure_to_deficit<'py>(
+    py: Python<'py>,
+    measure: RealArray2,
+    lower_limit: Option<RealArrayDyn>,
+    upper_limit: Option<RealArrayDyn>,
+    normalization_factor: Option<RealArrayDyn>,
+    weight: Option<RealArrayDyn>,
+    weight_lower_limit: Option<RealArrayDyn>,
+    weight_upper_limit: Option<RealArrayDyn>,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] normalize_with_measure: bool,
+) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray1<f64>>)> {
+    let policy = DeficitConversionPolicy {
+        lower_limit: scalar_or_vector(lower_limit, "lower_limit")?,
+        upper_limit: scalar_or_vector(upper_limit, "upper_limit")?,
+        normalization_factor: scalar_or_vector(normalization_factor, "normalization_factor")?,
+        weight: scalar_or_vector(weight, "weight")?,
+        weight_lower_limit: scalar_or_vector(weight_lower_limit, "weight_lower_limit")?,
+        weight_upper_limit: scalar_or_vector(weight_upper_limit, "weight_upper_limit")?,
+        normalize_with_measure,
+    };
+    let (deficits, factors) =
+        measure_to_deficit(measure.as_array(), &policy).map_err(native_error)?;
+    Ok((deficits.into_pyarray(py), factors.into_pyarray(py)))
+}
+
+/// Register native requirement conversion in the extension.
+pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(py_measure_to_deficit, module)?)?;
+    Ok(())
+}

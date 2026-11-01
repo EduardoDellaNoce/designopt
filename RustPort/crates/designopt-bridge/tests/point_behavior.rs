@@ -1,0 +1,390 @@
+//! Point bridge behavior contracts. Root runs these only after applying qualified Wave 1 sources.
+
+use designopt_bridge::{
+    CallScope, CallbackCell, ErrorKind, HostCallback, HostFailure, Registry, Value,
+};
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// Build the external positional/keyword envelope from copied values.
+fn arguments(positional: Vec<Value>, keywords: Vec<(&str, Value)>) -> Value {
+    Value::Record(vec![
+        ("positional".into(), Value::List(positional)),
+        (
+            "keywords".into(),
+            Value::Record(
+                keywords
+                    .into_iter()
+                    .map(|(name, value)| (name.into(), value))
+                    .collect(),
+            ),
+        ),
+    ])
+}
+/// Build a rank-one owned real input, including an empty vector.
+fn vector(data: &[f64]) -> Value {
+    Value::RealArray {
+        shape: vec![data.len()],
+        data: data.to_vec(),
+    }
+}
+/// Read a required test record field without accepting unavailable evidence implicitly.
+fn required<'a>(value: &'a Value, name: &str) -> &'a Value {
+    value.field(name).unwrap().unwrap()
+}
+/// Construct a one-dimensional PointBounds object over [-2,2].
+fn domain(registry: &Registry) -> Value {
+    Value::Object(
+        registry
+            .new_object(
+                "PointBounds",
+                &arguments(vec![vector(&[-2.0]), vector(&[2.0])], vec![]),
+            )
+            .unwrap()
+            .object,
+    )
+}
+
+/// Count scalar observations and return the one-coordinate squared norm, or a supplied host failure.
+struct Objective {
+    calls: Rc<Cell<usize>>,
+    fail: bool,
+}
+impl HostCallback for Objective {
+    /// Accept one real point vector and return its squared norm with exact callback invocation counting.
+    fn call(&self, args: &Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        self.calls.set(self.calls.get() + 1);
+        if self.fail {
+            return Err(HostFailure::new("first point callback failure"));
+        }
+        let (_, point) = args.as_list().unwrap()[0].as_real_array().unwrap();
+        Ok(Value::Real(point.iter().map(|value| value * value).sum()))
+    }
+    /// Keep test callbacks on their creating thread.
+    fn thread_safe(&self) -> bool {
+        false
+    }
+}
+
+/// Zero objective budget leaves values and feasibility unavailable without invoking the host.
+#[test]
+fn zero_budget_retains_unavailable_initial_evidence() {
+    let registry = Registry::standard();
+    let calls = Rc::new(Cell::new(0));
+    let callback = CallbackCell::new(Objective {
+        calls: Rc::clone(&calls),
+        fail: false,
+    });
+    let output = registry
+        .call(
+            "limited_memory_bfgs",
+            &arguments(
+                vec![Value::Callback(callback), vector(&[1.0]), domain(&registry)],
+                vec![(
+                    "options",
+                    Value::Record(vec![("max_evaluations".into(), Value::UInt(0))]),
+                )],
+            ),
+        )
+        .unwrap()
+        .value;
+    assert_eq!(calls.get(), 0);
+    assert!(matches!(required(&output, "feasible"), Value::None));
+    assert!(matches!(required(&output, "objective_value"), Value::None));
+    assert_eq!(
+        required(&output, "status").as_text().unwrap(),
+        "max_evaluations"
+    );
+    assert_eq!(
+        required(required(&output, "counts"), "total")
+            .as_uint()
+            .unwrap(),
+        0
+    );
+    assert!(matches!(
+        required(required(&output, "counts"), "analytic_gradient"),
+        Value::None
+    ));
+}
+
+/// Strict options reject Boolean real controls, fractional integer controls, and unknown names before callback work.
+#[test]
+fn invalid_options_fail_before_objective_work() {
+    let registry = Registry::standard();
+    let calls = Rc::new(Cell::new(0));
+    let callback = CallbackCell::new(Objective {
+        calls: Rc::clone(&calls),
+        fail: false,
+    });
+    for (name, value) in [
+        ("gradient_tolerance", Value::Bool(true)),
+        ("max_iterations", Value::Real(1.5)),
+        ("invented", Value::UInt(1)),
+    ] {
+        let error = registry
+            .call(
+                "limited_memory_bfgs",
+                &arguments(
+                    vec![
+                        Value::Callback(callback.clone()),
+                        vector(&[1.0]),
+                        domain(&registry),
+                    ],
+                    vec![("options", Value::Record(vec![(name.into(), value)]))],
+                ),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error.kind,
+            ErrorKind::Type | ErrorKind::InvalidInput
+        ));
+        if name == "invented" {
+            assert_eq!(error.message, "unknown point option: invented");
+        }
+    }
+    assert_eq!(calls.get(), 0);
+}
+
+/// Request enough scalar derivative probes to deny one native admission, then return unavailable derivative evidence.
+struct ProbingGradient;
+impl HostCallback for ProbingGradient {
+    /// Use raw rank-one scope inputs. None requires immediate return so native budget termination can proceed.
+    fn call(&self, _: &Value, scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        for point in [0.5, 0.25] {
+            let value = scope
+                .request("point.objective", &vector(&[point]))
+                .map_err(|error| HostFailure::new(error.message))?;
+            if matches!(value, Value::None) {
+                return Ok(Value::None);
+            }
+        }
+        Ok(vector(&[2.0]))
+    }
+    /// Retain owner-thread affinity for scope probes.
+    fn thread_safe(&self) -> bool {
+        false
+    }
+}
+
+/// Derivative scope probes count actual objective calls and preserve native budget status after denial.
+#[test]
+fn derivative_probe_denial_preserves_native_budget_termination() {
+    let registry = Registry::standard();
+    let calls = Rc::new(Cell::new(0));
+    let objective = CallbackCell::new(Objective {
+        calls: Rc::clone(&calls),
+        fail: false,
+    });
+    let output = registry
+        .call(
+            "limited_memory_bfgs",
+            &arguments(
+                vec![
+                    Value::Callback(objective),
+                    vector(&[1.0]),
+                    domain(&registry),
+                ],
+                vec![
+                    (
+                        "options",
+                        Value::Record(vec![("max_evaluations".into(), Value::UInt(2))]),
+                    ),
+                    (
+                        "gradient",
+                        Value::Callback(CallbackCell::new(ProbingGradient)),
+                    ),
+                ],
+            ),
+        )
+        .unwrap()
+        .value;
+    assert_eq!(calls.get(), 2);
+    assert_eq!(
+        required(&output, "status").as_text().unwrap(),
+        "max_evaluations"
+    );
+    assert_eq!(
+        required(required(&output, "counts"), "objective")
+            .as_uint()
+            .unwrap(),
+        2
+    );
+}
+
+/// A host callback failure retains its first message and never becomes an algorithm success signal.
+#[test]
+fn first_host_failure_remains_a_callback_error() {
+    let registry = Registry::standard();
+    let calls = Rc::new(Cell::new(0));
+    let objective = CallbackCell::new(Objective {
+        calls: Rc::clone(&calls),
+        fail: true,
+    });
+    let error = registry
+        .call(
+            "limited_memory_bfgs",
+            &arguments(
+                vec![
+                    Value::Callback(objective),
+                    vector(&[1.0]),
+                    domain(&registry),
+                ],
+                vec![],
+            ),
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::CallbackFailed);
+    assert_eq!(error.message, "first point callback failure");
+    assert_eq!(calls.get(), 1);
+}
+
+/// Count the exact combined physical residual invocation, distinct from objective rows.
+struct Residual {
+    calls: Rc<Cell<usize>>,
+}
+impl HostCallback for Residual {
+    /// Fail if the denied physical residual channel is invoked.
+    fn call(&self, _: &Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        self.calls.set(self.calls.get() + 1);
+        Err(HostFailure::new("denied residual callback was invoked"))
+    }
+    /// Keep this stateful test callback on its creating thread.
+    fn thread_safe(&self) -> bool {
+        false
+    }
+}
+
+/// A later residual denial preserves the admitted objective row and leaves physical qualification unavailable.
+#[test]
+fn constrained_poll_preserves_partial_objective_admission() {
+    let registry = Registry::standard();
+    let objective_calls = Rc::new(Cell::new(0));
+    let residual_calls = Rc::new(Cell::new(0));
+    let box_object = registry
+        .new_object(
+            "DesignBox",
+            &arguments(vec![vector(&[-2.0]), vector(&[2.0])], vec![]),
+        )
+        .unwrap()
+        .object;
+    let output = registry
+        .call(
+            "pattern_search_with_constraints",
+            &arguments(
+                vec![
+                    Value::Callback(CallbackCell::new(Objective {
+                        calls: Rc::clone(&objective_calls),
+                        fail: false,
+                    })),
+                    vector(&[1.0]),
+                    Value::Object(box_object),
+                    Value::Callback(CallbackCell::new(Residual {
+                        calls: Rc::clone(&residual_calls),
+                    })),
+                ],
+                vec![
+                    // Tolerance length declares one residual before any callback runs.
+                    ("inequality_tolerances", vector(&[0.0])),
+                    (
+                        "options",
+                        Value::Record(vec![(
+                            "search".into(),
+                            Value::Record(vec![("max_evaluations".into(), Value::UInt(1))]),
+                        )]),
+                    ),
+                ],
+            ),
+        )
+        .unwrap()
+        .value;
+    assert_eq!(objective_calls.get(), 1);
+    assert_eq!(residual_calls.get(), 0);
+    assert!(matches!(required(&output, "feasible"), Value::None));
+    let counts = required(&output, "counts");
+    assert_eq!(required(counts, "objective").as_uint().unwrap(), 1);
+    assert_eq!(required(counts, "constraints").as_uint().unwrap(), 0);
+    assert_eq!(required(counts, "total").as_uint().unwrap(), 1);
+}
+
+/// Use the exact native four-argument MMA protocol and return unavailable custom solver success.
+struct MmaSolver;
+impl HostCallback for MmaSolver {
+    /// Exercise both owned native callbacks at the supplied variables and preserve success=None.
+    fn call(&self, args: &Value, scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let args = args.as_list().unwrap();
+        assert_eq!(args.len(), 4);
+        let native_args = Value::List(vec![args[1].clone()]);
+        for index in [0, 3] {
+            let request = Value::Record(vec![
+                ("callback".into(), args[index].clone()),
+                ("arguments".into(), native_args.clone()),
+            ]);
+            scope
+                .request("bridge.callback", &request)
+                .map_err(|error| HostFailure::new(error.message))?;
+        }
+        Ok(Value::List(vec![args[1].clone(), Value::None]))
+    }
+    /// Native model callbacks remain owner-thread-affine.
+    fn thread_safe(&self) -> bool {
+        false
+    }
+}
+
+/// Unknown custom MMA success and unavailable KKT diagnostics never become zero or true.
+#[test]
+fn mma_custom_solver_preserves_unknown_success_and_diagnostics() {
+    let registry = Registry::standard();
+    let box_object = registry
+        .new_object(
+            "DesignBox",
+            &arguments(vec![vector(&[-1.0]), vector(&[1.0])], vec![]),
+        )
+        .unwrap()
+        .object;
+    let matrix = Value::RealArray {
+        shape: vec![1, 1],
+        data: vec![1.0],
+    };
+    let problem = registry
+        .new_object(
+            "MmaSubproblem",
+            &arguments(
+                vec![
+                    vector(&[0.0]),
+                    matrix.clone(),
+                    matrix,
+                    vector(&[0.0]),
+                    vector(&[-2.0]),
+                    vector(&[2.0]),
+                    Value::Object(box_object),
+                ],
+                vec![],
+            ),
+        )
+        .unwrap()
+        .object;
+    let output = registry
+        .call(
+            "mma_subproblem",
+            &arguments(
+                vec![Value::Object(problem)],
+                vec![("solver", Value::Callback(CallbackCell::new(MmaSolver)))],
+            ),
+        )
+        .unwrap()
+        .value;
+    for key in [
+        "success",
+        "iterations",
+        "residual_norm",
+        "barrier_parameter",
+        "multipliers",
+    ] {
+        assert!(matches!(required(&output, key), Value::None));
+    }
+    let error = registry
+        .new_object("MmaSubproblemContext", &arguments(vec![], vec![]))
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+}

@@ -1,0 +1,489 @@
+//! Export validated current evidence using native CSV, SVG, and versioned JSON records.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use crate::{
+    ConfigurationStamp, ConfigurationStatus, OptimizationResult, Projection, ProjectionResult,
+    Result, XRayConfig, XRayDomain, XRayError, XRaySession,
+};
+use designopt_plotting::{BoxOverlay, PlotOptions, SvgPlot, scatter_svg_colored_with_boxes};
+use ndarray::Array2;
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, OpenOptions},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+
+/// Version 4 portable session. Numerical declarations include the owned model or stored observation source.
+#[derive(Serialize, Deserialize)]
+struct SessionArchive {
+    schema_version: u32,
+    configuration: XRayConfig,
+    projections: Option<ProjectionResult>,
+    optimization: Option<OptimizationResult>,
+    optimization_configuration: Option<ConfigurationStamp>,
+}
+
+/// Borrow retained evidence while exporting, without cloning optional native diagnostic arrays.
+#[derive(Serialize)]
+struct SessionArchiveRef<'a> {
+    schema_version: u32,
+    configuration: &'a XRayConfig,
+    projections: Option<&'a ProjectionResult>,
+    optimization: Option<&'a OptimizationResult>,
+    optimization_configuration: Option<&'a ConfigurationStamp>,
+    projection_freshness: ConfigurationStatus,
+    optimization_freshness: ConfigurationStatus,
+}
+
+/// Return the exact category color used by both the native GUI and SVG export.
+/// Physical infeasibility has display priority, then model rejection, requirement violation, and good performance.
+pub(crate) fn sample_color(projection: &Projection, index: usize, config: &XRayConfig) -> [u8; 3] {
+    if !projection.is_physically_feasible[index] {
+        [125, 135, 150]
+    } else if projection.model_rejected[index] {
+        [245, 175, 55]
+    } else if let Some(q) = projection.violated_requirement[index] {
+        config.quantities[q].violation_color
+    } else if projection.is_good_performance[index] {
+        [65, 205, 155]
+    } else {
+        [235, 95, 75]
+    }
+}
+
+impl XRaySession {
+    /// Render one current projection as a self-contained SVG, including category colors and the solution rectangle.
+    /// Return an error for historical evidence, invalid panel indices, or plotting resource limits.
+    pub fn projection_svg(
+        &self,
+        projection_index: usize,
+        width: u32,
+        height: u32,
+    ) -> Result<SvgPlot> {
+        if !self.projections_current() {
+            return Err(XRayError::StaleResult);
+        }
+        let result = self
+            .projection_result
+            .as_ref()
+            .expect("current projections exist");
+        let projection = result.projections.get(projection_index).ok_or_else(|| {
+            XRayError::InvalidInput("projection index outside retained evidence".into())
+        })?;
+        let config = self.domain.config();
+        let [a, b] = projection.pair;
+        let va = &config.variables[a];
+        let vb = &config.variables[b];
+        let points = Array2::from_shape_fn((projection.samples.nrows(), 2), |(r, c)| {
+            projection.samples[(r, projection.pair[c])]
+        });
+        let colors = (0..points.nrows())
+            .map(|i| sample_color(projection, i, config))
+            .collect::<Vec<_>>();
+        let boxes = [BoxOverlay {
+            lower: [va.box_lower, vb.box_lower],
+            upper: [va.box_upper, vb.box_upper],
+            color: [100, 190, 255],
+        }];
+        let options = PlotOptions {
+            title: format!(
+                "{} × {} — {} evidence",
+                va.label(),
+                vb.label(),
+                if config.sample_data.is_some() {
+                    "stored observation"
+                } else {
+                    "sampled"
+                }
+            ),
+            x_label: va.label(),
+            y_label: vb.label(),
+            width,
+            height,
+            x_limits: Some((va.lower, va.upper)),
+            y_limits: Some((vb.lower, vb.upper)),
+            max_points: points.nrows().saturating_add(boxes.len()).max(1),
+        };
+        Ok(scatter_svg_colored_with_boxes(
+            points.view(),
+            &colors,
+            &boxes,
+            &options,
+        )?)
+    }
+
+    /// Encode current projections as a quoted CSV table with full designs, labels, deficits, and available raw measures.
+    /// Header names include quantity names and channel type. Signed infinity remains explicit text.
+    pub fn results_csv(&self) -> Result<Vec<u8>> {
+        if !self.projections_current() {
+            return Err(XRayError::StaleResult);
+        }
+        let result = self
+            .projection_result
+            .as_ref()
+            .expect("current projections exist");
+        let config = self.domain.config();
+        let raw_p = result
+            .projections
+            .first()
+            .is_some_and(|p| p.performance_measure.is_some());
+        let raw_f = result
+            .projections
+            .first()
+            .is_some_and(|p| p.physical_measure.is_some());
+        let mut header = vec![
+            "projection".into(),
+            "sample".into(),
+            "x_variable".into(),
+            "y_variable".into(),
+        ];
+        header.extend(
+            config
+                .variables
+                .iter()
+                .map(|v| format!("design:{}", v.name)),
+        );
+        header.extend(
+            [
+                "good_performance",
+                "physically_feasible",
+                "acceptable",
+                "useful",
+                "model_rejected",
+                "violated_requirement",
+                "score",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
+        for (prefix, quantities) in [
+            ("performance_deficit", &config.quantities),
+            ("physical_deficit", &config.physical_quantities),
+        ] {
+            header.extend(quantities.iter().map(|q| format!("{prefix}:{}", q.name)));
+        }
+        if raw_p {
+            header.extend(
+                config
+                    .quantities
+                    .iter()
+                    .map(|q| format!("performance_measure:{}", q.name)),
+            );
+        }
+        if raw_f {
+            header.extend(
+                config
+                    .physical_quantities
+                    .iter()
+                    .map(|q| format!("physical_measure:{}", q.name)),
+            );
+        }
+        let mut bytes = Vec::new();
+        append_csv_row(&mut bytes, &header);
+        for (i, p) in result.projections.iter().enumerate() {
+            for r in 0..p.samples.nrows() {
+                let mut row = vec![
+                    i.to_string(),
+                    r.to_string(),
+                    config.variables[p.pair[0]].name.clone(),
+                    config.variables[p.pair[1]].name.clone(),
+                ];
+                row.extend(p.samples.row(r).iter().map(f64::to_string));
+                row.extend(
+                    [
+                        p.is_good_performance[r],
+                        p.is_physically_feasible[r],
+                        p.is_acceptable[r],
+                        p.is_useful[r],
+                        p.model_rejected[r],
+                    ]
+                    .iter()
+                    .map(bool::to_string),
+                );
+                row.push(
+                    p.violated_requirement[r]
+                        .map_or_else(String::new, |q| config.quantities[q].name.clone()),
+                );
+                row.push(p.score[r].to_string());
+                for channel in [&p.performance_deficit, &p.physical_deficit] {
+                    row.extend(channel.row(r).iter().map(f64::to_string));
+                }
+                if let Some(channel) = &p.performance_measure {
+                    row.extend(channel.row(r).iter().map(f64::to_string));
+                }
+                if let Some(channel) = &p.physical_measure {
+                    row.extend(channel.row(r).iter().map(f64::to_string));
+                }
+                append_csv_row(&mut bytes, &row);
+            }
+        }
+        Ok(bytes)
+    }
+
+    /// Encode a versioned current session. Reject stale projection or optimization evidence rather than mixing inputs.
+    /// Portable JSON retains optimization metrics and excludes optional detailed native optimization arrays.
+    pub fn session_json(&self) -> Result<Vec<u8>> {
+        if (self.projection_result.is_some() && !self.projections_current())
+            || (self.optimization_result.is_some() && !self.optimization_current())
+        {
+            return Err(XRayError::StaleResult);
+        }
+        let archive = SessionArchiveRef {
+            schema_version: 4,
+            configuration: self.domain.config(),
+            projections: self.projection_result.as_ref(),
+            optimization: self.optimization_result.as_ref(),
+            optimization_configuration: self.optimization_configuration.as_ref(),
+            projection_freshness: self.projections_configuration_status()?,
+            optimization_freshness: self.optimization_configuration_status()?,
+        };
+        serde_json::to_vec_pretty(&archive)
+            .map_err(|error| XRayError::InvalidInput(error.to_string()))
+    }
+
+    /// Restore a version 4 session from bounded JSON bytes with a fresh process-local identity and no executable model.
+    /// Retain producing numerical declarations. Caller-selected limit changes make retained evidence historical instead of relabeling it current.
+    pub fn from_session_json(
+        bytes: &[u8],
+        limits: &crate::XRayResourceLimits,
+        input_limits: &crate::SessionInputLimits,
+    ) -> Result<Self> {
+        limits.validate()?;
+        input_limits.validate()?;
+        if bytes.len() > input_limits.maximum_bytes {
+            return Err(XRayError::InvalidInput(
+                "session input exceeds the independent maximum_bytes security limit".into(),
+            ));
+        }
+        let mut archive: SessionArchive = serde_json::from_slice(bytes)
+            .map_err(|e| XRayError::InvalidInput(format!("invalid session JSON: {e}")))?;
+        if archive.schema_version != 4 {
+            return Err(XRayError::InvalidInput(
+                "unsupported X-Ray session schema version".into(),
+            ));
+        }
+        let archived_numerical_configuration = archive.configuration.numerical_configuration()?;
+        if archive.optimization.is_some()
+            && archive
+                .optimization_configuration
+                .as_ref()
+                .is_none_or(|stamp| {
+                    stamp.numerical_configuration != archived_numerical_configuration
+                })
+        {
+            return Err(XRayError::StaleResult);
+        }
+        archive.configuration.limits = limits.clone();
+        archive.configuration.validate()?;
+        let mut session = Self::new(XRayDomain::new(archive.configuration)?);
+        let archived_inputs = archive.optimization_configuration.as_ref().or_else(|| {
+            archive
+                .projections
+                .as_ref()
+                .map(|projection| &projection.producing_configuration)
+        });
+        if let Some(inputs) = archived_inputs {
+            session.domain.restore_input_snapshots(
+                inputs.evaluator_inputs.clone(),
+                inputs.sampler_inputs.clone(),
+            )?;
+        }
+        let identity = session.domain.identity();
+        if let Some(mut p) = archive.projections {
+            crate::session::validate_projections(&p)?;
+            if serde_json::to_string(&p.configuration)
+                .map_err(|e| XRayError::InvalidInput(e.to_string()))?
+                != p.producing_configuration.configuration
+                || p.configuration.numerical_configuration()?
+                    != p.producing_configuration.numerical_configuration
+                || p.producing_configuration.numerical_configuration
+                    != archived_numerical_configuration
+            {
+                return Err(XRayError::StaleResult);
+            }
+            let mut admitted = p.configuration.clone();
+            admitted.limits = limits.clone();
+            admitted.validate()?;
+            p.producing_configuration.domain_identity = identity;
+            p.producing_configuration.domain_revision = session.domain.revision();
+            session.projection_result = Some(p);
+        }
+        if let Some(optimization) = archive.optimization {
+            let bounds = optimization.candidate_box()?;
+            if bounds != session.domain.config().solution_box()?
+                || !optimization.final_measure.is_finite()
+                || optimization.final_measure < 0.0
+                || !optimization.elapsed_seconds.is_finite()
+                || optimization.elapsed_seconds < 0.0
+            {
+                return Err(XRayError::InvalidInput(
+                    "imported optimization geometry or measures are inconsistent".into(),
+                ));
+            }
+            optimization.configuration.validate()?;
+            let mut admitted = optimization.configuration.clone();
+            admitted.limits = limits.clone();
+            admitted.validate()?;
+            session.optimization_result = Some(optimization);
+            let mut accepted = archive
+                .optimization_configuration
+                .ok_or(XRayError::StaleResult)?;
+            accepted.domain_identity = identity;
+            accepted.domain_revision = session.domain.revision();
+            session.optimization_configuration = Some(accepted);
+        }
+        Ok(session)
+    }
+
+    /// Read a bounded session file and validate it with caller-selected resource limits.
+    pub fn read_session(
+        path: impl AsRef<Path>,
+        limits: &crate::XRayResourceLimits,
+        input_limits: &crate::SessionInputLimits,
+    ) -> Result<Self> {
+        limits.validate()?;
+        input_limits.validate()?;
+        let maximum = u64::try_from(input_limits.maximum_bytes)
+            .ok()
+            .and_then(|x| x.checked_add(1))
+            .ok_or_else(|| {
+                XRayError::InvalidInput(
+                    "session byte limit requires a representable read sentinel".into(),
+                )
+            })?;
+        let file = fs::File::open(path).map_err(io_error)?;
+        let mut bytes = Vec::new();
+        file.take(maximum)
+            .read_to_end(&mut bytes)
+            .map_err(io_error)?;
+        Self::from_session_json(&bytes, limits, input_limits)
+    }
+
+    /// Write one current CSV file to a new path. Refuse existing files and remove incomplete writes.
+    pub fn export_csv(&self, path: impl AsRef<Path>) -> Result<()> {
+        write_new(path.as_ref(), &self.results_csv()?)
+    }
+    /// Write one current SVG panel to a new path. Refuse existing files and remove incomplete writes.
+    pub fn export_svg(
+        &self,
+        path: impl AsRef<Path>,
+        projection_index: usize,
+        width: u32,
+        height: u32,
+    ) -> Result<()> {
+        let svg = self.projection_svg(projection_index, width, height)?.svg;
+        write_new(path.as_ref(), svg.as_bytes())
+    }
+    /// Write a versioned session to a new path. Refuse existing files and remove incomplete writes.
+    pub fn export_session(&self, path: impl AsRef<Path>) -> Result<()> {
+        write_new(path.as_ref(), &self.session_json()?)
+    }
+
+    /// Create a new export directory containing CSV, versioned session JSON, and one SVG per pair.
+    /// Publish a complete staged directory through one rename. Existing paths are never overwritten.
+    pub fn export_bundle(&self, path: impl AsRef<Path>) -> Result<Vec<PathBuf>> {
+        let path = path.as_ref();
+        let mut files = vec![
+            ("results.csv".to_owned(), self.results_csv()?),
+            ("session.json".to_owned(), self.session_json()?),
+        ];
+        let count = self
+            .projection_result
+            .as_ref()
+            .expect("CSV export requires current evidence")
+            .projections
+            .len();
+        for i in 0..count {
+            let svg = self.projection_svg(i, 900, 600)?.svg.into_bytes();
+            files.push((format!("projection-{}.svg", i + 1), svg));
+        }
+        if path.exists() {
+            return Err(XRayError::Io(
+                "X-Ray export destination already exists".into(),
+            ));
+        }
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent).map_err(io_error)?;
+        let name = path.file_name().ok_or_else(|| {
+            XRayError::InvalidInput("export destination requires a directory name".into())
+        })?;
+        static NEXT_STAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let staging = loop {
+            let serial = NEXT_STAGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let stage = parent.join(format!(
+                ".{}.{}.{}.stage",
+                name.to_string_lossy(),
+                std::process::id(),
+                serial
+            ));
+            match fs::create_dir(&stage) {
+                Ok(()) => break stage,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(io_error(error)),
+            }
+        };
+        let publish = (|| -> Result<Vec<PathBuf>> {
+            let mut created = Vec::new();
+            for (name, data) in files {
+                write_new(&staging.join(&name), &data)?;
+                created.push(path.join(name));
+            }
+            fs::rename(&staging, path).map_err(io_error)?;
+            Ok(created)
+        })();
+        // The complete staging directory belongs to this call, including every failed writer path.
+        if staging.exists() {
+            fs::remove_dir_all(&staging).map_err(io_error)?;
+        }
+        let created = publish?;
+        Ok(created)
+    }
+}
+
+/// Write validated bytes exclusively to a fresh file; remove only the file this call created after write failure.
+pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(io_error)?;
+    if let Err(error) = file.write_all(bytes).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(io_error(error));
+    }
+    Ok(())
+}
+/// Convert a file-system failure into the crate's typed input/output failure.
+fn io_error(error: std::io::Error) -> XRayError {
+    XRayError::Io(error.to_string())
+}
+
+/// Append one complete CSV row without a resource cap or an output-sized table of formatted strings.
+/// Quote commas, quotes, and line breaks. A double quote inside a quoted field is escaped by doubling it.
+fn append_csv_row(output: &mut Vec<u8>, fields: &[String]) {
+    for (index, field) in fields.iter().enumerate() {
+        if index > 0 {
+            output.push(b',');
+        }
+        let quote = field
+            .bytes()
+            .any(|byte| matches!(byte, b',' | b'"' | b'\r' | b'\n'));
+        if quote {
+            output.push(b'"');
+        }
+        for &byte in field.as_bytes() {
+            output.push(byte);
+            if quote && byte == b'"' {
+                output.push(b'"');
+            }
+        }
+        if quote {
+            output.push(b'"');
+        }
+    }
+    output.push(b'\n');
+}

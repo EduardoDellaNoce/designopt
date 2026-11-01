@@ -1,0 +1,31 @@
+[package]
+name = "designopt-xray"
+description = "Standalone Box X-Ray engine and optional native desktop application"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[package.metadata.qualification]
+binary_runtime = "manual"
+
+[features]
+default = []
+gui = ["dep:eframe", "dep:display-info"]
+
+[dependencies]
+designopt-core.workspace = true
+designopt-sso.workspace = true
+designopt-io = { path = "../designopt-io", version = "0.1.0" }
+designopt-plotting = { path = "../designopt-plotting", version = "0.1.0" }
+ndarray.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+thiserror.workspace = true
+eframe = { version = "=0.33.3", optional = true, default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+display-info = { version = "=0.5.9", optional = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,658 @@
+//! Minimize finite scalars with projected limited-memory BFGS and bounded probes.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use std::time::Instant;
+
+use crate::PointBounds;
+use designopt_core::{DesignOptError, Result};
+use ndarray::{Array1, ArrayView1};
+
+use crate::differentiation::{
+    CoordinateControl, DEFAULT_GRADIENT_STEP, bounded_step_point, calculate_gradient, is_descent,
+    maximum_step, project_direction, projected_gradient_norm, stable_norm, validate_domain,
+};
+use crate::evaluation::CountedObjective;
+use crate::line_search::{BacktrackingOptions, LineDomain, LineSearchOptions, search_counted};
+use crate::{
+    CurvaturePair, LimitedMemoryBfgsIteration, LineSearchResult, Objective, OptimizationResult,
+    OptimizationStatus, ProgressCallback,
+};
+
+/// Differentiate the complete objective scalar at one design vector.
+///
+/// Return one finite derivative per coordinate. Fixed-coordinate entries are allowed.
+/// Their outward motion is removed by projection. No thread-safety bound is imposed.
+pub trait Gradient {
+    /// Return the full scalar gradient at the finite bounded input `point`.
+    fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<Array1<f64>>;
+
+    /// Return a gradient while optionally probing the actual scalar differentiated by the solver.
+    /// Probes use its hard objective budget. The default preserves point-only analytic callbacks.
+    fn evaluate_with_objective(
+        &mut self,
+        _objective: &mut dyn Objective,
+        point: ArrayView1<'_, f64>,
+    ) -> Result<Array1<f64>> {
+        self.evaluate(point)
+    }
+}
+
+/// Adapt a mutable `(scalar, point) -> gradient` callback to every native local gradient argument.
+///
+/// The solver supplies its actual scalar with counted finite probes. Return one finite derivative
+/// per coordinate. The callback owns its differentiation policy and probe domain.
+/// This adapter requires scalar context; direct point-only `evaluate` returns `InvalidInput`.
+pub struct ObjectiveGradient<F> {
+    callback: F,
+}
+
+impl<F> ObjectiveGradient<F> {
+    /// Own a callback that can borrow local state and receive the solver scalar and finite point.
+    pub fn new(callback: F) -> Self {
+        Self { callback }
+    }
+}
+
+impl<F> Gradient for ObjectiveGradient<F>
+where
+    F: FnMut(&mut dyn Objective, ArrayView1<'_, f64>) -> Result<Array1<f64>>,
+{
+    /// Reject missing scalar context instead of evaluating a fabricated objective.
+    fn evaluate(&mut self, _point: ArrayView1<'_, f64>) -> Result<Array1<f64>> {
+        Err(DesignOptError::InvalidInput(
+            "ObjectiveGradient requires evaluate_with_objective or a solver gradient context"
+                .into(),
+        ))
+    }
+
+    /// Invoke the stateful callback with the actual counted scalar and return its full gradient.
+    fn evaluate_with_objective(
+        &mut self,
+        objective: &mut dyn Objective,
+        point: ArrayView1<'_, f64>,
+    ) -> Result<Array1<f64>> {
+        (self.callback)(objective, point)
+    }
+}
+
+impl<F> Gradient for F
+where
+    F: FnMut(ArrayView1<'_, f64>) -> Result<Array1<f64>>,
+{
+    /// Invoke the mutable analytic-gradient closure at the supplied design vector.
+    fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<Array1<f64>> {
+        self(point)
+    }
+}
+
+/// Configure projected limited-memory BFGS over nonempty interval bounds and finite designs.
+///
+/// The defaults match the Python projected method. The objective budget is optional.
+/// Reducing memory saves work but can change the path and final solution quality.
+#[derive(Clone, Debug)]
+pub struct LimitedMemoryBfgsOptions {
+    /// Maximum stored displacement/gradient-change pairs; must be positive.
+    pub memory_size: usize,
+    /// Maximum completed optimization steps. Zero evaluates only the starting scalar.
+    pub max_iterations: usize,
+    /// Hard objective-call limit, including numerical probes. None means no call cap.
+    pub max_evaluations: Option<usize>,
+    /// Nonnegative projected-gradient tolerance, relative to max(1, initial projected norm).
+    pub gradient_tolerance: f64,
+    /// Positive relative step for bounded three-point numerical derivatives.
+    pub gradient_step: CoordinateControl,
+    /// Positive scalar/vector coordinate magnitude near zero.
+    pub typical_x: CoordinateControl,
+    /// Relative curvature guard in `[0, 1)`.
+    pub curvature_tolerance: f64,
+    /// Armijo fraction in `(0, 1)` for sufficient predicted decrease.
+    pub sufficient_decrease_fraction: f64,
+    /// Backtracking multiplier in `(0, 1)`.
+    pub step_contraction_factor: f64,
+    /// Positive trial limit for each search, including a possible restarted search.
+    pub max_line_search_iterations: usize,
+    /// Retain diagnostic records. Progress callbacks remain independent.
+    pub retain_history: bool,
+    /// Positive retention spacing. First and latest records are also selected.
+    pub history_stride: usize,
+    /// Positive optional cap keeping the most recent selected records.
+    pub history_limit: Option<usize>,
+}
+
+impl Default for LimitedMemoryBfgsOptions {
+    /// Return Python-method defaults, unlimited objective calls, and retained history.
+    fn default() -> Self {
+        Self {
+            memory_size: 10,
+            max_iterations: 200,
+            max_evaluations: None,
+            gradient_tolerance: 1e-6,
+            gradient_step: DEFAULT_GRADIENT_STEP.into(),
+            typical_x: 1.0.into(),
+            curvature_tolerance: 1e-10,
+            sufficient_decrease_fraction: 1e-4,
+            step_contraction_factor: 0.5,
+            max_line_search_iterations: 40,
+            retain_history: true,
+            history_stride: 1,
+            history_limit: None,
+        }
+    }
+}
+
+impl LimitedMemoryBfgsOptions {
+    /// Validate finite numerical controls and positive memory, search, and history limits.
+    ///
+    /// Return `InvalidInput` before model work when any control is outside its domain.
+    pub fn validate(&self) -> Result<()> {
+        for (name, value) in [
+            ("memory_size", self.memory_size),
+            (
+                "max_line_search_iterations",
+                self.max_line_search_iterations,
+            ),
+            ("history_stride", self.history_stride),
+        ] {
+            if value == 0 {
+                return Err(DesignOptError::InvalidInput(format!(
+                    "{name} must be positive"
+                )));
+            }
+        }
+        if self.history_limit == Some(0) {
+            return Err(DesignOptError::InvalidInput(
+                "history_limit must be positive when supplied".into(),
+            ));
+        }
+        if !self.gradient_tolerance.is_finite() || self.gradient_tolerance < 0.0 {
+            return Err(DesignOptError::InvalidInput(
+                "gradient_tolerance must be finite and nonnegative".into(),
+            ));
+        }
+        self.gradient_step.validate("gradient_step")?;
+        self.typical_x.validate("typical_x")?;
+        if !self.curvature_tolerance.is_finite() || !(0.0..1.0).contains(&self.curvature_tolerance)
+        {
+            return Err(DesignOptError::InvalidInput(
+                "curvature_tolerance must lie in [0, 1)".into(),
+            ));
+        }
+        for (name, value) in [
+            (
+                "sufficient_decrease_fraction",
+                self.sufficient_decrease_fraction,
+            ),
+            ("step_contraction_factor", self.step_contraction_factor),
+        ] {
+            if !value.is_finite() || value <= 0.0 || value >= 1.0 {
+                return Err(DesignOptError::InvalidInput(format!(
+                    "{name} must lie in (0, 1)"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Minimize a finite scalar with projected limited-memory BFGS.
+///
+/// # Inputs and outputs
+///
+/// Supply one finite starting vector inside `bounds`, validated options, and a mutable objective.
+/// Supply `gradient` to use an analytic derivative; otherwise use bounded three-point differences.
+/// The optional progress callback observes every attempted search and returns true to stop.
+/// Return the retained design, scalar, termination evidence, counts, time, and optional history.
+/// Invalid configuration, invalid callback values, and callback errors return `Err`.
+/// Objective-budget exhaustion returns an ordinary non-successful result without exceeding the cap.
+///
+/// # Algorithm and limits
+///
+/// Two loops apply an inverse-Hessian estimate from recent displacement/gradient-change pairs.
+/// Project outward motion to zero at active bounds, within eight relative machine epsilons.
+/// Armijo backtracking includes equality against a fraction of the proposed scalar decrease.
+/// A failed memory search permits one projected-negative-gradient restart.
+/// Keep a pair only when its positive relative curvature passes the configured guard.
+/// Stop successfully only when the projected-gradient infinity norm meets the tolerance.
+/// The result's feasibility flag refers only to the supplied box.
+/// This local method does not certify a global minimum and is not L-BFGS-B.
+/// It has no generalized Cauchy-point or bound-constrained subspace minimization.
+/// Numerical differences require three representable probes per nonfixed coordinate.
+/// Ordinary engineering magnitudes and a locally smooth, deterministic scalar are assumed.
+pub fn limited_memory_bfgs(
+    objective: &mut dyn Objective,
+    initial_point: ArrayView1<'_, f64>,
+    bounds: &PointBounds,
+    options: &LimitedMemoryBfgsOptions,
+    gradient: Option<&mut dyn Gradient>,
+    progress: Option<&mut ProgressCallback<'_>>,
+) -> Result<OptimizationResult> {
+    let mut calls = CountedObjective::new(objective, options.max_evaluations);
+    limited_memory_bfgs_counted(
+        &mut calls,
+        initial_point,
+        bounds,
+        options,
+        gradient,
+        progress,
+    )
+}
+
+/// Solve with an existing physical or transformed scalar counting boundary.
+///
+/// Inputs and output follow limited_memory_bfgs. The adapter owns row limits; options.max_evaluations is unused here.
+/// Keep inner merit counts separate from the shared physical callback ledger.
+pub(crate) fn limited_memory_bfgs_counted(
+    calls: &mut CountedObjective<'_>,
+    initial_point: ArrayView1<'_, f64>,
+    bounds: &PointBounds,
+    options: &LimitedMemoryBfgsOptions,
+    mut gradient: Option<&mut dyn Gradient>,
+    mut progress: Option<&mut ProgressCallback<'_>>,
+) -> Result<OptimizationResult> {
+    let start = Instant::now();
+    options.validate()?;
+    validate_domain(initial_point, Some(bounds))?;
+    calls.counts.analytic_gradient = gradient.as_ref().map(|_| 0);
+    let mut current = initial_point.to_owned();
+    let initial_value = calls.evaluate(&current)?;
+    let mut value = initial_value;
+    let mut current_gradient: Option<Array1<f64>> = None;
+    let mut norm = None;
+    let mut stationarity_scale: Option<f64> = None;
+    let mut memory: Vec<CurvaturePair> = Vec::new();
+    let mut history = Vec::new();
+    let mut n_iterations = 0;
+    let mut status = if initial_value.is_some() {
+        OptimizationStatus::MaxIterations
+    } else {
+        OptimizationStatus::MaxEvaluations
+    };
+    let diagnostics = options.retain_history || progress.is_some();
+
+    for iteration in 1..=options.max_iterations {
+        let Some(current_value) = value else { break };
+        if current_gradient.is_none() {
+            current_gradient = calculate_gradient(
+                calls,
+                &current,
+                current_value,
+                bounds,
+                &options.gradient_step,
+                &options.typical_x,
+                &mut gradient,
+            )?;
+            if current_gradient.is_none() {
+                status = OptimizationStatus::MaxEvaluations;
+                break;
+            }
+        }
+        let old_gradient = current_gradient.as_ref().expect("gradient was calculated");
+        let old_norm = projected_gradient_norm(current.view(), old_gradient.view(), bounds)?;
+        norm = Some(old_norm);
+        if !old_norm.is_finite() {
+            status = OptimizationStatus::NumericalError;
+            break;
+        }
+        let threshold =
+            options.gradient_tolerance * *stationarity_scale.get_or_insert(old_norm.max(1.0));
+        if old_norm <= threshold {
+            status = OptimizationStatus::Converged;
+            break;
+        }
+
+        // Apply the inverse-curvature estimate without constructing a dense matrix.
+        let (mut direction, mut inverse_scale) = two_loop_direction(old_gradient, &memory);
+        let mut memory_reset = false;
+        if direction.iter().any(|d| !d.is_finite()) {
+            memory.clear();
+            inverse_scale = 1.0;
+            direction = -old_gradient;
+            memory_reset = true;
+        }
+        project_direction(&mut direction, &current, bounds);
+        let mut descent_fallback = !is_descent(&direction, old_gradient);
+        if descent_fallback {
+            direction = -old_gradient;
+            project_direction(&mut direction, &current, bounds);
+            if !memory.is_empty() {
+                memory.clear();
+                inverse_scale = 1.0;
+                memory_reset = true;
+            }
+        }
+        let mut used_memory = if diagnostics {
+            memory.clone()
+        } else {
+            Vec::new()
+        };
+        let mut discarded_direction = None;
+        let mut discarded_search = None;
+
+        // Search the feasible line segment. Restart once after a failed memory direction.
+        let mut search = armijo_search(
+            calls,
+            &current,
+            current_value,
+            old_gradient,
+            &direction,
+            bounds,
+            options,
+            diagnostics,
+        )?;
+        if !search.result.converged && !search.budget_exhausted && !memory.is_empty() {
+            if diagnostics {
+                discarded_direction = Some(direction.clone());
+                discarded_search = Some(search.result);
+            }
+            memory.clear();
+            used_memory.clear();
+            memory_reset = true;
+            inverse_scale = 1.0;
+            direction = -old_gradient;
+            project_direction(&mut direction, &current, bounds);
+            descent_fallback = !is_descent(&direction, old_gradient);
+            if descent_fallback {
+                direction = -old_gradient;
+                project_direction(&mut direction, &current, bounds);
+            }
+            search = armijo_search(
+                calls,
+                &current,
+                current_value,
+                old_gradient,
+                &direction,
+                bounds,
+                options,
+                diagnostics,
+            )?;
+        }
+
+        if search.budget_exhausted {
+            status = OptimizationStatus::MaxEvaluations;
+            break;
+        }
+        let mut curvature = None;
+        let mut update_applied = false;
+        let mut next_gradient = None;
+        if search.result.converged && !search.no_representable_progress {
+            next_gradient = calculate_gradient(
+                calls,
+                &search.point,
+                search.value,
+                bounds,
+                &options.gradient_step,
+                &options.typical_x,
+                &mut gradient,
+            )?;
+            if let Some(new_gradient) = &next_gradient {
+                let step = &search.point - &current;
+                let change = new_gradient - old_gradient;
+                let product = step.dot(&change);
+                let pair_scale = stable_norm(&step) * stable_norm(&change);
+                let change_squared = change.dot(&change);
+                curvature = Some(product);
+                update_applied = product.is_finite()
+                    && pair_scale.is_finite()
+                    && product > options.curvature_tolerance * pair_scale
+                    && product > f64::MIN_POSITIVE
+                    && change_squared.is_finite()
+                    && change_squared > f64::MIN_POSITIVE;
+                if update_applied {
+                    memory.push(CurvaturePair {
+                        step,
+                        gradient_change: change,
+                    });
+                    if memory.len() > options.memory_size {
+                        memory.remove(0);
+                    }
+                }
+                norm = Some(projected_gradient_norm(
+                    search.point.view(),
+                    new_gradient.view(),
+                    bounds,
+                )?);
+            } else {
+                norm = None;
+                search.budget_exhausted = true;
+            }
+        }
+
+        n_iterations = iteration;
+        let record = LimitedMemoryBfgsIteration {
+            iteration,
+            starting_point: current.clone(),
+            point: search.point.clone(),
+            objective_value: search.value,
+            gradient: old_gradient.clone(),
+            search_direction: direction,
+            step_size: search.result.step_size,
+            line_search: search.result,
+            memory: used_memory,
+            initial_inverse_scale: inverse_scale,
+            memory_reset,
+            descent_fallback,
+            discarded_search_direction: discarded_direction,
+            discarded_line_search: discarded_search,
+            curvature,
+            update_applied,
+            next_memory_size: memory.len(),
+            projected_gradient_norm: norm,
+            counts: calls.counts,
+            elapsed_seconds: start.elapsed().as_secs_f64(),
+        };
+        current = search.point;
+        value = Some(search.value);
+        let accepted = record.line_search.converged;
+        let requested_stop =
+            !search.budget_exhausted && progress.as_mut().is_some_and(|callback| callback(&record));
+        if options.retain_history {
+            retain_record(&mut history, record, options);
+        }
+        if search.budget_exhausted {
+            status = OptimizationStatus::MaxEvaluations;
+            break;
+        }
+        if requested_stop {
+            status = OptimizationStatus::Stopped;
+            break;
+        }
+        if !accepted || search.no_representable_progress {
+            status = if search.no_representable_progress {
+                OptimizationStatus::NoRepresentableProgress
+            } else {
+                OptimizationStatus::NoFeasibleStep
+            };
+            break;
+        }
+        current_gradient = next_gradient;
+        if norm.is_some_and(|measure| !measure.is_finite()) {
+            status = OptimizationStatus::NumericalError;
+            break;
+        }
+        if norm.is_some_and(|measure| measure <= threshold) {
+            status = OptimizationStatus::Converged;
+            break;
+        }
+    }
+
+    let feasible = initial_value.map(|_| true);
+    Ok(OptimizationResult {
+        point: current,
+        objective_value: value,
+        initial_point: initial_point.to_owned(),
+        initial_objective_value: initial_value,
+        status,
+        solver_status: status,
+        success: status == OptimizationStatus::Converged && feasible == Some(true),
+        feasible,
+        message: status_message(status).into(),
+        n_iterations,
+        counts: calls.counts,
+        projected_gradient_norm: norm,
+        elapsed_seconds: start.elapsed().as_secs_f64(),
+        history,
+    })
+}
+
+/// Apply the two-loop inverse-Hessian recursion to finite gradients and guarded secant pairs.
+fn two_loop_direction(gradient: &Array1<f64>, memory: &[CurvaturePair]) -> (Array1<f64>, f64) {
+    let mut reduced = gradient.clone();
+    let mut alpha = vec![0.0; memory.len()];
+    let mut rho = vec![0.0; memory.len()];
+    for i in (0..memory.len()).rev() {
+        rho[i] = 1.0 / memory[i].step.dot(&memory[i].gradient_change);
+        alpha[i] = rho[i] * memory[i].step.dot(&reduced);
+        reduced -= &(&memory[i].gradient_change * alpha[i]);
+    }
+    let scale = memory.last().map_or(1.0, |pair| {
+        pair.step.dot(&pair.gradient_change) / pair.gradient_change.dot(&pair.gradient_change)
+    });
+    let mut product = reduced * scale;
+    for i in 0..memory.len() {
+        let beta = rho[i] * memory[i].gradient_change.dot(&product);
+        product += &(&memory[i].step * (alpha[i] - beta));
+    }
+    (-product, scale)
+}
+
+/// Keep the current or accepted finite design and distinguish budget from search failure.
+struct SearchOutcome {
+    point: Array1<f64>,
+    value: f64,
+    result: LineSearchResult,
+    budget_exhausted: bool,
+    no_representable_progress: bool,
+}
+
+/// Search one feasible ray with the shared target Armijo policy and trusted endpoint observation.
+#[allow(clippy::too_many_arguments)]
+fn armijo_search(
+    objective: &mut CountedObjective<'_>,
+    point: &Array1<f64>,
+    value: f64,
+    gradient: &Array1<f64>,
+    direction: &Array1<f64>,
+    bounds: &PointBounds,
+    options: &LimitedMemoryBfgsOptions,
+    diagnostics: bool,
+) -> Result<SearchOutcome> {
+    let maximum = maximum_step(point, direction, bounds);
+    let domain = LineDomain {
+        start: point,
+        direction,
+        maximum_step: maximum,
+        bounds: Some(bounds),
+    };
+    let settings = LineSearchOptions::Armijo(BacktrackingOptions {
+        sufficient_decrease_fraction: options.sufficient_decrease_fraction,
+        step_contraction_factor: options.step_contraction_factor,
+        max_iterations: options.max_line_search_iterations,
+        initial_step: 1.0,
+        retain_history: diagnostics,
+    });
+    let selected = search_counted(objective, &domain, gradient, &settings, value, diagnostics)?;
+    let mut outcome = SearchOutcome {
+        point: point.clone(),
+        value,
+        result: LineSearchResult {
+            step_size: selected.step_size,
+            converged: selected.converged,
+            n_trials: selected.n_evaluations,
+            iterations: selected.history,
+        },
+        budget_exhausted: selected.budget_exhausted,
+        no_representable_progress: false,
+    };
+    if outcome.budget_exhausted || !outcome.result.converged {
+        return Ok(outcome);
+    }
+    let endpoint = bounded_step_point(point, selected.step_size, direction, bounds);
+    if endpoint == *point {
+        outcome.no_representable_progress = true;
+    } else {
+        let observed = if endpoint == selected.point {
+            selected.objective_value
+        } else {
+            None
+        };
+        let scalar = match observed {
+            Some(value) => Some(value),
+            None => objective.evaluate(&endpoint)?,
+        };
+        let Some(scalar) = scalar else {
+            outcome.budget_exhausted = true;
+            return Ok(outcome);
+        };
+        outcome.point = endpoint;
+        outcome.value = scalar;
+    }
+    Ok(outcome)
+}
+
+/// Retain first, stride-aligned, and latest records, then apply the recent-record cap.
+fn retain_record(
+    history: &mut Vec<LimitedMemoryBfgsIteration>,
+    record: LimitedMemoryBfgsIteration,
+    options: &LimitedMemoryBfgsOptions,
+) {
+    if history
+        .last()
+        .is_some_and(|last| last.iteration != 1 && last.iteration % options.history_stride != 0)
+    {
+        history.pop();
+    }
+    history.push(record);
+    if let Some(limit) = options.history_limit
+        && history.len() > limit
+    {
+        history.drain(..history.len() - limit);
+    }
+}
+
+/// Describe each ordinary termination without implying unproved convergence or general feasibility.
+fn status_message(status: OptimizationStatus) -> &'static str {
+    match status {
+        OptimizationStatus::Converged => {
+            "Projected gradient is within tolerance. Feasibility covers the supplied box only."
+        }
+        OptimizationStatus::MaxIterations => {
+            "Maximum attempted optimization steps reached without a stationarity certificate."
+        }
+        OptimizationStatus::MaxEvaluations => {
+            "Objective evaluation budget exhausted. No call exceeded the configured limit."
+        }
+        OptimizationStatus::NoFeasibleStep => {
+            "Armijo search found no sufficiently decreasing feasible step before stationarity."
+        }
+        OptimizationStatus::NoRepresentableProgress => {
+            "The attempted nonstationary step cannot change stored bounded coordinates."
+        }
+        OptimizationStatus::Stopped => {
+            "Stopped by the progress callback without a convergence certificate."
+        }
+        OptimizationStatus::NumericalError => {
+            "Arithmetic could not produce finite stationarity or feasible descent evidence."
+        }
+        OptimizationStatus::Stalled => {
+            "Progress stopped before projected stationarity was established."
+        }
+        OptimizationStatus::Optimal => "A method-specific optimum certificate was established.",
+        OptimizationStatus::ObjectiveThreshold => "The requested objective threshold was reached.",
+        OptimizationStatus::Infeasible => "No feasible solution was obtained.",
+        OptimizationStatus::Unbounded => "The objective is unbounded along an improving direction.",
+        OptimizationStatus::EvaluationsCompleted => "The supplied design sweep completed.",
+        OptimizationStatus::NoFiniteCandidate => "No finite objective candidate was available.",
+        OptimizationStatus::FinalObjectiveThresholdFailed => {
+            "The qualifying observation did not meet the objective threshold."
+        }
+        OptimizationStatus::RejectedDesign => "The qualifying observation rejected the design.",
+        OptimizationStatus::FinalFeasibilityFailed => {
+            "The qualifying observation did not meet feasibility requirements."
+        }
+        OptimizationStatus::BestFeasibleSelected => {
+            "An earlier observed feasible design was selected."
+        }
+    }
+}

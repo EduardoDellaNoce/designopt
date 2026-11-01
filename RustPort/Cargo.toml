@@ -1,0 +1,30 @@
+[workspace]
+members = ["crates/*"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["Eduardo Rodrigues Della Noce"]
+
+[workspace.dependencies]
+designopt-core = { path = "crates/designopt-core", version = "0.1.0" }
+designopt-point = { path = "crates/designopt-point", version = "0.1.0" }
+designopt-sso = { path = "crates/designopt-sso", version = "0.1.0" }
+ndarray = { version = "0.17", features = ["serde"] }
+nalgebra = "0.35"
+rand = "0.9"
+rand_chacha = { version = "0.9", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+pyo3 = { version = "0.30", features = ["extension-module"] }
+numpy = "0.30"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

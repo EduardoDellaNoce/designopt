@@ -1,0 +1,482 @@
+//! Poll real inequality/equality residuals before comparing objective values.
+//!
+//! Numerical selection keeps the nonrejected feasibility rule. Final feasibility uses the accepted
+//! constraint/domain witness alone. RejectedDesign separately identifies an infinite accepted objective.
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use std::time::Instant;
+
+use designopt_core::{DesignBox, DesignOptError, Result};
+use ndarray::{Array1, ArrayView1};
+use rand::{SeedableRng, seq::SliceRandom};
+use rand_chacha::ChaCha8Rng;
+
+use super::{PatternSearchOptions, poll_points};
+use crate::constrained::{ConstraintResiduals, NonlinearConstraints};
+use crate::evaluation::validate_point;
+use crate::{
+    EvaluationBudget, EvaluationCounts, EvaluationLedger, Objective, ObservationWitness,
+    OptimizationStatus, PointBounds, QualificationEvidence, qualify_result,
+};
+
+/// Configure feasibility-first coordinate polling with one total physical callback-row cap.
+#[derive(Clone, Debug, Default)]
+pub struct ConstrainedPatternSearchOptions {
+    /// Coordinate mesh, total callback-row cap, poll order, and history controls.
+    pub search: PatternSearchOptions,
+}
+
+/// Retain one actual objective/residual pair for an evaluated physical design.
+#[derive(Clone, Debug)]
+pub struct ConstrainedPollEvaluation {
+    /// Actual finite bounded callback design.
+    pub point: Array1<f64>,
+    /// Original scalar; positive infinity explicitly rejects the observation.
+    pub objective_value: f64,
+    /// Original signed residuals, including inactive or rejecting infinities.
+    pub constraints: ConstraintResiduals,
+    /// Sum of violation excesses beyond physical tolerances; rejection uses positive infinity.
+    pub violation: f64,
+    /// True only for a nonrejected observation meeting physical residual tolerances.
+    pub feasible: bool,
+    /// True only for the single retained poll candidate.
+    pub accepted: bool,
+}
+
+/// Explain one feasibility-first poll independently of retained history.
+#[derive(Clone, Debug)]
+pub struct ConstrainedPatternSearchIteration {
+    /// One-based attempted coordinate poll.
+    pub iteration: usize,
+    /// Incumbent before this poll.
+    pub starting_point: Array1<f64>,
+    /// Retained physical design after this poll.
+    pub point: Array1<f64>,
+    /// Actual original scalar at the retained design; infinity signals rejection.
+    pub objective_value: f64,
+    /// Actual retained residuals, never finite surrogate residuals.
+    pub constraints: ConstraintResiduals,
+    /// Retained violation beyond physical tolerances, or infinity for raw rejection.
+    pub violation: f64,
+    /// True only for verified nonrejected physical feasibility at the retained design.
+    pub feasible: bool,
+    /// Relative coordinate mesh used by this poll.
+    pub mesh_size: f64,
+    /// Mesh after acceptance or a complete unsuccessful poll.
+    pub next_mesh_size: f64,
+    /// True only if every distinct nonzero bounded coordinate candidate was evaluated.
+    pub poll_complete: bool,
+    /// Actual objective/residual pairs evaluated by this poll, independent of retention.
+    pub n_poll_evaluations: usize,
+    /// Optional owned original poll observations in actual evaluation order.
+    pub poll_evaluations: Vec<ConstrainedPollEvaluation>,
+    /// True if this poll retained a candidate by the feasibility-first comparison.
+    pub accepted: bool,
+    /// Actual cumulative objective and residual calls; derivative counts are zero.
+    pub counts: EvaluationCounts,
+    /// Wall-clock seconds including model and progress callback work.
+    pub elapsed_seconds: f64,
+}
+
+/// Observe each attempted physical poll and return true for an ordinary non-successful stop.
+pub type ConstrainedPatternSearchProgressCallback<'a> =
+    dyn FnMut(&ConstrainedPatternSearchIteration) -> bool + 'a;
+
+/// Return actual retained physical evidence and geometric termination, without stationarity claims.
+#[derive(Clone, Debug)]
+pub struct ConstrainedPatternSearchResult {
+    /// Retained finite design inside the supplied box.
+    pub point: Array1<f64>,
+    /// Actual scalar, absent when no complete initial callback pair could be admitted.
+    pub objective_value: Option<f64>,
+    /// Original validated starting design.
+    pub initial_point: Array1<f64>,
+    /// Actual initial scalar, or None when no complete initial endpoint was observed.
+    pub initial_objective_value: Option<f64>,
+    /// Actual initial residuals, aligned with the initial scalar.
+    pub initial_constraints: Option<ConstraintResiduals>,
+    /// Actual retained residuals; no independent final callback pair is implied.
+    pub final_constraints: Option<ConstraintResiduals>,
+    /// Actual violation beyond physical tolerances, or None without a complete observation.
+    pub violation: Option<f64>,
+    /// Geometric convergence, callback stop, work limit, or unsupported mesh arithmetic.
+    pub status: OptimizationStatus,
+    /// Algorithm termination before accepted-witness, rejection, and shared-budget qualification.
+    pub solver_status: OptimizationStatus,
+    /// True only for geometric convergence and verified nonrejected physical feasibility.
+    pub success: bool,
+    /// Accepted constraint/domain verdict, independent of objective rejection. None means no complete initial observation.
+    pub feasible: Option<bool>,
+    /// Human-readable termination and physical-evidence limits.
+    pub message: String,
+    /// Attempted coordinate polls, including a budget-interrupted poll.
+    pub n_iterations: usize,
+    /// Actual objective and combined residual callback rows and batches from one total ledger.
+    pub counts: EvaluationCounts,
+    /// Number of evaluated pairs rejected by objective or residual infinity.
+    pub rejected_evaluations: usize,
+    /// Final relative coordinate mesh.
+    pub final_mesh_size: f64,
+    /// Total wall-clock seconds including user callbacks.
+    pub elapsed_seconds: f64,
+    /// Optional selected owned poll records.
+    pub history: Vec<ConstrainedPatternSearchIteration>,
+}
+
+/// Keep original evidence for a single evaluated pair, including its physical comparison data.
+#[derive(Clone)]
+struct Observation {
+    objective: f64,
+    constraints: ConstraintResiduals,
+    violation: f64,
+    feasible: bool,
+    witness: ObservationWitness,
+}
+
+/// Count actual physical callbacks in target order: objective admission, then combined residual admission.
+struct PollCalls<'a, 'c> {
+    objective: &'a mut dyn Objective,
+    constraints: &'a mut NonlinearConstraints<'c>,
+    ledger: EvaluationLedger,
+    rejected: usize,
+}
+
+impl PollCalls<'_, '_> {
+    /// Report a sticky denial or no remaining physical rows. One remaining row can still observe the objective.
+    fn exhausted(&self) -> bool {
+        self.ledger.exhausted() || self.ledger.remaining() == Some(0)
+    }
+
+    /// Return an actual paired observation, None at a cap, or an explicit callback/data error.
+    fn evaluate(&mut self, point: &Array1<f64>) -> Result<Option<Observation>> {
+        if self.exhausted() {
+            return Ok(None);
+        }
+        let Ok(mut objective_reservation) = self.ledger.reserve(1, 0) else {
+            return Ok(None);
+        };
+        objective_reservation.begin_objective(1)?;
+        let objective = self.objective.evaluate(point.view())?;
+        if objective.is_nan() || objective == f64::NEG_INFINITY {
+            return Err(DesignOptError::Evaluation(
+                "constrained pattern objectives must be finite or positive infinity for rejection"
+                    .into(),
+            ));
+        }
+        let Ok(mut constraint_reservation) = self.ledger.reserve(0, 1) else {
+            return Ok(None);
+        };
+        constraint_reservation.begin_constraints(1)?;
+        let constraints = self.constraints.evaluate(point.view())?;
+        let rejected = objective == f64::INFINITY
+            || constraints.inequality.iter().any(|&c| c == f64::INFINITY)
+            || constraints.equality.iter().any(|h| !h.is_finite());
+        self.rejected += usize::from(rejected);
+        let physical_feasible = constraints.feasible(&self.constraints.tolerances)?;
+        let feasible = !rejected && physical_feasible;
+        let violation = if rejected {
+            f64::INFINITY
+        } else {
+            constraints
+                .inequality
+                .iter()
+                .zip(&self.constraints.tolerances.inequality)
+                .map(|(c, t)| (c - t).max(0.0))
+                .chain(
+                    constraints
+                        .equality
+                        .iter()
+                        .zip(&self.constraints.tolerances.equality)
+                        .map(|(h, t)| (h.abs() - t).max(0.0)),
+                )
+                .sum::<f64>()
+        };
+        if !rejected && !violation.is_finite() {
+            return Err(DesignOptError::Numerical(
+                "sum of physical constraint violations exceeded the finite supported range".into(),
+            ));
+        }
+        Ok(Some(Observation {
+            witness: ObservationWitness::new(
+                point.clone(),
+                Some(objective),
+                physical_feasible,
+                None,
+            )?,
+            objective,
+            constraints,
+            violation,
+            feasible,
+        }))
+    }
+}
+
+/// Compare actual physical feasibility first, then tolerance-adjusted violation and objective.
+/// A close infeasible violation uses the Python comparison scale: 1e-8 absolute plus 1e-5 relative.
+fn improves(candidate: &Observation, current: &Observation, objective_tolerance: f64) -> bool {
+    if candidate.feasible != current.feasible {
+        return candidate.feasible;
+    }
+    if candidate.feasible {
+        return candidate.objective < current.objective - objective_tolerance;
+    }
+    if candidate.violation < current.violation - f64::EPSILON {
+        return true;
+    }
+    let close = candidate.violation == current.violation
+        || (candidate.violation.is_finite()
+            && current.violation.is_finite()
+            && (candidate.violation - current.violation).abs()
+                <= 1e-8 + 1e-5 * current.violation.abs());
+    close && candidate.objective < current.objective - objective_tolerance
+}
+
+/// Minimize a finite or explicitly rejected scalar by feasibility-first bounded coordinate polling.
+///
+/// Supply a mutable objective, finite bounded start, public physical constraints, options, and optional progress callback.
+/// Constraint inequalities use c<=tolerance; equalities use abs(h)<=tolerance. Tolerances must be finite and nonnegative.
+/// NaN residuals and NaN/negative-infinite objectives return errors. Positive infinity rejects; negative-infinite inequalities are inactive.
+/// Return actual retained objective/residual evidence, separate counts, geometric status, time, and optional history.
+/// Admit the objective row before the combined residual row. A later denial preserves charged objective work.
+/// A denied trial retains the preceding accepted witness. Errors propagate without replacement merits.
+///
+/// A feasible observation beats an infeasible observation. Otherwise compare actual violation beyond each source tolerance,
+/// then the objective for close infeasible violations. Qualify against the incumbent once before complete-poll ranking.
+/// Expand after acceptance; contract only after a complete unsuccessful poll. An incomplete poll cannot certify convergence.
+/// Success requires that geometric stop plus actual nonrejected physical feasibility. No gradient or global-optimum certificate is produced.
+/// Final residuals come from the actual retained evaluation; this function does not claim a fresh independent final model check.
+pub fn pattern_search_with_constraints(
+    objective: &mut dyn Objective,
+    initial_point: ArrayView1<'_, f64>,
+    bounds: &DesignBox,
+    constraints: &mut NonlinearConstraints<'_>,
+    options: &ConstrainedPatternSearchOptions,
+    mut progress: Option<&mut ConstrainedPatternSearchProgressCallback<'_>>,
+) -> Result<ConstrainedPatternSearchResult> {
+    let start = Instant::now();
+    options.search.validate()?;
+    validate_point(initial_point, &PointBounds::from(bounds))?;
+    let widths = bounds.lengths();
+    if widths.iter().any(|w| !w.is_finite()) {
+        return Err(DesignOptError::InvalidInput(
+            "constrained pattern search requires finite representable box widths".into(),
+        ));
+    }
+    let tolerances = &constraints.tolerances;
+    if tolerances.inequality.is_empty() && tolerances.equality.is_empty()
+        || tolerances
+            .inequality
+            .iter()
+            .chain(&tolerances.equality)
+            .any(|t| !t.is_finite() || *t < 0.0)
+    {
+        return Err(DesignOptError::InvalidInput("constrained pattern search requires at least one residual and finite nonnegative tolerances".into()));
+    }
+    let search = &options.search;
+    let mut calls = PollCalls {
+        objective,
+        constraints,
+        ledger: EvaluationLedger::new(EvaluationBudget {
+            total: search.max_evaluations,
+        }),
+        rejected: 0,
+    };
+    let mut current = initial_point.to_owned();
+    let initial = calls.evaluate(&current)?;
+    let mut observation = initial.clone();
+    let mut mesh = search.initial_mesh_size;
+    let mut n_iterations = 0;
+    let mut history = Vec::new();
+    let mut status = if initial.is_some() {
+        OptimizationStatus::MaxIterations
+    } else {
+        OptimizationStatus::MaxEvaluations
+    };
+    let mut message = "Maximum feasibility-first coordinate-poll iterations reached.";
+    let diagnostics = search.retain_history || progress.is_some();
+    let mut generator = ChaCha8Rng::seed_from_u64(search.random_seed);
+
+    for iteration in 1..=search.max_iterations {
+        let Some(incumbent) = observation.as_ref() else {
+            break;
+        };
+        if calls.exhausted() {
+            status = OptimizationStatus::MaxEvaluations;
+            break;
+        }
+        let mut candidates = poll_points(&current, &widths, bounds, mesh);
+        if candidates.is_empty() {
+            if widths.iter().all(|&w| w == 0.0) {
+                status = OptimizationStatus::Converged;
+                message = "All coordinates are fixed. Geometric convergence still requires physical feasibility for success.";
+            } else {
+                status = OptimizationStatus::NoRepresentableProgress;
+                message = "No changed bounded coordinate poll is representable; physical feasibility does not certify stationarity.";
+            }
+            break;
+        }
+        if search.randomize_poll {
+            candidates.shuffle(&mut generator);
+        }
+        let candidate_count = candidates.len();
+        let mut evaluated = 0;
+        let mut selected = incumbent.clone();
+        let mut selected_point = current.clone();
+        let mut selected_index = None;
+        let mut evaluations = Vec::new();
+        let mut budget = false;
+        for (index, candidate_point) in candidates.into_iter().enumerate() {
+            let Some(candidate) = calls.evaluate(&candidate_point)? else {
+                budget = true;
+                break;
+            };
+            evaluated += 1;
+            if diagnostics {
+                evaluations.push(ConstrainedPollEvaluation {
+                    point: candidate_point.clone(),
+                    objective_value: candidate.objective,
+                    constraints: candidate.constraints.clone(),
+                    violation: candidate.violation,
+                    feasible: candidate.feasible,
+                    accepted: false,
+                });
+            }
+            if improves(&candidate, incumbent, search.objective_tolerance)
+                && (selected_index.is_none() || improves(&candidate, &selected, 0.0))
+            {
+                selected = candidate;
+                selected_point = candidate_point;
+                selected_index = Some(index);
+                if !search.complete_poll {
+                    break;
+                }
+            }
+        }
+        let complete = evaluated == candidate_count;
+        let accepted = selected_index.is_some();
+        if diagnostics && let Some(index) = selected_index {
+            evaluations[index].accepted = true;
+        }
+        let old_mesh = mesh;
+        if accepted {
+            mesh *= search.mesh_expansion;
+        } else if complete {
+            mesh *= search.mesh_contraction;
+        }
+        n_iterations = iteration;
+        let record = ConstrainedPatternSearchIteration {
+            iteration,
+            starting_point: current,
+            point: selected_point.clone(),
+            objective_value: selected.objective,
+            constraints: selected.constraints.clone(),
+            violation: selected.violation,
+            feasible: selected.feasible,
+            mesh_size: old_mesh,
+            next_mesh_size: mesh,
+            poll_complete: complete,
+            n_poll_evaluations: evaluated,
+            poll_evaluations: evaluations,
+            accepted,
+            counts: calls.ledger.counts(),
+            elapsed_seconds: start.elapsed().as_secs_f64(),
+        };
+        current = selected_point;
+        observation = Some(selected);
+        let stop = progress.as_mut().is_some_and(|callback| callback(&record));
+        if search.retain_history {
+            if history
+                .last()
+                .is_some_and(|last: &ConstrainedPatternSearchIteration| {
+                    last.iteration != 1 && !last.iteration.is_multiple_of(search.history_stride)
+                })
+            {
+                history.pop();
+            }
+            history.push(record);
+            if let Some(limit) = search.history_limit
+                && history.len() > limit
+            {
+                history.drain(..history.len() - limit);
+            }
+        }
+        if budget {
+            status = OptimizationStatus::MaxEvaluations;
+            break;
+        }
+        if stop {
+            status = OptimizationStatus::Stopped;
+            message = "Stopped by progress callback without a convergence certificate.";
+            break;
+        }
+        if !mesh.is_finite() {
+            status = OptimizationStatus::NumericalError;
+            message = "Coordinate mesh expansion exceeded the finite supported range.";
+            break;
+        }
+        if !accepted && complete && mesh <= search.mesh_tolerance {
+            status = OptimizationStatus::Converged;
+            message = "A complete unsuccessful physical poll reduced the mesh to tolerance. This is geometric convergence without stationarity or a global-optimum certificate.";
+            break;
+        }
+        if calls.exhausted() {
+            status = OptimizationStatus::MaxEvaluations;
+            break;
+        }
+    }
+    let evidence = observation
+        .as_ref()
+        .map_or(QualificationEvidence::BudgetDenied, |accepted| {
+            QualificationEvidence::Known(accepted.witness.feasible)
+        });
+    let mut qualified = qualify_result(
+        status,
+        status == OptimizationStatus::Converged && observation.as_ref().is_some_and(|v| v.feasible),
+        evidence,
+        calls.ledger.exhausted(),
+    );
+    if qualified.solver_status == OptimizationStatus::Converged
+        && qualified.status != OptimizationStatus::MaxEvaluations
+        && observation
+            .as_ref()
+            .is_some_and(|accepted| accepted.objective == f64::INFINITY)
+    {
+        qualified.status = OptimizationStatus::RejectedDesign;
+        qualified.success = false;
+    }
+    if qualified.status == OptimizationStatus::MaxEvaluations {
+        message = "Total callback-row budget exhausted; no incomplete poll certified convergence.";
+    }
+    let mut message = message.to_owned();
+    if qualified.status == OptimizationStatus::RejectedDesign {
+        message.push_str(
+            " The accepted objective explicitly rejected this design with positive infinity.",
+        );
+    } else if qualified.feasible == Some(false) {
+        message.push_str(" The accepted physical residuals violate a required constraint.");
+    } else if qualified.feasible.is_none() {
+        message
+            .push_str(" No complete initial observation supplies physical feasibility evidence.");
+    }
+    Ok(ConstrainedPatternSearchResult {
+        point: current,
+        objective_value: observation.as_ref().map(|v| v.objective),
+        initial_point: initial_point.to_owned(),
+        initial_objective_value: initial.as_ref().map(|v| v.objective),
+        initial_constraints: initial.map(|v| v.constraints),
+        final_constraints: observation.as_ref().map(|v| v.constraints.clone()),
+        violation: observation.as_ref().map(|v| v.violation),
+        status: qualified.status,
+        solver_status: qualified.solver_status,
+        success: qualified.success,
+        feasible: qualified.feasible,
+        message,
+        n_iterations,
+        counts: calls.ledger.counts(),
+        rejected_evaluations: calls.rejected,
+        final_mesh_size: mesh,
+        elapsed_seconds: start.elapsed().as_secs_f64(),
+        history,
+    })
+}

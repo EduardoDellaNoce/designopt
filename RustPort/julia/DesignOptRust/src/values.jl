@@ -1,0 +1,472 @@
+# Owned native values, thread-affine objects, and logical array conversion.
+
+const _release_lock = ReentrantLock()
+const _release_queue = Dict{Int,Vector{Tuple{Symbol,Ptr{Cvoid}}}}()
+
+"""
+    Value(input)
+
+Copy a supported Julia value into an owned native value. Read it with fetch(value).
+Close it explicitly on its owner thread. A finalizer only queues its release.
+Supported inputs include nothing, Bool, 64-bit integers, reals, text, arrays,
+tuples, NamedTuple records, string/symbol-keyed dictionaries, objects, and callbacks.
+Missing values and complex numbers are rejected. Native None and NaN remain distinct.
+"""
+mutable struct Value
+    pointer::Ptr{Cvoid}
+    owner::Int
+    function Value(pointer::Ptr{Cvoid}, ::Val{:owned})
+        pointer == C_NULL && throw(ABIMisuseError("cannot own a null native value"))
+        value = new(pointer, Threads.threadid())
+        finalizer(_queue_release!, value)
+        return value
+    end
+end
+
+"""
+    Object
+
+Own one reference to a native class instance. Construct it with new_object.
+Methods return copied Julia values or independently owned Object references.
+Native getters use object.name. Native methods use object.name(args...; kwargs...).
+Call close(object) on its owner thread. Native instances cannot move between Julia threads.
+"""
+mutable struct Object
+    pointer::Ptr{Cvoid}
+    owner::Int
+    class::String
+    active::Int
+    function Object(pointer::Ptr{Cvoid}, class::String, ::Val{:owned})
+        pointer == C_NULL && throw(ABIMisuseError("cannot own a null native object"))
+        object = new(pointer, Threads.threadid(), class, 0)
+        finalizer(_queue_release!, object)
+        return object
+    end
+end
+
+"""
+    IndexArray(array::AbstractArray{<:Integer})
+
+Copy nonnegative integer data to the native unsigned index-array kind.
+Values must fit UInt64. Boolean data is rejected. Shape and logical order are preserved.
+Indices retain native zero-based meaning. This wrapper does not subtract one from Julia indices.
+Ordinary real Julia arrays use the native Float64-array kind instead.
+"""
+struct IndexArray{N}
+    data::Array{UInt64,N}
+    function IndexArray(array::AbstractArray{<:Integer,N}) where {N}
+        eltype(array) <: Bool && throw(ValueTypeError("Boolean arrays are not index arrays"))
+        data = Array{UInt64,N}(undef, size(array))
+        for (destination, source) in zip(eachindex(data), eachindex(array))
+            value = array[source]
+            value isa Bool && throw(ValueTypeError("Boolean values are not indices"))
+            0 <= value <= typemax(UInt64) || throw(InvalidInputError("index does not fit UInt64"))
+            data[destination] = UInt64(value)
+        end
+        return new{N}(data)
+    end
+end
+
+"""Check a live handle's Julia owner thread before returning its borrowed native pointer."""
+function _owner_pointer(handle::Union{Value,Object})::Ptr{Cvoid}
+    getfield(handle, :owner) == Threads.threadid() ||
+        throw(WrongThreadError("native handle belongs to Julia thread $(getfield(handle, :owner))"))
+    pointer = getfield(handle, :pointer)
+    pointer != C_NULL || throw(ABIMisuseError("native handle is closed"))
+    return pointer
+end
+
+"""Queue an owner-thread release without waiting. Re-register the finalizer if its queue lock is busy."""
+function _queue_release!(handle::Union{Value,Object})
+    try
+        pointer = getfield(handle, :pointer)
+        pointer == C_NULL && return nothing
+        if islocked(_release_lock) || !trylock(_release_lock)
+            finalizer(_queue_release!, handle)
+            return nothing
+        end
+        try
+            # A previous release can have completed before this attempt acquired the lock.
+            pointer = getfield(handle, :pointer)
+            pointer == C_NULL && return nothing
+            owner = getfield(handle, :owner)
+            kind = handle isa Value ? :value : :object
+            queue = get!(_release_queue, owner) do
+                Tuple{Symbol,Ptr{Cvoid}}[]
+            end
+            push!(queue, (kind, pointer))
+            setfield!(handle, :pointer, C_NULL)
+        finally
+            unlock(_release_lock)
+        end
+    catch
+        # Finalizers must not throw. Allocation exhaustion can leave a native reference unreleased.
+    end
+    return nothing
+end
+
+"""
+    drain_releases!()::Int
+
+Release finalizer-queued handles owned by the current Julia thread. Return the release count.
+Other threads' queues remain pending. Every public native call drains the current queue first.
+Use explicit close before leaving an owner thread or shutting down the application.
+"""
+function drain_releases!()::Int
+    return _on_thread(_drain_releases!)
+end
+
+"""Drain only the current thread's pending native references while its calling task is pinned."""
+function _drain_releases!()::Int
+    queued = lock(_release_lock) do
+        pop!(_release_queue, Threads.threadid(), Tuple{Symbol,Ptr{Cvoid}}[])
+    end
+    first_error = nothing
+    for (kind, pointer) in queued
+        try
+            kind === :value ? _free_value(pointer) : _free_object(pointer)
+        catch error
+            first_error === nothing && (first_error = error)
+        end
+    end
+    first_error === nothing || throw(first_error)
+    return length(queued)
+end
+
+"""
+    close(handle::Union{Value,Object})
+
+Release a native value or object on its owner thread. Repeated closes do nothing.
+Wrong-thread close throws WrongThreadError and leaves the reference owned.
+The function also drains earlier finalizer releases for this thread.
+"""
+function Base.close(handle::Union{Value,Object})
+    return _on_thread() do
+        getfield(handle, :owner) == Threads.threadid() || throw(WrongThreadError("close requires the owner thread"))
+        drain_releases!()
+        pointer = getfield(handle, :pointer)
+        pointer == C_NULL && return nothing
+        handle isa Object && getfield(handle, :active) > 0 &&
+            throw(BusyError("cannot close an object during its active native method"))
+        GC.@preserve handle begin
+            handle isa Value ? _free_value(pointer) : _free_object(pointer)
+        end
+        setfield!(handle, :pointer, C_NULL)
+        nothing
+    end
+end
+
+"""Report whether a Julia wrapper still owns a native reference. Do not access native state."""
+function Base.isopen(handle::Union{Value,Object})::Bool
+    return getfield(handle, :pointer) != C_NULL
+end
+
+"""Copy a Julia input to a native Value on the calling thread."""
+function Value(input)
+    return _on_thread() do
+        drain_releases!()
+        Value(_encode(input), Val(:owned))
+    end
+end
+
+"""
+    fetch(value::Value)
+
+Copy a live native value to Julia on its owner thread.
+Records become ordered NamedTuple values. Arrays keep logical dimensions and nonfinite bit patterns.
+Native objects become new owned references. Native callbacks become retained opaque values or scope-bound callables.
+"""
+function Base.fetch(value::Value)
+    return _on_thread() do
+        drain_releases!()
+        pointer = _owner_pointer(value)
+        GC.@preserve value begin
+            _decode(pointer)
+        end
+    end
+end
+
+"""Read a native class name and adopt an already-owned object reference, cleaning up on failure."""
+function _adopt_object(pointer::Ptr{Cvoid})::Object
+    pointer == C_NULL && throw(ABIMisuseError("native constructor returned a null object"))
+    try
+        text = Ref{Ptr{UInt8}}(C_NULL)
+        byte_count = Ref{Csize_t}(0)
+        status = @capi dopt_object_class Int32 (Ptr{Cvoid}, Ref{Ptr{UInt8}}, Ref{Csize_t}) pointer text byte_count
+        _check(status)
+        return Object(pointer, _copy_text(text[], byte_count[]), Val(:owned))
+    catch
+        _free_object(pointer)
+        rethrow()
+    end
+end
+
+"""Reject an unsupported Julia input without coercing missing, complex, or arbitrary objects."""
+function _encode(input)::Ptr{Cvoid}
+    input isa AbstractVector && return _encode_list(input)
+    throw(ValueTypeError("unsupported Julia value: $(typeof(input)); use Callback for callable structs"))
+end
+
+"""Encode nothing as native None. Return one owned native value."""
+function _encode(::Nothing)::Ptr{Cvoid}
+    out = Ref{Ptr{Cvoid}}(C_NULL)
+    _check(@capi dopt_value_new_none Int32 (Ref{Ptr{Cvoid}},) out)
+    return out[]
+end
+
+"""Reject missing. Native None has the explicit Julia spelling nothing."""
+function _encode(::Missing)::Ptr{Cvoid}
+    throw(TypeError(:Value, "use nothing for native None", Nothing, missing))
+end
+
+"""Encode a strict Boolean scalar without converting it to a real or integer."""
+function _encode(input::Bool)::Ptr{Cvoid}
+    out = Ref{Ptr{Cvoid}}(C_NULL)
+    error = Ref{Ptr{Cvoid}}(C_NULL)
+    status = @capi dopt_value_new_bool Int32 (UInt8, Ref{Ptr{Cvoid}}, Ref{Ptr{Cvoid}}) UInt8(input) out error
+    _check(status, error[])
+    return out[]
+end
+
+"""Encode a bounded signed or unsigned integer exactly. Reject integers outside the C value domains."""
+function _encode(input::Integer)::Ptr{Cvoid}
+    out = Ref{Ptr{Cvoid}}(C_NULL)
+    if input isa Unsigned || input > typemax(Int64)
+        0 <= input <= typemax(UInt64) || throw(ValueTypeError("integer does not fit UInt64"))
+        _check(@capi dopt_value_new_uint Int32 (UInt64, Ref{Ptr{Cvoid}}) UInt64(input) out)
+    else
+        typemin(Int64) <= input <= typemax(Int64) || throw(ValueTypeError("integer does not fit Int64"))
+        _check(@capi dopt_value_new_int Int32 (Int64, Ref{Ptr{Cvoid}}) Int64(input) out)
+    end
+    return out[]
+end
+
+"""Encode a real scalar as Float64. Preserve Float64 nonfinite values without arithmetic."""
+function _encode(input::Real)::Ptr{Cvoid}
+    out = Ref{Ptr{Cvoid}}(C_NULL)
+    _check(@capi dopt_value_new_real Int32 (Float64, Ref{Ptr{Cvoid}}) Float64(input) out)
+    return out[]
+end
+
+"""Copy a length-delimited UTF-8 string, including embedded NUL bytes, to an owned native value."""
+function _encode(input::AbstractString)::Ptr{Cvoid}
+    text = String(input)
+    out = Ref{Ptr{Cvoid}}(C_NULL)
+    error = Ref{Ptr{Cvoid}}(C_NULL)
+    status = @capi dopt_value_new_text Int32 (Ptr{UInt8}, Csize_t, Ref{Ptr{Cvoid}}, Ref{Ptr{Cvoid}}) text ncodeunits(text) out error
+    _check(status, error[])
+    return out[]
+end
+
+"""Clone a live native value. The returned handle owns its native copy."""
+function _encode(input::Value)::Ptr{Cvoid}
+    pointer = _owner_pointer(input)
+    out = Ref{Ptr{Cvoid}}(C_NULL)
+    error = Ref{Ptr{Cvoid}}(C_NULL)
+    GC.@preserve input begin
+        status = @capi dopt_value_clone Int32 (Ptr{Cvoid}, Ref{Ptr{Cvoid}}, Ref{Ptr{Cvoid}}) pointer out error
+        _check(status, error[])
+    end
+    return out[]
+end
+
+"""Retain a live native object inside a fresh native value. Return that owned value handle."""
+function _encode(input::Object)::Ptr{Cvoid}
+    pointer = _owner_pointer(input)
+    out = Ref{Ptr{Cvoid}}(C_NULL)
+    error = Ref{Ptr{Cvoid}}(C_NULL)
+    GC.@preserve input begin
+        status = @capi dopt_value_new_object Int32 (Ptr{Cvoid}, Ref{Ptr{Cvoid}}, Ref{Ptr{Cvoid}}) pointer out error
+        _check(status, error[])
+    end
+    return out[]
+end
+
+"""Copy Boolean arrays to dense UInt8 storage. Preserve rank zero, logical shape, and Boolean kind."""
+function _encode(input::AbstractArray{Bool})::Ptr{Cvoid}
+    return _encode_array(Array{UInt8}(input), :bool)
+end
+
+"""Copy real arrays to dense Float64 storage. Reject mixed Boolean elements instead of coercing them."""
+function _encode(input::AbstractArray{<:Real})::Ptr{Cvoid}
+    any(value -> value isa Bool, input) && throw(ValueTypeError("Boolean elements are not real-array elements"))
+    # Typed array construction preserves rank zero; broadcast materialization unwraps it to a scalar.
+    return _encode_array(Array{Float64}(input), :real)
+end
+
+"""Copy explicitly typed unsigned index data to the native index-array kind."""
+function _encode(input::IndexArray)::Ptr{Cvoid}
+    return _encode_array(input.data, :index)
+end
+
+"""Copy one dense column-major array through explicit positive element strides."""
+function _encode_array(storage::Array{T}, kind::Symbol)::Ptr{Cvoid} where {T<:Union{Float64,UInt8,UInt64}}
+    ndims(storage) <= 32 || throw(InvalidInputError("native arrays support at most 32 dimensions"))
+    shape = Csize_t[size(storage)...]
+    element_strides = Int[strides(storage)...]
+    out = Ref{Ptr{Cvoid}}(C_NULL)
+    error = Ref{Ptr{Cvoid}}(C_NULL)
+    GC.@preserve storage shape element_strides begin
+        if kind === :real
+            status = @capi dopt_value_new_real_array Int32 (Ptr{Float64}, Csize_t, Csize_t, Ptr{Csize_t}, Ptr{Int}, Ref{Ptr{Cvoid}}, Ref{Ptr{Cvoid}}) storage length(storage) ndims(storage) shape element_strides out error
+        elseif kind === :bool
+            status = @capi dopt_value_new_bool_array Int32 (Ptr{UInt8}, Csize_t, Csize_t, Ptr{Csize_t}, Ptr{Int}, Ref{Ptr{Cvoid}}, Ref{Ptr{Cvoid}}) storage length(storage) ndims(storage) shape element_strides out error
+        else
+            status = @capi dopt_value_new_index_array Int32 (Ptr{UInt64}, Csize_t, Csize_t, Ptr{Csize_t}, Ptr{Int}, Ref{Ptr{Cvoid}}, Ref{Ptr{Cvoid}}) storage length(storage) ndims(storage) shape element_strides out error
+        end
+        _check(status, error[])
+    end
+    return out[]
+end
+
+"""Copy a tuple or nonnumeric vector to a native list. Numeric arrays use the typed array methods."""
+function _encode(input::Tuple)::Ptr{Cvoid}
+    return _encode_list(input)
+end
+
+"""Copy a tuple or nonnumeric vector to a native list, consuming each fresh native child once."""
+function _encode_list(input::Union{Tuple,AbstractVector})::Ptr{Cvoid}
+    out = Ref{Ptr{Cvoid}}(C_NULL)
+    _check(@capi dopt_value_new_list Int32 (Ref{Ptr{Cvoid}},) out)
+    try
+        for value in input
+            item = _encode(value)
+            error = Ref{Ptr{Cvoid}}(C_NULL)
+            # The C list consumes item even when insertion fails.
+            status = @capi dopt_value_list_push Int32 (Ptr{Cvoid}, Ptr{Cvoid}, Ref{Ptr{Cvoid}}) out[] item error
+            _check(status, error[])
+        end
+        return out[]
+    catch
+        _free_value(out[])
+        rethrow()
+    end
+end
+
+"""Copy ordered NamedTuple entries or string/symbol dictionary entries to a native record."""
+function _encode(input::Union{NamedTuple,AbstractDict})::Ptr{Cvoid}
+    out = Ref{Ptr{Cvoid}}(C_NULL)
+    _check(@capi dopt_value_new_record Int32 (Ref{Ptr{Cvoid}},) out)
+    try
+        for (name, value) in pairs(input)
+            name isa Union{Symbol,AbstractString} || throw(ValueTypeError("record keys must be strings or symbols"))
+            key = String(name)
+            item = _encode(value)
+            error = Ref{Ptr{Cvoid}}(C_NULL)
+            # The C record consumes item even when insertion fails.
+            status = @capi dopt_value_record_insert Int32 (Ptr{Cvoid}, Ptr{UInt8}, Csize_t, Ptr{Cvoid}, Ref{Ptr{Cvoid}}) out[] key ncodeunits(key) item error
+            _check(status, error[])
+        end
+        return out[]
+    catch
+        _free_value(out[])
+        rethrow()
+    end
+end
+
+"""Copy a borrowed native value to Julia. Plain-only decoding rejects objects and callbacks before retaining them."""
+function _decode(pointer::Ptr{Cvoid}, plain_only::Bool=false)
+    pointer == C_NULL && throw(ABIMisuseError("cannot decode a null native value"))
+    kind = @capi dopt_value_kind Int32 (Ptr{Cvoid},) pointer
+    kind < 0 && _check(-kind)
+    kind == 0 && return nothing
+    if kind == 1
+        out = Ref{UInt8}(0)
+        _check(@capi dopt_value_as_bool Int32 (Ptr{Cvoid}, Ref{UInt8}) pointer out)
+        out[] <= 1 || throw(ABIMisuseError("native Boolean byte is neither zero nor one"))
+        return out[] == 1
+    elseif kind == 2
+        out = Ref{Int64}(0)
+        _check(@capi dopt_value_as_int Int32 (Ptr{Cvoid}, Ref{Int64}) pointer out)
+        return out[]
+    elseif kind == 3
+        out = Ref{UInt64}(0)
+        _check(@capi dopt_value_as_uint Int32 (Ptr{Cvoid}, Ref{UInt64}) pointer out)
+        return out[] <= typemax(Int64) ? Int64(out[]) : out[]
+    elseif kind == 4
+        out = Ref{Float64}(0)
+        _check(@capi dopt_value_as_real Int32 (Ptr{Cvoid}, Ref{Float64}) pointer out)
+        return out[]
+    elseif kind == 5
+        text = Ref{Ptr{UInt8}}(C_NULL)
+        byte_count = Ref{Csize_t}(0)
+        _check(@capi dopt_value_as_text Int32 (Ptr{Cvoid}, Ref{Ptr{UInt8}}, Ref{Csize_t}) pointer text byte_count)
+        return _copy_text(text[], byte_count[])
+    elseif kind == 6
+        return _decode_list(pointer, plain_only)
+    elseif kind == 7
+        return _decode_record(pointer, plain_only)
+    elseif 8 <= kind <= 10
+        return _decode_array(pointer, kind)
+    elseif kind == 11
+        plain_only && throw(ABIMisuseError("plain error details cannot contain a native object"))
+        out = Ref{Ptr{Cvoid}}(C_NULL)
+        _check(@capi dopt_value_as_object Int32 (Ptr{Cvoid}, Ref{Ptr{Cvoid}}) pointer out)
+        return _adopt_object(out[])
+    elseif kind == 12
+        plain_only && throw(ABIMisuseError("plain error details cannot contain a native callback"))
+        return _decode_callback(pointer)
+    end
+    throw(ABIMisuseError("unknown native value kind: $kind"))
+end
+
+"""Copy a borrowed list to a Julia vector. Propagate plain-only decoding to every child."""
+function _decode_list(pointer::Ptr{Cvoid}, plain_only::Bool=false)
+    count = Ref{Csize_t}(0)
+    _check(@capi dopt_value_list_len Int32 (Ptr{Cvoid}, Ref{Csize_t}) pointer count)
+    count[] <= typemax(Int) || throw(ABIMisuseError("native list exceeds Julia's addressable size"))
+    output = []
+    for index in 1:Int(count[])
+        item = Ref{Ptr{Cvoid}}(C_NULL)
+        _check(@capi dopt_value_list_get Int32 (Ptr{Cvoid}, Csize_t, Ref{Ptr{Cvoid}}) pointer (index - 1) item)
+        push!(output, _decode(item[], plain_only))
+    end
+    return output
+end
+
+"""Copy an ordered record to a NamedTuple. Preserve dynamic keys and propagate plain-only decoding."""
+function _decode_record(pointer::Ptr{Cvoid}, plain_only::Bool=false)::NamedTuple
+    count = Ref{Csize_t}(0)
+    _check(@capi dopt_value_record_len Int32 (Ptr{Cvoid}, Ref{Csize_t}) pointer count)
+    count[] <= typemax(Int) || throw(ABIMisuseError("native record exceeds Julia's addressable size"))
+    names = Symbol[]
+    values = []
+    for index in 1:Int(count[])
+        key = Ref{Ptr{UInt8}}(C_NULL)
+        key_length = Ref{Csize_t}(0)
+        item = Ref{Ptr{Cvoid}}(C_NULL)
+        _check(@capi dopt_value_record_entry Int32 (Ptr{Cvoid}, Csize_t, Ref{Ptr{UInt8}}, Ref{Csize_t}, Ref{Ptr{Cvoid}}) pointer (index - 1) key key_length item)
+        push!(names, Symbol(_copy_text(key[], key_length[])))
+        push!(values, _decode(item[], plain_only))
+    end
+    return NamedTuple{Tuple(names)}(Tuple(values))
+end
+
+"""Copy row-major native storage to a Julia array with the same logical indices and shape."""
+function _decode_array(pointer::Ptr{Cvoid}, kind::Int32)
+    rank = Ref{Csize_t}(0)
+    native_shape = Ref{Ptr{Csize_t}}(C_NULL)
+    data = Ref{Ptr{Cvoid}}(C_NULL)
+    _check(@capi dopt_value_array Int32 (Ptr{Cvoid}, Ref{Csize_t}, Ref{Ptr{Csize_t}}, Ref{Ptr{Cvoid}}) pointer rank native_shape data)
+    rank[] <= 32 || throw(ABIMisuseError("native array rank exceeds 32"))
+    shape = ntuple(Int(rank[])) do axis
+        dimension = unsafe_load(native_shape[], axis)
+        dimension <= typemax(Int) || throw(ABIMisuseError("native dimension exceeds Julia's addressable size"))
+        Int(dimension)
+    end
+    count = foldl(Base.checked_mul, shape; init=1)
+    type = kind == 8 ? Float64 : kind == 9 ? UInt8 : UInt64
+    count <= div(typemax(Int), sizeof(type)) || throw(ABIMisuseError("native array byte size overflows"))
+    count > 0 && data[] == C_NULL && throw(ABIMisuseError("native nonempty array has a null data pointer"))
+    flat = count == 0 ? Vector{type}() :
+        copy(unsafe_wrap(Vector{type}, Ptr{type}(data[]), count; own=false))
+    if kind == 9
+        all(value -> value <= 1, flat) || throw(ABIMisuseError("native Boolean array has invalid bytes"))
+        flat = Bool.(flat)
+    end
+    rank[] == 0 && return reshape(flat, ())
+    rank[] == 1 && return reshape(flat, shape)
+    # A row-major array is column-major storage with its axes in reverse order.
+    reversed = reshape(flat, reverse(shape))
+    return permutedims(reversed, reverse(ntuple(identity, Int(rank[]))))
+end

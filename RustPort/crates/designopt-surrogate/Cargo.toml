@@ -1,0 +1,19 @@
+[package]
+name = "designopt-surrogate"
+description = "Native response models, validation, and sequential learning for DesignOpt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+designopt-core = { path = "../designopt-core", version = "0.1.0" }
+ndarray.workspace = true
+nalgebra.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true
+serde.workspace = true
+libm = "0.2"
+
+[lints]
+workspace = true
