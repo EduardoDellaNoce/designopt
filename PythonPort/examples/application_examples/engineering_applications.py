@@ -1,6 +1,7 @@
 """Evaluate bead travel time and simplified vehicle crash responses.
 
-Use the physical models of the bead-slide, two-variable crash, and five-variable crash problems.
+The module provides the physical models of a bead slide, a two-variable crash, and a
+five-variable crash.
 Running the module solves a bead's fastest-descent curve and prints
 its parameters and formula-based and numerical travel times.
 car_crash_good_geometry returns the analytic region of good designs of the
@@ -286,7 +287,7 @@ def solve_brachistochrone(
 ) -> BrachistochroneSolution:
     """Find the frictionless bead's fastest-descent path to a lower endpoint.
 
-    Return the radius and terminal angle of the cycloid joining
+    The function returns the radius and terminal angle of the cycloid joining
     the specified positive horizontal and downward distances.
     The path assumes constant gravity and no friction.
     A bracketed angle solve selects the physical solution without an initial guess.
@@ -362,9 +363,9 @@ def solve_brachistochrone(
     def residual(angle: float) -> float:
         """Return the scaled cycloid angle residual without the artificial zero-angle root.
 
-        Divide the endpoint factors by angle squared.
-        Below an angle of 1, use the series of :func:`_angle_minus_sine_series_ratio` to
-        avoid cancellation.
+        The function divides the endpoint factors by angle squared.
+        Below an angle of 1, the series of :func:`_angle_minus_sine_series_ratio` replaces
+        the direct difference to avoid cancellation.
 
         Cancellation loses significant digits when nearly equal terms are subtracted.
         A series expansion evaluates the small-angle relationship using powers of the angle.
@@ -445,8 +446,8 @@ def bead_slide_time(
     Raises
     ------
     ValueError
-        If the configuration is invalid, a curve returns the wrong shape or
-        NaN (not a number) or infinite values, inconsistent endpoints, or rises above
+        If the configuration is invalid. Also if a curve returns the wrong shape, NaN
+        (not a number) or infinite values, or inconsistent endpoints, or if it rises above
         its start.
 
     Notes
@@ -497,8 +498,8 @@ def car_crash_2d(designs: ArrayLike, system_parameters: ArrayLike) -> FloatArray
 
     Two structures absorb energy with constant collapse forces ``F1`` and ``F2`` over critical
     displacements ``d1`` and ``d2``.
-    Subtract their available absorption work from initial kinetic energy.
-    Divide the larger collapse force by vehicle mass for the peak acceleration.
+    The model subtracts their available absorption work from initial kinetic energy.
+    It divides the larger collapse force by vehicle mass for the peak acceleration.
     The force difference indicates whether the first structure collapses before the second.
     This simplified model uses constant forces and does not represent a time-resolved crash
     simulation.
@@ -515,17 +516,17 @@ def car_crash_2d(designs: ArrayLike, system_parameters: ArrayLike) -> FloatArray
     Returns
     -------
     ndarray of shape (n_samples, 3)
-        Columns are signed energy balance ``0.5*mass*v0**2 - F1*d1 - F2*d2`` ``[J]``,
-        peak acceleration ``max(F1, F2) / mass`` ``[m/s²]``, and deformation-order
-        signal ``F1 - F2`` ``[N]``.
+        Column 0 is the signed energy balance ``0.5*mass*v0**2 - F1*d1 - F2*d2`` ``[J]``.
+        Column 1 is the peak acceleration ``max(F1, F2) / mass`` ``[m/s²]``. Column 2 is the
+        deformation-order signal ``F1 - F2`` ``[N]``.
 
     Raises
     ------
     ValueError
-        If the designs or parameters have invalid shapes or NaN (not a number) or infinite
-        values, if a force is negative, if the mass or a critical displacement is not
-        positive, if the speed is negative, or if a computed response is not finite.
-        The message names the parameter or the response.
+        If the designs or parameters have invalid shapes, or contain NaN (not a number) or
+        infinite values. Also if a force is negative, the mass or a critical displacement is
+        not positive, the speed is negative, or a computed response is not finite. The
+        message names the parameter or the response.
 
     Notes
     -----
@@ -576,9 +577,9 @@ def car_crash_2d(designs: ArrayLike, system_parameters: ArrayLike) -> FloatArray
 def car_crash_5d(designs: ArrayLike, initial_vehicle_speed: float) -> FloatArray:
     """Return crash measures for variable forces, vehicle mass, and deformation distances.
 
-    Use the same constant-force energy, peak-acceleration, and deformation-order equations as
-    car_crash_2d. All rows share the specified impact speed. The five design columns provide
-    the remaining model inputs.
+    The function uses the same constant-force energy, peak-acceleration, and deformation-order
+    equations as car_crash_2d. All rows share the specified impact speed. The five design columns
+    provide the remaining model inputs.
 
     Parameters
     ----------
@@ -598,8 +599,8 @@ def car_crash_5d(designs: ArrayLike, initial_vehicle_speed: float) -> FloatArray
     Raises
     ------
     ValueError
-        If the design matrix is invalid, if speed is not a finite, nonnegative real scalar,
-        if a force or critical displacement is negative, if a mass is not positive, or if a
+        If the design matrix is invalid. Also if speed is not a finite, nonnegative real
+        scalar, a force or critical displacement is negative, a mass is not positive, or a
         computed response is not finite. The message names the parameter or the response.
 
     Notes
@@ -609,8 +610,8 @@ def car_crash_5d(designs: ArrayLike, initial_vehicle_speed: float) -> FloatArray
     A negative energy balance denotes available absorption margin.
     See :func:`car_crash_2d` for the signed energy and order interpretations
     and for the supported input domain and rounding near a zero balance.
-    The X-Ray workbook example uses ``F1`` and ``F2`` in ``[0, 1e6] N``, mass in
-    ``[1500, 2500] kg``, ``d1`` and ``d2`` in ``[0, 0.6] m``, and ``v0 = 15.4 m/s``.
+    The X-Ray workbook example uses ``F1`` and ``F2`` in ``[0, 1e6] N`` and mass in
+    ``[1500, 2500] kg``. It uses ``d1`` and ``d2`` in ``[0, 0.6] m`` and ``v0 = 15.4 m/s``.
     """
 
     samples = _samples(designs, width=5, name="designs")
@@ -644,10 +645,11 @@ def car_crash_good_geometry(
     """Return the region of good crash designs and its largest axis-aligned box.
 
     A good design meets all performance requirements. The good forces ``(F1, F2)``
-    of :func:`car_crash_2d` absorb the initial kinetic energy,
-    keep the force order ``F1 <= F2``, and stay below the force that the acceleration limit
-    permits. This function computes that region and its largest axis-aligned box in closed
-    form. Use them as analytic references to check a computed box solution space.
+    of :func:`car_crash_2d` meet three conditions. They absorb the initial kinetic energy.
+    They keep the force order ``F1 <= F2``. They stay below the force that the acceleration
+    limit permits. This function computes that region and its largest axis-aligned box in
+    closed form. These results serve as analytic references to check a computed box solution
+    space.
     This model has no physical feasibility requirement, so every good design is valid.
     The function does not choose an initial design. A caller states that choice itself.
 
@@ -668,32 +670,32 @@ def car_crash_good_geometry(
     Raises
     ------
     ValueError
-        If ``system_parameters`` fails the checks of :func:`car_crash_2d`, if
-        ``maximum_acceleration`` is not a positive finite real scalar, if the kinetic energy
-        or the permitted force is not finite, or if the region of good designs is empty because the
-        permitted force cannot absorb the initial energy.
+        If ``system_parameters`` fails the checks of :func:`car_crash_2d`. Also if
+        ``maximum_acceleration`` is not a positive finite real scalar. Also if the kinetic
+        energy or the permitted force is not finite. Also if the region of good designs is
+        empty because the permitted force cannot absorb the initial energy.
 
     Notes
     -----
     The steps are:
 
-    1. Compute the kinetic energy ``E = m*v0**2/2`` and the permitted force
+    1. The function computes the kinetic energy ``E = m*v0**2/2`` and the permitted force
        ``M = m*maximum_acceleration``.
     2. The constraints are ``d1*F1 + d2*F2 >= E`` and ``0 <= F1 <= F2 <= M``. With equal
        forces, the smallest force that absorbs ``E`` is ``E/(d1 + d2)``. The region is empty
        when ``M <= E/(d1 + d2)``.
-    3. Build the polygon. Its vertices are ``(E/(d1+d2), E/(d1+d2))``, ``(M, M)``, and the
-       point where the energy line meets ``F2 = M``. When that point has ``F1 < 0``, the
-       energy line meets ``F1 = 0`` first at ``F2 = E/d2``, and the region is a
-       quadrilateral.
+    3. The function builds the polygon. Its vertices are ``(E/(d1+d2), E/(d1+d2))``,
+       ``(M, M)``, and the point where the energy line meets ``F2 = M``. When that point has
+       ``F1 < 0``, the energy line meets ``F1 = 0`` first at ``F2 = E/d2``, and the region is
+       a quadrilateral.
     4. Energy is smallest at the lower-left box corner ``(l, u)``. When ``l > 0``, the energy
        boundary is tight there. Force order is tight at ``(u, u)``, the lower-right corner
        when ``F1`` is horizontal and ``F2`` vertical. A maximal box therefore has the bounds
        ``[l, u; u, M]``, with ``l = max(0, (E - d2*u)/d1)``. Its area is ``(u - l)*(M - u)``.
     5. Before ``l`` reaches zero, at ``u = E/d2``, this quadratic is maximized at
        ``u = (M + E/(d1 + d2))/2``. Afterwards, the area is ``u*(M - u)``, maximized at
-       ``u = M/2`` within that second interval. Clamp each stationary point to its interval
-       and keep the larger area.
+       ``u = M/2`` within that second interval. The function clamps each stationary point to
+       its interval and keeps the larger area.
 
     The formulas use their plain form, so ordinary engineering magnitudes are the supported
     domain.
@@ -785,8 +787,8 @@ def _car_crash_outputs(
     -----
     NumPy applies shared values to every row through broadcasting, which expands compatible axes.
     Array operations evaluate all design rows together; this is vectorization.
-    The energy balance subtracts the two work terms in sequence. This order equals
-    the grouping ``0.5*m*v0^2 - (F1*d1 + F2*d2)`` up to rounding.
+    The energy balance subtracts the two work terms in sequence. This order differs from
+    the grouping ``0.5*m*v0^2 - (F1*d1 + F2*d2)`` only by rounding.
     The product ``speed * speed`` overflows to infinity for a Python float, but
     ``speed**2`` raises OverflowError.
     Overflow and invalid-operation warnings are suppressed during the formulas.
@@ -822,7 +824,8 @@ def _samples(
     """Convert input to a finite design matrix and check its column count.
 
     Each row represents one design.
-    Use the shared sample validator before checking this model's required width.
+    The function applies the shared sample validator before it checks this model's required
+    width.
 
     Parameters
     ----------
@@ -861,7 +864,7 @@ def _samples(
 def _vector(value: ArrayLike, *, size: int, name: str) -> FloatArray:
     """Convert input to a finite vector with the specified number of entries.
 
-    Use the shared vector validator, then check the required length.
+    The function applies the shared vector validator, then checks the required length.
 
     Parameters
     ----------

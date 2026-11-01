@@ -2,7 +2,7 @@
 
 These files let the Python example evaluate catalogue compatibility on its own.
 A snapshot is a saved copy of data at a specific time.
-They preserve the physical feasibility scores of the quadrotor model.
+The snapshots preserve the physical feasibility scores of the quadrotor model.
 The example resolves this directory relative to its own module.
 Use `feasibility_data_folder` to supply another compatible directory.
 

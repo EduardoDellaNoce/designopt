@@ -24,8 +24,8 @@ def run(
 ) -> DesignEvaluation:
     """Optimize ``b`` for four fixed values of ``a`` and return their deficits.
 
-    Search ``b`` within ``[0, 1]`` for each fixed ``a``.
-    Accept squared error ``(a + b - 1)**2 <= 0.01`` around the target ``a + b = 1``.
+    The function searches ``b`` within ``[0, 1]`` for each fixed ``a``.
+    It accepts squared error ``(a + b - 1)**2 <= 0.01`` around the target ``a + b = 1``.
     Compensation seeks a satisfying candidate within this band.
     A-space is the fixed early-variable space. B-space is the optimized later-variable space.
     Append optimized full designs to the reuse set for subsequent evaluations.

@@ -1,8 +1,8 @@
 """Compare local, sequential, and population searches on formula-based example problems.
 
-Provide reusable Rosenbrock, Himmelblau, and weighted
+The module provides reusable Rosenbrock, Himmelblau, and weighted
 paraboloid problem definitions.
-Run a local search, a pattern-search and local-refinement
+It runs a local search, a pattern-search and local-refinement
 sequence, and a mixed-integer genetic algorithm.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -112,8 +112,8 @@ def weighted_paraboloid(points: FloatArray) -> FloatArray:
 def make_problem(family: ProblemFamily) -> OptimizationProblem:
     """Create the selected bounded objective problem and its optional nonlinear constraints.
 
-    Return the objective, initial design, bounds, and descriptive name.
-    For constrained variants, attach inequality residuals
+    The problem holds the objective, initial design, bounds, and descriptive name.
+    For constrained variants, the function attaches inequality residuals
     whose nonpositive values identify feasible points.
 
     Parameters
@@ -230,7 +230,8 @@ def run(
     """Minimize bounded Rosenbrock and print the final local-search outcome.
 
     A quasi-Newton method approximates curvature from successive gradient changes.
-    Return its final design, termination information, evaluation counts, and retained iterations.
+    The function returns its final design, termination information, evaluation counts, and
+    retained iterations.
 
     Parameters
     ----------
@@ -279,12 +280,12 @@ def run_constrained_workflows(
 ) -> tuple[SequentialOptimizationResult, OptimizationResult]:
     """Return a sequential constrained search and a mixed-integer genetic-algorithm result.
 
-    Search a quadratic objective with pattern search, then refine the search result with SciPy
-    Sequential Least Squares Programming (SLSQP) through the ``refinement`` option of ``solve``.
-    Both phases recover a feasible start and return the best retained feasible design.
-    Solve a second quadratic objective with a genetic algorithm whose first variable is
-    integral. Its random generator starts from a fixed seed, so the result repeats.
-    Small iteration and population limits keep the demonstration bounded.
+    The function searches a quadratic objective with pattern search, then refines the search result
+    with SciPy Sequential Least Squares Programming (SLSQP) through the ``refinement`` option of
+    ``solve``. Both phases recover a feasible start and return the best retained feasible design.
+    The function solves a second quadratic objective with a genetic algorithm whose first variable
+    is integral. Its random generator starts from a fixed seed, so the result repeats. Small
+    iteration and population limits keep the demonstration bounded.
 
     Parameters
     ----------

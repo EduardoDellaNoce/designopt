@@ -55,7 +55,8 @@ def run(
 ) -> OptimizationResult:
     """Minimize squared distance from ``[1, -2]`` and return the retained search trace.
 
-    Start steepest descent at ``[4, 3]`` within ``[-5, 5] ** 2``. Defaults permit 40 iterations.
+    The search starts steepest descent at ``[4, 3]`` within ``[-5, 5] ** 2``. Defaults permit
+    40 iterations.
     The negative gradient gives the search direction, and the line search chooses each
     accepted step.
 
@@ -88,7 +89,7 @@ def run(
     Finite-difference probes estimate those derivatives by evaluating nearby designs.
     The trace is the sequence of retained search records.
     For this objective the gradient ``2 * (x - [1, -2])`` points directly away from the
-    minimum, so the first exact line search can reach it in one step. An objective with
+    minimum. The first exact line search can therefore reach it in one step. An objective with
     unequal curvature along its axes makes steepest descent zigzag instead.
     """
     with (

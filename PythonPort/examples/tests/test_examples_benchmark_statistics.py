@@ -89,8 +89,9 @@ def _projection_points_by_class(
 
     Notes
     -----
-    Match coordinates to source rows within numerical tolerance. Require each nonempty
-    collection to contain one class. Drawing order and palette are unrestricted.
+    The function matches coordinates to source rows within numerical tolerance. It requires
+    each nonempty collection to contain one class. Drawing order and palette are
+    unrestricted.
 
     Coordinate matching uses 1e-12 tolerances; distinct source designs make each match
     unique.

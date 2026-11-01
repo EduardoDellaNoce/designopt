@@ -1,8 +1,8 @@
 """Run tutorials and examples as standalone Python scripts in the dedicated slow-test group.
 
-Use the Agg plotting implementation and a temporary working directory.
-Direct execution runs each module's main block, which import-based checks do not execute.
-Capture process output to explain any failure.
+Each script runs with the noninteractive Matplotlib Agg backend and a temporary working
+directory. Direct execution runs each module's main block, which import-based checks do not
+execute. The tests capture process output to explain any failure.
 
 pytest.mark.parametrize runs a test once for each specified input case.
 

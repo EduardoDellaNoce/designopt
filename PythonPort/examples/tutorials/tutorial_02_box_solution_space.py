@@ -1,4 +1,4 @@
-"""Tutorial 02: search a candidate box inside a circular feasible region.
+"""Tutorial 02: search a candidate box inside a circular region of good designs.
 
 Solution Space Optimization (SSO) grows and trims the box using finite sampled labels.
 The largest square inside the circle is the analytic reference for the returned box.
@@ -41,8 +41,8 @@ def largest_square_half_width(radius: float = 1.0) -> float:
     -----
     A box with half-widths ``a`` and ``b`` centered at the origin lies inside the circle
     exactly when its corner does: ``a**2 + b**2 <= radius**2``. Its area ``4 * a * b`` is
-    largest for ``a = b`` on that limit, because ``2 * a * b <= a**2 + b**2`` with equality
-    only for ``a = b``. The largest box is therefore the square with
+    largest for ``a = b`` on that limit. The reason is ``2 * a * b <= a**2 + b**2``, with
+    equality only for ``a = b``. The largest box is therefore the square with
     ``a = b = radius / sqrt(2)`` and area ``2 * radius**2``.
     """
     return float(radius / np.sqrt(2.0))
@@ -73,7 +73,7 @@ def sampled_purity(
     The search labels its own samples. This check draws new samples with a separate
     generator, so it does not reuse the evidence that shaped the box. A purity below one
     proves that the box contains designs outside the circle. A purity of one describes only
-    the tested samples; it does not prove that every design in the box is feasible.
+    the tested samples; it does not prove that every design in the box is good.
     """
     samples = np.random.default_rng(rng).uniform(
         box.lower, box.upper, size=(number_samples, box.lower.size)
@@ -94,8 +94,8 @@ def run(
     The Solution Space Optimization (SSO) run starts at the origin and searches inside
     ``[-1.5, 1.5] ** 2``.
     Its default random generator starts from seed 7, so default runs give the same box.
-    Finite sampled labels guide growth and trimming; they do not prove feasibility
-    throughout the returned box.
+    Finite sampled labels guide growth and trimming. They do not prove that every design
+    in the returned box is good.
 
     Parameters
     ----------

@@ -10,11 +10,12 @@ Several scripts evaluate fixed designs before demonstrating optimization.
 Read each model's assumptions and units before applying it to another physical system.
 
 Each module has a callable `run()` entry point with inspectable return values.
-Pass `results_folder="RESULTS"` to keep a timestamped run folder and console log.
-The folder is `RESULTS/<module>/<timestamp>/`. No files are written by default.
-Run folders contain outputs and input data, including the X-Ray workbook, without source copies.
-The X-Ray run also writes its exports there unless `save_directory` selects another location.
-Set a debugger breakpoint in a run function to inspect each algorithm step.
+
+- `results_folder="RESULTS"` keeps a timestamped run folder and console log.
+  The folder is `RESULTS/<module>/<timestamp>/`. No files are written by default.
+- Run folders contain outputs and input data, including the X-Ray workbook, without source copies.
+- The X-Ray run also writes its exports there unless `save_directory` selects another location.
+- A debugger breakpoint in a run function lets you inspect each algorithm step.
 
 | Example | Physical problem | What to expect |
 | --- | --- | --- |
@@ -39,37 +40,51 @@ uv run python examples/application_examples/uav_seed_search.py
 ```
 
 The truss, continuous-area, and bead-slide examples need no external data.
-`engineering_applications.run()` returns the cycloid reference and its sampled-polyline travel time.
-Its root tolerances and iteration budget control the reference solve.
-Its separate `endpoint_tolerance` checks the reconstructed endpoint coordinates.
-The bead-time grid uses quadratic horizontal spacing, with the shortest segments near release.
-The segment time `2*length/(v0+v1)` is exact on each straight segment under constant gravity.
-Only the smooth curve's polyline geometry is approximated.
 Read tutorial 01 for design-to-response mapping.
 Read tutorial 02 before searching for acceptable regions.
 Each model function documents its input units and output columns.
 Keep those units when modifying a design.
 
+## Bead slide
+
+- `engineering_applications.run()` returns the cycloid reference and its sampled-polyline travel time.
+- Its root tolerances and iteration budget control the reference solve.
+- Its separate `endpoint_tolerance` checks the reconstructed endpoint coordinates.
+- The bead-time grid uses quadratic horizontal spacing, with the shortest segments near release.
+- The segment time `2*length/(v0+v1)` is exact on each straight segment under constant gravity.
+  Only the polyline geometry of the smooth curve is approximated.
+
+## Truss
+
 The truss solve assumes pin joints, axial bar action, linear elasticity, and small displacements.
-A positive bar force means tension; a negative force means compression.
-The tube study compares compressive axial force with an ideal Euler buckling load.
-`run_tube_designs()` samples radius in metres and a dimensionless wall fraction, then sets `thickness = radius * wall_fraction`.
-This parameterization avoids invalid independent radius and thickness draws.
-Material inputs use pascals (Pa) and kilograms per cubic metre.
-Stress-to-yield and buckling ratios have an upper acceptance limit of one.
 Joint restraint, imperfections, bending, and large displacements can require a different model.
 
-The continuous-area model `two_bar_continuous_area_stiffness` treats a sampled area distribution as the design.
-Piecewise cubic Hermite interpolation (PCHIP) rebuilds each bar's area from equally spaced samples.
-PCHIP creates no new extremum, so positive samples give positive areas.
-The trapezoidal rule integrates the axial compliance `1/(E*A)` along each bar.
-The reciprocal compliance is the bar stiffness, and the stiffnesses of parallel bars add.
-Increase the integration point count until the stiffness stops changing.
-`run()` checks each returned region with `designopt.sso.estimate_solution_space_purity`.
-The keyword `validation_samples` (default 64, `0` skips the check) sets the independent draws per region.
-Each method uses a new validation generator with the seed `(seed + 104729) % 2**32`.
-The result `validation` reports the empirical purity, the accepted fraction of the in-region draws, with a 95 percent Wilson interval.
-A finite sample estimates the purity; it does not prove that every design in the region is acceptable.
+- A positive bar force means tension. A negative force means compression.
+- The tube study compares compressive axial force with an ideal Euler buckling load.
+- `run_tube_designs()` samples radius in metres and a dimensionless wall fraction.
+  It then sets `thickness = radius * wall_fraction`.
+  This parameterization avoids invalid independent radius and thickness draws.
+- Material inputs use pascals (Pa) and kilograms per cubic metre.
+- Stress-to-yield and buckling ratios have an upper acceptance limit of one.
+
+## Continuous-area stiffness
+
+The model `two_bar_continuous_area_stiffness` treats a sampled area distribution as the design.
+
+- Piecewise cubic Hermite interpolation (PCHIP) rebuilds the area of each bar from equally spaced samples.
+  PCHIP creates no new extremum, so positive samples give positive areas.
+- The trapezoidal rule integrates the axial compliance `1/(E*A)` along each bar.
+- The reciprocal compliance is the bar stiffness, and the stiffnesses of parallel bars add.
+- Increase the integration point count until the stiffness stops changing.
+
+Validation in `run()`:
+
+- `run()` checks each returned region with `designopt.sso.estimate_solution_space_purity`.
+- The keyword `validation_samples` sets the independent draws per region. The default is 64, and `0` skips the check.
+- Each method uses a new validation generator with the seed `(seed + 104729) % 2**32`.
+- The result `validation` reports the empirical purity with a 95 percent Wilson interval.
+  The empirical purity is the accepted fraction of the in-region draws.
+- A finite sample estimates the purity. It does not prove that every design in the region is good.
 
 ## Car-crash workbook and figures
 
@@ -93,11 +108,15 @@ Pass `save_directory="my-results"` to save the exported files.
 Pass `show=True` to open the interactive interface.
 The [X-Ray application README](../../apps/designopt-xray/README.md) explains the controller, readiness, and exports.
 
-The stored-data example draws 50,000 designs and evaluates the crash model in one batch.
-Its X-Ray session has no model. Each projection shows the stored rows whose other coordinates lie inside the solution box.
-Different projections can hold different counts, including zero.
-Requirement edits relabel the same direct responses. Optimize trims the box using stored evidence and evaluates no new designs.
-Untested designs between the rows have no result, so an empty plot area does not establish that its designs are good.
+The stored-data example draws 50,000 designs by default and evaluates the crash model in one batch.
+Its X-Ray session has no model.
+
+- Each projection shows the stored rows whose other coordinates lie inside the solution box.
+- Different projections can hold different counts, including zero.
+- Requirement edits relabel the same direct responses.
+- Optimize trims the box using stored evidence and evaluates no new designs.
+- Untested designs between the rows have no result.
+  An empty plot area therefore does not establish that its designs are good.
 
 ```python
 from examples.application_examples.xray_stored_data import run
@@ -108,31 +127,40 @@ stored.session.optimize(rng=5)
 stored.session.evaluate_projections(rng=5)
 ```
 
-Pass `results_folder="RESULTS"` to retain all source designs and responses in `stored_samples.npz` beside the copied workbook and console log.
+Pass `results_folder="RESULTS"` to retain all source designs and responses in `stored_samples.npz`.
+The file sits beside the copied workbook and console log.
 The run folder also receives the figure and projection exports unless `save_directory` selects another parent.
 
-Blank initial solution bounds select the central half of each design range.
-Unavailable lower limits for energy and deformation order remove only those lower bounds.
-Both requirements remain active with upper limits of zero.
-The workbook's acceleration requirement requires the peak acceleration `max(F1, F2) / mass` in `[0, 320] m/s²`.
-Under the intended collapse order `F1 <= F2`, the peak acceleration is `F2 / mass`.
-The energy response is signed kinetic energy minus available absorption work.
-A negative value means absorption margin, while the deformation-order response retains `F1 - F2`.
+## Car-crash requirements and models
+
+The workbook defines the initial bounds and requirements:
+
+- Blank initial solution bounds select the central half of each design range.
+- Unavailable lower limits for energy and deformation order remove only those lower bounds.
+  Both requirements remain active with upper limits of zero.
+- The acceleration requirement needs the peak acceleration `max(F1, F2) / mass` in `[0, 320] m/s²`.
+  Under the intended collapse order `F1 <= F2`, the peak acceleration is `F2 / mass`.
+- The energy response is signed kinetic energy minus available absorption work.
+  A negative value means absorption margin.
+- The deformation-order response keeps `F1 - F2`.
 
 The crash models support ordinary engineering magnitudes in double precision, such as the workbook ranges.
 They use the plain formulas `0.5*m*v0**2 - F1*d1 - F2*d2`, `max(F1, F2) / m`, and `F1 - F2`.
-Forces, critical displacements, and speed must be nonnegative, and mass must be positive.
-`car_crash_2d` requires positive critical displacements.
-An input outside these ranges raises `ValueError` that names the parameter.
-A response that is not finite, for example after a product overflows, raises `ValueError` that names the response.
+
+- Forces, critical displacements, and speed must be nonnegative, and mass must be positive.
+- `car_crash_2d` requires positive critical displacements.
+- An input outside these ranges raises `ValueError` that names the parameter.
+- A response that is not finite raises `ValueError` that names the response.
+  An example is a product that overflows.
 
 `car_crash_good_geometry(system_parameters, maximum_acceleration)` is the analytic reference of the two-variable crash.
 It returns the force polygon of good designs and its largest axis-aligned box.
-A good design meets every performance requirement. The model has no physical feasibility requirement.
-A caller that needs an initial design states its choice, for example the box center.
-The good forces absorb the kinetic energy, keep `F1 <= F2`, and stay below `mass * maximum_acceleration`.
-Compare a computed box solution space with this exact box.
-An acceleration limit that cannot absorb the energy gives an empty region and raises `ValueError`.
+
+- A good design meets every performance requirement. The model has no physical feasibility requirement.
+- The good forces absorb the kinetic energy, keep `F1 <= F2`, and stay below `mass * maximum_acceleration`.
+- A caller that needs an initial design states its choice, for example the box center.
+- Compare a computed box solution space with this exact box.
+- An acceleration limit that cannot absorb the energy gives an empty region and raises `ValueError`.
 
 ## Drone model and seed search
 
@@ -142,13 +170,14 @@ The model uses the smaller of this bound and the torque-limited speed, and `spee
 The keyword `battery_voltage` (default 24 V) sets the bound and the battery energy.
 
 `uav_seed_search.py` finds a seed: a starting design that meets every requirement of one product.
-`uav_problem()` holds the bounds, payloads, requirement limits, and stored starting designs of five products.
-`uav_seed_search` checks each start, repairs only a start that fails, and checks the repaired design again.
-The repair minimizes the largest requirement deficit with SciPy Sequential Least Squares Programming (SLSQP).
-This is the phase I feasibility problem of constrained optimization.
-SLSQP has no evaluation limit, so the default limit of 60 iterations sets the work.
-On the five stored starts, the repair used 786 to 1079 model evaluations and qualified every start.
-Only the independent check qualifies a design; the solver status never does.
+
+- `uav_problem()` holds the bounds, payloads, requirement limits, and stored starting designs of five products.
+- `uav_seed_search` checks each start, repairs only a start that fails, and checks the repaired design again.
+- The repair minimizes the largest requirement deficit with SciPy Sequential Least Squares Programming (SLSQP).
+  This is the phase I feasibility problem of constrained optimization.
+- SLSQP has no evaluation limit, so the default limit of 60 iterations sets the work.
+- On the five stored starts, the repair used 786 to 1079 model evaluations and qualified every start.
+- Only the independent check qualifies a design. The solver status never does.
 
 ## Drone catalogues
 
@@ -159,17 +188,16 @@ The model resolves it relative to its own file.
 The snapshots preserve the original catalogue values and the shared 13-variable model definition.
 Python runtime distributions exclude these source-example inputs.
 
-The snapshots derive from imported commercial-component data whose
-redistribution rights remain unresolved. The catalogue README states their
-[source and redistribution rights](data/quadrotor_catalogues/README.md#source-and-redistribution-rights).
-Public release is blocked until rights are resolved or
-an approved replacement is supplied; the Python code's license does not grant
-rights in these data.
+The snapshots derive from imported commercial-component data whose redistribution rights remain unresolved.
+The catalogue README states their [source and redistribution rights](data/quadrotor_catalogues/README.md#source-and-redistribution-rights).
+Public release is blocked until the rights are resolved or an approved replacement is supplied.
+The license of the Python code does not grant rights in these data.
 
 Use `feasibility_data_folder` to select another compatible catalogue directory.
-Each evaluation checks the status of the catalogue files and reads a file only when it is new or changed.
-The model keeps the facets of the files it read, keyed by path, file identity, size, and modification time.
-An edited or replaced file changes that key, so it takes effect at the next evaluation.
-Each catalogue stores a convex hull, the smallest convex region that encloses the catalogue's component-property points.
-Read the [catalogue-hull limitation](data/quadrotor_catalogues/README.md) when interpreting physical feasibility scores.
-Hull membership does not establish commercial availability.
+
+- Each evaluation checks the status of the catalogue files and reads a file only when it is new or changed.
+- The model keeps the facets of the files that it read, keyed by path, file identity, size, and modification time.
+  An edited or replaced file changes that key, so it takes effect at the next evaluation.
+- Each catalogue stores a convex hull, the smallest convex region that encloses the component-property points of the catalogue.
+- Read the [catalogue-hull limitation](data/quadrotor_catalogues/README.md) when you interpret physical feasibility scores.
+  Hull membership does not establish commercial availability.

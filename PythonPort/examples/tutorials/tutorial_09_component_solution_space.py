@@ -48,8 +48,9 @@ def sampled_purity(
 ) -> float:
     """Return the fraction of sampled combined designs that meet both requirements.
 
-    Draw ``number_samples`` values uniformly from each component region, pair them into
-    combined designs ``[x0, x1]``, and test ``x0**2 <= 1`` and ``x1**2 <= 0.25`` directly.
+    The function draws ``number_samples`` values uniformly from each component region, pairs
+    them into combined designs ``[x0, x1]``, and tests ``x0**2 <= 1`` and ``x1**2 <= 0.25``
+    directly.
 
     Parameters
     ----------
@@ -109,7 +110,7 @@ def run(
 ) -> ComponentOptimizationResult:
     """Return two component regions for a system with separable squared-variable measures.
 
-    Require ``x[0] ** 2`` no greater than one and ``x[1] ** 2`` no greater than 0.25.
+    The requirements are ``x[0] ** 2 <= 1`` and ``x[1] ** 2 <= 0.25``.
     ComponentLayout places each variable in its own group.
     Solution Space Optimization (SSO) assesses the combined designs while each region uses its
     own trimming geometry.

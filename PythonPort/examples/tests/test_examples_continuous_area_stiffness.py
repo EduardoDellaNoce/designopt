@@ -53,8 +53,8 @@ def test_constant_sections_recover_parallel_stiffness(
     Constant areas give ``E1*A1/L1 + E2*A2/L2``: 5*2/1 + 7*3/2 = 20.5 and 10*6/2 + 20*6/4 =
     60.
 
-    The second case uses two equal area samples per bar.
-    The first case is a hand calculation with one area sample per bar.
+    The first case is a hand calculation with one area sample per bar. The second case uses
+    two area samples per bar.
 
     Regression: constant-section integration disagreeing with the parallel-bar stiffness formula.
     """

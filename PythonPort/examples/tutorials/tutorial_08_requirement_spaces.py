@@ -22,7 +22,7 @@ from designopt.core.io import RunArchive
 def run(*, results_folder: str | Path | None = None) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     """Return acceptable and useful labels for every performance-feasibility combination.
 
-    Apply each Omega rule to the same four controlled designs.
+    The function applies each Omega rule to the same four controlled designs.
     The shared inputs make changes in label-combination policy directly visible.
 
     Parameters
@@ -40,17 +40,18 @@ def run(*, results_folder: str | Path | None = None) -> dict[str, tuple[np.ndarr
 
     Notes
     -----
-    Good means every performance requirement is satisfied. Feasible means every physical
-    requirement is satisfied. Acceptable rows count toward purity and survive acceptance
-    trimming. Useful rows support the retained geometry during leanness, which removes
-    geometry unsupported by useful samples.
+    Good means every performance requirement is satisfied. Feasible (physically feasible) means
+    every physical feasibility requirement is satisfied. Acceptable rows count toward purity and
+    survive acceptance trimming. Useful rows support the retained geometry during leanness, which
+    removes geometry unsupported by useful samples.
 
     The rules return these Boolean expressions, where ``true`` includes every row:
 
-    - Omega-0: ``(good, true)``. Ignore physical feasibility in both labels.
-    - Omega-1: ``(good & feasible, true)``. Require both conditions for acceptance.
-    - Omega-2: ``(good, feasible)``. Keep the two conditions separate.
-    - Omega-3: ``(good | ~feasible, feasible)``. Require good performance only for feasible rows.
+    - Omega-0: ``(good, true)``. It ignores physical feasibility in both labels.
+    - Omega-1: ``(good & feasible, true)``. It requires both conditions for acceptance.
+    - Omega-2: ``(good, feasible)``. It keeps the two conditions separate.
+    - Omega-3: ``(good | ~feasible, feasible)``. It requires good performance only for feasible
+      rows.
 
     Omega-3 accepts infeasible rows so their poor performance does not trigger trimming.
     They remain not useful, so they do not support useful geometry or its measure.

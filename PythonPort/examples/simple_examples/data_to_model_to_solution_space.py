@@ -1,9 +1,9 @@
 """Fit a surrogate to noisy data, search a solution box, and check it on the true system.
 
-The check uses the noise-free system, so it measures the real feasibility of the box.
+The check uses the noise-free system, so it measures how many designs of the box are good.
 
 Generate reproducible measurements and cross-validate a linear fast-forward model.
-Find a feasible seed with margin from the requirement
+Find a good seed with margin from the requirement
 boundaries, then grow a box using the surrogate.
 Draw separate validation samples and evaluate the noise-free system.
 
@@ -173,7 +173,7 @@ def run(
     """Generate measurements, fit a model, search a box, and validate it independently.
 
     Cross-validate a linear surrogate and optimize a
-    feasible seed with margin from requirement limits.
+    good seed with margin from requirement limits.
     Use Solution Space Optimization (SSO) to grow a box from that seed.
     SSO is stochastic: it uses random samples and choices.
     Check new samples against the noise-free system rather than the learned surrogate.

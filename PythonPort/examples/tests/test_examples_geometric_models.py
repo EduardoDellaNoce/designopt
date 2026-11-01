@@ -1,7 +1,7 @@
 """Check ellipse scores and center distances against formula-based geometry.
 
-Use known centers, rotated axes, and a three-four-five
-triangle to verify values and input validation.
+The tests use known centers, rotated axes, and a three-four-five triangle to verify
+values and input validation.
 
 pytest.mark.parametrize runs a test once for each specified input case.
 

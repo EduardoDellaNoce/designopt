@@ -49,8 +49,8 @@ class QuadrotorSpeedDiagnostics(ImmutableArrayRecord):
     Two limits bound the propeller speed. The torque limit is the speed at which the
     propeller drag torque equals the largest motor torque. The no-load bound
     ``Kv * battery_voltage / 60`` is the speed at which the motor back electromotive force
-    (back-EMF), the voltage that a turning motor generates, equals the supply voltage. The
-    model uses the smaller speed.
+    (back-EMF) equals the supply voltage. The back-EMF is the voltage that a turning motor
+    generates. The model uses the smaller speed.
 
     Attributes
     ----------
@@ -110,8 +110,9 @@ class IndividualDesignResult(ImmutableArrayRecord):
     """Store component costs and system responses for a fleet of aircraft.
 
     Every aircraft of the fleet has its own design row.
-    Prepend the five fleet cost columns to the quadrotor performance measures.
-    Retain component feasibility scores separately so cost scaling does not change their meaning.
+    The performance array prepends the five fleet cost columns to the quadrotor performance
+    measures. Component feasibility scores stay separate, so cost scaling does not change their
+    meaning.
 
     Attributes
     ----------
@@ -129,7 +130,7 @@ class IndividualDesignResult(ImmutableArrayRecord):
 def motor_cost(designs: ArrayLike) -> FloatArray:
     """Estimate one motor's cost from its speed constant.
 
-    Use the empirical power-law fit.
+    The estimate uses the empirical power-law fit.
     The full three-column input remains required even though the fit uses only speed constant.
 
     Parameters
@@ -163,7 +164,7 @@ def motor_cost(designs: ArrayLike) -> FloatArray:
 def frame_cost(designs: ArrayLike) -> FloatArray:
     """Estimate one frame's cost from its size.
 
-    Use the empirical quadratic fit.
+    The estimate uses the empirical quadratic fit.
     Frame mass remains part of the component input but does not enter the cost formula.
 
     Parameters
@@ -194,7 +195,7 @@ def frame_cost(designs: ArrayLike) -> FloatArray:
 def esc_cost(designs: ArrayLike) -> FloatArray:
     """Estimate one electronic speed controller (ESC) cost from its current rating.
 
-    Use the empirical exponential fit.
+    The estimate uses the empirical exponential fit.
     Controller mass remains part of the input but does not enter the formula.
 
     Parameters
@@ -227,7 +228,7 @@ def esc_cost(designs: ArrayLike) -> FloatArray:
 def battery_cost(designs: ArrayLike) -> FloatArray:
     """Estimate one battery's cost from its capacity.
 
-    Use the empirical linear fit.
+    The estimate uses the empirical linear fit.
     Discharge current and mass remain required input columns but do not enter the cost formula.
 
     Parameters
@@ -260,7 +261,8 @@ def battery_cost(designs: ArrayLike) -> FloatArray:
 def propeller_cost(designs: ArrayLike) -> FloatArray:
     """Estimate one propeller's cost from its diameter.
 
-    Use the empirical exponential fit for a four-propeller set, then divide by four.
+    The estimate uses the empirical exponential fit for a four-propeller set, then divides
+    by four.
     Pitch and set mass remain required input columns but do not enter the cost formula.
 
     Parameters
@@ -414,8 +416,8 @@ def quadrotor_uav_model(
     Momentum theory estimates hover power from the weight
     supported by airflow through the four propeller discs.
     Battery energy divided by this ideal power estimates hover time.
-    This duration assumes that available thrust supports the total weight. Require
-    thrust-to-weight of at least one before treating it as achievable hover time.
+    This duration assumes that available thrust supports the total weight. Hover time is
+    achievable only when thrust-to-weight is at least one.
     Balancing horizontal thrust and quadratic drag estimates maximum speed.
     Fixed air density, the constant supply voltage, and empirical propeller
     coefficients limit the model's physical accuracy.
@@ -463,9 +465,9 @@ def quadrotor_uav_model(
     Raises
     ------
     ValueError
-        If the design matrix contains nonpositive values, NaN (not a number),
-        or infinity, has the wrong width, payload mass is invalid, or
-        ``battery_voltage`` is not a positive finite real scalar.
+        If the design matrix contains nonpositive values, NaN (not a number), or infinity,
+        or has the wrong width. Also if payload mass is invalid or ``battery_voltage`` is not
+        a positive finite real scalar.
     FileNotFoundError
         If a required component catalogue file cannot be found.
 
@@ -474,7 +476,7 @@ def quadrotor_uav_model(
     The model limits current by motor, ESC, and one quarter of battery discharge
     current. Torque and propeller drag then give the torque-limited speed
     ``sqrt(tau / (CQ * rho * D**5))``. A direct-current motor cannot turn faster than its
-    no-load speed ``Kv * V / 60`` revolutions per second: at that speed its back
+    no-load speed ``Kv * V / 60`` revolutions per second. At that speed its back
     electromotive force (back-EMF) equals the supply voltage, so no current and no torque
     remain. The accepted speed is the smaller of the two limits, and thrust
     ``CT * rho * n**2 * D**4`` uses it. Without this bound, the model would overpredict
@@ -586,9 +588,9 @@ def drone_individual_design_model(
 ) -> IndividualDesignResult:
     """Return fleet component costs, quadrotor performance, and catalogue feasibility.
 
-    Scale each component cost by its fleet quantity and the economies-of-scale exponent.
-    Electronic speed controller (ESC), frame, and battery quantities equal the aircraft count.
-    Motor and propeller quantities are four times that count.
+    The function scales each component cost by its fleet quantity and the economies-of-scale
+    exponent. Electronic speed controller (ESC), frame, and battery quantities equal the aircraft
+    count. Motor and propeller quantities are four times that count.
 
     Parameters
     ----------
@@ -668,7 +670,9 @@ def reference_design() -> FloatArray:
 
     No inputs.
 
-    Use the units and component column order documented by quadrotor_uav_model.
+    The row uses the units and component column order documented by quadrotor_uav_model.
+    Each component value lies inside its catalogue hull, so the row is a fixed, physically
+    feasible starting point for comparisons between model versions.
 
     Returns
     -------
@@ -686,7 +690,8 @@ def reference_design() -> FloatArray:
 def run(*, results_folder: str | Path | None = None) -> QuadrotorResult:
     """Evaluate the reference unmanned aerial vehicle (UAV) with a 200-gram payload.
 
-    Return its performance and catalogue-hull scores using the default Python-local catalogue files.
+    The function returns its performance and catalogue-hull scores. It uses the default
+    Python-local catalogue files.
 
     Parameters
     ----------
@@ -721,8 +726,8 @@ def run(*, results_folder: str | Path | None = None) -> QuadrotorResult:
 def _load_hull(component: ComponentName, folder: Path) -> tuple[FloatArray, FloatArray]:
     """Return the facet points and normals of one component catalogue.
 
-    Check the catalogue file, then return its facets from :func:`_read_hull`. That function
-    reads a file only when its identity, size, or modification time is new.
+    The function checks the catalogue file, then returns its facets from :func:`_read_hull`. That
+    function reads a file only when its identity, size, or modification time is new.
 
     Parameters
     ----------
@@ -752,7 +757,7 @@ def _load_hull(component: ComponentName, folder: Path) -> tuple[FloatArray, Floa
     A facet is a flat hull boundary face, and its normal is a perpendicular vector.
     One model call needs five small files. Reading them for every call took most of the time
     of long studies, for example of ``uav_seed_search``. Each call therefore asks the file
-    system for the file status only, and the cache key holds the absolute path, the file
+    system for the file status only. The cache key holds the absolute path, the file
     identity (device and file index), the size, and the modification time in nanoseconds. An
     edited or replaced file changes that key, so the next call reads the new contents. This
     rule is cache validation by file metadata. An edit that keeps the identity, the size, and
@@ -854,7 +859,7 @@ def _read_hull(
 def _component_samples(value: ArrayLike, width: int, name: str) -> FloatArray:
     """Convert input to a finite, strictly positive component design matrix.
 
-    Require the specified number of columns.
+    The function requires the specified number of columns.
     Positivity is necessary for this model's cost and physical formulas.
 
     Parameters

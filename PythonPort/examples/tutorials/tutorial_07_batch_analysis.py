@@ -51,7 +51,8 @@ def run(
     Notes
     -----
     The mean of ``n`` standard-normal draws has expected value 0 and standard deviation
-    ``1 / sqrt(n)``, the standard error: about 0.141 for 50 draws and 0.071 for 200 draws.
+    ``1 / sqrt(n)``, the standard error. It is about 0.141 for 50 draws and 0.071 for 200
+    draws.
     These values are the analytic reference for the two sample means.
     """
     with (

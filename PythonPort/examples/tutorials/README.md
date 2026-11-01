@@ -8,23 +8,34 @@ A design contains variable values.
 A model predicts its outputs, and requirements determine whether those outputs are acceptable.
 The lessons demonstrate this workflow and explain the methods behind it.
 
-Python combines objects, typed dataclasses, and explicit `numpy.random.Generator` instances.
+The lessons use objects, typed dataclasses, and explicit `numpy.random.Generator` instances.
 A dataclass stores named settings or result fields.
 Each stochastic tutorial uses random sampling and creates its own generator.
-It leaves NumPy's global random state unchanged.
+It leaves the global random state of NumPy unchanged.
 
 Each module provides a `run()` function with a typed return value.
 Import it to inspect the result, or execute it with `uv run python examples/tutorials/tutorial_NN_name.py`.
-Pass `results_folder="RESULTS"` to retain a timestamped console log and any default lesson figures.
-The function prints the created path and returns its usual typed result. Source files are never copied.
-Box and component lessons accept their typed `options` objects and `rng` arguments directly.
-Other lessons expose their relevant model settings, score threshold, solver options, or sample counts.
-The function docstrings define those settings. Default budgets and problem constants remain unchanged.
-Where an exact answer exists, the executed script prints it beside the computed result.
-Solution space lessons also print an independent sampled purity: the fraction of new random designs in the result that meet the requirements.
-Lessons with a library view accept an optional figure argument, `figure_path` or `figure_folder`, that is off by default.
-It saves Portable Network Graphics (PNG) files and closes each figure; run under `MPLBACKEND=Agg` without a display.
-Recording a run also saves those figures when no explicit figure destination is given.
+
+What `run()` accepts and prints:
+
+- `results_folder="RESULTS"` retains a timestamped console log and any default lesson figures.
+  The function prints the created path and returns its usual typed result.
+  It never copies source files.
+- Box and component lessons accept their typed `options` objects and `rng` arguments directly.
+- Other lessons expose their relevant model settings, score threshold, solver options, or sample counts.
+  The function docstrings define those settings.
+  The default budgets and problem constants stay fixed.
+- Where an exact answer exists, the executed script prints it beside the computed result.
+- Solution space lessons also print an independent sampled purity.
+  This is the fraction of new random designs in the result that meet the requirements.
+
+Figures:
+
+- Lessons with a library view accept an optional figure argument, `figure_path` or `figure_folder`.
+  The argument is off by default.
+- The lesson saves Portable Network Graphics (PNG) files and closes each figure.
+  Run it under `MPLBACKEND=Agg` without a display.
+- Recording a run also saves those figures when no explicit figure destination is given.
 
 ## Learning sequence
 
@@ -43,7 +54,7 @@ The example returns one distance per design in a single mapping call.
 Design arrays have shape `(n_samples, n_dimensions)`.
 Each row contains one design, and each column contains one variable.
 Vectorized evaluation processes the rows together through array operations.
-NumPy expands the shared target across all design rows during subtraction; this is broadcasting.
+NumPy expands the shared target across all design rows during subtraction. This is broadcasting.
 The returned response axis has length one, called a singleton dimension.
 `CallableMapping` wraps a system function in the mapping interface of the library.
 
@@ -55,17 +66,21 @@ The returned response axis has length one, called a singleton dimension.
 
 Configure `MappingEvaluator` and `BoxSsoOptions`, then call `optimize_box`.
 Inspect the bounds and retained evidence in `BoxOptimizationResult`.
-The example searches for a box inside a circular feasible region.
+The example searches for a box inside a circular region of good designs.
 
-SSO searches for a region of acceptable designs.
-Starting from a feasible seed, the algorithm grows the box and trims it using sampled evaluator labels.
+SSO searches for a region of good designs.
+Starting from a good seed design, the algorithm grows the box and trims it using sampled evaluator labels.
 Box bounds provide interpretable variable ranges for design and manufacturing decisions.
-Finite samples guide the search but cannot prove that every point in the returned box is feasible.
+Finite samples guide the search.
+They cannot prove that every point in the returned box is good.
 
-The analytic reference is the largest square inside the unit circle, with half-width `1/sqrt(2)` (about 0.7071) and area 2.
-`sampled_purity(box)` checks the returned box with new samples from a separate generator.
-The script also prints the squared radius of the box corner farthest from the origin: a value above one proves that part of the box lies outside the circle.
-`run(figure_path="box.png")` saves the circle, the reference square, the returned box, and the labeled samples of the last iteration.
+Checks that the lesson provides:
+
+- The analytic reference is the largest square inside the unit circle, with half-width `1/sqrt(2)` (about 0.7071) and area 2.
+- `sampled_purity(box)` checks the returned box with new samples from a separate generator.
+- The script prints the squared radius of the box corner farthest from the origin.
+  A value above one proves that part of the box lies outside the circle.
+- `run(figure_path="box.png")` saves the circle, the reference square, the returned box, and the labeled samples of the last iteration.
 
 **Prerequisites:** Tutorial 01.
 
@@ -79,13 +94,21 @@ The example validates predictions at interval midpoints excluded from training.
 
 A surrogate approximates a system function from training data.
 Polynomial and Gaussian-process models differ in smoothness, extrapolation behavior, and fitting cost.
-The default Gaussian process first selects its kernel and trend families by cross-validation, then fits its continuous settings by maximum marginal likelihood.
-The lesson fixes one family pair instead: the squared-exponential kernel and the constant trend (`kernel_candidates=None`, `basis_candidates=None`).
-With only nine samples, the cross-validation folds cannot resolve the oscillation, so the default selects the quadratic trend and treats the oscillation as noise (RMSE about 0.073 instead of about 0.009).
-Remove the two arguments to see the default selection; `selected_kernel` and `selected_basis` report it.
-The lesson computes `RMSE = sqrt(mean((prediction - truth) ** 2))` with the same formula for both models, which supports a direct comparison.
-The constant prediction of the training mean gives the reference RMSE that a useful surrogate must clearly beat.
-`run(figure_path="surrogate.png")` saves both predictions, the training points, and the true response.
+
+Gaussian-process settings in the lesson:
+
+- The default Gaussian process first selects its kernel and trend families by cross-validation.
+  It then fits its continuous settings by maximum marginal likelihood.
+- The lesson fixes one family pair instead: the squared-exponential kernel and the constant trend (`kernel_candidates=None`, `basis_candidates=None`).
+- With only nine samples, the cross-validation folds cannot resolve the oscillation.
+  The default then selects the quadratic trend and treats the oscillation as noise (RMSE about 0.073 instead of about 0.009).
+- Remove the two arguments to see the default selection. `selected_kernel` and `selected_basis` report it.
+
+Comparison of the models:
+
+- The lesson computes `RMSE = sqrt(mean((prediction - truth) ** 2))` with the same formula for both models, which supports a direct comparison.
+- The constant prediction of the training mean gives the reference RMSE that a useful surrogate must clearly beat.
+- `run(figure_path="surrogate.png")` saves both predictions, the training points, and the true response.
 
 **Prerequisites:** Tutorial 01.
 
@@ -97,10 +120,10 @@ Combine approximate and exact evaluators with `MultiFidelityEvaluator`.
 Use `score_threshold_decision` to select which approximate results receive exact correction.
 The example corrects selected samples near a requirement boundary.
 
-A low-fidelity model is a cheaper approximation; a high-fidelity model provides the more accurate response.
+A low-fidelity model is a cheaper approximation. A high-fidelity model gives the more accurate response.
 The decision callable, a function or object invoked like a function, determines which samples use the high-fidelity result.
-A threshold policy can reduce expensive evaluations while correcting selected labels near the boundary.
-It leaves unselected approximate results unchanged, so its accuracy depends on the selection rule and models.
+A threshold policy can reduce expensive evaluations while it corrects selected labels near the boundary.
+It leaves unselected approximate results unchanged, so its accuracy depends on the selection rule and the models.
 
 **Prerequisites:** Tutorials 01–02.
 
@@ -109,18 +132,23 @@ It leaves unselected approximate results unchanged, so its accuracy depends on t
 **File:** [tutorial_05_compensation.py](tutorial_05_compensation.py)
 
 Split variables with `CompensationEvaluator` and inspect `CompensationEvaluationMetadata`.
-A-space contains fixed early choices; B-space contains variables optimized for each A-space sample.
+The A-space contains the fixed early choices.
+The B-space contains the variables that the optimizer sets for each A-space sample.
 The example holds `a` fixed and searches `b` within `[0, 1]` for a satisfying candidate.
 It accepts squared error `(a + b - 1)**2 <= 0.01` around the target `a + b = 1`.
 
 Taking the square root gives the equivalent absolute-error band `abs(a + b - 1) <= 0.1`.
-A satisfying compensation lies within this band; it need not satisfy exact equality.
+A satisfying compensation lies within this band. It need not satisfy exact equality.
 A nonnegative `performance_upper` sets the squared-error limit.
-Its square root sets the band's half-width.
-A-space variables define the reported solution space and stay fixed during each compensation evaluation.
-The search changes B-space values to restore requirement satisfaction.
-This permits feasible A-space choices that would fail if every variable remained fixed.
-The outcome depends on B-space bounds and the optimizer's ability to find a feasible response.
+Its square root sets the half-width of the band.
+
+How compensation works:
+
+- A-space variables define the reported solution space.
+  They stay fixed during each compensation evaluation.
+- The search changes B-space values to restore requirement satisfaction.
+- This permits good A-space choices that would fail if every variable stayed fixed.
+- The outcome depends on the B-space bounds and on the ability of the optimizer to find a good response.
 
 **Prerequisites:** Tutorial 02.
 
@@ -136,9 +164,12 @@ Point optimization searches for one best design.
 Steepest descent follows the negative gradient and uses a line search to select accepted steps.
 Solvers use the same `OptimizationResult` interface across algorithm families.
 The retained trace, the saved iteration records, also supports progress plots in `designopt.point.plotting`.
-`run(figure_folder=folder)` saves two of these views: `dashboard.png` with the design and objective histories, and `line_search.png` with the trial steps of the first line search.
-The script prints the analytic minimum `[1, -2]` and the gradient norm at the returned point.
-[inspect_optimization_decisions.py](../simple_examples/inspect_optimization_decisions.py) adds the population-stage and Bayesian views.
+
+- `run(figure_folder=folder)` saves two of these views.
+  `dashboard.png` shows the design and objective histories.
+  `line_search.png` shows the trial steps of the first line search.
+- The script prints the analytic minimum `[1, -2]` and the gradient norm at the returned point.
+- [inspect_optimization_decisions.py](../simple_examples/inspect_optimization_decisions.py) adds the population-stage and Bayesian views.
 
 **Prerequisites:** Tutorial 01.
 
@@ -152,9 +183,10 @@ The example compares means from 50 and 200 normal samples.
 
 Each case starts its generator from the same seed.
 The first 50 draws therefore match across these two cases.
-This pairing reduces sampling differences unrelated to sample count.
+This pairing reduces sampling differences that are unrelated to the sample count.
 One paired comparison does not establish statistical significance.
-The mean of `n` standard-normal draws has expected value 0 and standard error `1/sqrt(n)`, the analytic reference that the script prints.
+The mean of `n` standard-normal draws has expected value 0 and standard error `1/sqrt(n)`.
+This is the analytic reference that the script prints.
 Batch analysis supports option-sensitivity studies and algorithm tuning.
 
 **Prerequisites:** Tutorial 02.
@@ -167,20 +199,23 @@ Apply all four `RequirementSpace` values, Omega-0 through Omega-3, to the same d
 Use `requirement_space_labels` to inspect acceptable and useful labels under each rule.
 
 Performance satisfaction (`good`) and physical feasibility (`feasible`) are separate Boolean conditions.
-Acceptable labels control trimming and sampled purity, the fraction of accepted rows.
-Useful labels support retained geometry during leanness and determine useful sampled measure.
-Leanness removes geometry unsupported by useful samples.
+
+- Acceptable labels control trimming and sampled purity, the fraction of accepted rows.
+- Useful labels support retained geometry during leanness and determine the useful sampled measure.
+  Leanness removes geometry that useful samples do not support.
+
+Omega-2 is the default rule.
 
 | Rule | Acceptable | Useful | Interpretation |
 | --- | --- | --- | --- |
 | Omega-0 | `good` | `true` | Judge performance and keep every row useful. |
 | Omega-1 | `good & feasible` | `true` | Accept only rows meeting both conditions. |
 | Omega-2 | `good` | `feasible` | Judge performance and usefulness separately. |
-| Omega-3 | `good | ~feasible` | `feasible` | Judge performance only where the design is physically feasible. |
+| Omega-3 | `good \| ~feasible` | `feasible` | Judge performance only where the design is physically feasible. |
 
-`true` includes every row; `~` means logical NOT; `&` means AND; `|` means OR.
+Symbols: `true` includes every row, `~` means logical NOT, `&` means AND, and `|` means OR.
 The returned row order is good/feasible, good/infeasible, bad/feasible, and bad/infeasible.
-Omega-3 accepts infeasible rows so their performance does not force trimming.
+Omega-3 accepts infeasible rows, so their performance does not force trimming.
 Those rows remain not useful and cannot support useful geometry.
 The rule changes labels without changing responses or proving physical feasibility.
 
@@ -193,24 +228,28 @@ The rule changes labels without changing responses or proving physical feasibili
 Use `ComponentLayout` to assign variables to two component groups.
 Configure `ComponentSsoOptions` and call `optimize_components`.
 Use `candidate_factories` to select each region's geometry and bind its immutable `trimming_options`.
-A factory creates a region object. Immutable options cannot be changed after creation.
+A factory creates a region object. Immutable options cannot change after creation.
 `ComponentOptimizationResult` returns one region per component and the system-level outcome.
 
 Each component retains its own candidate geometry.
-The optimizer evaluates combinations from the components' Cartesian product against system requirements.
+The optimizer evaluates combinations from the Cartesian product of the components against the system requirements.
 A Cartesian product contains all combinations of points from the component regions.
-This representation supports modular design and separate team ownership while checking the combined system.
+This representation supports modular design and separate team ownership while it checks the combined system.
 
-The first factory trims with planes and uses slack 0.5, half the allowed evidence-based displacement.
-The second removes axis-aligned corners beyond an anchor in every coordinate.
-Each component has one variable here, so both geometries trim interval ends.
-To see their geometric difference, use a two-variable component in an interactive extension.
-An oblique planar cut can retain different points from an axis-aligned corner cut.
-Keep the bounded first lesson: its sampled feasibility estimates do not certify every combined design.
+The two geometries:
 
-The exact acceptable intervals `[-1, 1]` and `[-0.5, 0.5]`, with lengths 2 and 1, are the analytic reference for the region measures.
-`sampled_purity(result)` draws new values from each region and checks the combined designs directly.
-`run(figure_path="components.png")` saves each region over its exact interval.
+- The first factory trims with planes and uses slack 0.5, half the allowed evidence-based displacement.
+- The second factory removes axis-aligned corners beyond an anchor in every coordinate.
+- Each component has one variable here, so both geometries trim interval ends.
+- An oblique planar cut can retain different points from an axis-aligned corner cut.
+  To see this difference, use a two-variable component in an interactive extension.
+- Keep the bounded first lesson. Its sampled estimates do not certify every combined design.
+
+Checks that the lesson provides:
+
+- The exact acceptable intervals `[-1, 1]` and `[-0.5, 0.5]`, with lengths 2 and 1, are the analytic reference for the region measures.
+- `sampled_purity(result)` draws new values from each region and checks the combined designs directly.
+- `run(figure_path="components.png")` saves each region over its exact interval.
 
 **Prerequisites:** Tutorial 02.
 
@@ -220,28 +259,35 @@ The exact acceptable intervals `[-1, 1]` and `[-0.5, 0.5]`, with lengths 2 and 1
 
 Choose point optimization when you need one design that minimizes an objective.
 Choose solution space optimization when you need a region that meets inclusive performance limits.
-These recipes use dimensionless variables. For a physical model, state the coordinate, force, mass, and response units before defining limits.
+These recipes use dimensionless variables.
+For a physical model, state the coordinate, force, mass, and response units before you define limits.
 
-`run_point()` minimizes the squared distance to `[1, 1]` with the inequality `x + y - 1 <= 0` inside `[0, 2]^2`.
-The analytic optimum is `[0.5, 0.5]` with objective 0.5.
-Sequential least squares programming (SLSQP) receives at most 40 iterations.
-One total callback-row cap allows at most 400 objective and constraint rows together.
-A callback-row cap limits how many design rows the supplied functions may evaluate.
-The recipe rejects failed termination or an independently detected final infeasibility.
-The script prints the analytic answer beside the result, and the tutorial tests compare them.
+### `run_point()`
 
-`run_region()` searches for designs whose squared radius is at most one, starting from the feasible origin.
-Each iteration samples 100 designs, and a fixed seed makes the search repeatable.
-A separate seed draws the validation samples, which do not consume search work.
-The returned purity is a sampled fraction, not a proof of feasibility.
-For export without a display, pass `figure_path="region.png"` under `MPLBACKEND=Agg`.
-The recipe creates its own figure and clears it on every outcome.
+- It minimizes the squared distance to `[1, 1]` with the inequality `x + y - 1 <= 0` inside `[0, 2]^2`.
+- The analytic optimum is `[0.5, 0.5]` with objective 0.5.
+- Sequential least squares programming (SLSQP) receives at most 40 iterations.
+- One total callback-row cap allows at most 400 objective and constraint rows together.
+  A callback-row cap limits how many design rows the supplied functions may evaluate.
+- The recipe rejects failed termination or an independently detected final infeasibility.
+- The script prints the analytic answer beside the result, and the tutorial tests compare them.
 
-`run_budget_limited_point()` allows pattern search only one objective row.
-It returns the feasible initial design `[0.25, 0.25]` with objective 1.125 and status `MAX_EVALUATIONS`.
-This feasible incumbent, the best evaluated design so far, does not establish an optimum.
-Inspect `budget_exhausted`, `converged`, `success`, and the actual counts.
-Callback-row caps and the native solver limits are separate controls.
+### `run_region()`
+
+- It searches for designs whose squared radius is at most one, starting from the good origin.
+- Each iteration samples 100 designs, and a fixed seed makes the search repeatable.
+- A separate seed draws the validation samples, which do not consume search work.
+- The returned purity is a sampled fraction, not a proof that the region is good.
+- For export without a display, pass `figure_path="region.png"` under `MPLBACKEND=Agg`.
+  The recipe creates its own figure and clears it on every outcome.
+
+### `run_budget_limited_point()`
+
+- It allows pattern search only one objective row.
+- It returns the feasible initial design `[0.25, 0.25]` with objective 1.125 and status `MAX_EVALUATIONS`.
+- This feasible incumbent, the best evaluated design so far, does not establish an optimum.
+- Inspect `budget_exhausted`, `converged`, `success`, and the actual counts.
+- Callback-row caps and the native solver limits are separate controls.
 
 ## Run the tutorials
 

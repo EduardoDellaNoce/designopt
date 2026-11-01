@@ -7,11 +7,12 @@ ModeB reuses all closest evaluated candidates, includes
 unsuccessful designs, and permits three optimizations per sample.
 Each repetition uses fresh evaluator configurations and
 the same Latin hypercube A-space samples for both modes.
-Return and print counts of found satisfying and returned violating compensations.
+The study returns and prints counts of found satisfying and returned violating
+compensations.
 A violating returned candidate does not prove that all allowed B-space choices fail.
 ModeB changes cache reuse and the search cap together, so this is a combined-policy comparison.
 Its three-start cap can reduce work and the chance of finding a satisfying compensation.
-It omits an independent B-space witness search and archived summary figures.
+The study omits an independent B-space witness search and archived summary figures.
 
 A Latin hypercube divides each coordinate range into equal strata and samples each stratum once.
 This spreads samples across each coordinate range while randomizing their combinations.
@@ -139,11 +140,10 @@ def _compensation_evaluator_modes(
     Returns
     -------
     dict[str, CompensationEvaluator]
-        ``"ModeA"`` reuses a single closest-evaluated candidate with
-        unbounded optimizations (one-candidate reuse); ``"ModeB"``
-        pools every closest-evaluated candidate (including invalid designs) but
-        caps the number of optimizations per sample (reuse with a finite optimization
-        limit).
+        ``"ModeA"`` reuses a single closest-evaluated candidate with unbounded optimizations
+        (one-candidate reuse). ``"ModeB"`` pools every closest-evaluated candidate, including
+        invalid designs, but caps the number of optimizations per sample (reuse with a finite
+        optimization limit).
     """
 
     mask = np.asarray(entry.compensation_is_a_space, dtype=bool)
@@ -184,10 +184,10 @@ def run_compensation_sweep(
 ) -> tuple[CompensationBenchmarkResult, ...]:
     """Return feasibility counts for both compensation configurations on each benchmark.
 
-    Draw one Latin hypercube A-space sample for each repetition and give it to both modes.
-    Repetition ``i``, counted from zero, starts its random generator from the seed ``seed + i``.
-    Create fresh modes for every repetition so cached
-    candidate state does not pass between repetitions.
+    The function draws one Latin hypercube A-space sample for each repetition and gives it to
+    both modes. Repetition ``i``, counted from zero, starts its random generator from the seed
+    ``seed + i``. It creates fresh modes for every repetition, so cached candidate state does
+    not pass between repetitions.
     Counts describe found satisfying and returned violating compensations for this policy.
     A returned violation does not certify infeasibility of the A-space choice.
     Finite A-space samples also cannot establish region-wide feasibility.

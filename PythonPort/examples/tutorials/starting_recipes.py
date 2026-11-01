@@ -1,6 +1,6 @@
 """Solve a constrained point problem or search a design region with explicit work limits.
 
-Check each result with independent formula-based or sampled evidence.
+The recipes check each result with independent formula-based or sampled evidence.
 Use MPLBACKEND=Agg to export figures without a display.
 Designs and responses are dimensionless; physical models must preserve consistent units.
 
@@ -119,7 +119,8 @@ def run_point(*, results_folder: str | Path | None = None) -> OptimizationResult
     give the analytic optimum ``[0.5, 0.5]`` with objective 0.5.
     Sequential least squares programming (SLSQP) receives at most 40 iterations.
     One total limit permits at most 400 objective and constraint rows together.
-    Check termination and the final residual independently before accepting the result.
+    The function checks termination and the final residual independently before accepting
+    the result.
 
     Parameters
     ----------
@@ -217,8 +218,8 @@ def run_region(
     Each Solution Space Optimization (SSO) iteration samples 100 designs from the current box.
     The search starts from the feasible origin.
     The final validation uses a separate seed and does not consume search work.
-    If figure_path is supplied, save a Portable Network Graphics (PNG) figure.
-    Always clear its rendering data after use.
+    If figure_path is supplied, the function saves a Portable Network Graphics (PNG) figure.
+    It always clears the rendering data of the figure after use.
 
     Parameters
     ----------
@@ -226,11 +227,13 @@ def run_region(
         Parent of a new timestamped run folder with a console log. No files are
         written by this option when omitted. Source files are never copied.
     iterations : int, default=6
-        At least two total iterations. Split them between exploration and consolidation.
+        At least two total iterations. The search gives ``iterations // 2`` to exploration and
+        the remainder to consolidation.
     validation_samples : int, default=500
         Positive number of independent uniform validation rows inside the returned box.
     figure_path : str or pathlib.Path, optional
-        Save an unmanaged headless figure at this path. Always clear its rendering data after use.
+        The function saves an unmanaged headless figure at this path and always clears its
+        rendering data after use.
         File-writing errors propagate after cleanup.
 
     Returns

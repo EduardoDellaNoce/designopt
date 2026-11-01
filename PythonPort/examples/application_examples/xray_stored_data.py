@@ -1,7 +1,7 @@
 """Explore stored car-crash responses without evaluating a model in X-Ray.
 
-Draw five-variable crash designs and evaluate the crash model once. Bind the resulting
-designs and direct quantities of interest to an X-Ray session. Each projection shows
+The example draws five-variable crash designs and evaluates the crash model once. It binds
+the resulting designs and direct quantities of interest to an X-Ray session. Each projection shows
 the stored rows whose other coordinates lie inside the solution box. Changing a
 requirement relabels those rows without running the model again.
 
@@ -72,8 +72,8 @@ def run(
 ) -> XRayStoredDataResult:
     """Evaluate the crash model once and explore its stored designs and responses.
 
-    Read the same workbook as ``xray_session.py``. Draw uniform designs over its
-    design space, then calculate energy balance, peak acceleration, and force order.
+    The function reads the same workbook as ``xray_session.py``. It draws uniform designs over
+    its design space, then calculates energy balance, peak acceleration, and force order.
     All later projection and optimization operations use only those stored rows.
 
     Parameters

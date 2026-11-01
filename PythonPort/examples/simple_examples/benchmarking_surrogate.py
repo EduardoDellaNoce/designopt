@@ -1,15 +1,15 @@
 """Compare surrogate classification error under random sampling and active learning.
 
-Fit Gaussian-process (GP) models to selected benchmarks as training sample counts increase.
+The study fits Gaussian-process (GP) models to selected benchmarks as training sample counts
+increase.
 Random models use nested prefixes of one sample set.
 Active learning adds points selected by the Gaussian straddle heuristic.
 Both policies start from the same initial designs and use the same independent Monte Carlo
 test set. A seed, the initial value of a random generator, makes these designs repeatable.
-Classify predicted means against the benchmark limits and record the disagreement fraction.
-The study trains models
-with Random GP and Bayesian-style active learning.
-It does not cover top-down or support vector machine (SVM) active learning.
-This example returns and prints curves without writing
+The study classifies predicted means against the benchmark limits and records the
+disagreement fraction. It covers random GP sampling and Bayesian-style active learning. The
+study does not cover top-down or support vector
+machine (SVM) active learning. This example returns and prints curves without writing
 intermediate models, archives, or convergence plots.
 
 Fixed GP policy and its tradeoff. Every GP fits one fixed family, a squared-exponential
@@ -70,8 +70,7 @@ def _fixed_family_gaussian_process() -> GaussianProcessSurrogate:
 
     Notes
     -----
-    This is a fixed GP policy. See the module
-    docstring for its cost and quality tradeoff.
+    The module docstring describes the cost and quality tradeoff of this fixed policy.
     """
     return GaussianProcessSurrogate(
         kernel="squared_exponential",
@@ -166,7 +165,8 @@ def _error_rate(
 
     The surrogate labels come from its predicted means.
 
-    Predict each test measure, classify it against the limits, and average Boolean disagreements.
+    The function predicts each test measure, classifies it against the limits, and averages
+    Boolean disagreements.
 
     Parameters
     ----------
@@ -214,8 +214,9 @@ def _random_gp_curve(
 ) -> tuple[ConvergencePoint, ...]:
     """Return classification errors for nested prefixes of one random training sample set.
 
-    Evaluate the largest requested sample set once. Fit a Gaussian-process (GP) model to each
-    requested prefix. Retaining earlier observations reduces unrelated sampling changes.
+    The function evaluates the largest requested sample set once. It fits a Gaussian-process
+    (GP) model to each requested prefix. Retaining earlier observations reduces unrelated
+    sampling changes.
     A prefix contains the first requested number of rows from the largest training set.
 
     Parameters
@@ -280,8 +281,9 @@ def _active_learning_curve(
 ) -> tuple[ConvergencePoint, ...]:
     """Return classification errors along one active-learning sample sequence.
 
-    Start with the smallest requested random design and acquire points up to the largest budget.
-    Fit a Gaussian-process (GP) model to each available prefix and evaluate the same test set.
+    The sequence starts with the smallest requested random design and acquires points up to the
+    largest budget. The function fits a Gaussian-process (GP) model to each available prefix
+    and evaluates the same test set.
     Acquisition is a score used to choose the next expensive evaluation.
 
     Parameters
@@ -422,8 +424,9 @@ def run_surrogate_sweep(
 ) -> tuple[BenchmarkSurrogateResult, ...]:
     """Return random-sampling and active-learning error curves for each benchmark.
 
-    Sort distinct positive training budgets. Use a common independent test set for both policies.
-    Give both training generators seed+1 so they start from paired designs.
+    The function sorts distinct positive training budgets. Both policies use a common
+    independent test set. Both training generators use the seed ``seed + 1``, so they start from
+    paired designs.
     A seed is the initial value of a random generator. One curve shows the run of one seed.
     Repeat across seeds to estimate the uncertainty of the comparison.
 
@@ -439,7 +442,8 @@ def run_surrogate_sweep(
         The implementation sorts them before evaluation.
     n_test_samples : int, default=2000
         Monte Carlo test-set size used to estimate the misclassification
-        error rate (the small default limits example work).
+        error rate. The smaller default limits example work. A precise estimate can use one
+        million.
     seed : int, default=13
         Base random seed.
     active_learning_function : callable, default=train_active
@@ -460,8 +464,9 @@ def run_surrogate_sweep(
     Raises
     ------
     ValueError
-        If budgets are not distinct positive integers, the test count is invalid, the benchmark
-        has multiple output limits, or active learning returns no model or observations.
+        If budgets are not distinct positive integers, or the test count is invalid. Also if
+        the benchmark has multiple output limits, or active learning returns no model or
+        observations.
     KeyError
         If a requested benchmark key is unavailable.
 

@@ -183,7 +183,8 @@ def uav_problem(*, battery_voltage: float = 24.0) -> UavProblem:
     Returns
     -------
     UavProblem
-        Product definitions of the quadrotor product family.
+        Design bounds, payloads, requirement limits, and stored starting designs of the five
+        products.
 
     Raises
     ------
@@ -196,8 +197,10 @@ def uav_problem(*, battery_voltage: float = 24.0) -> UavProblem:
     ``[g]``; frame size ``[inch]`` and mass ``[g]``; electronic speed controller (ESC) current
     rating ``[A]`` and mass ``[g]``; battery capacity ``[mAh]``, maximum discharge current
     ``[A]``, and mass ``[g]``; propeller diameter ``[inch]``, pitch ``[inch]``, and mass of
-    four propellers ``[g]``. The problem omits cost parameters and the component configuration,
-    because the seed search does not use them.
+    four propellers ``[g]``.
+
+    The record holds no cost parameters or component configuration, because the seed search
+    does not use them.
     """
 
     voltage = as_float_array(battery_voltage, name="battery_voltage")
@@ -320,9 +323,10 @@ def uav_variant_evaluator(
 def bridged_deficits(evaluation: DesignEvaluation) -> FloatArray:
     """Return the finite phase I deficits of evaluated quadrotor designs with the thrust bridge.
 
-    For each row, add the thrust shortfall ``1 - T/W`` to the speed deficit when the
-    thrust-to-weight ratio ``T/W`` is below one and the speed deficit is already positive.
-    Then replace ``-inf`` deficits by ``-1`` and ``+inf`` deficits by ``+1``.
+    For each row, the function adds the thrust shortfall ``1 - T/W`` to the speed deficit.
+    This happens when the thrust-to-weight ratio ``T/W`` is below one and the speed deficit is
+    already positive. Then the function replaces ``-inf`` deficits by ``-1`` and ``+inf``
+    deficits by ``+1``.
 
     Parameters
     ----------
@@ -384,9 +388,9 @@ def repair_seed(
 ) -> SeedRepair:
     """Solve the phase I feasibility problem from one start.
 
-    Minimize the largest bridged deficit ``s`` of :func:`bridged_deficits` over the design
-    box. The search runs in coordinates scaled to ``[0, 1]`` and starts from the scaled start
-    and ``s = max g_i(start)``.
+    The function minimizes the largest bridged deficit ``s`` of :func:`bridged_deficits` over
+    the design box. The search runs in coordinates scaled to ``[0, 1]`` and starts from the
+    scaled start and ``s = max g_i(start)``.
 
     Parameters
     ----------
@@ -434,12 +438,15 @@ def repair_seed(
     coordinates span four orders of magnitude. It uses SciPy SLSQP through
     :func:`designopt.point.scipy_minimize`. SLSQP is a sequential
     quadratic programming (SQP) algorithm. SQP can start on the constraint boundary and
-    follows the active constraints. SLSQP estimates the constraint derivatives by forward
-    differences, so each iteration costs about ``d + 2`` model evaluations. It has no
-    evaluation limit, so its iteration limit ``maxiter`` sets the work. The constraint
-    callback reuses the last evaluation for an identical row. On the five stored starts of
-    :func:`uav_problem`, the default 60 iterations used 786 to 1079 model evaluations, and
-    the Racer and Spot-sprayer repairs reached the iteration limit with qualified designs.
+    follows the active constraints.
+
+    SLSQP estimates the constraint derivatives by forward differences, so each iteration
+    costs about ``d + 2`` model evaluations. It has no evaluation limit, so its iteration
+    limit ``maxiter`` sets the work. The constraint callback reuses the last evaluation for
+    an identical row. On the five stored starts of :func:`uav_problem`, the default 60
+    iterations used 786 to 1079 model evaluations. The Racer and Spot-sprayer repairs reached
+    the iteration limit with qualified designs.
+
     The independent check, not the solver status or the work limit, decides whether a
     repaired design qualifies.
 
@@ -553,11 +560,11 @@ def uav_seed_search(
 ) -> UavSeedSearchResult:
     """Find qualified quadrotor starting designs (seeds) within a declared budget.
 
-    Take the starts in ``initial_samples``, or ``maximum_attempts`` starts from ``sampler``.
-    Check each start first. Repair only a start that fails, and then check the repaired
-    design again. Stop when ``number_seeds`` designs qualify or the starts are used up. A
-    design qualifies when it lies inside the bounds and every returned deficit is
-    nonpositive.
+    The function takes the starts in ``initial_samples``, or ``maximum_attempts`` starts from
+    ``sampler``. It checks each start first. It repairs only a start that fails, and then
+    checks the repaired design again. It stops when ``number_seeds`` designs qualify or the
+    starts are used up. A design qualifies when it lies inside the bounds and every returned
+    deficit is nonpositive.
 
     Parameters
     ----------
@@ -591,19 +598,19 @@ def uav_seed_search(
     ------
     ValueError
         If ``maximum_attempts`` or ``number_seeds`` is not a valid integer (an invalid
-        budget), if the bounds are invalid, if neither or both of ``initial_samples`` and
-        ``sampler`` are given, if the start rows do not have one column per bound, or if
-        the default repair receives a nonfinite start.
+        budget), or if the bounds are invalid. Also if neither or both of ``initial_samples``
+        and ``sampler`` are given. Also if the start rows do not have one column per bound, or
+        if the default repair receives a nonfinite start.
 
     Notes
     -----
     The search has three steps for each start:
 
-    1. Check the start: it must be finite, inside the bounds, and give only nonpositive
-       deficits. A start that qualifies needs no repair.
-    2. Repair a start that fails with ``repair``. The default is the phase I repair of
-       :func:`repair_seed`.
-    3. Check the repaired design with the same independent rule as the start.
+    1. The search checks the start: it must be finite, inside the bounds, and give only
+       nonpositive deficits. A start that qualifies needs no repair.
+    2. The search repairs a start that fails with ``repair``. The default is the phase I
+       repair of :func:`repair_seed`.
+    3. The search checks the repaired design with the same independent rule as the start.
 
     Solver status never qualifies a design; only the independent check does. The best
     candidate is the evaluated in-bound design with the smallest largest deficit. A design

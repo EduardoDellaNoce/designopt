@@ -33,8 +33,9 @@ def test_headless_run_parses_workbook_and_evaluates_all_projections() -> None:
 
     Notes
     -----
-    The deficits are kinetic energy minus absorbed work, the excess of the peak acceleration
-    max(F1, F2) / m over 320 divided by 320, and the force order F1 - F2.
+    The deficits are three quantities. The first is kinetic energy minus absorbed work. The
+    second is the excess of the peak acceleration max(F1, F2) / m over 320, divided by 320.
+    The third is the force order F1 - F2.
 
     Regression: the workbook example losing projection pairs or crash-limit conversion.
     """

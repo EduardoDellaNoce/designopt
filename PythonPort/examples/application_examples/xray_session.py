@@ -1,11 +1,11 @@
 """Evaluate and optionally export the five-variable car-crash X-Ray example.
 
-Read examples/application_examples/data/XRayInputCarCrash.xlsx
+The example reads examples/application_examples/data/XRayInputCarCrash.xlsx
 for variables, quantities of interest, and constant impact speed.
 It binds those settings to engineering_applications.car_crash_5d.
 By default, run evaluates two-variable projections directly
 through XRaySession without a display or Matplotlib figure.
-If show or save_directory is requested, create the
+If show or save_directory is requested, run creates the
 interactive graphical user interface (GUI) controller.
 Its export includes the combined figure and one Portable Network
 Graphics (PNG) image per projection at 300 dots per inch by default.
@@ -43,7 +43,8 @@ WORKBOOK = Path(__file__).parent / "data" / "XRayInputCarCrash.xlsx"
 def _car_crash_5d_evaluator(samples: np.ndarray, parameters: np.ndarray) -> np.ndarray:
     """Return car-crash outputs using the domain's shared parameter vector.
 
-    Read the first parameter as scalar impact speed, then evaluate every five-variable design.
+    The function reads the first parameter as scalar impact speed, then evaluates every
+    five-variable design.
 
     Parameters
     ----------
@@ -109,10 +110,10 @@ def run(
 ) -> XRaySessionResult:
     """Evaluate car-crash projections and optionally optimize, display, or export them.
 
-    Use generator seed 7 unless rng is supplied. The workbook sets variables, active
-    requirements, and initial bounds.
+    The default generator seed is 7; an ``rng`` argument replaces it. The workbook sets
+    variables, active requirements, and initial bounds.
     Direct session evaluation avoids figure allocation when neither display nor export is requested.
-    Otherwise, use a controller and always close its figures before returning.
+    Otherwise, the function uses a controller and always closes its figures before returning.
 
     Parameters
     ----------

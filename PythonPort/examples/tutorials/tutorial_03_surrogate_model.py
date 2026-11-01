@@ -49,8 +49,9 @@ def run(
 ) -> dict[str, float]:
     """Return prediction errors for polynomial and Gaussian-process models.
 
-    Fit both to the same oscillatory quadratic, :func:`true_response`.
-    Check them on withheld interval midpoints, so validation uses points absent from training.
+    The function fits both to the same oscillatory quadratic, :func:`true_response`.
+    It checks them on withheld interval midpoints, so validation uses points absent from
+    training.
 
     Parameters
     ----------

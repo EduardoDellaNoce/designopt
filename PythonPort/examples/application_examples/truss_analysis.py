@@ -110,7 +110,7 @@ def three_bar_member_forces(
     Each inclined bar has length ``L = sqrt(half_span**2 + height**2)``. By symmetry, each
     inclined bar carries half of the load vertically, so its force ``N`` satisfies
     ``N * height / L = -load / 2``. This gives ``N = -load * L / (2 * height)``. The roller
-    support has no horizontal reaction, so at that support the bottom bar balances the
+    support has no horizontal reaction. At that support the bottom bar therefore balances the
     horizontal part of the inclined-bar force: ``T = load * half_span / (2 * height)``.
     """
     length = np.hypot(half_span, height)
@@ -122,9 +122,9 @@ def three_bar_member_forces(
 def run_tube_designs(*, number_samples: int = 4) -> MappingResult:
     """Sample tube designs and return their truss performance and feasibility measures.
 
-    Draw radii in ``[0.01, 0.02]`` metres and wall-thickness/radius fractions in
+    The function draws radii in ``[0.01, 0.02]`` metres and wall-thickness/radius fractions in
     ``[0.05, 0.30]``. These ranges give a positive area and a wall thinner than the radius.
-    Use a 210 gigapascal (GPa) Young's modulus, a 7800 kg/m³ density, and a 250 megapascal
+    It uses a 210 gigapascal (GPa) Young's modulus, a 7800 kg/m³ density, and a 250 megapascal
     (MPa) yield strength. The structure is :func:`~designopt.truss.two_bar_definition`, two
     bars under a 60 kilonewton (kN) downward load.
 
@@ -197,9 +197,9 @@ def meets_strength_limits(evaluation: MappingResult) -> BoolArray:
     Raises
     ------
     ValueError
-        If the evaluation has no performance or no physical feasibility, if ``metadata`` does
-        not name every performance column, or if it names no ``stress_to_yield_ratio`` or no
-        ``buckling_ratio`` column.
+        If the evaluation has no performance or no physical feasibility. Also if ``metadata``
+        does not name every performance column, or if it names no ``stress_to_yield_ratio`` or
+        no ``buckling_ratio`` column.
 
     Notes
     -----

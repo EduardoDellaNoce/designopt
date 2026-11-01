@@ -815,10 +815,10 @@ def test_stored_failing_start_is_repaired_and_checked_independently(variant: int
     -----
     With the voltage bound, the stored racer reaches thrust-to-weight of about 4.6, below
     its requirement of five. The stored spot-sprayer has thrust below weight, so its modeled
-    speed is zero, a plateau without a speed gradient. The default phase I repair runs from
-    each start and must return a seed that passes the independent check: every deficit is
+    speed is zero, a plateau without a speed gradient. The default phase I repair minimizes
+    an upper bound on all constraint deficits. It runs from each start. It must return a seed
     that passes the independent check: every deficit is nonpositive and the design lies
-    requires the same two repairs.
+    inside the bounds.
 
     Regression: default repair accepting failing starts without independent checks.
     """

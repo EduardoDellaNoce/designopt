@@ -3,7 +3,8 @@
 Run from PythonPort with ``python examples/simple_examples/inspect_optimization_decisions.py``.
 The bounded quadratic has minimum [0.25, -0.5]. An equality fixes the constrained design at one.
 The one-variable Forrester function ``(6x - 2)**2 * sin(12x - 4)`` on ``[0, 1]`` has its
-global minimum near x = 0.7572 with value -6.0207, and a second, local minimum near x = 0.14.
+global minimum near x = 0.7572 with value -6.0207. It has a second, local minimum near
+x = 0.14.
 The residual problem fits a line with slope two and intercept one.
 These formula-based results let the histories illustrate each method's decisions.
 Pass ``figure_folder`` to :func:`run` to save the population-stage and Bayesian views.
@@ -68,7 +69,8 @@ def run(
 ) -> dict[str, OptimizationResult]:
     """Return nine optimizer results and print selected retained decisions.
 
-    Use known bounded, constrained, and least-squares problems to explain the histories.
+    The function uses known bounded, constrained, and least-squares problems to explain the
+    histories.
     Covariance matrix adaptation evolution strategy (CMA-ES), differential evolution, and
     Bayesian optimization draw random numbers. Each starts its own generator from a fixed
     seed, so every run prints the same decisions.

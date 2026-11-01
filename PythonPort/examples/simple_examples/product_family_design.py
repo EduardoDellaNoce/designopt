@@ -1,4 +1,4 @@
-"""Compare component sharing for three products with one-dimensional feasible intervals.
+"""Compare component sharing for three products with one-dimensional good intervals.
 
 Group compatible intervals heuristically and optimize all
 allowed sharing assignments with a common cost function.
@@ -59,11 +59,11 @@ def sharing_cost(design: np.ndarray, assignment: AssignmentScheme) -> float:
 def run(*, results_folder: str | Path | None = None) -> tuple[BoxGrouping, BoxExhaustiveResult]:
     """Return heuristic interval grouping and exhaustive product-family optimization results.
 
-    Three products have one-dimensional feasible intervals: ``[0, 1]``, ``[0.5, 1.5]``,
+    Three products have one-dimensional good intervals: ``[0, 1]``, ``[0.5, 1.5]``,
     and ``[2, 3]``. Products can share a component value where their intervals intersect.
     The heuristic proposes compatible groups.
     For this single component, enumerate all product-to-group assignments and solve each
-    feasible continuous design problem using :func:`sharing_cost`.
+    continuous design problem that has a solution using :func:`sharing_cost`.
 
     Parameters
     ----------
@@ -83,7 +83,7 @@ def run(*, results_folder: str | Path | None = None) -> tuple[BoxGrouping, BoxEx
     Notes
     -----
     Exhaustive means enumerating the discrete assignments.
-    For each feasible assignment, the default continuous solver uses local Sequential Least
+    For each assignment with a solution, the default continuous solver uses local Sequential Least
     Squares Programming (SLSQP). It does not certify global optimality for arbitrary costs.
 
     This toy problem has an independent analytic optimum.

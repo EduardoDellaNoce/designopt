@@ -8,13 +8,13 @@ dimension of each component, so the model is a natural many-variable test case f
 solution spaces.
 
 :func:`run` runs the default study
-of this example: one area value per bar, 32 samples per iteration, two
-iterations per phase, 50 integration points, and a stiffness within 10 percent of the initial
-design. It searches a box solution space and two component solution spaces, one with planar
-trimming and one with corner removal. Then it checks each returned region with 64 independent
-validation draws (:func:`designopt.sso.estimate_solution_space_purity`).
-module prints the normalized measure of each returned region and its
-validation purity with a 95 percent Wilson interval. Importing the module runs no search.
+of this example. That study uses one area value per bar, 32 samples per
+iteration, two iterations per phase, 50 integration points, and a stiffness within 10 percent of the
+initial design. The function searches a box solution space and two component solution spaces, one
+with planar trimming and one with corner removal. Then it checks each returned region with 64
+independent validation draws (:func:`designopt.sso.estimate_solution_space_purity`). Running the
+module prints the normalized measure of each returned region and its validation purity with a 95
+percent Wilson interval. Importing the module runs no search.
 
 Supported numeric domain: ordinary engineering magnitudes in double precision. The formulas use
 their plain form. A bar compliance that leaves the positive finite range raises ValueError.
@@ -74,7 +74,7 @@ class ContinuousAreaSearch(ImmutableArrayRecord):
         Returned measure divided by the volume of the design space, in ``[0, 1]``. ``None``
         means that the search reported no final measure.
     validation : SolutionSpacePurityEstimate or None
-        Independent validation evidence of the returned region: the draw counts, the
+        Independent validation evidence of the returned region. It holds the draw counts, the
         in-region designs and their acceptance labels, the empirical purity, and its 95
         percent Wilson interval. ``None`` when :func:`run` received ``validation_samples=0``.
         The purity and its interval are ``None`` when no draw entered the region.
@@ -103,9 +103,9 @@ def two_bar_continuous_area_stiffness(
         samples of bar one at equally spaced points from its start to its end. The remaining
         columns are the samples of bar two. The column count must be even and at least two.
     system_parameters : array_like of shape (5,)
-        Positive finite ``[L1, L2, E1, E2, n]``: the two bar lengths, the two Young's moduli,
-        and the number ``n`` of integration points per bar. ``n`` must be an integer of at
-        least two.
+        Positive finite ``[L1, L2, E1, E2, n]``. These are the two bar lengths, the two
+        Young's moduli, and the number ``n`` of integration points per bar. ``n`` must be an
+        integer of at least two.
 
     Returns
     -------
@@ -118,20 +118,22 @@ def two_bar_continuous_area_stiffness(
     ------
     ValueError
         If the designs are not a finite real matrix with an even, positive number of
-        positive columns, if a system parameter is not positive and finite, if ``n`` is not an
-        integer of at least two, if a bar compliance is not positive and finite, or if the
-        total stiffness is not finite.
+        positive columns. Also if a system parameter is not positive and finite, or if ``n``
+        is not an integer of at least two. Also if a bar compliance is not positive and
+        finite, or if the total stiffness is not finite.
 
     Notes
     -----
     The steps for each bar of each design are:
 
-    1. Place the ``n_divisions`` area samples on ``numpy.linspace(0, L, n_divisions)``.
-    2. Rebuild the area at the ``n`` integration points ``numpy.linspace(0, L, n)``. One
-       sample gives a constant area. Two or more samples use piecewise cubic Hermite
-       interpolation.
-    3. Integrate the compliance ``c = integral of 1/(E*A(x)) dx`` with the trapezoidal rule.
-    4. Return ``1/c1 + 1/c2``.
+    1. The function places the ``n_divisions`` area samples on
+       ``numpy.linspace(0, L, n_divisions)``.
+    2. The function rebuilds the area at the ``n`` integration points
+       ``numpy.linspace(0, L, n)``. One sample gives a constant area. Two or more samples use
+       piecewise cubic Hermite interpolation.
+    3. The function integrates the compliance ``c = integral of 1/(E*A(x)) dx`` with the
+       trapezoidal rule.
+    4. The function returns ``1/c1 + 1/c2``.
 
     Under an axial force ``F``, a bar section of length ``dx`` and area ``A(x)`` extends by
     ``F*dx/(E*A(x))``. The total extension is therefore ``F*c``. Compliance is the extension
@@ -149,8 +151,8 @@ def two_bar_continuous_area_stiffness(
     computed value converges to it as ``n`` grows.
 
     The formulas use their plain form. A product ``E*A`` that underflows to zero, a
-    compliance that overflows, or a stiffness that overflows is outside the supported domain,
-    so it raises ValueError instead of returning a zero or infinite stiffness.
+    compliance that overflows, or a stiffness that overflows is outside the supported domain.
+    The function then raises ValueError instead of returning a zero or infinite stiffness.
     """
 
     samples = as_samples(designs, name="designs")
@@ -217,7 +219,6 @@ def run(
     validation_samples : int, default=64
         Nonnegative number of independent validation draws for each returned region. ``0``
         skips the check, and every ``validation`` is ``None``.
-        ``validationSamples``.
 
     results_folder : str | pathlib.Path | None, default=None
         Optional run root. A timestamped ``continuous_area_stiffness`` folder records
@@ -257,9 +258,8 @@ def run(
     search, the region and the sampling box are the returned box. For a component search, the
     region is the product of the returned component regions. Its sampling box joins the
     sampling box of each component region in layout order. Each method starts a new
-    validation generator from
-    ``(seed + 104729) % 2**32``, so all methods are checked with common random numbers, and
-    the validation draws stay apart from the search draws.
+    validation generator from ``(seed + 104729) % 2**32``. All methods are therefore checked
+    with common random numbers, and the validation draws stay apart from the search draws.
 
     Limits: a finite sample estimates the purity; it does not prove it. A small region inside
     a large sampling box receives few draws, so its interval is wide. When no draw enters the
