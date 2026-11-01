@@ -632,7 +632,12 @@ def _read_workbook(
         raise ImportError(
             "Box X-Ray workbook parsing requires: pip install 'designopt-core[io]'"
         ) from error
-    info = {item.title: item for item in preflight_workbook_worksheets(path, limits)}
+    # A replaced Stored Samples sheet stays unread, so its size cannot block the replacement.
+    skipped = () if read_stored_samples else ("Stored Samples",)
+    info = {
+        item.title: item
+        for item in preflight_workbook_worksheets(path, limits, skip_worksheets=skipped)
+    }
     workbook = load_workbook(path, read_only=True, data_only=True)
     try:
         missing = [name for name in _SHEET_NAMES if name not in workbook.sheetnames]

@@ -1353,8 +1353,9 @@ class CommonSsoOptions:
         Read-only performance and physical-deficit ranking policies. Satisfaction labels are derived
         directly from deficits, independently of configured function score signs.
     trimming_order : TrimmingOrderMode
-        Ordering used to propose exclusions. The default, ``BOTH``, evaluates
-        independently stable ascending and descending score orders. Equal scores
+        Ordering used to propose exclusions. The default,
+        ``SCORE_ASCENDING_THEN_DESCENDING``, evaluates independently stable ascending and
+        descending score orders. Equal scores
         preserve their original sample order in both directions. The better outcome
         is kept.
     save_geometry_change : bool, default=False

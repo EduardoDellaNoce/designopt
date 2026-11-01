@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The local exclusion count of a component cut holds only the rows that the cut removes from that component. The default
+  ranking gave credit for excluded rows already outside the component, so a seeded component run can trim differently.
+
 First-release summary. No version of `designopt-sso` has been released yet.
 This distribution provides Solution Space Optimization (SSO), product-family design, and the Box X-Ray engine.
 SSO searches for regions of acceptable designs instead of one optimum. Import it through `designopt.sso`.

@@ -554,7 +554,7 @@ def _check_sheet_extent(rows: int, columns: int, limits: InputLimits) -> None:
 
 
 def preflight_workbook_worksheets(
-    filename: str | Path, limits: InputLimits
+    filename: str | Path, limits: InputLimits, *, skip_worksheets: Iterable[str] = ()
 ) -> tuple[WorksheetXMLInfo, ...]:
     """Validate archive metadata, cell text, and coordinates before OpenPyXL loads cell objects.
 
@@ -569,6 +569,10 @@ def preflight_workbook_worksheets(
     limits : InputLimits
         File, archive, row, column, cell and text limits. Row and cell budgets include
         headers and empty cells in the rectangular worksheet extent.
+    skip_worksheets : iterable of str, default=()
+        Titles of worksheets that the caller will not read. Their XML is not checked and they
+        have no returned metadata. The archive and the shared-string table are still checked,
+        because the workbook shares them with the other worksheets.
 
     Returns
     -------
@@ -600,6 +604,7 @@ def preflight_workbook_worksheets(
     if not isinstance(limits, InputLimits):
         raise TypeError("limits must be InputLimits")
     path = Path(filename)
+    skipped = frozenset(skip_worksheets)
     if path.stat().st_size > limits.maximum_file_bytes:
         raise ValueError("workbook exceeds maximum_file_bytes")
     validate_workbook_archive(path, limits)
@@ -653,6 +658,8 @@ def preflight_workbook_worksheets(
                 node for node in workbook_xml.iter() if node.tag.rsplit("}", 1)[-1] == "sheet"
             ]
             for sheet in sheets:
+                if sheet.attrib.get("name") in skipped:
+                    continue
                 identifier = sheet.attrib.get(
                     "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id", ""
                 )

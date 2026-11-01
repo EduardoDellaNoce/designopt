@@ -358,9 +358,12 @@ class XRayDomain:
         bound matrices. Further keywords set ordinary domain options.
 
         Return a validated ``XRayDomain`` with no model. The default design space extends
-        each observed range by 2 percent at each end. A constant column gets a nonzero
-        interval. The default solution box equals that space. These bounds make endpoint
-        markers visible; they do not establish behavior between observed designs.
+        each observed range by 2 percent at each end. A constant column gets the half-width
+        ``max(abs(value), 1) / 2``, because a design space needs a nonzero width. Each end is
+        scaled before the subtraction and the bounds stay finite, so a range wider than the
+        largest float does not overflow. The default solution box equals that space. These
+        bounds make endpoint markers visible; they do not establish behavior between
+        observed designs.
         """
         if not isinstance(data, XRaySampleData):
             raise TypeError("data must be XRaySampleData")
@@ -378,10 +381,13 @@ class XRayDomain:
         if design_space is None:
             lower = np.min(data.design_samples, axis=0)
             upper = np.max(data.design_samples, axis=0)
-            with np.errstate(over="ignore", invalid="ignore"):
-                span = upper - lower
-                margin = np.where(span > 0, 0.02 * span, 0.02 * np.maximum(np.abs(lower), 1.0))
-                domain_box = Box(lower - margin, upper + margin)
+            margin = np.where(
+                upper == lower, np.maximum(np.abs(lower), 1.0) / 2.0, 0.02 * upper - 0.02 * lower
+            )
+            largest = np.finfo(float).max
+            domain_box = Box(
+                np.maximum(lower - margin, -largest), np.minimum(upper + margin, largest)
+            )
         else:
             domain_box = (
                 design_space if isinstance(design_space, Box) else _box_from_array(design_space)

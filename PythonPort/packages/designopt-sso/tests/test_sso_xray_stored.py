@@ -77,6 +77,30 @@ def test_stored_panels_keep_input_row_indices_without_sampling() -> None:
         session.evaluate_projections(number_samples=2)
 
 
+def test_stored_default_bounds_use_the_range_or_a_half_width_for_a_constant_column() -> None:
+    """A varying column gets 2 percent per end, and a constant one a half-width.
+
+    No inputs. No return value.
+
+    Notes
+    -----
+    Column one holds only 10, so its half-width is ``max(10, 1) / 2``. A range wider than the
+    largest float must keep finite bounds.
+
+    Regression: Prevents a narrow default interval around a constant column.
+    """
+    domain = XRayDomain.from_sample_data(
+        XRaySampleData(np.array([[10.0, 0.0], [10.0, 1.0]]), np.array([[0.0], [1.0]]))
+    )
+    assert_allclose(domain.design_space.lower, [5.0, -0.02])
+    assert_allclose(domain.design_space.upper, [15.0, 1.02])
+    huge = XRayDomain.from_sample_data(
+        XRaySampleData(np.array([[-1e308, 0.0], [1e308, 1.0]]), np.array([[0.0], [1.0]]))
+    )
+    assert np.all(np.isfinite(huge.design_space.lower))
+    assert np.all(np.isfinite(huge.design_space.upper))
+
+
 def test_stored_limits_activation_and_named_reorder_relabel_rows() -> None:
     """Protect raw-column identity and mandatory physical feasibility after record edits."""
     domain = _stored_domain()

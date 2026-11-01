@@ -132,6 +132,8 @@ class CutDiagnostics(ImmutableArrayRecord):
     component_viable_inside, component_excluded_removed, component_nonexcluded_inside : int
         Corresponding local counts using only the proposed component's
         membership. Other components do not restrict these local counts.
+        ``component_excluded_removed`` counts the excluded rows that this cut removes from the
+        component, so a row already outside the component gives no credit.
     viable_volume_source : float, callable, or None, default=None
         Sample estimate of the viable volume that the full proposed product keeps (see
         :func:`_viable_box_volume`), or a function without arguments that returns it. The
@@ -997,6 +999,7 @@ def _cut_diagnostic(
     viable: BoolArray,
     exclude: BoolArray,
     points: FloatArray,
+    component_inside_before: BoolArray,
 ) -> CutDiagnostics:
     """Count the rows that a component cut keeps and removes.
 
@@ -1023,6 +1026,9 @@ def _cut_diagnostic(
         Rows listed in any removal order.
     points : FloatArray, shape (n_samples, n_variables)
         Full-design trimming rows. They supply the viable-volume estimate.
+    component_inside_before : BoolArray, shape (n_samples,)
+        Membership in the cut component before the cut. A row already outside the component
+        gives this cut no credit in the local exclusion count.
 
     Returns
     -------
@@ -1043,7 +1049,7 @@ def _cut_diagnostic(
         int(np.count_nonzero(inside)) - excluded_inside,
         measures,
         int(np.count_nonzero(component_inside & viable)),
-        int(np.count_nonzero(~component_inside & exclude)),
+        int(np.count_nonzero(component_inside_before & ~component_inside & exclude)),
         int(np.count_nonzero(component_inside & ~exclude)),
         lambda: _viable_box_volume(points, retained_viable),
     )
@@ -1336,6 +1342,7 @@ def _component_trim_pass(
                     viable,
                     exclude,
                     points,
+                    inside_component[:, component],
                 )
                 ranking = _proposal_ranking(cut_cost, diagnostic, "cut_cost")
                 if ranking is None:
@@ -1400,6 +1407,7 @@ def _component_trim_pass(
                     viable,
                     exclude,
                     points,
+                    inside_component[:, proposal_component],
                 )
                 _ = retained.viable_volume
                 selected_diagnostics.append(retained)

@@ -57,6 +57,36 @@ _UNIT_REGION = PlanarRegion(Box(np.zeros(1), np.ones(1)))
 _UNIT_LAYOUT = ComponentLayout((np.array([0]),), 1)
 
 
+def test_local_exclusion_count_ignores_rows_already_outside_the_component() -> None:
+    """A component gets no credit for an excluded row that it already excludes.
+
+    No inputs. No return value.
+
+    Notes
+    -----
+    Both components can remove the first row from the product, and only the second row is
+    viable. The third row lies outside the second component's interval [0.2, 1] from the start.
+    Both proposals therefore remove the same rows, so the tie keeps the first component.
+
+    Regression: Prevents the default ranking from trimming the component with the stale credit.
+    """
+    layout = ComponentLayout((np.array([0]), np.array([1])), 2)
+    bounds = Box([0], [1])
+    regions = (
+        PlanarRegion(bounds).initialize_from_box(bounds),
+        PlanarRegion(bounds).initialize_from_box(Box([0.2], [1])),
+    )
+    result = trim_components(
+        np.array([[0.4, 0.4], [0.8, 0.8], [0.9, 0.1]]),
+        np.array([False, True, False]),
+        np.array([0, 2]),
+        regions,
+        layout,
+        passes=TrimmingPasses.SINGLE,
+    )
+    assert [len(region.cuts) for region in result.regions] == [1, 0]
+
+
 @pytest.mark.parametrize("pass_cap", [None, 3, 8])
 def test_anchored_replay_preserves_complete_pass_choices(pass_cap: int | None) -> None:
     """Keep the regions and cut history of independent anchored passes.

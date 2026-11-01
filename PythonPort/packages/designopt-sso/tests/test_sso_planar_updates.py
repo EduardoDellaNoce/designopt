@@ -81,6 +81,16 @@ def test_evidence_refresh_and_growth_leave_detailed_check_cadence_unchanged() ->
     checked = grown.updated((PlanarCut([0.05, 0], [1, 0], [1, 1]),))
     assert checked.redundancy_check_count == 0
 
+    # A parallel cut that replaces the earlier cut still counts one update.
+    parallel = PlanarRegion(bounds, check_redundancy_cadence=5).generated(
+        [[0, 0], [1, 1]], envelope=bounds
+    )
+    parallel = parallel.updated((PlanarCut([0.1, 0], [1, 0], [1, 1]),))
+    assert parallel.redundancy_check_count == 0
+    parallel = parallel.updated((PlanarCut([0.2, 0], [1, 0], [1, 1]),))
+    assert len(parallel.cuts) == 1
+    assert parallel.redundancy_check_count == 1
+
 
 @pytest.mark.parametrize("tolerance", [None, 0.0, 0.02])
 def test_updated_and_grown_bounds_match_independent_reconstruction(

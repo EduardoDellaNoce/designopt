@@ -439,7 +439,7 @@ class PlanarRegion(ImmutableArrayRecord):
         prior samples and cut anchors.
     check_redundancy_cadence : int
         Number of cut-adding updates between detailed-check opportunities, default five.
-        An update counts when the region has at least two cuts after equal-normal pruning.
+        An update counts when the region has at least two cuts before equal-normal pruning.
         Evidence refreshes and growth steps do not count. A larger cadence saves linear programs.
         Between checks, the region can then keep cuts that later cuts made redundant. Such a cut
         excludes no point, but its anchor still joins later evidence, and growth moves it with
@@ -1175,13 +1175,15 @@ class PlanarRegion(ImmutableArrayRecord):
             combined, witnesses = prune_planar_cuts(
                 combined, self.bounds, detailed=False, witnesses=witnesses
             )
-            counts_for_cadence = bool(cuts) and len(combined) > 1
-            check_count += int(counts_for_cadence)
-            run_detailed = counts_for_cadence and check_count >= self.check_redundancy_cadence
-            if run_detailed:
+            # Only new cuts can make earlier cuts redundant at an update.
+            check_count += int(bool(cuts))
+            if bool(cuts) and check_count >= self.check_redundancy_cadence:
                 check_count = 0
-                # Only new cuts can make earlier cuts redundant at an update.
-                if len(cuts) > 0 and detailed_redundancy and self.perform_detailed_redundancy_check:
+                if (
+                    len(combined) > 1
+                    and detailed_redundancy
+                    and self.perform_detailed_redundancy_check
+                ):
                     combined, witnesses = prune_planar_cuts(
                         combined,
                         self.bounds,

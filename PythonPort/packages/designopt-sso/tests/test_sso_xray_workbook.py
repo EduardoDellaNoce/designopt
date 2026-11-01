@@ -78,6 +78,31 @@ def test_stored_override_ignores_invalid_sheet_and_its_physical_option(tmp_path:
     assert_allclose(domain.sample_data.design_samples, replacement.design_samples)
 
 
+def test_stored_override_ignores_the_size_of_the_replaced_sheet(tmp_path: Path) -> None:
+    """Protect explicit stored replacements from the size limit of the replaced sheet.
+
+    ``tmp_path`` owns the workbook. No return value. The same sheet still counts when it is read.
+    """
+    path = tmp_path / "large_sheet.xlsx"
+    _write_xray_workbook(path)
+    workbook = load_workbook(path)
+    try:
+        sheet = workbook.create_sheet("Stored Samples")
+        sheet.append(["x1", "x2", "q1"])
+        for row in range(30):
+            sheet.append([1.0, 0.1, float(row)])
+        workbook.save(path)
+    finally:
+        workbook.close()
+    limits = InputLimits(maximum_rows=20)
+    replacement = XRaySampleData(np.array([[3.0, 0.1]]), np.array([[0.5]]))
+    domain, _ = parse_xray_workbook(path, sample_data=replacement, input_limits=limits)
+    assert domain.sample_data is not None
+    assert domain.sample_data.number_rows == 1
+    with pytest.raises(ValueError, match="maximum_rows"):
+        parse_xray_workbook(path, input_limits=limits)
+
+
 @pytest.mark.parametrize("value", [None, "{broken", "12"])
 def test_physical_stored_option_names_its_error_or_accepts_blank(
     tmp_path: Path, value: str | None
