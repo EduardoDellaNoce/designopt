@@ -212,7 +212,7 @@ class SsoAlignmentBehavior(unittest.TestCase):
         result = trim_components_with_strategies(
             [CandidateRegion.box_region(domain)], ComponentLayout([[0]], 1),
             [[0.1], [0.4], [0.9]], [True, True, False], [True, True, True], [-1.0, -1.0, 1.0],
-            options={"passes": "single", "order": "low_to_high"}, cut_ranker=cut, pass_ranker=pass_rank,
+            options={"passes": "single", "order": "score-ascending"}, cut_ranker=cut, pass_ranker=pass_rank,
         )
         self.assertGreaterEqual(len(replies), 2)
         self.assertTrue(all(np.isfinite(value) and value >= 0.0 for value in replies))

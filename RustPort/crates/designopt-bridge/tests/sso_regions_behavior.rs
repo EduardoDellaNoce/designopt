@@ -421,7 +421,7 @@ fn selected_component_box_cuts_keep_actual_evidence_and_timings() {
         .object;
     let options = Value::Record(vec![
         ("passes".into(), Value::Text("single".into())),
-        ("order".into(), Value::Text("low_to_high".into())),
+        ("order".into(), Value::Text("score-ascending".into())),
         ("maximum_candidates".into(), Value::UInt(1)),
         ("retain_diagnostics".into(), Value::Bool(false)),
     ]);

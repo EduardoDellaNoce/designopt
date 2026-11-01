@@ -83,8 +83,8 @@ fn classify_designs(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
     .to_value())
 }
 /// Compute native Gaussian boundary proximity using the supplied uncertainty convention.
-fn gaussian_misclassification_acquisition(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
-    Ok(designopt_surrogate::gaussian_misclassification_acquisition(
+fn gaussian_straddle_acquisition(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
+    Ok(designopt_surrogate::gaussian_straddle_acquisition(
         &prediction_value(args.required("prediction")?)?,
         &limits_value(args.required("limits")?)?,
         defaulted(args, "exploration_factor", 0.0)?,
@@ -201,7 +201,7 @@ pub(super) fn register(registry: &mut Registry) {
     );
     operation(
         registry,
-        "gaussian_misclassification_acquisition",
+        "gaussian_straddle_acquisition",
         "Score Gaussian boundary proximity from available deviations.",
         const {
             &[
@@ -210,7 +210,7 @@ pub(super) fn register(registry: &mut Registry) {
                 optional("exploration_factor", ParamKind::Real, "0.0"),
             ]
         },
-        gaussian_misclassification_acquisition,
+        gaussian_straddle_acquisition,
     );
     const IMPROVEMENT: &[Param] = &[
         required("prediction", ParamKind::Object),

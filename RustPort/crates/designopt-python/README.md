@@ -32,8 +32,23 @@ They retain missing values, actual row/batch counts, and method-specific termina
 Point results separate solver stopping from final qualification; unavailable feasibility remains `None`.
 Stencil plans expose per-sample fitted layouts. Removed scalar layout and distance-policy interfaces have no aliases.
 GP options use original-unit standard deviations and unconstrained log-coordinate optimization.
-X-Ray schema 3 preserves typed numeric channels and portable metadata availability.
+X-Ray schema 4 preserves typed numeric channels and portable metadata availability.
 Shared Python schemas and exports remain root-owned integration work; source descriptions do not establish qualification.
 Live Python region and model providers remain on their creating thread.
 An explicit background-job factory is a separate transfer boundary.
 No binding uses an unsafe Send or Sync assertion.
+
+## Current native workflow alignment
+
+Core filter startup uses `startup_polynomial_degree`; the straddle acquisition is `gaussian_straddle_acquisition`.
+Mapping metadata records use `CallableMappingMetadata` and `SurrogateMappingMetadata` with explicit callback-role field names.
+Grid results retain opaque callback evidence in `function_metadata`.
+
+Region policies expose shape-evidence selection and cut-adding redundancy cadence.
+The native full-pass component policy and explicit model-work controls remain available.
+These deliberate native choices remain distinct from PythonPort defaults and ledger removal.
+
+`XRaySampleData` supplies immutable stored observations to `XRayDomain.from_samples`.
+Stored projection and box trimming use those rows without evaluator calls.
+Source-aware work plans, source row indices, and session schema 4 keep that evidence separate from model predictions.
+The [Python X-Ray guide](../../python/XRAY_INTERFACES.md) describes the complete public boundary.

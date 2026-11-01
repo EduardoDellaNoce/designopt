@@ -63,7 +63,7 @@ pub struct DesignSpaceGridData<M = ()> {
     /// Optional secondary scalar or empty output group.
     pub secondary_function_values: Option<Array2<f64>>,
     /// Caller metadata returned by the model.
-    pub evaluation_data: Option<M>,
+    pub function_metadata: Option<M>,
     /// Structured grid with free physical coordinates followed by the scalar primary value on its final axis.
     pub primary_grid: ArrayD<f64>,
     /// Optional structured grid with free coordinates and the secondary value, when present.
@@ -186,7 +186,7 @@ where
         points_evaluated: points,
         function_values: response.primary,
         secondary_function_values: response.secondary,
-        evaluation_data: response.metadata,
+        function_metadata: response.metadata,
         primary_grid,
         secondary_grid,
         free_variables: free,

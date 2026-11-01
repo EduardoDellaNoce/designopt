@@ -1,4 +1,4 @@
-//! Read the five-sheet Box X-Ray schema through the native bounded XLSX reader.
+//! Read the five-sheet Box X-Ray schema and optional stored observations through the bounded XLSX reader.
 //! Native workbooks add a configuration sheet for settings absent from the shared five-sheet schema.
 //! Formatting and cell-fill colors are not available through this value-only reader.
 
@@ -38,7 +38,8 @@ impl ConfigurationSource for WorkbookSource {
     }
 }
 
-/// Read a five-sheet workbook and bind it to the supplied registered Rust evaluator ID/version.
+/// Read a workbook and bind it to a registered Rust evaluator or its Stored Samples sheet.
+/// A blank evaluator ID selects stored rows. Supplying both a model ID and stored rows fails.
 /// Match headers after removing ASCII punctuation and case. Parse decimal commas and explicit infinity text.
 /// Reject unsupported nonempty computation options. Formula evaluation, fills, and Python literals are unavailable.
 pub fn read_xray_workbook(
@@ -59,6 +60,20 @@ pub fn configuration_from_workbook(
     evaluator_id: &str,
     evaluator_version: &str,
     limits: &XRayResourceLimits,
+) -> Result<XRayConfig> {
+    configuration_from_workbook_with_samples(data, evaluator_id, evaluator_version, limits, None)
+}
+
+/// Parse a bounded workbook value tree with optional replacement observations.
+/// A blank evaluator ID selects an available stored source. A nonblank ID and stored source conflict.
+/// Replacement observations ignore the Stored Samples values and their physical-column option after workbook loading.
+/// The native file reader still applies its structural limits to every sheet before this function runs.
+pub fn configuration_from_workbook_with_samples(
+    data: &WorkbookData,
+    evaluator_id: &str,
+    evaluator_version: &str,
+    limits: &XRayResourceLimits,
+    sample_data: Option<crate::XRaySampleData>,
 ) -> Result<XRayConfig> {
     limits.validate()?;
     let variables = Table::new(
@@ -161,7 +176,15 @@ pub fn configuration_from_workbook(
             .map_err(|e| invalid(format!("invalid native configuration JSON: {e}")))?;
         config
     } else {
-        XRayConfig::new(vars.clone(), qs.clone(), evaluator_id)?
+        XRayConfig::new(
+            vars.clone(),
+            qs.clone(),
+            if evaluator_id.is_empty() {
+                "stored-workbook"
+            } else {
+                evaluator_id
+            },
+        )?
     };
     config.variables = vars;
     config.quantities = qs;
@@ -197,10 +220,14 @@ pub fn configuration_from_workbook(
             .collect();
     }
     let mut seen = BTreeSet::new();
+    let mut physical_columns: Option<Vec<String>> = None;
     for row in &options.rows {
         let description = options.text(row, "Description")?;
         let key = normalize(&description);
         if key.is_empty() {
+            continue;
+        }
+        if key == "physicalfeasibilitycolumns" && sample_data.is_some() {
             continue;
         }
         if !seen.insert(key.clone()) {
@@ -211,6 +238,15 @@ pub fn configuration_from_workbook(
             continue;
         }
         match key.as_str() {
+            "physicalfeasibilitycolumns" => {
+                physical_columns = Some(
+                    serde_json::from_str::<Vec<String>>(&cell_text(value)?).map_err(|error| {
+                        invalid(format!(
+                            "Physical Feasibility Columns requires a JSON list of names: {error}"
+                        ))
+                    })?,
+                );
+            }
             "monitor" => config.monitor = positive_integer(value)?,
             "maximumnumberofplotsperrow" => {
                 config.maximum_number_of_plots_per_row = positive_integer(value)?
@@ -246,6 +282,41 @@ pub fn configuration_from_workbook(
                 )));
             }
         }
+    }
+    let stored_sheet = data
+        .sheets
+        .iter()
+        .find(|sheet| sheet.name == "Stored Samples");
+    if let Some(samples) = sample_data {
+        config.sample_data = Some(samples);
+    } else if let Some(sheet) = stored_sheet {
+        let names = physical_columns.unwrap_or_default();
+        if config
+            .physical_quantities
+            .iter()
+            .map(|item| &item.name)
+            .ne(names.iter())
+        {
+            config.physical_quantities = names
+                .iter()
+                .map(|name| QuantityOfInterest::new(name, f64::NEG_INFINITY, 0.0))
+                .collect::<Result<Vec<_>>>()?;
+        }
+        config.sample_data = Some(samples_from_sheet(sheet, &config, &names)?);
+    } else if physical_columns.is_some_and(|names| !names.is_empty()) {
+        return Err(invalid(
+            "Physical Feasibility Columns requires the Stored Samples sheet",
+        ));
+    }
+    if config.sample_data.is_some() {
+        if !evaluator_id.is_empty() {
+            return Err(invalid(
+                "choose a registered model or stored observations, never both",
+            ));
+        }
+        config.evaluator_id.clear();
+        config.evaluator_version.clear();
+        config.align_stored_columns()?;
     }
     config.validate()?;
     Ok(config)
@@ -350,7 +421,7 @@ pub fn configuration_workbook(config: &XRayConfig) -> Result<WorkbookData> {
             text(&config.variables[b].name),
         ]);
     }
-    let options = Sheet {
+    let mut options = Sheet {
         name: "Other Options".into(),
         rows: vec![
             headers(&["Description", "Value"]),
@@ -373,19 +444,183 @@ pub fn configuration_workbook(config: &XRayConfig) -> Result<WorkbookData> {
             ],
         ],
     };
+    // Stored rows live in their named worksheet, rather than a duplicate giant JSON cell.
+    let configuration_metadata = XRayConfig {
+        variables: config.variables.clone(),
+        quantities: config.quantities.clone(),
+        physical_quantities: config.physical_quantities.clone(),
+        parameters: config.parameters.clone(),
+        desired_pairs: config.desired_pairs.clone(),
+        evaluator_id: config.evaluator_id.clone(),
+        evaluator_version: config.evaluator_version.clone(),
+        sample_data: None,
+        projection_sampling: config.projection_sampling.clone(),
+        monitor: config.monitor,
+        maximum_number_of_plots_per_row: config.maximum_number_of_plots_per_row,
+        samples_per_pair: config.samples_per_pair,
+        batch_size: config.batch_size,
+        requirement_space: config.requirement_space,
+        marker_criterion: config.marker_criterion,
+        retain_raw_measures: config.retain_raw_measures,
+        optimization_options: config.optimization_options.clone(),
+        limits: config.limits.clone(),
+    };
     let native = Sheet {
         name: "Native Configuration".into(),
         rows: vec![
             headers(&["Schema", "Configuration JSON"]),
             vec![
                 text("designopt-xray-v1"),
-                text(&serde_json::to_string(config).map_err(|e| invalid(e.to_string()))?),
+                text(
+                    &serde_json::to_string(&configuration_metadata)
+                        .map_err(|e| invalid(e.to_string()))?,
+                ),
             ],
         ],
     };
-    Ok(WorkbookData {
-        sheets: vec![variables, parameters, quantities, pairs, options, native],
-    })
+    let mut stored = None;
+    if let Some(data) = &config.sample_data {
+        let names: Vec<&str> = config
+            .variables
+            .iter()
+            .map(|item| item.name.as_str())
+            .chain(config.quantities.iter().map(|item| item.name.as_str()))
+            .chain(
+                config
+                    .physical_quantities
+                    .iter()
+                    .map(|item| item.name.as_str()),
+            )
+            .collect();
+        if names.iter().copied().collect::<BTreeSet<_>>().len() != names.len() {
+            return Err(invalid(
+                "Stored Samples design and measure names must be distinct",
+            ));
+        }
+        let mut sheet = Sheet {
+            name: "Stored Samples".into(),
+            rows: vec![headers(&names)],
+        };
+        for row in 0..data.number_rows() {
+            sheet.rows.push(
+                data.design_samples()
+                    .row(row)
+                    .iter()
+                    .chain(data.performance_measures().row(row).iter())
+                    .chain(data.physical_measures().row(row).iter())
+                    .map(|value| {
+                        if value.is_finite() {
+                            CellValue::Number(*value)
+                        } else {
+                            CellValue::Text(value.to_string())
+                        }
+                    })
+                    .collect(),
+            );
+        }
+        options.rows.push(vec![
+            text("Physical Feasibility Columns"),
+            text(
+                &serde_json::to_string(
+                    &config
+                        .physical_quantities
+                        .iter()
+                        .map(|item| &item.name)
+                        .collect::<Vec<_>>(),
+                )
+                .map_err(|error| invalid(error.to_string()))?,
+            ),
+        ]);
+        stored = Some(sheet);
+    }
+    let mut sheets = vec![variables, parameters, quantities, pairs, options, native];
+    if let Some(sheet) = stored {
+        sheets.push(sheet);
+    }
+    Ok(WorkbookData { sheets })
+}
+
+/// Read exact named columns from a stored sheet. Design coordinates are finite and direct measures exclude NaN.
+/// Missing values fail. Other columns are ignored. Duplicate rows retain their original order.
+fn samples_from_sheet(
+    sheet: &Sheet,
+    config: &XRayConfig,
+    physical: &[String],
+) -> Result<crate::XRaySampleData> {
+    let requested: Vec<&str> = config
+        .variables
+        .iter()
+        .map(|item| item.name.as_str())
+        .chain(config.quantities.iter().map(|item| item.name.as_str()))
+        .chain(physical.iter().map(String::as_str))
+        .collect();
+    if requested.iter().copied().collect::<BTreeSet<_>>().len() != requested.len() {
+        return Err(invalid(
+            "Stored Samples design and measure names must be distinct",
+        ));
+    }
+    let header = sheet
+        .rows
+        .first()
+        .ok_or_else(|| invalid("Stored Samples has no header"))?;
+    let mut columns = BTreeMap::new();
+    for (index, cell) in header.iter().enumerate() {
+        let name = cell_text(cell)?;
+        if !name.is_empty() && columns.insert(name, index).is_some() {
+            return Err(invalid("Stored Samples has repeated column names"));
+        }
+    }
+    let indices = requested
+        .iter()
+        .map(|name| {
+            columns
+                .get(*name)
+                .copied()
+                .ok_or_else(|| invalid(format!("Stored Samples is missing column {name}")))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let rows: Vec<&Vec<CellValue>> = sheet
+        .rows
+        .iter()
+        .skip(1)
+        .filter(|row| row.iter().any(|cell| !blank(cell)))
+        .collect();
+    let values = rows
+        .iter()
+        .enumerate()
+        .flat_map(|(row_index, row)| {
+            indices.iter().zip(&requested).map(move |(column, name)| {
+                parse_number(row.get(*column).unwrap_or(&CellValue::Empty)).map_err(|error| {
+                    invalid(format!(
+                        "Stored Samples row {}, column {name}: {error}",
+                        row_index + 2
+                    ))
+                })
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let all = ndarray::Array2::from_shape_vec((rows.len(), requested.len()), values)
+        .map_err(|error| invalid(error.to_string()))?;
+    let designs: Vec<usize> = (0..config.variables.len()).collect();
+    let performance: Vec<usize> =
+        (config.variables.len()..config.variables.len() + config.quantities.len()).collect();
+    let physical: Vec<usize> =
+        (config.variables.len() + config.quantities.len()..requested.len()).collect();
+    crate::XRaySampleData::new(
+        all.select(ndarray::Axis(1), &designs).view(),
+        all.select(ndarray::Axis(1), &performance).view(),
+        Some(all.select(ndarray::Axis(1), &physical).view()),
+        config
+            .variables
+            .iter()
+            .map(|item| item.name.clone())
+            .collect(),
+        config
+            .quantities
+            .iter()
+            .map(|item| item.name.clone())
+            .collect(),
+    )
 }
 
 /// Write a native X-Ray workbook to a new path. Refuse to overwrite an existing file.

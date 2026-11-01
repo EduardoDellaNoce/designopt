@@ -191,7 +191,7 @@ class RandomProvenance(TypedDict):
 class ComponentTrimmingOptions(TypedDict, total=False):
     ranking: Literal["sample_counts", "viable_then_measure"]
     passes: Literal["single", "full", "reduced"]
-    order: Literal["both", "low_to_high", "high_to_low", "random"]
+    order: Literal["score-ascending", "score-descending", "score-ascending-then-descending", "random"]
     maximum_passes: int | None
     maximum_candidates: int | None
     planar: PlanarTrimmingOptions
@@ -275,6 +275,9 @@ class ComponentTrimResult(TypedDict):
     residual_exclusions: int
     passes_completed: int
     candidates_evaluated: int
+    trial_membership_requests: int
+    trial_membership_rows: int
+    trial_membership_classification_calls: int
     search_complete: bool
     status: Literal["complete", "work_limit", "geometry_unavailable", "no_viable_evidence", "completion_unavailable"]
     geometry_status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable", "membership_tolerance"] | None
@@ -621,6 +624,7 @@ class CompensationRetention(TypedDict, total=False):
     initial_counts: bool
     searches: bool
     evaluations: bool
+    base_evaluations: bool
 
 class CompensationOptions(TypedDict, total=False):
     initial_design: FloatArray | None
@@ -630,11 +634,11 @@ class CompensationOptions(TypedDict, total=False):
     use_given_initial: bool
     use_center: bool
     use_additional: bool
-    skip_optimization_if_satisfied: bool
+    do_not_optimize_if_initial_is_valid: bool
     maximum_optimizations: int | None
     maximum_closest: int | None
     append_new_closest: bool
-    include_bad_in_closest: bool
+    include_invalid_in_closest: bool
     maximum_cached_designs: int | None
     normalize_witness_dimensions: bool
     noisy_repeats: bool
@@ -679,6 +683,15 @@ class CompensationSolverEvidence(TypedDict):
     message: str
     options: str
 
+class CompensationBaseEvaluationRecord(TypedDict):
+    """Keeps an owned optimizer-verification design and its raw deficit matrices.
+
+    The record contains completed model observations. It adds no model call.
+    """
+    design: FloatArray
+    performance_deficit: FloatArray
+    physical_feasibility_deficit: FloatArray
+
 class CompensationSampleDiagnostics(TypedDict):
     number_of_evaluations: int
     status: Literal["not_processed", "complete", "incomplete"]
@@ -689,6 +702,7 @@ class CompensationSampleDiagnostics(TypedDict):
     search_outputs: list[CompensationSearchResult] | None
     solver_evidence: list[CompensationSolverEvidence | None] | None
     selected_evaluation: DesignEvaluation | None
+    base_evaluation_records_optimization: list[CompensationBaseEvaluationRecord] | None
 
 class CompensationDiagnostics(TypedDict):
     model_work: ModelWorkSummary
@@ -1899,3 +1913,51 @@ Release note: Added checked component trimming strategies with independent ranki
 
 The actual new native exports are ComponentStrategyCut and trim_components_with_strategies.
 All other new names in this section describe dictionaries or callback types.
+
+## Region policies and current source alignment
+
+`PlanarRegionOptions.shape_definition` accepts `"none"`, `"extremes"`, and `"extremes-and-anchors"`.
+The default is `"none"`. `CornerRegionOptions.shape_definition` accepts the same values and defaults to `"extremes-and-anchors"`.
+The retired `include_anchors_in_shape_definition` option has no alias.
+These choices control extra shape evidence. They can change seeded search trajectories and final geometry.
+
+Planar detailed redundancy checks default to every fifth cut-adding update.
+Corner checks default to every tenth cut-adding update. Growth and evidence-only refreshes consume no cadence slot.
+Keeping redundant cuts longer saves proof work but can change later growth and search quality.
+Setting the cadence to one requests a detailed check at every eligible update.
+
+Corner `redundancy_neighbor_count` defaults to 24; zero disables the neighbor proof.
+`sampling_box_maximum_points` defaults to 100000 and must be positive.
+The tightened sampling box limits proposal generation. It does not replace the authoritative membership envelope.
+
+Trimming order names are `"score-ascending"`, `"score-descending"`, `"score-ascending-then-descending"`, and `"random"`.
+Native component trimming retains its `"full"` pass default. PythonPort uses a cheaper default policy.
+The native default therefore remains an explicit search-quality choice.
+
+`"geometry-incomplete"` reports an unavailable final attempted convergence comparison.
+A diagnostic-only comparison during fixed iterations does not set this stopping fact.
+The complete `SsoTerminationReason` type uses the native serializer's hyphenated names.
+
+`CompensationRetention.base_evaluations=True` retains completed optimizer-verification records.
+Each record keeps the verified design and raw performance and physical feasibility deficit matrices.
+It makes no extra model call. Failed verification can leave fewer records than `search_outputs`.
+The default `False` keeps this evidence unavailable as `None`.
+
+Native `ModelWorkPolicy`, summaries, partial evaluations, and structured limit evidence remain supported.
+PythonPort removed its separate ledger. The native controls remain useful for nested callbacks and foreign diagnostics.
+This deliberate difference does not imply complete interface parity.
+
+## Component trial-work counters
+
+`ComponentTrimResult.candidates_evaluated` counts actual construction attempts. It does not count every cheap membership trial.
+Three separate counters describe coordinator-owned exact-membership helpers, even when detailed diagnostics are disabled:
+
+- `trial_membership_requests` counts eligibility requests, including unavailable helpers and execution denied after eligibility.
+- `trial_membership_rows` counts rows in successfully returned helper masks.
+- `trial_membership_classification_calls` counts scored classifications confirmed by those completed masks.
+  A box helper reports zero. An eligible hull helper reports one.
+
+A failed helper contributes no completed mask rows or classification calls.
+Strategy work retains its separate admission and reservation evidence for attempted work.
+These counters do not describe private work inside a custom whole-trimmer callback. That work remains unavailable unless reported separately.
+The ordinary and strategy coordinator results use the same counter meanings.

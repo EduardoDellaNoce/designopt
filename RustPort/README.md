@@ -13,13 +13,20 @@ Language-specific array, object, metadata, and exception behavior stays in each 
 The port is under active development. Feature parity is not yet established.
 The baseline alignment uses Python commit `fe61e1b8669cb93d2516c9e2b9a7859c1d39e2c2`.
 Its split reference is `6ff130540d7e6ae49444d41c0bc13cf409e350ca`.
-The latest applicable source delta uses `dev-del` commit `354f2fc21b2d093a1790a32f3141256271b7e51c`.
-It adds prepared conversion settings, row-wise box volumes, cheaper exact box trials, and separate trimming clocks.
+The latest applicable source delta uses `dev-del` commit `d63fbe1dcdab1bb497a503b640faaad9188fbe67`.
+It aligns region policies, component trimming, truss conditioning, stored-observation X-Ray workflows, and public names.
+Prepared conversion settings, row-wise box volumes, exact box trials, and separate trimming clocks remain in use.
 The live `../PythonPort` tree remains separate from the pinned reference snapshots.
 Each implemented method documents its algorithm, numerical domain, and result signals.
 The applicable source changes are integrated and locally qualified with native and fresh-wheel behavior checks.
 Performance comparisons distinguish unchanged work from changed algorithms and unavailable comparisons.
 These checks do not establish complete Python parity. Historical timings do not qualify the changed source.
+
+Native workflows retain explicit model-work limits and their diagnostics.
+The Python reference removed its model-work ledger; this does not remove the native capability.
+Native component trimming retains its documented full-pass default, while the Python reference defaults to reduced passes.
+Region policies state their own defaults and their effects on later growth and seeded searches.
+Native exact geometry and checked numerical kernels remain separate from NumPy-specific optimizations.
 
 ## Choose a component
 

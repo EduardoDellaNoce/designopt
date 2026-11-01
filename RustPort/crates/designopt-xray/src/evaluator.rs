@@ -240,7 +240,7 @@ fn validate_sample_input(samples: ArrayView2<'_, f64>, config: &XRayConfig) -> R
 }
 
 /// Convert declared raw-measure columns with fixed limit-based scales and unit weights.
-fn convert(
+pub(crate) fn convert(
     measure: ArrayView2<'_, f64>,
     quantities: &[crate::QuantityOfInterest],
 ) -> Result<Array2<f64>> {
@@ -341,6 +341,9 @@ impl EvaluatorRegistry {
     /// Attach the selected compiled model's live input observer to the owning domain. No model evaluation occurs.
     /// Plain factories preserve explicitly attached live observers but do not certify imported input records.
     pub fn bind_domain(&self, domain: &mut XRayDomain) -> Result<()> {
+        if domain.config().sample_data.is_some() {
+            return Ok(());
+        }
         let entry = self.entry(domain.config())?;
         let mut bound = domain.clone();
         match &entry.factory {
@@ -357,6 +360,9 @@ impl EvaluatorRegistry {
     /// Freeze inputs only where a compiled factory supports independent configuration copies.
     /// Shared collaborators keep live observers so mutations during computation remain detectable.
     pub(crate) fn snapshot_for_job(&self, domain: &XRayDomain) -> Result<XRayDomain> {
+        if domain.config().sample_data.is_some() {
+            return domain.snapshot();
+        }
         let evaluator = matches!(
             self.entry(domain.config())?.factory,
             ModelFactory::Declared { .. }

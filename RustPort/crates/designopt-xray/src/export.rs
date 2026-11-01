@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Version 3 portable session. Numerical declarations remain separate from current display metadata.
+/// Version 4 portable session. Numerical declarations include the owned model or stored observation source.
 #[derive(Serialize, Deserialize)]
 struct SessionArchive {
     schema_version: u32,
@@ -89,7 +89,16 @@ impl XRaySession {
             color: [100, 190, 255],
         }];
         let options = PlotOptions {
-            title: format!("{} × {} — sampled evidence", va.label(), vb.label()),
+            title: format!(
+                "{} × {} — {} evidence",
+                va.label(),
+                vb.label(),
+                if config.sample_data.is_some() {
+                    "stored observation"
+                } else {
+                    "sampled"
+                }
+            ),
             x_label: va.label(),
             y_label: vb.label(),
             width,
@@ -223,7 +232,7 @@ impl XRaySession {
             return Err(XRayError::StaleResult);
         }
         let archive = SessionArchiveRef {
-            schema_version: 3,
+            schema_version: 4,
             configuration: self.domain.config(),
             projections: self.projection_result.as_ref(),
             optimization: self.optimization_result.as_ref(),
@@ -235,7 +244,7 @@ impl XRaySession {
             .map_err(|error| XRayError::InvalidInput(error.to_string()))
     }
 
-    /// Restore a version 3 session from bounded JSON bytes with a fresh process-local identity and no executable model.
+    /// Restore a version 4 session from bounded JSON bytes with a fresh process-local identity and no executable model.
     /// Retain producing numerical declarations. Caller-selected limit changes make retained evidence historical instead of relabeling it current.
     pub fn from_session_json(
         bytes: &[u8],
@@ -251,7 +260,7 @@ impl XRaySession {
         }
         let mut archive: SessionArchive = serde_json::from_slice(bytes)
             .map_err(|e| XRayError::InvalidInput(format!("invalid session JSON: {e}")))?;
-        if archive.schema_version != 3 {
+        if archive.schema_version != 4 {
             return Err(XRayError::InvalidInput(
                 "unsupported X-Ray session schema version".into(),
             ));

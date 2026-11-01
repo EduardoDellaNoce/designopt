@@ -256,6 +256,9 @@ pub struct XRayConfig {
     pub desired_pairs: Vec<[usize; 2]>,
     pub evaluator_id: String,
     pub evaluator_version: String,
+    /// Named direct observations. Some selects stored mode and requires an empty evaluator ID.
+    #[serde(default)]
+    pub sample_data: Option<crate::XRaySampleData>,
     /// Compiled projection sampler and copied numerical options. The default is independent uniform box sampling.
     #[serde(default)]
     pub projection_sampling: ProjectionSampling,
@@ -304,6 +307,7 @@ impl XRayConfig {
             desired_pairs: pairs,
             evaluator_id: evaluator_id.into(),
             evaluator_version: "1".into(),
+            sample_data: None,
             projection_sampling: ProjectionSampling::default(),
             monitor: default_monitor(),
             maximum_number_of_plots_per_row: default_plot_columns(),
@@ -322,8 +326,17 @@ impl XRayConfig {
     /// Validate records, unique names and pairs, evaluator identity, options, and positive scalar work settings.
     pub fn validate(&self) -> Result<()> {
         self.limits.validate()?;
-        valid_name(&self.evaluator_id)?;
-        valid_name(&self.evaluator_version)?;
+        if let Some(data) = &self.sample_data {
+            if !self.evaluator_id.is_empty() {
+                return Err(XRayError::InvalidInput(
+                    "choose stored observations or a model evaluator, never both".into(),
+                ));
+            }
+            data.validate_for_config(self)?;
+        } else {
+            valid_name(&self.evaluator_id)?;
+            valid_name(&self.evaluator_version)?;
+        }
         self.projection_sampling.validate()?;
         if self.monitor == 0 || self.maximum_number_of_plots_per_row == 0 {
             return Err(XRayError::InvalidInput(
@@ -382,6 +395,27 @@ impl XRayConfig {
     /// Configuration edits remain valid above this limit. Only a request applies the fixed two-million-row rule.
     /// Return exact pair, row, and panel counts. The first evaluator batch adds its numeric channel layout.
     pub fn plan_workload(&self) -> Result<XRayWorkPlan> {
+        if self.sample_data.is_some() {
+            let per_pair_counts = self
+                .desired_pairs
+                .iter()
+                .map(|&pair| crate::projection_row_indices(self, pair).map(|rows| rows.len()))
+                .collect::<Result<Vec<_>>>()?;
+            let sample_count = per_pair_counts.iter().try_fold(0usize, |total, count| {
+                total.checked_add(*count).ok_or_else(overflow)
+            })?;
+            return Ok(XRayWorkPlan {
+                pairs: self.desired_pairs.clone(),
+                samples_per_pair: 0,
+                sample_count,
+                evaluation_count: 0,
+                figure_count: self.desired_pairs.len(),
+                numeric_channel_layout: vec![],
+                retained_numeric_bytes: 0,
+                source_mode: crate::XRaySourceMode::Stored,
+                per_pair_counts,
+            });
+        }
         if self.samples_per_pair == 0 {
             return Err(XRayError::InvalidInput(
                 "samples per pair must be positive".into(),
@@ -405,8 +439,40 @@ impl XRayConfig {
             figure_count: self.desired_pairs.len(),
             numeric_channel_layout: Vec::new(),
             retained_numeric_bytes: 0,
-            hard_deadline_enforced: false,
+            source_mode: crate::XRaySourceMode::Model,
+            per_pair_counts: vec![],
         })
+    }
+
+    /// Return whether projections evaluate a model or select direct stored observations.
+    pub fn source_mode(&self) -> crate::XRaySourceMode {
+        if self.sample_data.is_some() {
+            crate::XRaySourceMode::Stored
+        } else {
+            crate::XRaySourceMode::Model
+        }
+    }
+
+    /// Align stored columns to current records before installing or reading a complete configuration.
+    pub(crate) fn align_stored_columns(&mut self) -> Result<()> {
+        if let Some(data) = &self.sample_data {
+            let variables = self
+                .variables
+                .iter()
+                .map(|item| item.name.clone())
+                .collect::<Vec<_>>();
+            let quantities = self
+                .quantities
+                .iter()
+                .map(|item| item.name.clone())
+                .collect::<Vec<_>>();
+            if data.variable_names() != variables.as_slice()
+                || data.quantity_names() != quantities.as_slice()
+            {
+                self.sample_data = Some(data.aligned(&variables, &quantities)?);
+            }
+        }
+        Ok(())
     }
 
     /// Return the finite outer design box with one coordinate per declared variable.
@@ -514,7 +580,9 @@ pub struct XRayWorkPlan {
     pub figure_count: usize,
     pub numeric_channel_layout: Vec<crate::NumericChannelLayout>,
     pub retained_numeric_bytes: usize,
-    pub hard_deadline_enforced: bool,
+    pub source_mode: crate::XRaySourceMode,
+    /// Actual eligible rows per stored panel. Empty for equally sized model panels.
+    pub per_pair_counts: Vec<usize>,
 }
 
 /// A validated domain with identity and an increasing revision counter.
@@ -530,7 +598,8 @@ pub struct XRayDomain {
 
 impl XRayDomain {
     /// Validate a complete configuration and assign a fresh process-local domain identity.
-    pub fn new(config: XRayConfig) -> Result<Self> {
+    pub fn new(mut config: XRayConfig) -> Result<Self> {
+        config.align_stored_columns()?;
         config.validate()?;
         Ok(Self {
             config,
@@ -539,6 +608,14 @@ impl XRayDomain {
             evaluator_inputs: InputSource::Undeclared,
             sampler_inputs: InputSource::Undeclared,
         })
+    }
+    /// Create a data-only domain using explicit variable records and raw-measure limits from configuration.
+    /// Stored arrays are copied and aligned by name. The model identity is cleared; no model can share this source.
+    pub fn from_samples(mut config: XRayConfig, data: crate::XRaySampleData) -> Result<Self> {
+        config.evaluator_id.clear();
+        config.evaluator_version.clear();
+        config.sample_data = Some(data);
+        Self::new(config)
     }
     /// Return the immutable live configuration; callers edit a clone before replacement.
     pub fn config(&self) -> &XRayConfig {
@@ -553,7 +630,27 @@ impl XRayDomain {
         self.revision
     }
     /// Validate and atomically install a complete replacement. Failure leaves the domain unchanged.
-    pub fn replace_config(&mut self, config: XRayConfig) -> Result<()> {
+    pub fn replace_config(&mut self, mut config: XRayConfig) -> Result<()> {
+        if config.source_mode() != self.config.source_mode() {
+            return Err(XRayError::InvalidInput(
+                "source mode cannot change within an existing domain; construct a new domain"
+                    .into(),
+            ));
+        }
+        if self.config.sample_data.is_some()
+            && config
+                .physical_quantities
+                .iter()
+                .map(|item| &item.name)
+                .ne(self
+                    .config
+                    .physical_quantities
+                    .iter()
+                    .map(|item| &item.name))
+        {
+            return Err(XRayError::InvalidInput("stored physical columns retain their declared order; construct a new domain to change their names or order".into()));
+        }
+        config.align_stored_columns()?;
         config.validate()?;
         let revision =
             if config.numerical_configuration()? == self.config.numerical_configuration()? {
@@ -582,6 +679,11 @@ impl XRayDomain {
     /// Bind an optional live evaluator-input observer without importing executable code.
     /// Validate a declaration before installation. Future declared changes invalidate evidence without a domain revision change.
     pub fn set_evaluator_input_provider(&mut self, provider: Option<InputProvider>) -> Result<()> {
+        if self.config.sample_data.is_some() && provider.is_some() {
+            return Err(XRayError::InvalidInput(
+                "stored observations cannot bind an evaluator".into(),
+            ));
+        }
         let source = provider.map_or(InputSource::Undeclared, InputSource::Live);
         let _ = source.capture()?;
         self.evaluator_inputs = source;
@@ -589,6 +691,11 @@ impl XRayDomain {
     }
     /// Bind optional live input declarations for a custom sampler. Exclude counters and caches from this record.
     pub fn set_sampler_input_provider(&mut self, provider: Option<InputProvider>) -> Result<()> {
+        if self.config.sample_data.is_some() && provider.is_some() {
+            return Err(XRayError::InvalidInput(
+                "stored observations cannot bind a sampler".into(),
+            ));
+        }
         let source = provider.map_or(InputSource::Undeclared, InputSource::Live);
         let _ = source.capture()?;
         self.sampler_inputs = source;
@@ -649,6 +756,17 @@ impl XRayDomain {
     ) -> Result<ConfigurationStatus> {
         let current = self.stamp()?;
         let inputs_match = producing.is_some_and(|producing| producing == &current);
+        if self.config.sample_data.is_some() {
+            return Ok(ConfigurationStatus {
+                producing_inputs_available: producing.is_some(),
+                inputs_match,
+                inputs_changed: producing.is_some() && !inputs_match,
+                provenance_verifiable: producing.is_some() && inputs_match,
+                evaluator_inputs_verifiable: producing.is_some() && inputs_match,
+                sampler_inputs_verifiable: producing.is_some() && inputs_match,
+                results_are_stale: producing.is_some() && !inputs_match,
+            });
+        }
         let evaluator_inputs_verifiable = self.evaluator_inputs.is_live()
             && current
                 .evaluator_inputs

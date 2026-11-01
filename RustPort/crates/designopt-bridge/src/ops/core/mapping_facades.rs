@@ -3,8 +3,8 @@
 use super::mapping::{ContextSlot, activate, call, callable, context, slot};
 use super::*;
 use designopt_core::{
-    BottomUpMapping, CallableMapping, CallableMappingMetadata, MappingPrediction, MappingResult,
-    MeasureOutput, SurrogateMapping, SurrogateMappingOutput,
+    BottomUpMapping, CallableMapping, CallableMappingResponseMetadata, MappingPrediction,
+    MappingResult, MeasureOutput, SurrogateMapping, SurrogateMappingMetadata,
 };
 use designopt_surrogate::PredictionModel;
 
@@ -55,32 +55,38 @@ impl Opaque for () {
 }
 
 /// Preserve original system metadata or the native separate-source combined record.
-fn callable_metadata<F: Opaque>(m: &CallableMappingMetadata<Value, F>) -> Value {
+fn callable_metadata<F: Opaque>(m: &CallableMappingResponseMetadata<Value, F>) -> Value {
     match m {
-        CallableMappingMetadata::System(v) => v.clone(),
-        CallableMappingMetadata::Combined(m) => record([
+        CallableMappingResponseMetadata::System(v) => v.clone(),
+        CallableMappingResponseMetadata::Combined(m) => record([
             (
-                "system_output",
-                maybe(m.system_output.as_ref(), Opaque::value),
+                "system_function_metadata",
+                maybe(m.system_function_metadata.as_ref(), Opaque::value),
             ),
             (
-                "physical_feasibility_output",
-                maybe(m.physical_feasibility_output.as_ref(), Opaque::value),
+                "physical_feasibility_function_metadata",
+                maybe(
+                    m.physical_feasibility_function_metadata.as_ref(),
+                    Opaque::value,
+                ),
             ),
         ]),
     }
 }
 
 /// Copy every model-output and skipped-row field without converting missing groups to empty groups.
-fn surrogate_metadata<P: Opaque, F: Opaque>(m: &SurrogateMappingOutput<P, F>) -> Value {
+fn surrogate_metadata<P: Opaque, F: Opaque>(m: &SurrogateMappingMetadata<P, F>) -> Value {
     record([
         (
-            "performance_output",
-            maybe(m.performance_output.as_ref(), Opaque::value),
+            "performance_prediction_metadata",
+            maybe(m.performance_prediction_metadata.as_ref(), Opaque::value),
         ),
         (
-            "physical_feasibility_output",
-            maybe(m.physical_feasibility_output.as_ref(), Opaque::value),
+            "physical_feasibility_prediction_metadata",
+            maybe(
+                m.physical_feasibility_prediction_metadata.as_ref(),
+                Opaque::value,
+            ),
         ),
         (
             "performance_prediction_skipped",

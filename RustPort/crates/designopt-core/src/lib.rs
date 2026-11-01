@@ -16,9 +16,9 @@ pub use ndarray;
 
 mod typed_mapping;
 pub use typed_mapping::{
-    CallableMapping, CallableMappingMetadata, CallableMappingOutput, FeasibilityFunction,
+    CallableMapping, CallableMappingMetadata, CallableMappingResponseMetadata, FeasibilityFunction,
     MappingPrediction, MappingPredictor, MappingResult, MeasureOutput, SurrogateMapping,
-    SurrogateMappingOutput,
+    SurrogateMappingMetadata,
 };
 mod region_distances;
 pub use region_distances::{

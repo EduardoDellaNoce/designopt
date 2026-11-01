@@ -48,7 +48,8 @@ class NativeXRayBehavior(unittest.TestCase):
         self.assertEqual(result["evaluation_batches"], calls)
         self.assertEqual(result["progress"]["evaluated_rows"], 8)
         self.assertEqual(result["progress"]["completed_pairs"], 1)
-        self.assertFalse(result["work_plan"]["hard_deadline_enforced"])
+        self.assertEqual(result["work_plan"]["source_mode"], "model")
+        self.assertEqual(result["work_plan"]["per_pair_counts"], [])
         self.assertEqual(json.loads(result["configuration_json"]), config)
         self.assertEqual(json.loads(result["producing_configuration"]["configuration"]), config)
         projection = result["projections"][0]

@@ -1,5 +1,5 @@
-//! Inspect two-variable sections using Rust evaluators and explicit sampled evidence.
-//! Other coordinates remain sampled inside the selected solution box.
+//! Inspect two-variable sections using Rust evaluators or named stored observations.
+//! Hidden coordinates stay inside the selected solution box, through sampling or stored-row selection.
 //! Finite samples do not certify the continuous box or establish global optimality.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
@@ -14,6 +14,7 @@ mod jobs;
 mod projection;
 mod sampling;
 mod session;
+mod stored;
 mod wire;
 pub mod workbook;
 
@@ -31,6 +32,7 @@ pub use jobs::*;
 pub use projection::*;
 pub use sampling::*;
 pub use session::*;
+pub use stored::*;
 
 /// A configuration, numerical, worker, freshness, or file failure.
 #[derive(Debug, thiserror::Error)]

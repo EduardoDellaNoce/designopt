@@ -1320,7 +1320,7 @@ Response limits use one lower and upper endpoint per output.
 NaN endpoints disable that bound. Signed infinities retain native limit restrictions.
 Predictions require finite means and nonnegative finite aligned deviations.
 Acquisition functions require available deviations and never substitute zeros for missing uncertainty.
-`gaussian_misclassification_acquisition` is a response-unit margin, not a probability.
+`gaussian_straddle_acquisition` is a response-unit margin, not a probability.
 Its general exploration factor defaults to zero; optimal limit and scheduled selectors default to 0.5.
 The retired Gaussian misclassification-probability function has no alias.
 All acquisition scores are maximized, including confidence bounds for minimized responses.
@@ -1370,7 +1370,7 @@ class ResponseLimits:
 def classify_designs(measures: ArrayLike, limits: ResponseLimits) -> BoolArray:
     ...
 
-def gaussian_misclassification_acquisition(prediction: Prediction, limits: ResponseLimits, exploration_factor: float=0.0) -> FloatArray:
+def gaussian_straddle_acquisition(prediction: Prediction, limits: ResponseLimits, exploration_factor: float=0.0) -> FloatArray:
     ...
 
 def expected_improvement(prediction: Prediction, output: int, best: float, *, exploration: float=0.0, direction: OptimizationDirection='minimize') -> FloatArray:

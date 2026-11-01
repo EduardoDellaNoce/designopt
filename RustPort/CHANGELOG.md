@@ -11,6 +11,20 @@
 
 ## Unreleased
 
+### Current dev-del workflow alignment
+
+- Integrate applicable Python changes through `d63fbe1d` while preserving native optimized numerical kernels.
+- Rename filter startup degree, Gaussian straddle acquisition, and mapping metadata records without compatibility aliases.
+  Preserve numerical defaults, arithmetic order, and opaque callback metadata ownership.
+- Add benchmark regime, output-name, and unit metadata without changing benchmark functions.
+- Align region shape definitions and cut-redundancy policies with explicit search-quality tradeoffs.
+- Align component-trimming order names and removed-row diagnostics. Retain native model-work limits and the full-pass default.
+- Compute exact one-norm truss conditions using bounded blocks of inverse columns.
+  Reject a numerically singular scaled stiffness. Preserve sparse factorization and response verification.
+- Add stored-observation X-Ray workflows that use existing rows without evaluator or sampler calls.
+  Keep stored trimming separate from model optimization and retain variable per-panel counts.
+- Rename crash performance geometry to good geometry and remove its derived seed field.
+
 ### Latest dev-del behavior and folder alignment
 
 - Store local qualification output under `.artifacts` and reports under `.agent-docs`.

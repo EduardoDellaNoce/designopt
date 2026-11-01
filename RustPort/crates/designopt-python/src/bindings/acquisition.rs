@@ -94,13 +94,13 @@ fn classify_designs<'py>(
 /// Score Gaussian boundary proximity from finite means and available nonnegative deviations.
 #[pyfunction]
 #[pyo3(signature=(prediction, limits, exploration_factor=0.0))]
-fn gaussian_misclassification_acquisition<'py>(
+fn gaussian_straddle_acquisition<'py>(
     py: Python<'py>,
     prediction: &PyPrediction,
     limits: &PyResponseLimits,
     #[pyo3(from_py_with=checked_extract)] exploration_factor: f64,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-    Ok(designopt_surrogate::gaussian_misclassification_acquisition(
+    Ok(designopt_surrogate::gaussian_straddle_acquisition(
         &prediction.inner,
         &limits.inner,
         exploration_factor,
@@ -289,10 +289,7 @@ fn optimize_acquisition<'py>(
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyResponseLimits>()?;
     module.add_function(wrap_pyfunction!(classify_designs, module)?)?;
-    module.add_function(wrap_pyfunction!(
-        gaussian_misclassification_acquisition,
-        module
-    )?)?;
+    module.add_function(wrap_pyfunction!(gaussian_straddle_acquisition, module)?)?;
     module.add_function(wrap_pyfunction!(expected_improvement, module)?)?;
     module.add_function(wrap_pyfunction!(probability_of_improvement, module)?)?;
     module.add_function(wrap_pyfunction!(confidence_bound, module)?)?;

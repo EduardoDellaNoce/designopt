@@ -876,6 +876,9 @@ impl eframe::App for XRayApp {
 /// Open the native desktop application and start initial projection work when no current evidence is present.
 /// Call this only from an interactive main thread. Automated qualification uses `XRayApp::render_headless` instead.
 pub fn run_native(session: XRaySession, registry: EvaluatorRegistry, seed: u64) -> Result<()> {
+    if session.domain.config().sample_data.is_some() {
+        return Err(XRayError::InvalidInput("stored sources currently use the headless native API; the native GUI is a model workflow".into()));
+    }
     let mut app = XRayApp::new(session, registry, seed);
     app.native_window = true;
     let suffix = SystemTime::now()

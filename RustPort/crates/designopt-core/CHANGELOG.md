@@ -11,6 +11,12 @@
 
 ## Unreleased
 
+- Rename the derivative startup setting to `startup_polynomial_degree`.
+  Keep its default, interpolation, and continuation behavior unchanged.
+- Rename callable and surrogate auxiliary records and fields as metadata.
+  `CallableMappingResponseMetadata` retains direct system and combined metadata variants.
+  Rename grid `evaluation_data` to `function_metadata`; preserve the original metadata value.
+
 - Add exact workflow names on good/bad score policies through `as_str` and `from_name`.
   Share these names across adapters while retaining numerical defaults and archive serialization.
 

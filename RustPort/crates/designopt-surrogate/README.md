@@ -365,7 +365,7 @@ Actual physical calls/rows, trainer calls, proposal rounds, and prediction work 
 
 Candidate strategies expose random acquisitions, boundary margins, regional uncertainty, and top-down combinations.
 Boundary and exploration quotas rank independently; their scores can have different units.
-`gaussian_misclassification_acquisition` is a response-unit margin, not a probability.
+`gaussian_straddle_acquisition` is a response-unit margin, not a probability.
 The removed Gaussian misclassification-probability interface has no alias.
 General binding calls default its exploration factor to zero; optimal limit sampling defaults to 0.5.
 Expected improvement and probability of improvement retain their Gaussian distribution assumptions.

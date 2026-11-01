@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+### Candidate search policies and certified trial reuse
+
+- Add `ShapeDefinition::{None, Extremes, ExtremesAndAnchors}` with public names
+  `none`, `extremes`, and `extremes-and-anchors` in both foreign adapters.
+  Planar regions default to no shape rows. Corner regions retain extrema and anchors by default.
+  `CornerRegionOptions::shape_definition` replaces `include_anchors_in_shape_definition` without an alias.
+  Shape rows guide later component search; they do not change current geometric membership.
+  Fewer shape rows can reduce work and change seeded trajectories and final region quality.
+- Change the planar detailed-redundancy cadence from one to five cut-adding updates.
+  Corner cadence stays ten. Growth and evidence-only refreshes consume no cadence slots.
+  Explicit cadence one retains the earlier, more thorough planar policy.
+  Delayed pruning can change later evidence and growth because redundant anchors remain longer.
+- Add bounded exact corner sampling-box tightening, separate from the hard membership envelope.
+  `sampling_box_maximum_points` defaults to 100000 per slice. A capped face stays conservative.
+  Tighter proposals can change random streams and Monte Carlo estimates while membership stays unchanged.
+- Add `redundancy_neighbor_count`, default 24, for complete local corner coverage proofs when the full partition is capped.
+  Zero disables neighbor proofs. Overlap ranks neighbors; only complete strict-boundary coverage permits deletion.
+  If an open partition interval has no representable midpoint, the floating-point proof keeps the cuts.
+- Retain planar coordinate-bound optima across certified narrowing updates.
+  An old bound is reused only when its physical optimum still satisfies every retained cut.
+  Removed old cuts, changed options, changed inferred envelopes, and growth discard this certificate.
+  Growth keeps the ordinary complete calculation; no transferred growth shortcut is assumed.
+- Add `TrimmingTrialWork` and policy-bearing exact trial helpers.
+  Eligible fitted hulls use one fit and one scored classification.
+  The native guard requires every old row in the supplied rows and identical fresh/final inside-row order.
+  Pending hulls, missing rows, signed-zero ambiguity, and reordered inside rows use the full path.
+  Selected proposals still require full evidence updates. Box-only helper APIs retain their prior contract.
+- Keep exact-rational native reconstruction and direct native planar masks.
+  NumPy determinant batching and shifted-mask shortcuts do not replace native arithmetic and error checks.
+
 ### Box evidence updates and exact trials
 
 - Align box labeled trimming updates with Python revision `354f2fc21b2d093a1790a32f3141256271b7e51c`.

@@ -1667,6 +1667,10 @@ pub struct CompensationRetention {
     pub searches: bool,
     /// Retain selected actual deficit rows separately from the returned evaluation.
     pub evaluations: bool,
+    /// Retain the full design and actual deficits after each completed optimizer verification.
+    /// This performs no additional model call. Failed or unverified optimizer proposals add no record.
+    #[serde(default)]
+    pub base_evaluations: bool,
 }
 
 /// Select examined compensation evidence after satisfaction and physical-feasibility checks.
@@ -1745,7 +1749,7 @@ pub struct CompensationOptions {
     /// Try the additional-start source independently from the given start.
     pub use_additional: bool,
     /// Stop testing initial starts when one satisfies performance and physical requirements.
-    pub skip_optimization_if_satisfied: bool,
+    pub do_not_optimize_if_initial_is_valid: bool,
     /// Solver-start cap per A row. `None` tries every ranked start until satisfying evidence is found.
     pub maximum_optimizations: Option<usize>,
     /// Nearby cached start cap per A row. `None` uses all cached designs.
@@ -1753,7 +1757,7 @@ pub struct CompensationOptions {
     /// Persist the updated nearby-start store after a successful call.
     pub append_new_closest: bool,
     /// Permit unsuccessful selected designs in the nearby-start store.
-    pub include_bad_in_closest: bool,
+    pub include_invalid_in_closest: bool,
     /// Cap persisted full designs after successful append, removing oldest rows first. None is unbounded; zero empties storage.
     pub maximum_cached_designs: Option<usize>,
     /// Retain repeated starts and disable evaluation memoization. Final selected evidence is evaluated again.
@@ -1797,11 +1801,11 @@ impl Default for CompensationOptions {
             use_given_initial: true,
             use_center: true,
             use_additional: true,
-            skip_optimization_if_satisfied: true,
+            do_not_optimize_if_initial_is_valid: true,
             maximum_optimizations: None,
             maximum_closest: None,
             append_new_closest: false,
-            include_bad_in_closest: false,
+            include_invalid_in_closest: false,
             maximum_cached_designs: None,
             noisy_repeats: false,
             accept_full_space_samples: false,
@@ -1838,6 +1842,19 @@ pub enum CompensationEvidenceSource {
     FreshFinalVerification,
 }
 
+/// One actual verified base-model evaluation after a compensation optimizer proposal.
+/// The full design uses declared A/B column positions. Deficit matrices have exactly one row.
+/// No host metadata is invented: the native evaluation contract contains only typed deficit groups.
+#[derive(Debug, Clone, Serialize)]
+pub struct CompensationBaseEvaluationRecord {
+    /// Finite full-design coordinates submitted to the owned base evaluator.
+    pub design: Array1<f64>,
+    /// Actual performance deficits, including truthful model-rejection infinities.
+    pub performance_deficit: Array2<f64>,
+    /// Actual physical feasibility deficits; zero columns means no physical requirements.
+    pub physical_feasibility_deficit: Array2<f64>,
+}
+
 /// Counts, status, and independently optional data for one A row in original input order.
 #[derive(Debug, Clone, Serialize)]
 pub struct CompensationSampleDiagnostics {
@@ -1860,6 +1877,9 @@ pub struct CompensationSampleDiagnostics {
     pub solver_evidence: Option<Vec<Option<CompensationSolverEvidence>>>,
     /// Actual selected deficits, or `None` when not requested or unavailable.
     pub selected_evaluation: Option<DesignEvaluation>,
+    /// Verified base records in optimizer execution order, or None when retention is disabled.
+    /// This can be shorter than search_outputs when a proposal could not receive final verification.
+    pub base_evaluation_records_optimization: Option<Vec<CompensationBaseEvaluationRecord>>,
 }
 
 /// Latest compensation-call evidence. Counts remain available even when array retention is disabled.
@@ -2126,6 +2146,7 @@ impl<E: WorkEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
                     b_space_selected: None,
                     performance_score: None,
                     number_initial_evaluations: retention.initial_counts.then_some(0),
+                    base_evaluation_records_optimization: retention.base_evaluations.then(Vec::new),
                     search_outputs: retention.searches.then(Vec::new),
                     solver_evidence: retention.searches.then(Vec::new),
                     selected_evaluation: None,
@@ -2152,6 +2173,7 @@ impl<E: WorkEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
                 let mut best: Option<CompensationCandidate> = None;
                 let mut initial_count = 0;
                 let mut outputs = Vec::new();
+                let mut base_records = Vec::new();
                 let mut solver_evidence = Vec::new();
                 let mut evaluation_cache: Vec<CompensationCandidate> = Vec::new();
                 let row_result: EvaluationResult<CompensationCandidate> = (|| {
@@ -2188,7 +2210,7 @@ impl<E: WorkEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
                     for start in starts {
                         let candidate = objective.evaluate(start.view())?;
                         initial_count += 1;
-                        shortcut = candidate.satisfying && self.options.skip_optimization_if_satisfied;
+                        shortcut = candidate.satisfying && self.options.do_not_optimize_if_initial_is_valid;
                         initial.push(candidate);
                         if shortcut { break; }
                     }
@@ -2203,6 +2225,13 @@ impl<E: WorkEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
                             outputs.push(output);
                             solver_evidence.push(self.optimizer.solver_evidence());
                             let verified = objective.evaluate(proposed.view())?;
+                            if retention.base_evaluations {
+                                base_records.push(CompensationBaseEvaluationRecord {
+                                    design: self.space.full_design(a, proposed.view())?,
+                                    performance_deficit: verified.evaluation.performance_deficit().clone(),
+                                    physical_feasibility_deficit: verified.evaluation.physical_feasibility_deficit().clone(),
+                                });
+                            }
                             if verified.satisfying { break; }
                         }
                     }
@@ -2225,6 +2254,7 @@ impl<E: WorkEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
                 if retention.initial_counts { record.number_initial_evaluations = Some(initial_count); }
                 if retention.searches { record.search_outputs = Some(outputs); }
                 if retention.searches { record.solver_evidence = Some(solver_evidence); }
+                if retention.base_evaluations { record.base_evaluation_records_optimization = Some(base_records); }
                 let evidence = match row_result {
                     Ok(candidate) => Some(candidate),
                     Err(failure) => {
@@ -2237,7 +2267,7 @@ impl<E: WorkEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
                 if let Some(candidate) = evidence {
                     record.status = CompensationRowStatus::Complete;
                     retain_compensation_candidate(record, &candidate, retention, self.options.noisy_repeats);
-                    if candidate.satisfying || self.options.include_bad_in_closest {
+                    if candidate.satisfying || self.options.include_invalid_in_closest {
                         cached.push(self.space.full_design(a, candidate.design.view())?);
                     }
                     selected[row] = Some(candidate);

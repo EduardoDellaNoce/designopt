@@ -86,7 +86,10 @@ fn grid_axes_fixed_values_and_secondary_channels_follow_python_layout() {
             [1.0, 2.0, 3.0]
         ]
     );
-    assert_eq!(result.evaluation_data.as_deref(), Some("retained metadata"));
+    assert_eq!(
+        result.function_metadata.as_deref(),
+        Some("retained metadata")
+    );
 }
 
 /// A single grid node uses the midpoint, and outside fixed slices fail before model work.

@@ -894,7 +894,7 @@ fn noisy_compensation_does_not_reuse_stale_satisfying_deficits() {
         initial_design: Some(array![0.0]),
         noisy_repeats: true,
         maximum_optimizations: Some(0),
-        skip_optimization_if_satisfied: false,
+        do_not_optimize_if_initial_is_valid: false,
         ..CompensationOptions::default()
     };
     let mut evaluator = CompensationEvaluator::new(base, space, options).unwrap();

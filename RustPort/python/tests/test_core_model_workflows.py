@@ -60,8 +60,8 @@ class CoreModelWorkflows(unittest.TestCase):
         combined = mapping.response(samples)
         metadata = combined.metadata
         assert isinstance(metadata, dict)
-        self.assertIs(metadata["system_output"], system_marker)
-        self.assertIs(metadata["physical_feasibility_output"], feasibility_marker)
+        self.assertIs(metadata["system_function_metadata"], system_marker)
+        self.assertIs(metadata["physical_feasibility_function_metadata"], feasibility_marker)
         np.testing.assert_array_equal(combined.physical_feasibility, samples)
         np.testing.assert_array_equal(separate_rows[0], samples)
         bridged = mapping(samples)
@@ -69,7 +69,7 @@ class CoreModelWorkflows(unittest.TestCase):
         np.testing.assert_array_equal(bridged.physical_feasibility_measure, samples)
         output = mapping.take_output()
         assert isinstance(output, dict)
-        self.assertIs(output["system_output"], system_marker)
+        self.assertIs(output["system_function_metadata"], system_marker)
         self.assertIsNone(mapping.last_output)
         absent = MappingResult[None](2)
         self.assertIsNone(absent.performance)
@@ -97,8 +97,8 @@ class CoreModelWorkflows(unittest.TestCase):
         self.assertIsNone(result.physical_feasibility)
         metadata = result.metadata
         assert metadata is not None
-        self.assertIs(metadata["performance_output"], marker)
-        self.assertIsNone(metadata["physical_feasibility_output"])
+        self.assertIs(metadata["performance_prediction_metadata"], marker)
+        self.assertIsNone(metadata["physical_feasibility_prediction_metadata"])
         self.assertIsNone(mapping.last_output)
         mapping(samples)
         self.assertIsNotNone(mapping.take_output())
@@ -113,13 +113,13 @@ class CoreModelWorkflows(unittest.TestCase):
         np.testing.assert_array_equal(prediction.physical_feasibility, [[4.0], [4.0]])
         evidence = prediction.metadata
         assert evidence is not None
-        self.assertIsInstance(evidence["performance_output"], Prediction)
-        self.assertIsNone(evidence["physical_feasibility_output"])
+        self.assertIsInstance(evidence["performance_prediction_metadata"], Prediction)
+        self.assertIsNone(evidence["physical_feasibility_prediction_metadata"])
         missing = SurrogateMapping[None, None]().response(samples)
         self.assertIsNone(missing.performance)
         self.assertIsNone(missing.physical_feasibility)
         self.assertEqual(missing.metadata, {
-            "performance_output": None, "physical_feasibility_output": None,
+            "performance_prediction_metadata": None, "physical_feasibility_prediction_metadata": None,
             "performance_prediction_skipped": None, "physical_feasibility_prediction_skipped": None,
         })
 
@@ -259,7 +259,7 @@ class CoreModelWorkflows(unittest.TestCase):
         np.testing.assert_array_equal(queries[0], [[0.0], [0.5], [1.0]])
         metadata = result.metadata
         assert metadata is not None
-        self.assertIs(metadata["performance_output"], marker)
+        self.assertIs(metadata["performance_prediction_metadata"], marker)
         np.testing.assert_array_equal(metadata["performance_prediction_skipped"], [False, False, False, True])
         self.assertIsNone(metadata["physical_feasibility_prediction_skipped"])
         empty = SurrogateMapping[list[str], None](
@@ -268,7 +268,7 @@ class CoreModelWorkflows(unittest.TestCase):
         self.assertEqual(queries[1].shape, (0, 1))
         assert empty.performance is not None and empty.metadata is not None
         np.testing.assert_array_equal(empty.performance, [[np.inf]])
-        self.assertIsNone(empty.metadata["performance_output"])
+        self.assertIsNone(empty.metadata["performance_prediction_metadata"])
         with self.assertRaises(ValueError):
             SurrogateMapping[None, None](performance_trusted_range=[[np.nan], [1.0]])
 
@@ -311,7 +311,7 @@ class CoreModelWorkflows(unittest.TestCase):
             return GridResponse(values, metadata=marker)
 
         record = compute_design_space_grid_value(response, DesignBox([0.0, 0.0], [1.0, 2.0]), [2, 3])
-        self.assertIs(record["evaluation_data"], marker)
+        self.assertIs(record["function_metadata"], marker)
         self.assertEqual(record["grid_shape"], [3, 2])
         self.assertEqual(record["primary_grid"].shape, (3, 2, 3))
         self.assertIsNone(record["secondary_grid"])

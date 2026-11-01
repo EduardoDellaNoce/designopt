@@ -1,6 +1,6 @@
 # Native Box X-Ray
 
-This crate inspects design requirements with sampled two-variable projections.
+This crate inspects design requirements with sampled or stored two-variable projections.
 The numerical engine accepts Rust closures and core `DesignEvaluator` implementations.
 It requires no Python interpreter or Python numerical package.
 The optional graphical user interface (GUI) uses egui/eframe.
@@ -12,6 +12,58 @@ Each projection samples its two displayed coordinates across the outer design sp
 It samples every other coordinate inside the selected solution box.
 This exposes how hidden design choices affect the displayed requirements.
 Finite samples provide evidence. They do not certify an entire continuous box.
+
+## Stored observations without a model
+
+`XRaySampleData::new` copies finite design coordinates and aligned direct response matrices.
+Performance needs at least one column. Physical measures can have zero columns.
+Measures may contain signed infinity, but never NaN. Positive infinity preserves rejected response evidence.
+Optional unique variable and quantity names bind columns to configuration records.
+`XRayDomain::from_samples(configuration, data)` aligns those names and clears the model identity.
+Reordering records later reorders columns by name. A stored domain cannot bind an evaluator or sampler.
+Its source mode cannot change after construction.
+Physical columns retain their declared record order. Changing their names or order requires a new domain.
+
+`stored_evaluation` converts the direct measures using the current inclusive limits.
+The native conversion uses the same unit-weight, limit-based policy as `MeasuresEvaluator`.
+`compute_stored_projections` selects existing rows rather than generating designs.
+Each panel keeps rows inside the design space whose hidden coordinates lie inside the solution box.
+Panel counts can differ or equal zero. Duplicate observations stay separate and keep their original order.
+`Projection::source_indices` identifies each selected source row.
+The work plan reports `source_mode=stored`, exact `per_pair_counts`, and zero evaluator rows.
+Sampler calls, returned sampler rows, and evaluator batches are zero.
+The model-sampling cap does not limit existing observations.
+Native worker projection jobs need no registered model or sampler in this mode.
+
+`trim_stored_box` starts at the extent of observed valid rows inside the design space.
+Valid means good performance and physical feasibility, regardless of an intermediate requirement-space setting.
+It uses the existing greedy box trimmer and returns actual retained valid and other row counts.
+Its stored-search default is reduced passes with a 200-pass cap.
+This explicit policy limits work and can select a smaller box than a longer search.
+Supplied options control trimming only. Growth and sample schedules do not run.
+The result does not certify any unobserved design. It changes no live domain bounds.
+The caller can install `candidate_box` separately with `set_solution_box`.
+Model `compute_optimization` rejects stored mode and names this distinct operation.
+
+Portable sessions use schema version 4 and retain the observations and source indices.
+Native stored-session command-line execution requires `--headless`; `--optimize` performs observed-only trimming.
+The optional native GUI remains a model workflow. Python GUI additions are not claimed as native GUI parity.
+
+The workbook reader accepts an optional `Stored Samples` sheet when the evaluator ID is blank.
+Its design and performance headers match record names exactly, including case and punctuation.
+`Physical Feasibility Columns` in `Other Options` is a JSON list of additional stored column names.
+A blank value means no physical columns. Missing measures fail instead of becoming satisfying evidence.
+`configuration_from_workbook_with_samples` accepts an explicit data replacement after bounded workbook loading.
+That replacement ignores the stored sheet's values and physical-column option.
+The native file reader still applies structural limits to every loaded sheet.
+It does not claim Python's selective worksheet preflight bypass.
+
+The Rust Python binding exposes `XRaySampleData` and
+`XRayDomain.from_samples(sample_data, configuration_json)`.
+The JSON supplies explicit names, boxes, direct-measure limits, and physical column records.
+`XRaySession(domain).compute_projections()` requires no evaluator for stored mode.
+Both the domain and session expose `trim_stored_box` with copied result fields.
+The returned `XRayEvaluation` exposes copied deficits and optional direct measures for inspection.
 
 ## Run the compiled demo
 
@@ -357,7 +409,7 @@ It reads cached formula results and never calculates workbook formulas.
 
 `XRayResourceLimits` contains only a positive finite cooperative deadline, defaulting to 3,600 seconds.
 It does not cap variables, quantities, pairs, retained arrays, evaluations, output bytes, or rendering samples.
-A running callback cannot be interrupted. Work plans report `hard_deadline_enforced=false`.
+A running callback cannot be interrupted. Deadlines remain cooperative; the constant work-plan flag is removed.
 Configuration can remain editable above the request limit.
 A projection request admits at most 2,000,000 samples in total across selected pairs.
 Background submission checks this bound before starting a worker.

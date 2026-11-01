@@ -31,7 +31,10 @@ Overlapping membership boxes do not prove a nonempty region intersection.
 
 `RegionDefinition` stores finite rows, geometric or supplied fit labels, and shape evidence.
 Hull shape evidence marks every hull vertex. Box shape evidence marks nearest projected face supports.
-Other default shape masks mark coordinate extrema.
+`PlanarRegionOptions::shape_definition` defaults to `ShapeDefinition::None`.
+`CornerRegionOptions::shape_definition` defaults to `ShapeDefinition::ExtremesAndAnchors`.
+`Extremes` marks coordinate extrema without adding cut anchors. These policies do not change membership.
+More shape rows guide later trimming toward retaining those rows. This can change work and final search quality.
 Planar and corner evidence uses the region's actual membership rule.
 Model satisfaction and geometric membership remain separate concepts.
 `Region::with_evidence` attaches geometrically classified rows without refitting the region.
@@ -88,6 +91,29 @@ Growth preserves out-of-domain evidence. Alternative directions remain explicit 
 Cheap planar pruning merges exactly equal unit normals; detailed update proofs use bounded linear programs.
 Cheap corner pruning removes duplicates/dominance; detailed proofs cover unions including strict boundary pieces.
 Failed or capped proofs retain cuts.
+
+Planar detailed proofs default to every fifth cut-adding update. Corner proofs default to every tenth.
+Growth and evidence-only refreshes use no cadence slots. Cadence one gives the earlier planar proof frequency.
+Delayed proofs retain redundant anchors longer. Later evidence, growth, and solution quality can therefore change.
+
+Corner `sampling_box()` tightens envelope faces with complete, bounded slice tests.
+The hard membership box and plotting envelope remain unchanged.
+`sampling_box_maximum_points`, default 100000, caps each slice test. An unproved face stays conservative.
+`redundancy_neighbor_count`, default 24, permits local complete proofs when the full corner partition is too large.
+Zero disables local proofs. Estimated overlap chooses neighbors but never proves deletion.
+
+Planar sampling retains successful coordinate-bound optima.
+A narrowing update reuses an old bound only when its optimum still satisfies every retained half-space.
+Removing an old cut, changing options or envelope, and growth discard those proof points.
+Proposal rounding never decides geometric membership.
+
+`Region::trimming_trial_work` returns physical membership rows, scored calls, and region constructions before admission.
+`trimming_trial_membership_with_policy` performs an admitted exact helper under the same geometry policy.
+Box helpers use coordinate membership and construct no trial region.
+Guarded fitted-hull helpers perform one fit and one scored classification.
+The native guard requires identical fresh/final inside-row order and includes every old row in the queries.
+Pending hulls, ambiguous signed zeros, missing rows, and changed inside order keep the full trial path.
+A selected proposal always receives its ordinary full update, including retained evidence.
 Detailed update cadence defaults to one for planar cuts and ten for corner cuts.
 Growth performs no detailed proof. Trial updates skip detailed proof.
 Scoring choices use positive facet weights and independent core good/bad rules; membership stays sign-based.

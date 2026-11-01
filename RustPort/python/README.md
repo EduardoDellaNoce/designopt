@@ -588,3 +588,18 @@ It writes the current component source inventory to the selected evidence path.
 It needs PythonPort's existing dependencies. These are not runtime dependencies of `designopt-rust`.
 The script checks geometry and logical work before timing unchanged full greedy search.
 Its timing evidence applies only to that fixture and includes interface overhead.
+
+## Current native workflow alignment
+
+Core filter startup uses `startup_polynomial_degree`; the straddle acquisition is `gaussian_straddle_acquisition`.
+Mapping metadata records use `CallableMappingMetadata` and `SurrogateMappingMetadata` with explicit callback-role field names.
+Grid results retain opaque callback evidence in `function_metadata`.
+
+Region policies expose shape-evidence selection and cut-adding redundancy cadence.
+The native full-pass component policy and explicit model-work controls remain available.
+These deliberate native choices remain distinct from PythonPort defaults and ledger removal.
+
+`XRaySampleData` supplies immutable stored observations to `XRayDomain.from_samples`.
+Stored projection and box trimming use those rows without evaluator calls.
+Source-aware work plans, source row indices, and session schema 4 keep that evidence separate from model predictions.
+The [Python X-Ray guide](XRAY_INTERFACES.md) describes the complete public boundary.

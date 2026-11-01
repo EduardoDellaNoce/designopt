@@ -323,7 +323,7 @@ fn compute_design_space_grid_value<'py>(
         "secondary_grid",
         record.secondary_grid.map(|value| value.into_pyarray(py)),
     )?;
-    result.set_item("evaluation_data", record.evaluation_data)?;
+    result.set_item("function_metadata", record.function_metadata)?;
     result.set_item("free_variables", record.free_variables)?;
     result.set_item("grid_shape", record.grid_shape)?;
     result.set_item("elapsed_seconds", record.elapsed_seconds)?;

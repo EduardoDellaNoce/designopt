@@ -441,7 +441,10 @@ pub(super) fn register(registry: &mut Registry) {
                     maybe(r.secondary_function_values.as_ref(), real),
                 ),
                 ("secondary_grid", maybe(r.secondary_grid.as_ref(), real)),
-                ("evaluation_data", r.evaluation_data.unwrap_or(Value::None)),
+                (
+                    "function_metadata",
+                    r.function_metadata.unwrap_or(Value::None),
+                ),
                 ("free_variables", index_list(&r.free_variables)),
                 ("grid_shape", index_list(&r.grid_shape)),
                 ("elapsed_seconds", Value::Real(r.elapsed_seconds)),

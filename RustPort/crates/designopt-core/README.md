@@ -240,7 +240,7 @@ The declared sample count remains available when both groups are absent. Availab
 System-provided feasibility takes precedence, including an available zero-column group.
 The separate callback overrides the default. A default is validated only when used, following Python's response-time behavior.
 Callable physical measures retain signed infinity. NaN and mismatched row counts remain errors.
-Untouched system metadata uses `CallableMappingMetadata::System`. Separate feasibility execution creates `CallableMappingOutput` with both auxiliary outputs.
+Untouched system metadata uses `CallableMappingResponseMetadata::System`. Separate feasibility execution creates `CallableMappingMetadata` with both auxiliary outputs.
 Callbacks capture typed parameters directly. No dynamic argument expansion or opaque Python object is required.
 
 `SurrogateMapping` accepts separate mutable performance and feasibility predictors, plus independently configured default rows.
@@ -252,7 +252,7 @@ Each range has two rows: lower and upper coordinate limits. NaN is invalid; infi
 Predictors receive only admitted designs. Skipped predictions become positive infinity, which preserves model rejection.
 When every row is skipped, one zero-row call declares the output width. Its model output remains unavailable.
 Used defaults and admitted prediction means must be finite.
-`SurrogateMappingOutput` retains each available model output and its optional prediction-skipped mask.
+`SurrogateMappingMetadata` retains each available model output and its optional prediction-skipped mask.
 A missing predictor has no mask. A configured unrestricted predictor has an all-false mask.
 
 Both typed adapters offer explicit `response` methods that return metadata to the caller.
@@ -367,6 +367,8 @@ The result keeps derivative values and the worst reciprocal condition estimate a
 They accept irregular increasing time samples and clamp time constants to the largest interval.
 This clamp prevents alternating transients. It is more conservative than the stability requirement.
 Derivative startup uses polynomial interpolation at actual sample coordinates.
+`startup_polynomial_degree` selects its positive degree and defaults to three.
+The available sample count can reduce that degree.
 `spencer_smoothing` combines fifteen-point interior weights with five-point edge filters and preserves three samples at each end.
 These symmetric filters preserve cubic trends on uniform grids, but negative weights can overshoot abrupt transitions.
 

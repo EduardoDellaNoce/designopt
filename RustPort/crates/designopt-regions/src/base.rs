@@ -194,20 +194,31 @@ impl RegionDefinition {
                 "evidence labels must match sample rows".into(),
             ));
         }
-        let mut is_shape = Array1::from_elem(samples.nrows(), false);
+        let mut definition = Self {
+            is_shape: Array1::from_elem(samples.nrows(), false),
+            samples,
+            is_inside,
+        };
+        definition.is_shape = definition.coordinate_extreme_mask();
+        Ok(definition)
+    }
+
+    /// Return extrema of all and inside evidence without copying or relabeling sample rows.
+    pub(crate) fn coordinate_extreme_mask(&self) -> Array1<bool> {
+        let mut is_shape = Array1::from_elem(self.samples.nrows(), false);
         for select_inside in [false, true] {
-            for j in 0..samples.ncols() {
-                let indices: Vec<usize> = (0..samples.nrows())
-                    .filter(|&i| !select_inside || is_inside[i])
+            for j in 0..self.samples.ncols() {
+                let indices: Vec<usize> = (0..self.samples.nrows())
+                    .filter(|&i| !select_inside || self.is_inside[i])
                     .collect();
                 if let Some(&first) = indices.first() {
                     let mut low = first;
                     let mut high = first;
                     for i in indices {
-                        if samples[[i, j]] < samples[[low, j]] {
+                        if self.samples[[i, j]] < self.samples[[low, j]] {
                             low = i;
                         }
-                        if samples[[i, j]] > samples[[high, j]] {
+                        if self.samples[[i, j]] > self.samples[[high, j]] {
                             high = i;
                         }
                     }
@@ -216,11 +227,7 @@ impl RegionDefinition {
                 }
             }
         }
-        Ok(Self {
-            samples,
-            is_inside,
-            is_shape,
-        })
+        is_shape
     }
 
     /// Return finite sample rows without copying them.

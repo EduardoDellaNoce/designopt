@@ -2,8 +2,8 @@
 
 use designopt_core::{DesignBox, DesignEvaluation, Result};
 use designopt_regions::{
-    CandidateRegion, CornerCut, CornerRemovalRegion, PlanarRegion, Region, RegionSamplingOptions,
-    RegionSamplingTermination,
+    CandidateRegion, CornerCut, CornerRemovalRegion, PlanarRegion, PlanarRegionOptions, Region,
+    RegionSamplingOptions, RegionSamplingTermination, ShapeDefinition,
 };
 use designopt_sso::components::*;
 use designopt_sso::{LeannessPolicy, RequirementSpace};
@@ -19,10 +19,9 @@ fn interval_domain() -> DesignBox {
 /// Local rejection padding is completed in ordered coordinates; shape completions preserve their defining local rows.
 #[test]
 fn padding_and_shape_completions_preserve_local_evidence_and_caps() {
-    let layout = ComponentLayout::new(vec![vec![1], vec![0]], 2).unwrap();
+    let layout = ComponentLayout::new(vec![vec![2, 0], vec![1]], 3).unwrap();
     let domain = interval_domain();
-    // A planar interval tightens its proposal box to [0, 0.25], so it cannot produce rejection padding.
-    // The same accepted interval as a corner region retains the explicit unit proposal envelope.
+    // A corner interval now tightens its sampling box without changing its hard membership envelope.
     let clipped = CornerRemovalRegion::from_box(
         domain.clone(),
         domain.clone(),
@@ -31,7 +30,11 @@ fn padding_and_shape_completions_preserve_local_evidence_and_caps() {
     .unwrap()
     .with_evidence(array![[0.1], [0.9]].view())
     .unwrap();
-    assert_eq!(clipped.sampling_box(), &domain);
+    assert_eq!(clipped.membership_box(), Some(&domain));
+    assert_eq!(
+        clipped.sampling_box(),
+        &DesignBox::new(array![0.0], array![0.25]).unwrap()
+    );
     assert_eq!(
         clipped
             .classify(array![[0.1], [0.25], [0.9]].view())
@@ -39,6 +42,19 @@ fn padding_and_shape_completions_preserve_local_evidence_and_caps() {
             .is_inside,
         array![true, true, false]
     );
+    // A two-dimensional L-shaped region has a full unit sampling box and genuine rejection rows.
+    // It preserves the padding test's purpose after exact one-dimensional box tightening.
+    let plane_domain = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
+    let clipped = CornerRemovalRegion::from_box(
+        plane_domain.clone(),
+        plane_domain.clone(),
+        vec![CornerCut::new(array![0.25, 0.25], array![true, true]).unwrap()],
+    )
+    .unwrap()
+    .with_evidence(array![[0.1, 0.1], [0.9, 0.9]].view())
+    .unwrap();
+    assert_eq!(clipped.membership_box(), Some(&plane_domain));
+    assert_eq!(clipped.sampling_box(), &plane_domain);
     let bounded = designopt_regions::BoundingBoxRegion::from_box(
         domain.clone(),
         DesignBox::new(array![0.2], array![0.8]).unwrap(),
@@ -61,14 +77,14 @@ fn padding_and_shape_completions_preserve_local_evidence_and_caps() {
             .samples
             .rows()
             .into_iter()
-            .all(|row| row[1] <= 0.25 && row[0] >= 0.2 && row[0] <= 0.8)
+            .all(|row| !(row[2] > 0.25 && row[0] > 0.25) && row[1] >= 0.2 && row[1] <= 0.8)
     );
     assert!(
         sampled
             .padding_samples
             .rows()
             .into_iter()
-            .all(|row| row[1] > 0.25 && row[0] >= 0.2 && row[0] <= 0.8)
+            .all(|row| row[2] > 0.25 && row[0] > 0.25 && row[1] >= 0.2 && row[1] <= 0.8)
     );
     let simple = sample_component_shapes(
         &regions,
@@ -80,7 +96,13 @@ fn padding_and_shape_completions_preserve_local_evidence_and_caps() {
     .unwrap();
     assert_eq!(simple.termination, RegionSamplingTermination::Complete);
     assert_eq!(simple.samples.nrows(), 3);
-    assert!(simple.samples.rows().into_iter().any(|row| row[1] == 0.9));
+    assert!(
+        simple
+            .samples
+            .rows()
+            .into_iter()
+            .any(|row| row[2] == 0.9 && row[0] == 0.9)
+    );
     let advanced = sample_component_shapes(
         &regions,
         &layout,
@@ -96,7 +118,7 @@ fn padding_and_shape_completions_preserve_local_evidence_and_caps() {
             .samples
             .rows()
             .into_iter()
-            .all(|row| row[0] >= 0.2 && row[0] <= 0.8)
+            .all(|row| row[1] >= 0.2 && row[1] <= 0.8)
     );
     let cap = RegionSamplingOptions {
         maximum_proposals: Some(0),
@@ -160,6 +182,11 @@ fn workflow_reuse_and_auxiliary_rows_do_not_add_model_evaluations() {
     let domain = interval_domain();
     let layout = ComponentLayout::new(vec![vec![0]], 1).unwrap();
     let region = PlanarRegion::new(domain.clone(), Vec::new())
+        .unwrap()
+        .with_options(PlanarRegionOptions {
+            shape_definition: ShapeDefinition::ExtremesAndAnchors,
+            ..Default::default()
+        })
         .unwrap()
         .with_evidence(array![[0.0], [1.0]].view())
         .unwrap();

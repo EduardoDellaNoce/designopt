@@ -43,9 +43,12 @@ fn names_preserve_requirement_space_and_search_policies() {
     );
     check_names(
         &[
-            (TrimmingOrderMode::LowToHigh, "low_to_high"),
-            (TrimmingOrderMode::HighToLow, "high_to_low"),
-            (TrimmingOrderMode::Both, "both"),
+            (TrimmingOrderMode::ScoreAscending, "score-ascending"),
+            (TrimmingOrderMode::ScoreDescending, "score-descending"),
+            (
+                TrimmingOrderMode::ScoreAscendingThenDescending,
+                "score-ascending-then-descending",
+            ),
             (TrimmingOrderMode::Random, "random"),
         ],
         TrimmingOrderMode::as_str,
@@ -71,7 +74,13 @@ fn names_preserve_requirement_space_and_search_policies() {
     );
     assert_eq!(RequirementSpace::default().as_str(), "omega2");
     assert_eq!(TrimmingPasses::default().as_str(), "full");
-    assert_eq!(TrimmingOrderMode::default().as_str(), "both");
+    assert_eq!(
+        TrimmingOrderMode::default().as_str(),
+        "score-ascending-then-descending"
+    );
     assert_eq!(LeannessPolicy::default().as_str(), "always");
     assert_eq!(GrowthAdaptation::default().as_str(), "volume");
+    for retired in ["both", "low_to_high", "high_to_low", "score-both"] {
+        assert_eq!(TrimmingOrderMode::from_name(retired), None);
+    }
 }

@@ -147,6 +147,11 @@ fn planar_options(dictionary: Option<&Value>) -> BridgeResult<PlanarRegionOption
         for (key, value) in dictionary.as_record()? {
             match key.as_str() {
                 "tolerance" => options.tolerance = read(value)?,
+                "shape_definition" => {
+                    options.shape_definition =
+                        designopt_regions::ShapeDefinition::parse(value.as_text()?)
+                            .map_err(region_error)?
+                }
                 "measure_samples" => options.measure_samples = read(value)?,
                 "measure_estimation_factor" => options.measure_estimation_factor = read(value)?,
                 "normalize_growth_direction" => options.normalize_growth_direction = read(value)?,
@@ -199,8 +204,10 @@ fn corner_options(dictionary: Option<&Value>) -> BridgeResult<CornerRegionOption
                 "measure_samples" => options.measure_samples = read(value)?,
                 "measure_estimation_factor" => options.measure_estimation_factor = read(value)?,
                 "detach_tolerance" => options.detach_tolerance = read(value)?,
-                "include_anchors_in_shape_definition" => {
-                    options.include_anchors_in_shape_definition = read(value)?
+                "shape_definition" => {
+                    options.shape_definition =
+                        designopt_regions::ShapeDefinition::parse(value.as_text()?)
+                            .map_err(region_error)?
                 }
                 "normalize_growth_direction" => options.normalize_growth_direction = read(value)?,
                 "check_redundant_trimming_growth" => {
@@ -217,6 +224,8 @@ fn corner_options(dictionary: Option<&Value>) -> BridgeResult<CornerRegionOption
                 }
                 "check_redundancy_cadence" => options.check_redundancy_cadence = read(value)?,
                 "redundancy_maximum_cells" => options.redundancy_maximum_cells = read(value)?,
+                "redundancy_neighbor_count" => options.redundancy_neighbor_count = read(value)?,
+                "sampling_box_maximum_points" => options.sampling_box_maximum_points = read(value)?,
                 "perform_detailed_redundancy_check" => {
                     options.perform_detailed_redundancy_check = read(value)?
                 }

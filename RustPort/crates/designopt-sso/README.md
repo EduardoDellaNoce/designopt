@@ -6,6 +6,11 @@ One design occupies one matrix row. Coordinates and deficits use double precisio
 
 `RequirementSpace`, `TrimmingPasses`, `TrimmingOrderMode`, `LeannessPolicy`, and `GrowthAdaptation`
 own their exact workflow names through `as_str` and `from_name`. Unknown names return `None`.
+Trimming orders use `score-ascending`, `score-descending`, `score-ascending-then-descending`, and `random` only.
+Native component trimming keeps its thorough `Full` default. PythonPort uses `Reduced` by default.
+Native model-work controls also remain available after PythonPort removed its implicit ledger.
+The [component guide](COMPONENTS.md) explains guarded replay, pooled shape sampling, and incomplete convergence evidence.
+The [evaluation guide](evaluation.md) explains optional verified compensation records and native work counts.
 The language adapters use these native rules. Search defaults and archive serialization stay unchanged.
 
 ## Run the box workflow

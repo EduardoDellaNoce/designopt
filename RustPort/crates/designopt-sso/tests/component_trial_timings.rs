@@ -44,7 +44,7 @@ fn selected_box_cuts_preserve_prior_evidence_without_trial_constructions() {
     let scores = array![-1.0, -1.0, 1.0];
     let options = ComponentTrimmingOptions {
         passes: TrimmingPasses::Single,
-        order: TrimmingOrderMode::LowToHigh,
+        order: TrimmingOrderMode::ScoreAscending,
         maximum_candidates: Some(1),
         retain_diagnostics: false,
         ..Default::default()
@@ -85,6 +85,12 @@ fn selected_box_cuts_preserve_prior_evidence_without_trial_constructions() {
         assert_eq!(result.applied_box_components, vec![0]);
         assert!(result.search_complete);
         assert_eq!(result.candidates_evaluated, 1);
+        assert!(result.trial_membership_requests > 0);
+        assert_eq!(
+            result.trial_membership_rows,
+            3 * result.trial_membership_requests
+        );
+        assert_eq!(result.trial_membership_classification_calls, 0);
         assert_eq!(result.is_inside, acceptable);
         let region = &result.candidate_regions[0];
         assert_eq!(
@@ -160,6 +166,9 @@ fn whole_trimmer_internal_durations_remain_unavailable() {
         &samples
     );
     assert_eq!(result.status, ComponentTrimStatus::CompletionUnavailable);
+    assert_eq!(result.trial_membership_requests, 0);
+    assert_eq!(result.trial_membership_rows, 0);
+    assert_eq!(result.trial_membership_classification_calls, 0);
 }
 
 /// Progress receives native times without histories. Rollback, no-trim, and opaque times remain unavailable.

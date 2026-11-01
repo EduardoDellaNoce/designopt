@@ -4,7 +4,7 @@
 use designopt_surrogate::{
     DesignOptError, GaussianBasis, GaussianKernel, GaussianProcessOptions,
     GaussianProcessSurrogate, OptimizationDirection, PredictionModel, ResponseLimits,
-    TrainableModel, UncertaintyKind, expected_improvement, gaussian_misclassification_acquisition,
+    TrainableModel, UncertaintyKind, expected_improvement, gaussian_straddle_acquisition,
     maximum_uncertainty,
 };
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice, array};
@@ -218,7 +218,7 @@ fn repeated_query_rows_keep_exact_acquisition_ties_across_prediction_blocks() {
     .unwrap();
     let scores = [
         maximum_uncertainty(&prediction).unwrap(),
-        gaussian_misclassification_acquisition(&prediction, &limits, 2.0).unwrap(),
+        gaussian_straddle_acquisition(&prediction, &limits, 2.0).unwrap(),
         expected_improvement(&prediction, 0, -0.5, 0.01, OptimizationDirection::Minimize).unwrap(),
     ];
     for scores in scores {

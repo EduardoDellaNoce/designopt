@@ -39,14 +39,15 @@ pub enum TrimmingPasses {
 
 /// Order requested exclusions by their performance score.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
 pub enum TrimmingOrderMode {
     /// Stable ascending scores.
-    LowToHigh,
+    ScoreAscending,
     /// Stable descending scores. Equal scores retain their original order.
-    HighToLow,
+    ScoreDescending,
     /// Examine ascending and descending scores independently.
     #[default]
-    Both,
+    ScoreAscendingThenDescending,
     /// Shuffle exclusions with the run's explicit generator.
     Random,
 }
@@ -122,23 +123,23 @@ impl TrimmingPasses {
 }
 
 impl TrimmingOrderMode {
-    /// Return the exact lowercase workflow name without changing archive serialization.
+    /// Return the exact workflow name used by host options and native serialization.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::LowToHigh => "low_to_high",
-            Self::HighToLow => "high_to_low",
-            Self::Both => "both",
+            Self::ScoreAscending => "score-ascending",
+            Self::ScoreDescending => "score-descending",
+            Self::ScoreAscendingThenDescending => "score-ascending-then-descending",
             Self::Random => "random",
         }
     }
 
     /// Parse an exact workflow name, or return None for an unsupported name.
-    /// Accept `low_to_high`, `high_to_low`, `both`, `random`. Do not fold case or add aliases.
+    /// Accept `score-ascending`, `score-descending`, `score-ascending-then-descending`, `random`. Do not fold case or add aliases.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
-            "low_to_high" => Some(Self::LowToHigh),
-            "high_to_low" => Some(Self::HighToLow),
-            "both" => Some(Self::Both),
+            "score-ascending" => Some(Self::ScoreAscending),
+            "score-descending" => Some(Self::ScoreDescending),
+            "score-ascending-then-descending" => Some(Self::ScoreAscendingThenDescending),
             "random" => Some(Self::Random),
             _ => None,
         }
@@ -214,6 +215,9 @@ pub enum SsoTerminationReason {
     WorkLimit,
     /// A required geometry calculation was unavailable.
     GeometryUnavailable,
+    /// The last attempted exploration convergence comparison was unavailable.
+    /// A diagnostic-only comparison under fixed iterations does not set this reason.
+    GeometryIncomplete,
     /// The total evaluator row cap was reached or refused a batch.
     EvaluationLimit,
     /// The consolidation row cap was reached or refused a batch.
@@ -253,6 +257,7 @@ pub(crate) struct TerminationFacts {
     pub useful_witness: bool,
     pub consolidation_pure: bool,
     pub exploration_converged: bool,
+    pub geometry_incomplete: bool,
     pub work_stop: Option<SsoTerminationReason>,
     pub incomplete_trim: Option<SsoTerminationReason>,
     pub total_refused: bool,
@@ -305,6 +310,13 @@ impl TerminationFacts {
         }
         if reasons.is_empty() {
             reasons.push(IterationLimit);
+        }
+        if self.geometry_incomplete {
+            if reasons == [IterationLimit] {
+                reasons.insert(0, GeometryIncomplete);
+            } else {
+                reasons.push(GeometryIncomplete);
+            }
         }
         reasons
     }
@@ -501,7 +513,7 @@ impl Default for BoxSsoOptions {
             fixed_exploration_iterations: true,
             fixed_consolidation_iterations: true,
             save_geometry_change: false,
-            trimming_order: TrimmingOrderMode::Both,
+            trimming_order: TrimmingOrderMode::ScoreAscendingThenDescending,
             trimming: TrimOptions::default(),
             apply_leanness: LeannessPolicy::Always,
             retain_history: true,

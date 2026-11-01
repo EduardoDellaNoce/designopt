@@ -125,7 +125,13 @@ fn leanness_order(
     rng: &mut impl Rng,
     ordering: Option<&mut dyn BoxOrdering>,
 ) -> Result<Vec<usize>> {
-    let orders = trimming_order_with(exclude, scores, TrimmingOrderMode::LowToHigh, rng, ordering)?;
+    let orders = trimming_order_with(
+        exclude,
+        scores,
+        TrimmingOrderMode::ScoreAscending,
+        rng,
+        ordering,
+    )?;
     let rows = orders.first().map_or(0, Vec::len);
     Ok((0..rows)
         .flat_map(|row| orders.iter().map(move |order| order[row]))

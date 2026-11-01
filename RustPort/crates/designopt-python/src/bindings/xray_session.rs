@@ -743,6 +743,11 @@ impl PyXRaySession {
 
     /// Bind one callable original evaluator and its live configuration_snapshot declaration, without evaluating sample rows.
     fn bind_evaluator(&mut self, py: Python<'_>, evaluator: Bound<'_, PyAny>) -> PyResult<()> {
+        if self.inner.domain.config().sample_data.is_some() {
+            return Err(PyValueError::new_err(
+                "stored observations cannot bind an evaluator",
+            ));
+        }
         if !evaluator.is_callable() {
             return Err(PyTypeError::new_err("XRay evaluator must be callable"));
         }
@@ -762,6 +767,11 @@ impl PyXRaySession {
     /// Bind an optional custom sampler and its live declaration; None restores the native sampler selected by configuration.
     #[pyo3(signature = (sampler=None))]
     fn bind_sampler(&mut self, py: Python<'_>, sampler: Option<Bound<'_, PyAny>>) -> PyResult<()> {
+        if self.inner.domain.config().sample_data.is_some() && sampler.is_some() {
+            return Err(PyValueError::new_err(
+                "stored observations cannot bind a sampler",
+            ));
+        }
         if sampler
             .as_ref()
             .is_some_and(|sampler| !sampler.is_callable())
@@ -871,6 +881,30 @@ impl PyXRaySession {
         control: Option<&PyXRayJobControl>,
         #[pyo3(from_py_with = super::scalars::checked_extract)] maximum_seconds: Option<f64>,
     ) -> PyResult<PyCheckedXRayResult> {
+        let stored_domain = {
+            let session = slf.borrow(py);
+            take_error(&session.errors)?;
+            session
+                .inner
+                .domain
+                .config()
+                .sample_data
+                .as_ref()
+                .map(|_| session.inner.domain.clone())
+        };
+        if let Some(domain) = stored_domain {
+            let (control, _) = control_for(&domain, control, maximum_seconds)?;
+            let result = designopt_xray::compute_stored_projections(
+                &domain.snapshot().map_err(xray_error)?,
+                seed,
+                &control,
+            )
+            .map_err(xray_error)?;
+            return Ok(PyCheckedXRayResult {
+                inner: JobResult::Projections(Box::new(result)),
+                progress: Some(control.progress().map_err(xray_error)?),
+            });
+        }
         let (domain, evaluator, sampler, sampler_inputs, version) = {
             let session = slf.borrow(py);
             take_error(&session.errors)?;
@@ -938,6 +972,11 @@ impl PyXRaySession {
         control: Option<&PyXRayJobControl>,
         #[pyo3(from_py_with = super::scalars::checked_extract)] maximum_seconds: Option<f64>,
     ) -> PyResult<PyCheckedXRayResult> {
+        if slf.borrow(py).inner.domain.config().sample_data.is_some() {
+            return Err(PyValueError::new_err(
+                "stored observations use trim_stored_box, not model optimization",
+            ));
+        }
         let (domain, evaluator, sampler, sampler_inputs, version) = {
             let session = slf.borrow(py);
             take_error(&session.errors)?;
@@ -1216,6 +1255,23 @@ impl PyXRaySession {
             &super::scientific_io::workbook_limits(workbook_limits)?,
         )
         .map_err(xray_error)
+    }
+
+    /// Select an observed-only box without mutating the session. Installing its bounds is a separate explicit edit.
+    /// None uses reduced passes and a 200-pass cap. No sampling or model evaluation occurs.
+    #[pyo3(signature = (*, options=None, seed=0))]
+    fn trim_stored_box<'py>(
+        &self,
+        py: Python<'py>,
+        options: Option<&Bound<'py, PyDict>>,
+        #[pyo3(from_py_with = super::scalars::checked_extract)] seed: u64,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let options = options
+            .map(|value| super::sso::sso_options(Some(value)))
+            .transpose()?;
+        let result = designopt_xray::trim_stored_box(&self.inner.domain, options.as_ref(), seed)
+            .map_err(xray_error)?;
+        super::xray::stored_box_to_python(py, result)
     }
 }
 

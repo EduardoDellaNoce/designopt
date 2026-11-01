@@ -89,7 +89,7 @@ fn equal_scores_preserve_original_order_in_both_directions() -> Result<()> {
     let orders = trimming_order(
         array![true, true, true].view(),
         array![2.0, 2.0, 1.0].view(),
-        TrimmingOrderMode::Both,
+        TrimmingOrderMode::ScoreAscendingThenDescending,
         &mut rng,
     )?;
     assert_eq!(orders, vec![vec![2, 0, 1], vec![0, 1, 2]]);

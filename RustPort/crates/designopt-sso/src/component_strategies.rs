@@ -9,7 +9,7 @@
 
 use crate::components::{
     ComponentCutRanking, ComponentCutRecord, ComponentLayout, ComponentTrimResult,
-    ComponentTrimStatus, ComponentTrimmingOptions,
+    ComponentTrimStatus, ComponentTrimmingOptions, ProposalCache, ProposalCacheKey,
 };
 use crate::models::TrimmingTimings;
 use crate::{BoxOrdering, TrimmingPasses, trimming_order_with};
@@ -21,7 +21,7 @@ use designopt_regions::{
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use rand::RngCore;
 use serde::Serialize;
-use std::time::Instant;
+use std::{rc::Rc, time::Instant};
 
 /// A callback failure or an explicitly unavailable geometric observation.
 #[derive(Debug, Clone)]
@@ -651,7 +651,7 @@ pub fn trim_components_with_strategies(
             (None, None)
         }
     };
-    let counts = Counts::new(input, &selected.inside, &selected.inside);
+    let counts = Counts::new(input, &selected.inside, &selected.inside, &selected.inside);
     let status = if tracker
         .work
         .unavailable
@@ -692,6 +692,9 @@ pub fn trim_components_with_strategies(
         residual_exclusions: counts.residual,
         passes_completed: tracker.work.passes_completed,
         candidates_evaluated: tracker.work.trial_regions + tracker.work.final_regions,
+        trial_membership_requests: tracker.trial_membership_requests,
+        trial_membership_rows: tracker.trial_membership_rows,
+        trial_membership_classification_calls: tracker.trial_membership_classification_calls,
         search_complete: status == ComponentTrimStatus::Complete,
         status,
         geometry_status: tracker.work.unavailable.first().copied(),
@@ -710,6 +713,9 @@ struct Tracker {
     limits: ComponentStrategyLimits,
     work: ComponentStrategyWork,
     timings: TrimmingTimings,
+    trial_membership_requests: usize,
+    trial_membership_rows: usize,
+    trial_membership_classification_calls: usize,
 }
 
 impl Tracker {
@@ -720,6 +726,9 @@ impl Tracker {
             limits: limits.clone(),
             work: ComponentStrategyWork::default(),
             timings: TrimmingTimings::default(),
+            trial_membership_requests: 0,
+            trial_membership_rows: 0,
+            trial_membership_classification_calls: 0,
         }
     }
     /// Retain a distinct unavailable reason in encounter order.
@@ -808,7 +817,7 @@ impl Tracker {
         self.complete_membership(admission, samples.nrows(), 1);
         Ok(result.is_inside)
     }
-    /// Return optional exact box trial labels after admitting their physical membership rows.
+    /// Return optional exact box or guarded hull labels after admitting all known helper work.
     /// Finite local samples and aligned retained labels follow the region helper's fallback contract.
     /// Pure preparation and fallback perform no membership work. Other regions never invoke providers here.
     fn trial_membership(
@@ -817,17 +826,46 @@ impl Tracker {
         samples: ArrayView2<'_, f64>,
         retained: ArrayView1<'_, bool>,
     ) -> ComponentStrategyResult<Option<Array1<bool>>> {
-        let Some(rows) = source.trimming_trial_membership_rows(samples, retained)? else {
+        self.trial_membership_requests += 1;
+        let Some(work) =
+            source.trimming_trial_work(samples, retained, &self.options.geometry_work)?
+        else {
             return Ok(None);
         };
+        let constructions = self
+            .work
+            .trial_regions
+            .checked_add(self.work.final_regions)
+            .and_then(|count| count.checked_add(work.region_constructions))
+            .ok_or_else(|| missing(GeometryStatus::WorkLimit))?;
+        if self
+            .options
+            .maximum_candidates
+            .is_some_and(|cap| constructions > cap)
+        {
+            return Err(missing(GeometryStatus::WorkLimit));
+        }
         let admission = self.admit_membership(
             source,
             ComponentMembershipOperation::TrialMembership,
-            rows,
-            0,
+            work.membership_rows,
+            work.classification_calls,
         )?;
-        let labels = source.trimming_trial_membership(samples, retained)?;
-        self.complete_membership(admission, if labels.is_some() { rows } else { 0 }, 0);
+        self.work.trial_regions += work.region_constructions;
+        let labels = source.trimming_trial_membership_with_policy(
+            samples,
+            retained,
+            &self.options.geometry_work,
+        )?;
+        let completed = usize::from(labels.is_some());
+        self.complete_membership(
+            admission,
+            completed * work.membership_rows,
+            completed * work.classification_calls,
+        );
+        self.work.classification_calls += completed * work.classification_calls;
+        self.trial_membership_rows += completed * work.membership_rows;
+        self.trial_membership_classification_calls += completed * work.classification_calls;
         Ok(labels)
     }
     /// Attach final evidence under the same caps. A hull also classifies its appended boundary vertices.
@@ -1071,6 +1109,23 @@ struct State {
     cuts: Vec<ComponentPassCut>,
 }
 
+/// Native-only replay state after a selected cut, including the complete retained evidence.
+#[derive(Clone)]
+struct StrategyPassPrefix {
+    regions: Vec<Rc<Region>>,
+    inside: Array1<bool>,
+    diagnostics: Vec<ComponentCutRecord>,
+    cuts: Vec<ComponentPassCut>,
+    component_inside: Vec<Rc<Array1<bool>>>,
+    region_tokens: Vec<usize>,
+}
+
+/// Before its first departure, protecting an anchor cannot change the built-in decisions.
+struct StrategyPassReplay {
+    exit_step: Vec<usize>,
+    states: Vec<(usize, StrategyPassPrefix)>,
+}
+
 /// Pure sample counts. They do not request geometric measures.
 #[derive(Clone)]
 struct Counts {
@@ -1085,7 +1140,12 @@ struct Counts {
 
 impl Counts {
     /// Count global and component-local populations from aligned authoritative sample labels.
-    fn new(input: ComponentTrimmingInput<'_>, inside: &Array1<bool>, local: &Array1<bool>) -> Self {
+    fn new(
+        input: ComponentTrimmingInput<'_>,
+        inside: &Array1<bool>,
+        local: &Array1<bool>,
+        local_before: &Array1<bool>,
+    ) -> Self {
         let n = input.samples.nrows();
         Self {
             viable: (0..n)
@@ -1102,7 +1162,7 @@ impl Counts {
                 .filter(|&i| local[i] && input.acceptable[i] && input.useful[i])
                 .count(),
             local_removed: (0..n)
-                .filter(|&i| !local[i] && !input.acceptable[i])
+                .filter(|&i| local_before[i] && !local[i] && !input.acceptable[i])
                 .count(),
             local_nonexcluded: (0..n).filter(|&i| local[i] && input.acceptable[i]).count(),
         }
@@ -1223,6 +1283,30 @@ fn native_trim_with_initial(
     if !(0..rows).any(|i| initial_inside[i] && viable[i]) {
         return Ok(best);
     }
+    let local_points: Vec<Array2<f64>> = input
+        .layout
+        .indices()
+        .iter()
+        .map(|indices| input.samples.select(Axis(1), indices))
+        .collect();
+    // Custom rankers and providers keep every observable call. Operation caps keep their
+    // existing physical schedule. Only uncapped, deterministic native passes use replay.
+    let reuse_enabled = options.ranking == ComponentCutRanking::SampleCounts
+        && rankers.cut.is_none()
+        && rankers.component.is_none()
+        && rankers.pass.is_none()
+        && options.maximum_candidates.is_none()
+        && tracker.limits.maximum_geometry_queries.is_none()
+        && tracker.limits.maximum_membership_evaluations.is_none()
+        && input
+            .regions
+            .iter()
+            .all(|region| !matches!(region, Region::Dynamic(_)));
+    let replay_enabled = reuse_enabled && options.passes != TrimmingPasses::Single;
+    let mut replays: Vec<Option<StrategyPassReplay>> =
+        (0..request.orders.len()).map(|_| None).collect();
+    let mut proposal_cache = ProposalCache::new();
+    let mut next_region_token = input.regions.len();
     let anchors: Vec<Option<usize>> = std::iter::once(None)
         .chain(
             (0..rows)
@@ -1239,7 +1323,7 @@ fn native_trim_with_initial(
             continue;
         }
         let mut anchor_best: Option<(Vec<f64>, Array1<bool>)> = None;
-        for order in request.orders {
+        for (order_index, order) in request.orders.iter().enumerate() {
             if tracker
                 .options
                 .maximum_passes
@@ -1255,7 +1339,71 @@ fn native_trim_with_initial(
                 cuts: Vec::new(),
             };
             let mut local_inside = initial.clone();
-            for &target in order {
+            let mut region_tokens: Vec<usize> = (0..input.regions.len()).collect();
+            let mut first_step = 0usize;
+            if replay_enabled && let Some(anchor) = anchor {
+                let replay = replays[order_index]
+                    .as_ref()
+                    .expect("unanchored pass ran first");
+                first_step = replay.exit_step[anchor];
+                let prefix = &replay
+                    .states
+                    .iter()
+                    .rev()
+                    .find(|(step, _)| *step <= first_step)
+                    .expect("initial prefix is retained")
+                    .1;
+                state = State {
+                    regions: prefix
+                        .regions
+                        .iter()
+                        .map(|region| region.as_ref().clone())
+                        .collect(),
+                    inside: prefix.inside.clone(),
+                    diagnostics: prefix.diagnostics.clone(),
+                    cuts: prefix.cuts.clone(),
+                };
+                for cut in &mut state.cuts {
+                    cut.anchor = Some(anchor);
+                }
+                for diagnostic in &mut state.diagnostics {
+                    diagnostic.anchor = Some(anchor);
+                }
+                local_inside = prefix
+                    .component_inside
+                    .iter()
+                    .map(|mask| mask.as_ref().clone())
+                    .collect();
+                region_tokens = prefix.region_tokens.clone();
+            }
+            let record_replay = replay_enabled && anchor.is_none();
+            let mut shared_regions: Vec<Rc<Region>> = if record_replay {
+                state.regions.iter().cloned().map(Rc::new).collect()
+            } else {
+                Vec::new()
+            };
+            let mut shared_members: Vec<Rc<Array1<bool>>> = if record_replay {
+                local_inside.iter().cloned().map(Rc::new).collect()
+            } else {
+                Vec::new()
+            };
+            if record_replay {
+                replays[order_index] = Some(StrategyPassReplay {
+                    exit_step: vec![order.len(); rows],
+                    states: vec![(
+                        0,
+                        StrategyPassPrefix {
+                            regions: shared_regions.clone(),
+                            inside: state.inside.clone(),
+                            diagnostics: state.diagnostics.clone(),
+                            cuts: state.cuts.clone(),
+                            component_inside: shared_members.clone(),
+                            region_tokens: region_tokens.clone(),
+                        },
+                    )],
+                });
+            }
+            for (step, &target) in order.iter().enumerate().skip(first_step) {
                 if !state.inside[target] {
                     continue;
                 }
@@ -1264,9 +1412,7 @@ fn native_trim_with_initial(
                 let previous_apply = tracker.timings.apply;
                 let mut choices: Vec<(Vec<f64>, Candidate)> = Vec::new();
                 for (component, component_members) in local_inside.iter().enumerate() {
-                    let local = input
-                        .samples
-                        .select(Axis(1), &input.layout.indices()[component]);
+                    let local = &local_points[component];
                     let indices: Vec<usize> = (0..rows).filter(|&i| component_members[i]).collect();
                     let Some(target_local) = indices.iter().position(|&i| i == target) else {
                         continue;
@@ -1274,19 +1420,46 @@ fn native_trim_with_initial(
                     let members = local.select(Axis(0), &indices);
                     let keep =
                         Array1::from_iter(indices.iter().map(|&i| state.inside[i] && viable[i]));
-                    let proposals = match tracker.propose(
-                        &state.regions[component],
-                        members.view(),
-                        target_local,
-                        keep.view(),
-                    ) {
+                    let key =
+                        (reuse_enabled && exact_masks(&state.regions[component])).then(|| {
+                            ProposalCacheKey::new(
+                                region_tokens[component],
+                                target,
+                                component_members,
+                                &Array1::from_shape_fn(rows, |row| {
+                                    state.inside[row] && viable[row]
+                                }),
+                            )
+                        });
+                    let cached = key
+                        .as_ref()
+                        .and_then(|key| proposal_cache.get(key))
+                        .cloned();
+                    let reused = cached.is_some();
+                    let proposed = if let Some(proposals) = cached {
+                        Ok(proposals)
+                    } else {
+                        let proposed = tracker.propose(
+                            &state.regions[component],
+                            members.view(),
+                            target_local,
+                            keep.view(),
+                        );
+                        if let (Some(key), Ok(proposals)) = (key, &proposed) {
+                            proposal_cache.insert(key, proposals.clone());
+                        }
+                        proposed
+                    };
+                    let proposals = match proposed {
                         Ok(value) => value,
                         Err(error) => {
                             unavailable_or_error(error, tracker)?;
                             continue;
                         }
                     };
-                    tracker.work.proposals_generated += proposals.len();
+                    if !reused {
+                        tracker.work.proposals_generated += proposals.len();
+                    }
                     let mut selected: Option<(Vec<f64>, Candidate)> = None;
                     for proposal in proposals {
                         tracker.work.proposals_considered += 1;
@@ -1302,7 +1475,7 @@ fn native_trim_with_initial(
                         }
                         let product =
                             Array1::from_shape_fn(rows, |i| state.inside[i] && retained[i]);
-                        let counts = Counts::new(input, &product, &retained);
+                        let counts = Counts::new(input, &product, &retained, component_members);
                         let mut candidate = Candidate {
                             keeps_anchor: false,
                             component,
@@ -1340,6 +1513,7 @@ fn native_trim_with_initial(
                                     input,
                                     &candidate.inside,
                                     &candidate.component_inside,
+                                    component_members,
                                 );
                                 Ok::<_, ComponentStrategyError>(())
                             })() {
@@ -1430,7 +1604,20 @@ fn native_trim_with_initial(
                     tracker.timings.apply += apply_start.elapsed().as_secs_f64();
                     match accepted {
                         Ok(Some((region, local, product))) => {
+                            if record_replay {
+                                let replay =
+                                    replays[order_index].as_mut().expect("recording prefix");
+                                for row in 0..rows {
+                                    if state.inside[row] && !product[row] {
+                                        replay.exit_step[row] = step;
+                                    }
+                                }
+                            }
                             state.regions[component] = region;
+                            region_tokens[component] = next_region_token;
+                            next_region_token = next_region_token
+                                .checked_add(1)
+                                .ok_or_else(|| invalid("component state token exhausted"))?;
                             local_inside[component] = local;
                             state.inside = product;
                             state.cuts.push(ComponentPassCut {
@@ -1440,8 +1627,12 @@ fn native_trim_with_initial(
                                 cut: candidate.cut.clone(),
                             });
                             if options.retain_diagnostics {
-                                let counts =
-                                    Counts::new(input, &state.inside, &local_inside[component]);
+                                let counts = Counts::new(
+                                    input,
+                                    &state.inside,
+                                    &local_inside[component],
+                                    &local_inside[component],
+                                );
                                 let (measure, status) = match measure_product(
                                     &state.regions,
                                     input,
@@ -1476,6 +1667,27 @@ fn native_trim_with_initial(
                                     measure_status: status,
                                 });
                             }
+                            if record_replay {
+                                shared_regions[component] =
+                                    Rc::new(state.regions[component].clone());
+                                shared_members[component] =
+                                    Rc::new(local_inside[component].clone());
+                                replays[order_index]
+                                    .as_mut()
+                                    .expect("recording prefix")
+                                    .states
+                                    .push((
+                                        step + 1,
+                                        StrategyPassPrefix {
+                                            regions: shared_regions.clone(),
+                                            inside: state.inside.clone(),
+                                            diagnostics: state.diagnostics.clone(),
+                                            cuts: state.cuts.clone(),
+                                            component_inside: shared_members.clone(),
+                                            region_tokens: region_tokens.clone(),
+                                        },
+                                    ));
+                            }
                             break;
                         }
                         Ok(None) => {}
@@ -1488,7 +1700,7 @@ fn native_trim_with_initial(
                     .max(0.0);
             }
             tracker.work.passes_completed += 1;
-            let counts = Counts::new(input, &state.inside, &state.inside);
+            let counts = Counts::new(input, &state.inside, &state.inside, &state.inside);
             let rank = if let Some(ranker) = rankers.pass.as_mut() {
                 tracker.work.ranking_calls += 1;
                 let pass = tracker.work.passes_completed - 1;

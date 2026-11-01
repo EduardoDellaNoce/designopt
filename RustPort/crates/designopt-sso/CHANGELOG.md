@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Correct component-local exclusion ranking. A cut receives credit only for rejected rows inside that component before the cut.
+  Previously outside rows no longer improve its rank. Seeded component searches can select different geometry.
+- Use only `score-ascending`, `score-descending`, `score-ascending-then-descending`, and `random` for trimming orders.
+  The Rust variants and serialized names use the same terms. Retired spellings have no aliases.
+- Report `geometry-incomplete` when the last attempted nonfixed exploration convergence comparison was unavailable.
+  Stronger reasons retain priority. Fixed-iteration diagnostics alone do not add this reason.
+- Replay safe native anchored component passes from the unanchored prefix. Reuse exact planar/corner proposals with equal state and masks.
+  Custom providers, custom rankers, and capped strategy schedules retain their complete calls. Logical pass counts remain unchanged.
+  Physical constructions and membership work count only operations that actually ran. Prefixes share unchanged regions within the call.
+- Separate exact-membership helper requests, successfully returned rows, and confirmed scored-classification calls from construction counts.
+  These coordinator counters remain available without detailed diagnostics. Opaque callback-internal work remains unobserved.
+- Pool advanced shape complements for uncapped built-in native sampling. Only needed complement components receive draws.
+  Custom, dynamic-provider, and capped routes retain their calls. This changes random draws and can change later seeded geometry.
+- Rank eligible convex-hull trials with the region's guarded exact-membership helper under the same geometry policy.
+  Admit its construction and classification cost before execution. Every selected helper result receives a complete final update.
+- Rename compensation controls to `do_not_optimize_if_initial_is_valid` and `include_invalid_in_closest`.
+  Add optional `retention.base_evaluations` and verified `base_evaluation_records_optimization` without extra model calls.
+- Retain the native explicit model-work API and the `Full` component-search default. PythonPort now omits its ledger and defaults to `Reduced`.
+  These native capabilities remain deliberate differences. No speedup is claimed without runtime measurements.
+
 - Add exact `as_str` and `from_name` workflow names for requirement spaces, trimming passes/order, leanness, and growth adaptation.
   Share their mappings across adapters without changing search defaults or archive formats.
 

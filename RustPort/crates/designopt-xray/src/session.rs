@@ -75,13 +75,17 @@ pub struct OptimizationWorkPlan {
     pub consolidation_iterations: usize,
     pub evaluation_count: usize,
     pub largest_batch_size: usize,
-    pub hard_deadline_enforced: bool,
 }
 
 /// Plan the native SSO schedule without iterating its repeated tail or allocating sample matrices.
 /// Evaluation caps bound planned rows, not iteration limits. Whole-batch admission can use fewer rows. No X-Ray memory cap rejects work.
 pub fn plan_optimization(config: &XRayConfig) -> Result<OptimizationWorkPlan> {
     config.validate()?;
+    if config.sample_data.is_some() {
+        return Err(XRayError::InvalidInput(
+            "stored observations use trim_stored_box, not model optimization".into(),
+        ));
+    }
     let options = &config.optimization_options;
     let (exploration, consolidation) = options.phase_iterations()?;
     let schedule_rows = |schedule: &[usize], count: usize| -> Result<(usize, usize)> {
@@ -131,7 +135,6 @@ pub fn plan_optimization(config: &XRayConfig) -> Result<OptimizationWorkPlan> {
         consolidation_iterations: consolidation,
         evaluation_count: rows,
         largest_batch_size: ma.max(mb),
-        hard_deadline_enforced: false,
     })
 }
 
@@ -433,17 +436,38 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
             expected_plan.sample_count,
         )?;
     }
+    let stored = config.sample_data.is_some();
+    let expected_sampling_calls = if stored {
+        0
+    } else {
+        config.desired_pairs.len()
+    };
+    let expected_sampling_rows = if stored {
+        0
+    } else {
+        result.work_plan.sample_count
+    };
+    let expected_batches = if stored {
+        0
+    } else {
+        config.desired_pairs.len() * config.samples_per_pair.div_ceil(config.batch_size)
+    };
+    let source_evaluation = if stored {
+        Some(crate::stored::stored_evaluation_for_config(config)?)
+    } else {
+        None
+    };
     if config.numerical_configuration()? != result.producing_configuration.numerical_configuration
-        || result.sampling.calls != config.desired_pairs.len()
-        || result.sampling.returned_rows != result.work_plan.sample_count
+        || result.sampling.calls != expected_sampling_calls
+        || result.sampling.returned_rows != expected_sampling_rows
+        || (stored && result.sampling.prediction_work.is_some())
         || result
             .sampling
             .prediction_work
             .is_some_and(|work| work.rows > 0 && work.batches == 0)
         || result.work_plan != expected_plan
         || result.projections.len() != config.desired_pairs.len()
-        || result.evaluation_batches
-            != config.desired_pairs.len() * config.samples_per_pair.div_ceil(config.batch_size)
+        || result.evaluation_batches != expected_batches
         || !result.elapsed_seconds.is_finite()
         || result.elapsed_seconds < 0.0
     {
@@ -451,8 +475,17 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
             "projection record has inconsistent plan, count, or elapsed time".into(),
         ));
     }
-    for (p, &pair) in result.projections.iter().zip(&config.desired_pairs) {
-        let n = config.samples_per_pair;
+    for (panel, (p, &pair)) in result
+        .projections
+        .iter()
+        .zip(&config.desired_pairs)
+        .enumerate()
+    {
+        let n = if stored {
+            expected_plan.per_pair_counts[panel]
+        } else {
+            config.samples_per_pair
+        };
         let qp = config.quantities.len();
         let qf = config.physical_quantities.len();
         if p.pair != pair
@@ -489,10 +522,14 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
             p.physical_measure.as_ref().map(Array2::ncols),
             &p.numeric_channels,
         )?;
-        let chunks: Vec<usize> = (0..n)
-            .step_by(config.batch_size)
-            .map(|offset| config.batch_size.min(n - offset))
-            .collect();
+        let chunks: Vec<usize> = if stored {
+            vec![]
+        } else {
+            (0..n)
+                .step_by(config.batch_size)
+                .map(|offset| config.batch_size.min(n - offset))
+                .collect()
+        };
         if layout != expected_plan.numeric_channel_layout
             || p.numeric_channels.values().any(|channel| channel.rows != n)
             || p.chunk_lengths != chunks
@@ -505,6 +542,38 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
                     .collect::<Vec<_>>()
         {
             return Err(XRayError::InvalidInput("projection activation, batches, or numeric layout disagrees with its producing inputs".into()));
+        }
+        if let (Some(data), Some(output)) = (&config.sample_data, &source_evaluation) {
+            let rows = crate::projection_row_indices(config, pair)?;
+            if p.source_indices.as_ref() != Some(&rows)
+                || p.samples != data.design_samples().select(ndarray::Axis(0), &rows)
+                || p.performance_deficit
+                    != output
+                        .evaluation
+                        .performance_deficit()
+                        .select(ndarray::Axis(0), &rows)
+                || p.physical_deficit
+                    != output
+                        .evaluation
+                        .physical_feasibility_deficit()
+                        .select(ndarray::Axis(0), &rows)
+                || !p.numeric_channels.is_empty()
+                || (config.retain_raw_measures
+                    && (p.performance_measure.as_ref()
+                        != Some(&data.performance_measures().select(ndarray::Axis(0), &rows))
+                        || p.physical_measure.as_ref()
+                            != Some(&data.physical_measures().select(ndarray::Axis(0), &rows))))
+                || (!config.retain_raw_measures
+                    && (p.performance_measure.is_some() || p.physical_measure.is_some()))
+            {
+                return Err(XRayError::InvalidInput(
+                    "stored projection differs from its named source observations".into(),
+                ));
+            }
+        } else if p.source_indices.is_some() {
+            return Err(XRayError::InvalidInput(
+                "model projections cannot claim stored source row indices".into(),
+            ));
         }
         for (channel, width) in [(&p.performance_measure, qp), (&p.physical_measure, qf)] {
             if let Some(m) = channel

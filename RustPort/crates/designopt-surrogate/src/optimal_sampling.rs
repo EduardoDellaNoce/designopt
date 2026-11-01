@@ -6,7 +6,7 @@ use crate::{
     AcquisitionOptimizerOptions, BoxSamplingFunction, CandidateRequest, CandidateSelection,
     CandidateStrategy, Prediction, RegionalSamplingMode, ResponseLimits,
     SamplingAcquisitionOptimizer, SamplingAcquisitionProblem, SamplingOptimizationTrial,
-    SamplingTarget, gaussian_misclassification_acquisition, native_internal_acquisition_optimizer,
+    SamplingTarget, gaussian_straddle_acquisition, native_internal_acquisition_optimizer,
     novel_rows, uniform_design_box_sampler,
 };
 use designopt_core::{DesignOptError, Result};
@@ -293,7 +293,7 @@ fn sample_optimal(
         let prediction = checked_selected_prediction(prediction, designs.nrows(), target.output)?;
         let scores = match &mut callbacks.acquisition {
             Some(acquisition) => acquisition.score(&prediction, &limits, factor)?,
-            None => gaussian_misclassification_acquisition(&prediction, &limits, factor)?,
+            None => gaussian_straddle_acquisition(&prediction, &limits, factor)?,
         };
         if scores.len() != designs.nrows() || !scores.iter().all(|v| v.is_finite()) {
             return Err(DesignOptError::Numerical(

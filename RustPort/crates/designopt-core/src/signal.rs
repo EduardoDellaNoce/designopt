@@ -54,7 +54,7 @@ pub struct FilterOptions {
     /// Previous chunk state. This overrides startup values and the requested time constant.
     pub continuation_state: Option<FilterState>,
     /// Positive initial polynomial degree for derivative estimation. Defaults to three.
-    pub first_value_approximation_order: usize,
+    pub startup_polynomial_degree: usize,
 }
 
 impl Default for FilterOptions {
@@ -64,7 +64,7 @@ impl Default for FilterOptions {
             time_constant_policy: FilterTimeConstantPolicy::Clamp,
             initial_value: None,
             continuation_state: None,
-            first_value_approximation_order: 3,
+            startup_polynomial_degree: 3,
         }
     }
 }
@@ -113,7 +113,7 @@ pub fn derivative_with_low_pass_filter(
     signal: ArrayView1<'_, f64>,
     times: ArrayView1<'_, f64>,
     time_constant: f64,
-    first_value_approximation_order: usize,
+    startup_polynomial_degree: usize,
 ) -> Result<Array1<f64>> {
     Ok(filter_first_order(
         signal,
@@ -121,7 +121,7 @@ pub fn derivative_with_low_pass_filter(
         FilterKind::Derivative,
         &FilterOptions {
             time_constant,
-            first_value_approximation_order,
+            startup_polynomial_degree,
             ..Default::default()
         },
     )?
@@ -159,7 +159,7 @@ pub fn filter_first_order(
         || options
             .initial_value
             .is_some_and(|value| !value.is_finite())
-        || (kind == FilterKind::Derivative && options.first_value_approximation_order == 0)
+        || (kind == FilterKind::Derivative && options.startup_polynomial_degree == 0)
     {
         return Err(DesignOptError::InvalidInput("filter requires finite equal-length samples, advancing times, and positive finite time constants and startup order".into()));
     }
@@ -215,7 +215,7 @@ pub fn filter_first_order(
         } else if kind == FilterKind::LowPass {
             signal[0]
         } else {
-            initial_derivative(signal, times, options.first_value_approximation_order)?
+            initial_derivative(signal, times, options.startup_polynomial_degree)?
         };
         output[0] = initial;
         (initial, signal[0], times[0], tau, 1)

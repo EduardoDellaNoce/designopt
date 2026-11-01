@@ -62,7 +62,7 @@ fn actual_changed_geometry_can_advance_exploration_into_consolidation() {
     }
 }
 
-/// An unavailable optional comparison cannot stop exploration; actual reconstruction work survives disabled iteration storage.
+/// An unavailable convergence comparison does not certify convergence and remains visible without stored histories.
 #[test]
 fn comparison_work_caps_do_not_become_false_convergence_or_lost_counters() {
     let domain = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -111,10 +111,29 @@ fn comparison_work_caps_do_not_become_false_convergence_or_lost_counters() {
     assert_eq!(result.n_iterations, 3);
     assert_eq!(
         result.termination_reason,
-        ComponentTerminationReason::IterationLimit
+        ComponentTerminationReason::GeometryIncomplete
+    );
+    assert_eq!(
+        result.termination_reasons,
+        vec![
+            ComponentTerminationReason::GeometryIncomplete,
+            ComponentTerminationReason::IterationLimit
+        ]
     );
     assert_eq!(result.geometry_linear_programs, 0);
     assert!(result.geometry_cells > 0);
     assert!(result.iterations.is_empty());
     assert!(matches!(result.candidate_regions[0], Region::Planar(_)));
+    // A requested diagnostic under fixed iterations does not make convergence incomplete.
+    let fixed = ComponentSsoOptions {
+        fixed_exploration_iterations: true,
+        save_geometry_change: true,
+        ..options
+    };
+    let diagnostic =
+        optimize_components_seeded(&mut model, &initial, &domain, &layout, &fixed, 33).unwrap();
+    assert_eq!(
+        diagnostic.termination_reasons,
+        vec![ComponentTerminationReason::IterationLimit]
+    );
 }

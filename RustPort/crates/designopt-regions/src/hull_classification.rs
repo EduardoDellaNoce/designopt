@@ -319,6 +319,106 @@ impl ConvexHullRegion {
         let prior = self.refit_prior(policy)?;
         Ok(if mixed { prior.0.nrows() } else { 0 })
     }
+
+    /// Prove that one fresh native fit also has the final merged fit's exact inside-row order.
+    /// Finite aligned rows and mixed labels are required. Every prior row must occur in the query.
+    /// This stronger guard preserves failures of the full path's prior-evidence classification.
+    /// Pending hulls, signed-zero ambiguities, missing prior rows, and changed inside order use the full path.
+    pub(crate) fn has_exact_trial_fit(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        retained: ArrayView1<'_, bool>,
+    ) -> RegionResult<bool> {
+        validate_points(samples, self.bounds.dimension())?;
+        if samples.nrows() != retained.len() {
+            return Err(RegionError::InvalidInput(
+                "hull labels must match rows".into(),
+            ));
+        }
+        if !self.fitted
+            || !retained.iter().any(|value| *value)
+            || !retained.iter().any(|value| !*value)
+        {
+            return Ok(false);
+        }
+        let Some(prior) = &self.definition else {
+            return Ok(false);
+        };
+        if samples
+            .iter()
+            .chain(prior.samples().iter())
+            .any(|value| *value == 0.0 && value.is_sign_negative())
+            || !self.bounds.contains(samples)?.iter().all(|inside| *inside)
+            || prior
+                .samples()
+                .rows()
+                .into_iter()
+                .any(|row| !samples.rows().into_iter().any(|point| point == row))
+        {
+            return Ok(false);
+        }
+        // The full refit sorts with this exact stable order, then lets later duplicates replace earlier labels.
+        let mut ordered: Vec<_> = samples
+            .rows()
+            .into_iter()
+            .zip(retained)
+            .map(|(row, label)| (row.to_vec(), *label))
+            .collect();
+        ordered.sort_by(|a, b| {
+            a.0.iter()
+                .zip(&b.0)
+                .map(|(a, b)| a.total_cmp(b))
+                .find(|order| !order.is_eq())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let mut unique: Vec<(Vec<f64>, bool)> = Vec::new();
+        for row in ordered {
+            if let Some(previous) = unique.last_mut()
+                && previous.0 == row.0
+            {
+                previous.1 = row.1;
+            } else {
+                unique.push(row);
+            }
+        }
+        let final_inside: Vec<_> = unique
+            .iter()
+            .filter(|(_, label)| *label)
+            .map(|(row, _)| row)
+            .collect();
+        let fresh_inside: Vec<_> = samples
+            .rows()
+            .into_iter()
+            .zip(retained)
+            .filter(|(_, label)| **label)
+            .map(|(row, _)| row.to_vec())
+            .collect();
+        Ok(final_inside.len() > self.bounds.dimension()
+            && final_inside.len() == fresh_inside.len()
+            && final_inside.iter().zip(&fresh_inside).all(|(a, b)| *a == b))
+    }
+
+    /// Fit and classify a proven trial once, using the caller's native geometry work policy.
+    /// Return one exact final-trial label per supplied row, or None when the proof is unavailable.
+    /// A fit or classification failure remains an error. Selected proposals still require the full refit.
+    pub(crate) fn trial_membership(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        retained: ArrayView1<'_, bool>,
+        policy: &GeometryWorkPolicy,
+    ) -> RegionResult<Option<Array1<bool>>> {
+        if !self.has_exact_trial_fit(samples, retained)? {
+            return Ok(None);
+        }
+        let fitted = Self::fit_with_options(
+            self.bounds.clone(),
+            samples,
+            retained,
+            policy,
+            self.options.clone(),
+        )?;
+        Ok(Some(fitted.classify(samples)?.is_inside))
+    }
     /// Merge new labeled evidence, restricting prior inside rows by a fresh hull only for mixed new labels.
     /// Latest labels win at duplicate points. Preserve pending seed corners until the first real fit.
     pub fn refit(

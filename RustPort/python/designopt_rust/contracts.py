@@ -62,7 +62,7 @@ class BoxSsoOptions(TypedDict, total=False):
     consolidation_purity: float
     fixed_exploration_iterations: bool
     fixed_consolidation_iterations: bool
-    trimming_order: Literal['both', 'low_to_high', 'high_to_low', 'random']
+    trimming_order: Literal['score-ascending', 'score-descending', 'score-ascending-then-descending', 'random']
     trimming: TrimOptions
     apply_leanness: Literal['always', 'end_only', 'never']
     retain_history: bool
@@ -386,7 +386,7 @@ class FilterOptions(TypedDict, total=False):
     time_constant_policy: Literal['clamp', 'error']
     initial_value: float | None
     continuation_state: FilterState | None
-    first_value_approximation_order: int
+    startup_polynomial_degree: int
 
 class FilterResult(TypedDict):
     """Return one filtered value per sample and checked state for a later chunk."""
@@ -904,18 +904,37 @@ PopulationProgress: TypeAlias = Callable[[PopulationIteration], bool]
 
 class XRayWorkPlan(TypedDict):
     """Retain native preflight work and the explicit cooperative deadline limitation."""
+    source_mode: Literal['model', 'stored']
+    per_pair_counts: list[int]
     pairs: list[list[int]]
     samples_per_pair: int
     sample_count: int
     evaluation_count: int
-    hard_deadline_enforced: bool
     figure_count: int
     numeric_channel_layout: list[XRayNumericChannelLayout]
     retained_numeric_bytes: int
 
+class XRayStoredBoxResult(TypedDict):
+    """Describes trimming of existing observations without model or sampler work.
+
+    Counts and purity concern stored rows only. The box does not certify unseen designs.
+    """
+    candidate_box: DesignBox
+    initial_box: DesignBox
+    number_stored_rows: int
+    total_valid_rows: int
+    number_valid_rows: int
+    number_other_rows: int
+    trimming_complete: bool
+    trimming_passes: int
+    final_measure: float
+    selected_measure: float
+    options: BoxSsoOptions
+
 class XRayProjection(TypedDict, Generic[MetadataT]):
     """Keep raw normalized deficits, performance activation, optional measures, metadata, and markers aligned."""
     pair: list[int]
+    source_indices: list[int] | None
     samples: FloatArray
     performance_deficit: FloatArray
     physical_deficit: FloatArray
@@ -1180,7 +1199,7 @@ class DesignSpaceGridData(TypedDict, Generic[MetadataT]):
     points_evaluated: FloatArray
     function_values: FloatArray
     secondary_function_values: FloatArray | None
-    evaluation_data: MetadataT | None
+    function_metadata: MetadataT | None
     primary_grid: FloatArray
     secondary_grid: FloatArray | None
     free_variables: list[int]
@@ -1411,15 +1430,15 @@ FeasibilityT = TypeVar('FeasibilityT')
 PerformanceT = TypeVar('PerformanceT')
 OutputT = TypeVar('OutputT')
 
-class CallableMappingOutput(TypedDict, Generic[SystemT, FeasibilityT]):
+class CallableMappingMetadata(TypedDict, Generic[SystemT, FeasibilityT]):
     """Original metadata from separately executed system and feasibility callbacks."""
-    system_output: SystemT | None
-    physical_feasibility_output: FeasibilityT | None
+    system_function_metadata: SystemT | None
+    physical_feasibility_function_metadata: FeasibilityT | None
 
-class SurrogateMappingOutput(TypedDict, Generic[PerformanceT, FeasibilityT]):
+class SurrogateMappingMetadata(TypedDict, Generic[PerformanceT, FeasibilityT]):
     """Opaque model outputs; defaults leave their corresponding evidence None."""
-    performance_output: PerformanceT | None
-    physical_feasibility_output: FeasibilityT | None
+    performance_prediction_metadata: PerformanceT | None
+    physical_feasibility_prediction_metadata: FeasibilityT | None
     performance_prediction_skipped: BoolArray | None
     physical_feasibility_prediction_skipped: BoolArray | None
 
@@ -2323,7 +2342,7 @@ class ComponentTrimmingOptions(TypedDict, total=False):
     """Describe checked native fields for ComponentTrimmingOptions."""
     ranking: Literal['sample_counts', 'viable_then_measure']
     passes: Literal['single', 'full', 'reduced']
-    order: Literal['both', 'low_to_high', 'high_to_low', 'random']
+    order: Literal['score-ascending', 'score-descending', 'score-ascending-then-descending', 'random']
     maximum_passes: int | None
     maximum_candidates: int | None
     planar: PlanarTrimmingOptions
@@ -2405,6 +2424,8 @@ class ComponentTrimResult(TypedDict):
     Native timings remain available without diagnostics. Opaque trimmer timings remain None.
     Applied box indices identify completed full evidence updates in the winning pass.
     These zero-based indices remain available without cut diagnostics.
+    Helper counters cover coordinator requests and completed masks, including when diagnostics are disabled.
+    candidates_evaluated counts actual construction attempts.
     """
     timings: TrimmingTimings | None
     applied_box_components: list[int]
@@ -2415,6 +2436,9 @@ class ComponentTrimResult(TypedDict):
     residual_exclusions: int
     passes_completed: int
     candidates_evaluated: int
+    trial_membership_requests: int
+    trial_membership_rows: int
+    trial_membership_classification_calls: int
     search_complete: bool
     status: Literal['complete', 'work_limit', 'geometry_unavailable', 'no_viable_evidence', 'completion_unavailable']
     geometry_status: Literal['work_limit', 'degenerate', 'arithmetic_unavailable', 'hull_consistency', 'capability_unavailable', 'membership_tolerance'] | None
@@ -2672,6 +2696,7 @@ class CompensationRetention(TypedDict, total=False):
     initial_counts: bool
     searches: bool
     evaluations: bool
+    base_evaluations: bool
 
 class CompensationOptions(TypedDict, total=False):
     """Describe checked native fields for CompensationOptions."""
@@ -2682,11 +2707,11 @@ class CompensationOptions(TypedDict, total=False):
     use_given_initial: bool
     use_center: bool
     use_additional: bool
-    skip_optimization_if_satisfied: bool
+    do_not_optimize_if_initial_is_valid: bool
     maximum_optimizations: int | None
     maximum_closest: int | None
     append_new_closest: bool
-    include_bad_in_closest: bool
+    include_invalid_in_closest: bool
     maximum_cached_designs: int | None
     noisy_repeats: bool
     accept_full_space_samples: bool
@@ -2734,6 +2759,15 @@ class CompensationSolverEvidence(TypedDict):
     message: str
     options: str
 
+class CompensationBaseEvaluationRecord(TypedDict):
+    """Keeps an owned optimizer-verification design and its raw deficit matrices.
+
+    The record contains completed model observations. It adds no model call.
+    """
+    design: FloatArray
+    performance_deficit: FloatArray
+    physical_feasibility_deficit: FloatArray
+
 class CompensationSampleDiagnostics(TypedDict):
     """Describe checked native fields for CompensationSampleDiagnostics."""
     number_of_evaluations: int
@@ -2745,6 +2779,7 @@ class CompensationSampleDiagnostics(TypedDict):
     search_outputs: list[CompensationSearchResult] | None
     solver_evidence: list[CompensationSolverEvidence | None] | None
     selected_evaluation: DesignEvaluation | None
+    base_evaluation_records_optimization: list[CompensationBaseEvaluationRecord] | None
 
 class CompensationDiagnostics(TypedDict):
     """Describe checked native fields for CompensationDiagnostics."""
@@ -4848,7 +4883,6 @@ class XRayOptimizationWorkPlan(TypedDict):
     consolidation_iterations: int
     evaluation_count: int
     largest_batch_size: int
-    hard_deadline_enforced: bool
 
 class XRayOptimizationIteration(TypedDict):
     """Describe checked native fields for XRayOptimizationIteration."""
@@ -5143,7 +5177,7 @@ class CandidateSliceMembershipRecord(Protocol):
 
 CandidateSliceClassifier: TypeAlias = Callable[[FloatArray], tuple[ArrayLike, ArrayLike] | CandidateSliceMembership | CandidateSliceMembershipRecord]
 
-SsoTerminationReason: TypeAlias = Literal['not_run', 'no_valid_sample', 'consolidation_complete', 'exploration_converged', 'work_limit', 'geometry_unavailable', 'evaluation_limit', 'consolidation_evaluation_limit', 'exploration_evaluation_limit', 'iteration_limit', 'stopped']
+SsoTerminationReason: TypeAlias = Literal['not-run', 'no-valid-sample', 'consolidation-complete', 'exploration-converged', 'work-limit', 'geometry-unavailable', 'geometry-incomplete', 'evaluation-limit', 'consolidation-evaluation-limit', 'exploration-evaluation-limit', 'iteration-limit', 'stopped']
 GrowthRateUpdate: TypeAlias = Literal['not_adaptive', 'reduced_after_rollback', 'adapted', 'skipped_full_purity', 'skipped_unavailable_measure', 'skipped_no_measured_increase']
 ComponentPassMeasureQuery: TypeAlias = Literal['viable_volume', 'total_measure']
 
@@ -5240,6 +5274,7 @@ class RegionScoringOptions(TypedDict, total=False):
 class PlanarRegionOptions(TypedDict, total=False):
     """Control plane movement, evidence sizing, and optional duplicate or redundant-cut removal."""
     tolerance: float | None
+    shape_definition: Literal['none', 'extremes', 'extremes-and-anchors']
     measure_samples: int | None
     measure_estimation_factor: int
     normalize_growth_direction: bool
@@ -5257,7 +5292,7 @@ class CornerRegionOptions(TypedDict, total=False):
     measure_samples: int | None
     measure_estimation_factor: int
     detach_tolerance: float
-    include_anchors_in_shape_definition: bool
+    shape_definition: Literal['none', 'extremes', 'extremes-and-anchors']
     normalize_growth_direction: bool
     check_redundant_trimming_growth: bool
     check_redundant_trimming_update: bool
@@ -5265,6 +5300,8 @@ class CornerRegionOptions(TypedDict, total=False):
     check_duplicate_points_update: bool
     check_redundancy_cadence: int
     redundancy_maximum_cells: int
+    redundancy_neighbor_count: int
+    sampling_box_maximum_points: int
     perform_detailed_redundancy_check: bool
     growth_direction_type: Literal['proportional', 'isotropic', 'corner-direction', 'diagonal']
 

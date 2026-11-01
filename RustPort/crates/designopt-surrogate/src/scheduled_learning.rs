@@ -9,7 +9,7 @@ use crate::sampling::membership;
 use crate::validation::validate_prediction_width;
 use crate::{
     CandidateRequest, CandidateSelection, LearningWorkflowSelection, LearningWorkflowStrategy,
-    RegionalSamplingMode, ResponseLimits, SamplingTarget, gaussian_misclassification_acquisition,
+    RegionalSamplingMode, ResponseLimits, SamplingTarget, gaussian_straddle_acquisition,
     novel_rows, uniform_design_box_sampler,
 };
 use designopt_core::{DesignOptError, DistanceMetric, PreparedDistanceMetric, Result};
@@ -289,7 +289,7 @@ fn default_scheduled_selection(
                 request.target.upper.unwrap_or(f64::INFINITY),
                 1,
             )?;
-            gaussian_misclassification_acquisition(&prediction.select(&[output])?, &limits, factor)?
+            gaussian_straddle_acquisition(&prediction.select(&[output])?, &limits, factor)?
         }
         RegionalSamplingMode::Exploration => {
             if let Some(sigma) = &prediction.standard_deviation {

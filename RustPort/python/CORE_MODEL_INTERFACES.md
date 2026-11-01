@@ -119,7 +119,7 @@ class DesignSpaceGridData(TypedDict, Generic[MetadataT]):
     points_evaluated: FloatArray
     function_values: FloatArray
     secondary_function_values: FloatArray | None
-    evaluation_data: MetadataT | None
+    function_metadata: MetadataT | None
     primary_grid: FloatArray
     secondary_grid: FloatArray | None
     free_variables: list[int]
@@ -595,15 +595,15 @@ class MappingPrediction(Generic[OutputT]):
     @property
     def output(self) -> OutputT: ...
 
-class CallableMappingOutput(TypedDict, Generic[SystemT, FeasibilityT]):
+class CallableMappingMetadata(TypedDict, Generic[SystemT, FeasibilityT]):
     """Original metadata from separately executed system and feasibility callbacks."""
-    system_output: SystemT | None
-    physical_feasibility_output: FeasibilityT | None
+    system_function_metadata: SystemT | None
+    physical_feasibility_function_metadata: FeasibilityT | None
 
-class SurrogateMappingOutput(TypedDict, Generic[PerformanceT, FeasibilityT]):
+class SurrogateMappingMetadata(TypedDict, Generic[PerformanceT, FeasibilityT]):
     """Opaque model outputs; defaults leave their corresponding evidence None."""
-    performance_output: PerformanceT | None
-    physical_feasibility_output: FeasibilityT | None
+    performance_prediction_metadata: PerformanceT | None
+    physical_feasibility_prediction_metadata: FeasibilityT | None
 
 class CallableMapping(Generic[SystemT, FeasibilityT]):
     """Native callable source precedence, repeated default feasibility, and original typed metadata."""
@@ -614,11 +614,11 @@ class CallableMapping(Generic[SystemT, FeasibilityT]):
     ) -> CallableMapping[SystemT, FeasibilityT]: ...
     def response(
         self, samples: ArrayLike,
-    ) -> MappingResult[SystemT | CallableMappingOutput[SystemT, FeasibilityT]]: ...
+    ) -> MappingResult[SystemT | CallableMappingMetadata[SystemT, FeasibilityT]]: ...
     def __call__(self, samples: ArrayLike) -> MappingResponse: ...
     @property
-    def last_output(self) -> SystemT | CallableMappingOutput[SystemT, FeasibilityT] | None: ...
-    def take_output(self) -> SystemT | CallableMappingOutput[SystemT, FeasibilityT] | None: ...
+    def last_output(self) -> SystemT | CallableMappingMetadata[SystemT, FeasibilityT] | None: ...
+    def take_output(self) -> SystemT | CallableMappingMetadata[SystemT, FeasibilityT] | None: ...
 
 class SurrogateMapping(Generic[PerformanceT, FeasibilityT]):
     """Native finite mean/default channels with explicit typed model-output evidence."""
@@ -630,11 +630,11 @@ class SurrogateMapping(Generic[PerformanceT, FeasibilityT]):
     ) -> SurrogateMapping[PerformanceT, FeasibilityT]: ...
     def response(
         self, samples: ArrayLike,
-    ) -> MappingResult[SurrogateMappingOutput[PerformanceT | Prediction, FeasibilityT | Prediction]]: ...
+    ) -> MappingResult[SurrogateMappingMetadata[PerformanceT | Prediction, FeasibilityT | Prediction]]: ...
     def __call__(self, samples: ArrayLike) -> MappingResponse: ...
     @property
-    def last_output(self) -> SurrogateMappingOutput[PerformanceT | Prediction, FeasibilityT | Prediction] | None: ...
-    def take_output(self) -> SurrogateMappingOutput[PerformanceT | Prediction, FeasibilityT | Prediction] | None: ...
+    def last_output(self) -> SurrogateMappingMetadata[PerformanceT | Prediction, FeasibilityT | Prediction] | None: ...
+    def take_output(self) -> SurrogateMappingMetadata[PerformanceT | Prediction, FeasibilityT | Prediction] | None: ...
 ```
 
 ## Shared release-note fragment

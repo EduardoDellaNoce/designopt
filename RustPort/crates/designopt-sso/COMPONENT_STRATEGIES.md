@@ -1,5 +1,14 @@
 # Component trimming strategies
 
+Native prefix replay and exact-proposal caching run only with built-in rankings and concrete native regions.
+Custom rankers and dynamic providers keep their complete observable call sequence.
+Geometry-query, membership-row, or construction caps also retain the original strategy schedule.
+This restriction protects callback state and admission order. Logical pass counts remain unchanged.
+Internal work counters record only actual proposal, membership, and construction operations.
+
+`component_excluded_removed` counts rejected rows inside that component before the proposal and outside after it.
+Previously outside rows add no credit. This can change the preferred component even with the same raw proposal masks.
+
 The `component_strategies` module supplies four independent choices.
 A whole trimmer replaces the trimming algorithm.
 Cut, component, and pass rankers replace three selection decisions inside the native algorithm.

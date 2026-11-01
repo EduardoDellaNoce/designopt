@@ -133,6 +133,7 @@ fn compensation_retention(dictionary: Option<&Value>) -> BridgeResult<Compensati
                 "initial_counts" => options.initial_counts = read(value)?,
                 "searches" => options.searches = read(value)?,
                 "evaluations" => options.evaluations = read(value)?,
+                "base_evaluations" => options.base_evaluations = read(value)?,
                 name => {
                     return Err(BridgeError::invalid(format!(
                         "unknown compensation_retention option: {name}"
@@ -169,13 +170,13 @@ fn compensation_options(dictionary: Option<&Value>) -> BridgeResult<Compensation
                 "use_given_initial" => options.use_given_initial = read(value)?,
                 "use_center" => options.use_center = read(value)?,
                 "use_additional" => options.use_additional = read(value)?,
-                "skip_optimization_if_satisfied" => {
-                    options.skip_optimization_if_satisfied = read(value)?
+                "do_not_optimize_if_initial_is_valid" => {
+                    options.do_not_optimize_if_initial_is_valid = read(value)?
                 }
                 "maximum_optimizations" => options.maximum_optimizations = read(value)?,
                 "maximum_closest" => options.maximum_closest = read(value)?,
                 "append_new_closest" => options.append_new_closest = read(value)?,
-                "include_bad_in_closest" => options.include_bad_in_closest = read(value)?,
+                "include_invalid_in_closest" => options.include_invalid_in_closest = read(value)?,
                 "maximum_cached_designs" => options.maximum_cached_designs = read(value)?,
                 "normalize_witness_dimensions" => {
                     options.normalize_witness_dimensions = read(value)?

@@ -1,5 +1,22 @@
 # XRay projection and evidence contract
 
+## Stored-source projection rows
+
+`XRayConfig::sample_data` selects owned observations instead of a model.
+The evaluator ID must then be empty. A live domain cannot switch source modes.
+`XRaySampleData` keeps finite design coordinates and non-NaN direct measures in named column order.
+`XRayDomain::from_samples` binds missing names, aligns existing names, and clears model identity.
+Full configuration provenance includes every retained observation.
+
+Stored panels select rows inside the design space and inside the solution box on hidden coordinates.
+`source_indices` preserves original row provenance, including duplicate observations.
+`source_mode` is `stored`, `samples_per_pair` is zero, and `per_pair_counts` gives exact panel sizes.
+Stored projections run no sampler or evaluator. Their work counts remain zero.
+Empty panels are valid and have zero-row matrices with their declared widths.
+Stored rows bypass the model-sampling work cap. Available memory still limits retained arrays.
+Session schema version 4 validates selected rows and converted deficits against the retained source.
+These observations establish no response between their design rows.
+
 An XRay configuration stores valid records and positive scalar work settings.
 It can store more projection work than one request can admit.
 Changing samples and pairs in either order remains valid.

@@ -8,7 +8,7 @@ use crate::protocol::validate_query;
 use crate::validation::validate_prediction_width;
 use crate::{
     AcquisitionOptimizerOptions, CandidateSelection, ResponseLimits, SurrogateModel,
-    gaussian_misclassification_acquisition, maximum_uncertainty, optimize_acquisition,
+    gaussian_straddle_acquisition, maximum_uncertainty, optimize_acquisition,
 };
 use designopt_core::{DesignBox, DesignOptError, Result, sample_box};
 use ndarray::{Array1, Array2, ArrayView2, Axis, concatenate};
@@ -179,7 +179,7 @@ impl CandidateStrategy for LimitCandidateStrategy {
             candidate_count: self.candidate_count,
             retain_candidates: self.retain_candidates,
             acquisition: |model: &dyn SurrogateModel, x: ArrayView2<'_, f64>| {
-                gaussian_misclassification_acquisition(
+                gaussian_straddle_acquisition(
                     &model.predict_latent(x)?,
                     &self.limits,
                     self.exploration_factor,

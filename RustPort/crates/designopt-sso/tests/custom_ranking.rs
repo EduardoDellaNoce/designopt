@@ -75,7 +75,7 @@ fn custom_orders_map_selected_rows_and_reject_incomplete_permutations() -> Resul
     let orders = trimming_order_with(
         array![false, true, false, true].view(),
         array![-1.0, 2.0, -0.5, f64::INFINITY].view(),
-        TrimmingOrderMode::Both,
+        TrimmingOrderMode::ScoreAscendingThenDescending,
         &mut rng,
         Some(&mut ordering),
     )?;
@@ -85,7 +85,7 @@ fn custom_orders_map_selected_rows_and_reject_incomplete_permutations() -> Resul
         trimming_order_with(
             array![true, true].view(),
             array![1.0, 2.0].view(),
-            TrimmingOrderMode::Both,
+            TrimmingOrderMode::ScoreAscendingThenDescending,
             &mut rng,
             Some(&mut duplicate),
         )

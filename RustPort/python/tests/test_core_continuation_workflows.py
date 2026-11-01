@@ -77,6 +77,13 @@ class CoreContinuationBehavior(unittest.TestCase):
         last = filter_first_order(signal[3:], times[3:], options={"continuation_state": first["state"]})
         np.testing.assert_array_equal(np.r_[first["values"], last["values"]], full["values"])
         np.testing.assert_allclose(derivative_with_low_pass_filter(signal, times), 2.0)
+        np.testing.assert_allclose(
+            derivative_with_low_pass_filter(signal, times, startup_polynomial_degree=1), 2.0,
+        )
+        named = filter_first_order(
+            signal, times, kind="derivative", options={"startup_polynomial_degree": 1},
+        )
+        np.testing.assert_allclose(named["values"], 2.0)
         np.testing.assert_allclose(signal_derivative(signal, times)["values"], 2.0)
         with self.assertRaises(TypeError):
             signal_derivative(signal, True)

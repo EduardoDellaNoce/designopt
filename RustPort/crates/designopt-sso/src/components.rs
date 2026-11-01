@@ -23,13 +23,62 @@ use designopt_regions::{
     CornerTrimmingOptions, DynamicWorkEvidence, GeometryStatus, GeometryWorkPolicy,
     MeasureEstimate, MeasureOptions, PlanarRegion, PlanarTrimmingOptions, Region, RegionCut,
     RegionError, RegionResult, RegionSamplingOptions, RegionSamplingResult,
-    RegionSamplingTermination, estimate_measure, sample_region,
+    RegionSamplingTermination, TrimmingProposal, estimate_measure, sample_region,
 };
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use rand::{Rng, RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use serde::Serialize;
-use std::time::Instant;
+use std::{collections::HashMap, rc::Rc, time::Instant};
+
+/// Exact proposal inputs inside one trimming call. Sample coordinates and option values stay fixed.
+/// The monotonic region token changes after every applied update and is retained by replay states.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ProposalCacheKey {
+    region_token: usize,
+    target: usize,
+    members: Vec<bool>,
+    keep: Vec<bool>,
+}
+
+impl ProposalCacheKey {
+    /// Copy the two aligned masks that determine the exact proposal inputs for one native state.
+    pub(crate) fn new(
+        region_token: usize,
+        target: usize,
+        members: &Array1<bool>,
+        keep: &Array1<bool>,
+    ) -> Self {
+        Self {
+            region_token,
+            target,
+            members: members.to_vec(),
+            keep: keep.to_vec(),
+        }
+    }
+}
+
+/// A call-local cache for concrete planar and corner proposals. Dynamic providers never enter it.
+pub(crate) type ProposalCache = HashMap<ProposalCacheKey, Vec<TrimmingProposal>>;
+
+/// Complete ordinary-pass state after one selected cut. Snapshots omit skipped targets.
+#[derive(Clone)]
+struct ComponentPassPrefix {
+    regions: Vec<Rc<Region>>,
+    region_tokens: Vec<usize>,
+    inside: Array1<bool>,
+    component_inside: Vec<Rc<Array1<bool>>>,
+    measures: Vec<MeasureEstimate>,
+    measure_status: Vec<Option<GeometryStatus>>,
+    diagnostics: Vec<ComponentCutRecord>,
+    applied_box_components: Vec<usize>,
+}
+
+/// Each row records its first departure. An anchored pass resumes before that departure.
+struct ComponentPassReplay {
+    exit_step: Vec<usize>,
+    states: Vec<(usize, ComponentPassPrefix)>,
+}
 
 /// A complete disjoint partition of zero-based full-design column indices.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -242,7 +291,7 @@ impl Default for ComponentTrimmingOptions {
         Self {
             ranking: ComponentCutRanking::SampleCounts,
             passes: TrimmingPasses::Full,
-            order: TrimmingOrderMode::Both,
+            order: TrimmingOrderMode::ScoreAscendingThenDescending,
             maximum_passes: None,
             maximum_candidates: None,
             planar: PlanarTrimmingOptions::default(),
@@ -330,6 +379,13 @@ pub struct ComponentTrimResult {
     pub passes_completed: usize,
     /// Actual trial and selected full-region constructions attempted.
     pub candidates_evaluated: usize,
+    /// Coordinator helper eligibility requests, including fallback and execution denied after eligibility.
+    /// This is not a construction count. Opaque trimmer private work is not observed here.
+    pub trial_membership_requests: usize,
+    /// Rows in successfully returned exact-helper membership masks. Failed calls add no completed rows.
+    pub trial_membership_rows: usize,
+    /// Scored classifications confirmed by successful helper masks. Box contains contributes zero.
+    pub trial_membership_classification_calls: usize,
     /// True only when every configured pass completed without unavailable work.
     pub search_complete: bool,
     /// Machine-readable search outcome.
@@ -441,6 +497,9 @@ pub fn trim_components_with_ordering(
         residual_exclusions: initial_stats.residual,
         passes_completed: 0,
         candidates_evaluated: 0,
+        trial_membership_requests: 0,
+        trial_membership_rows: 0,
+        trial_membership_classification_calls: 0,
         search_complete: true,
         status: ComponentTrimStatus::Complete,
         geometry_status: None,
@@ -454,6 +513,21 @@ pub fn trim_components_with_ordering(
     if orders.is_empty() {
         return Ok(best);
     }
+    // These projections do not change during the call. Reusing them preserves every row and column order.
+    let local_points: Vec<Array2<f64>> = layout
+        .indices
+        .iter()
+        .map(|indices| samples.select(Axis(1), indices))
+        .collect();
+    let replay_enabled = options.ranking == ComponentCutRanking::SampleCounts
+        && options.passes != TrimmingPasses::Single
+        && options.maximum_candidates.is_none()
+        && regions
+            .iter()
+            .all(|region| !matches!(region, Region::Dynamic(_)));
+    let mut replays: Vec<Option<ComponentPassReplay>> = (0..orders.len()).map(|_| None).collect();
+    let mut proposal_cache = ProposalCache::new();
+    let mut next_region_token = regions.len();
     let anchors: Vec<Option<usize>> = std::iter::once(None)
         .chain(if options.passes == TrimmingPasses::Single {
             Vec::new()
@@ -471,7 +545,7 @@ pub fn trim_components_with_ordering(
             continue;
         }
         let mut anchor_best: Option<(PassRanking, Array1<bool>)> = None;
-        for order in &orders {
+        for (order_index, order) in orders.iter().enumerate() {
             if options
                 .maximum_passes
                 .is_some_and(|cap| best.passes_completed >= cap)
@@ -481,13 +555,77 @@ pub fn trim_components_with_ordering(
                 break 'passes;
             }
             let mut current = regions.to_vec();
+            let mut region_tokens: Vec<usize> = (0..regions.len()).collect();
             let mut inside = initial_inside.clone();
             let mut component_inside = initial_component_inside.clone();
             let mut current_measures = initial_measures.clone();
             let mut current_measure_status = vec![None; regions.len()];
             let mut diagnostics = Vec::new();
             let mut applied_box_components = Vec::new();
-            for &target in order {
+            let mut first_step = 0usize;
+            if replay_enabled && let Some(anchor) = anchor {
+                let replay = replays[order_index]
+                    .as_ref()
+                    .expect("unanchored pass ran first");
+                first_step = replay.exit_step[anchor];
+                let prefix = &replay
+                    .states
+                    .iter()
+                    .rev()
+                    .find(|(step, _)| *step <= first_step)
+                    .expect("initial prefix is retained")
+                    .1;
+                current = prefix
+                    .regions
+                    .iter()
+                    .map(|region| region.as_ref().clone())
+                    .collect();
+                region_tokens = prefix.region_tokens.clone();
+                inside = prefix.inside.clone();
+                component_inside = prefix
+                    .component_inside
+                    .iter()
+                    .map(|mask| mask.as_ref().clone())
+                    .collect();
+                current_measures = prefix.measures.clone();
+                current_measure_status = prefix.measure_status.clone();
+                diagnostics = prefix.diagnostics.clone();
+                for diagnostic in &mut diagnostics {
+                    diagnostic.anchor = Some(anchor);
+                }
+                applied_box_components = prefix.applied_box_components.clone();
+            }
+            let record_replay = replay_enabled && anchor.is_none();
+            // Prefixes share unchanged native components. Only a selected changed region is copied.
+            let mut shared_regions: Vec<Rc<Region>> = if record_replay {
+                current.iter().cloned().map(Rc::new).collect()
+            } else {
+                Vec::new()
+            };
+            let mut shared_members: Vec<Rc<Array1<bool>>> = if record_replay {
+                component_inside.iter().cloned().map(Rc::new).collect()
+            } else {
+                Vec::new()
+            };
+            if record_replay {
+                replays[order_index] = Some(ComponentPassReplay {
+                    exit_step: vec![order.len(); samples.nrows()],
+                    states: vec![(
+                        0,
+                        ComponentPassPrefix {
+                            regions: shared_regions.clone(),
+                            region_tokens: region_tokens.clone(),
+                            inside: inside.clone(),
+                            component_inside: shared_members.clone(),
+                            measures: current_measures.clone(),
+                            measure_status: current_measure_status.clone(),
+                            diagnostics: diagnostics.clone(),
+                            applied_box_components: applied_box_components.clone(),
+                        },
+                    )],
+                });
+            }
+            for (step, &target) in order.iter().enumerate().skip(first_step) {
                 if !inside[target] {
                     continue;
                 }
@@ -513,17 +651,43 @@ pub fn trim_components_with_ordering(
                             })?;
                     let keep =
                         Array1::from_iter(row_indices.iter().map(|&i| inside[i] && viable[i]));
-                    let local_all = samples.select(Axis(1), &layout.indices[component]);
+                    let local_all = &local_points[component];
                     let local = local_all.select(Axis(0), &row_indices);
                     let propose_start = Instant::now();
-                    let proposals = current[component].propose_trimming(
-                        local.view(),
-                        target_local,
-                        keep.view(),
-                        &options.planar,
-                        &options.corner,
-                        &options.geometry_work,
-                    );
+                    let key = matches!(
+                        current[component],
+                        Region::Planar(_) | Region::CornerRemoval(_)
+                    )
+                    .then(|| {
+                        ProposalCacheKey::new(
+                            region_tokens[component],
+                            target,
+                            &component_inside[component],
+                            &Array1::from_shape_fn(samples.nrows(), |row| {
+                                inside[row] && viable[row]
+                            }),
+                        )
+                    });
+                    let cached = key
+                        .as_ref()
+                        .and_then(|key| proposal_cache.get(key))
+                        .cloned();
+                    let proposals = if let Some(proposals) = cached {
+                        Ok(proposals)
+                    } else {
+                        let proposals = current[component].propose_trimming(
+                            local.view(),
+                            target_local,
+                            keep.view(),
+                            &options.planar,
+                            &options.corner,
+                            &options.geometry_work,
+                        );
+                        if let (Some(key), Ok(proposals)) = (key, &proposals) {
+                            proposal_cache.insert(key, proposals.clone());
+                        }
+                        proposals
+                    };
                     timings.propose += propose_start.elapsed().as_secs_f64();
                     let proposals = match proposals {
                         Ok(value) => value,
@@ -548,22 +712,43 @@ pub fn trim_components_with_ordering(
                             continue;
                         }
                         let is_box = matches!(current[component], Region::BoundingBox(_));
-                        let full_retained = is_box.then(|| {
+                        let full_retained = {
                             let mut full_retained = component_inside[component].clone();
                             for (row, &index) in row_indices.iter().enumerate() {
                                 full_retained[index] = retained[row];
                             }
                             full_retained
-                        });
-                        let (fit_samples, fit_retained) = if let Some(labels) = &full_retained {
-                            (local_all.view(), labels.view())
+                        };
+                        let (fit_samples, fit_retained) = if is_box {
+                            (local_all.view(), full_retained.view())
                         } else {
                             (local.view(), retained.view())
                         };
-                        // Box refitting can change a proposal mask. Only the concrete helper can certify its actual labels.
+                        best.trial_membership_requests += 1;
+                        let helper_work = current[component]
+                            .trimming_trial_work(
+                                local_all.view(),
+                                full_retained.view(),
+                                &options.geometry_work,
+                            )
+                            .map_err(region_error)?;
+                        if let Some(work) = &helper_work {
+                            if options.maximum_candidates.is_some_and(|cap| {
+                                work.region_constructions
+                                    > cap.saturating_sub(best.candidates_evaluated)
+                            }) {
+                                note_unavailable(&mut best, GeometryStatus::WorkLimit);
+                                break 'passes;
+                            }
+                            best.candidates_evaluated += work.region_constructions;
+                        }
+                        // Helpers return full-row actual membership. Their fitted construction cost is admitted first.
                         let membership = match current[component]
-                            .trimming_trial_membership(fit_samples, fit_retained)
-                        {
+                            .trimming_trial_membership_with_policy(
+                                local_all.view(),
+                                full_retained.view(),
+                                &options.geometry_work,
+                            ) {
                             Ok(value) => value,
                             Err(error @ RegionError::CallbackFailure { .. }) => {
                                 return Err(region_error(error));
@@ -576,6 +761,11 @@ pub fn trim_components_with_ordering(
                                 continue;
                             }
                         };
+                        let membership_helper = membership.is_some();
+                        if membership_helper && let Some(work) = helper_work {
+                            best.trial_membership_rows += work.membership_rows;
+                            best.trial_membership_classification_calls += work.classification_calls;
+                        }
                         let trial = if membership.is_none()
                             || options.ranking == ComponentCutRanking::ViableThenMeasure
                         {
@@ -676,7 +866,9 @@ pub fn trim_components_with_ordering(
                         )
                         .map_err(region_error)?;
                         statistics.local_removed = (0..samples.nrows())
-                            .filter(|&i| exclude[i] && !local_inside[i])
+                            .filter(|&i| {
+                                exclude[i] && component_inside[component][i] && !local_inside[i]
+                            })
                             .count();
                         statistics.local_viable = (0..samples.nrows())
                             .filter(|&i| local_inside[i] && viable[i])
@@ -697,7 +889,9 @@ pub fn trim_components_with_ordering(
                                 component,
                                 cut: proposal.cut,
                                 region: trial,
-                                box_retained: is_box.then(|| fit_retained.to_owned()),
+                                refit_retained: (is_box || membership_helper)
+                                    .then(|| full_retained.clone()),
+                                membership_helper,
                                 product_inside: trial_inside,
                                 component_inside: local_inside,
                                 measure,
@@ -729,7 +923,10 @@ pub fn trim_components_with_ordering(
                     let mut candidate = component_choices.remove(best_index);
                     let component = candidate.component;
                     let is_box = matches!(current[component], Region::BoundingBox(_));
-                    if is_box || current[component].as_dynamic().is_some() {
+                    if is_box
+                        || candidate.membership_helper
+                        || current[component].as_dynamic().is_some()
+                    {
                         if options
                             .maximum_candidates
                             .is_some_and(|cap| best.candidates_evaluated >= cap)
@@ -743,11 +940,11 @@ pub fn trim_components_with_ordering(
                         }
                         best.candidates_evaluated += 1;
                         // Immutable samples and layout reproduce the ranking projection with identical row and column order.
-                        let local_all = samples.select(Axis(1), &layout.indices[component]);
+                        let local_all = &local_points[component];
                         // Keep the original box proposal labels without storing another copy of its sample matrix.
                         // Opaque providers keep their existing authoritative full-row final update.
                         let retained = candidate
-                            .box_retained
+                            .refit_retained
                             .as_ref()
                             .unwrap_or(&candidate.component_inside);
                         let apply_start = Instant::now();
@@ -830,7 +1027,19 @@ pub fn trim_components_with_ordering(
                 }) = selected
                 {
                     let mut diagnostic_measure_status = None;
+                    if record_replay {
+                        let replay = replays[order_index].as_mut().expect("recording prefix");
+                        for row in 0..samples.nrows() {
+                            if inside[row] && !new_inside[row] {
+                                replay.exit_step[row] = step;
+                            }
+                        }
+                    }
                     current[component] = trial.expect("selected cut has complete applied geometry");
+                    region_tokens[component] = next_region_token;
+                    next_region_token = next_region_token.checked_add(1).ok_or_else(|| {
+                        DesignOptError::Numerical("component state token exhausted".into())
+                    })?;
                     inside = new_inside;
                     component_inside[component] = new_component_inside;
                     if let Some(value) = trial_measure {
@@ -885,6 +1094,27 @@ pub fn trim_components_with_ordering(
                                 .then_some(statistics.weighted_measure),
                             measure_status: diagnostic_measure_status,
                         });
+                    }
+                    if record_replay {
+                        shared_regions[component] = Rc::new(current[component].clone());
+                        shared_members[component] = Rc::new(component_inside[component].clone());
+                        replays[order_index]
+                            .as_mut()
+                            .expect("recording prefix")
+                            .states
+                            .push((
+                                step + 1,
+                                ComponentPassPrefix {
+                                    regions: shared_regions.clone(),
+                                    region_tokens: region_tokens.clone(),
+                                    inside: inside.clone(),
+                                    component_inside: shared_members.clone(),
+                                    measures: current_measures.clone(),
+                                    measure_status: current_measure_status.clone(),
+                                    diagnostics: diagnostics.clone(),
+                                    applied_box_components: applied_box_components.clone(),
+                                },
+                            ));
                     }
                 }
                 // Remove the nested proposal and selected-application clocks from this target's ranking clock.
@@ -1222,6 +1452,72 @@ pub fn sample_component_shapes_with_sampler(
         }
         result.attempted_count = work;
         result.batches = batches;
+    } else if sampler.is_none()
+        && options.maximum_proposals.is_none()
+        && options.maximum_batches.is_none()
+        && regions
+            .iter()
+            .all(|region| !matches!(region, Region::Dynamic(_)))
+    {
+        // Independent native complements can be drawn together. A component needs draws
+        // only when at least one other component contributes shape rows.
+        // Capped and custom sampling keeps its observable per-component call schedule.
+        let nonempty = boundary.iter().filter(|points| points.nrows() > 0).count();
+        let selected: Vec<usize> = boundary
+            .iter()
+            .enumerate()
+            .filter(|(_, points)| nonempty > usize::from(points.nrows() > 0))
+            .map(|(component, _)| component)
+            .collect();
+        result.samples = Array2::zeros((requested, layout.dimension));
+        if !selected.is_empty() {
+            let mut offset = 0usize;
+            let mut local_indices = Vec::new();
+            let mut full_columns = Vec::new();
+            for &component in &selected {
+                let width = layout.indices[component].len();
+                local_indices.push((offset..offset + width).collect());
+                full_columns.extend_from_slice(&layout.indices[component]);
+                offset += width;
+            }
+            let local_layout = ComponentLayout::new(local_indices, offset)?;
+            let local_regions: Vec<Region> = selected.iter().map(|&i| regions[i].clone()).collect();
+            let controls = RegionSamplingOptions {
+                maximum_padding: 0,
+                ..options.clone()
+            };
+            let contexts = sample_individual_feasible(
+                &local_regions,
+                &local_layout,
+                requested,
+                rng,
+                &controls,
+            )?;
+            result.attempted_count = contexts.attempted_count;
+            result.batches = contexts.batches;
+            result.direction_draws = contexts.direction_draws;
+            result.termination = contexts.termination;
+            if result.termination != RegionSamplingTermination::Complete {
+                result.samples = Array2::zeros((0, layout.dimension));
+                result.elapsed_seconds = start.elapsed().as_secs_f64();
+                return Ok(result);
+            }
+            for (local_column, &full_column) in full_columns.iter().enumerate() {
+                result
+                    .samples
+                    .column_mut(full_column)
+                    .assign(&contexts.samples.column(local_column));
+            }
+        }
+        let mut offset = 0usize;
+        for (component, points) in boundary.iter().enumerate() {
+            for (local_column, &full_column) in layout.indices[component].iter().enumerate() {
+                for row in 0..points.nrows() {
+                    result.samples[[offset + row, full_column]] = points[[row, local_column]];
+                }
+            }
+            offset += points.nrows();
+        }
     } else {
         for (component, points) in boundary.iter().enumerate() {
             if points.nrows() == 0 {
@@ -1361,7 +1657,7 @@ pub fn make_components_lean_with_ordering(
     let order = trimming_order_with(
         remove.view(),
         data.score.view(),
-        TrimmingOrderMode::LowToHigh,
+        TrimmingOrderMode::ScoreAscending,
         rng,
         ordering,
     )?
@@ -2174,6 +2470,8 @@ pub enum ComponentTerminationReason {
     WorkLimit,
     /// Required geometry was unavailable.
     GeometryUnavailable,
+    /// The last attempted nonfixed exploration convergence comparison was unavailable.
+    GeometryIncomplete,
     /// The total evaluator row cap was reached or refused a batch.
     EvaluationLimit,
     /// The consolidation evaluator cap was reached or refused a batch.
@@ -2541,6 +2839,10 @@ fn sample_components_checked(
             elapsed_seconds: 0.0,
         });
     }
+    let native_membership_checked = sampler.is_none()
+        && regions
+            .iter()
+            .all(|region| !matches!(region, Region::Dynamic(_)));
     let result = if let Some(sampler) = sampler.as_mut() {
         sampler.sample(regions, layout, count, rng, controls)?
     } else {
@@ -2565,12 +2867,13 @@ fn sample_components_checked(
             ));
         }
     }
-    if intersect_membership(
-        &component_membership(regions, layout, result.samples.view()).map_err(region_error)?,
-        result.samples.nrows(),
-    )
-    .iter()
-    .any(|inside| !inside)
+    if (!native_membership_checked
+        && intersect_membership(
+            &component_membership(regions, layout, result.samples.view()).map_err(region_error)?,
+            result.samples.nrows(),
+        )
+        .iter()
+        .any(|inside| !inside))
         || combined_sampling_box(regions, layout)?
             .contains(result.padding_samples.view())?
             .iter()
@@ -3267,6 +3570,14 @@ pub fn optimize_components_with_callbacks(
                 && trim.as_ref().is_some_and(|value| value.search_complete)
                 && purity >= options.exploration_purity
                 && !geometry_evidence.is_empty()
+            {
+                facts.geometry_incomplete = geometry_evidence.iter().any(|value| !value.complete);
+            }
+            if !options.fixed_exploration_iterations
+                && !stop_after
+                && trim.as_ref().is_some_and(|value| value.search_complete)
+                && purity >= options.exploration_purity
+                && !geometry_evidence.is_empty()
                 && geometry_evidence.iter().all(|value| {
                     value.complete
                         && value
@@ -3771,7 +4082,8 @@ struct SelectedCut {
     component: usize,
     cut: RegionCut,
     region: Option<Region>,
-    box_retained: Option<Array1<bool>>,
+    refit_retained: Option<Array1<bool>>,
+    membership_helper: bool,
     product_inside: Array1<bool>,
     component_inside: Array1<bool>,
     measure: Option<MeasureEstimate>,
@@ -4081,6 +4393,7 @@ fn component_stop_reason(reason: SsoTerminationReason) -> ComponentTerminationRe
         SsoTerminationReason::GeometryUnavailable => {
             ComponentTerminationReason::GeometryUnavailable
         }
+        SsoTerminationReason::GeometryIncomplete => ComponentTerminationReason::GeometryIncomplete,
         SsoTerminationReason::EvaluationLimit => ComponentTerminationReason::EvaluationLimit,
         SsoTerminationReason::ConsolidationEvaluationLimit => {
             ComponentTerminationReason::ConsolidationEvaluationLimit

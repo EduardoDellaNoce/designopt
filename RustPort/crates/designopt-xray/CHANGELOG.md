@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Add named, immutable stored observations and data-only two-variable projections.
+  Retain original row indices, unequal or empty panels, and zero evaluator/sampler work.
+  Store the full source in version 4 portable sessions and validate imported row provenance.
+- Add observed-only box trimming with reduced passes and a 200-pass default cap.
+  Preserve native greedy trimming arithmetic and report actual row and search-completeness evidence.
+  Unsampled designs remain untested. The operation does not install bounds implicitly.
+- Read and write real `Stored Samples` workbook columns with exact names and optional physical responses.
+  Keep native structural limits on every loaded sheet; data replacement does not bypass file preflight.
+- Remove the constant `hard_deadline_enforced` field from projection and optimization plans.
+  Add projection `source_mode` and `per_pair_counts`. Deadline behavior remains cooperative.
+
 ### Request admission and evidence
 
 - Keep configurations editable above request admission.
@@ -18,7 +29,7 @@
   Remove execution, output-byte, and per-panel sample caps without aliases.
 - Add separate 200 MiB portable-session input limits and use ArchiveLimits for diagnostic readers.
   Keep workbook input limits and failed-bundle cleanup independent.
-- Retain four-panel default pagination and truthful hard_deadline_enforced=false work-plan evidence.
+- Retain four-panel default pagination and explicit cooperative-deadline documentation.
 
 ## Worker completion — 2026-10-23
 

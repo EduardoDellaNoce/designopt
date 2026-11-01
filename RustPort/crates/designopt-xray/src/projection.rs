@@ -1,4 +1,4 @@
-//! Sample explicit two-coordinate sections and preserve aligned labels and numerical channels.
+//! Inspect two-coordinate sections and preserve aligned labels, source rows, and numerical channels.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -46,6 +46,8 @@ pub struct Projection {
     pub model_rejected: Vec<bool>,
     /// Zero-based violated performance column. None means no ordinary violation or model rejection.
     pub violated_requirement: Vec<Option<usize>>,
+    /// Original stored row indices, or None for newly sampled model rows.
+    pub source_indices: Option<Vec<usize>>,
 }
 
 /// Complete projections with declared producing inputs, resolved work, native seed, timing, and exact call count.
@@ -66,12 +68,16 @@ pub struct ProjectionResult {
 /// Projected coordinates span the design space. All other coordinates remain inside the selected solution box.
 /// Return complete copied evidence only. Cancellation, deadline, or model errors return no partial result.
 /// Native ChaCha8 seeds replay native draws; they do not reproduce NumPy's generator sequence.
+/// Stored domains select existing observations instead and invoke neither supplied evaluator nor sampler.
 pub fn compute_projections<E: XRayEvaluator + ?Sized>(
     domain: &XRayDomain,
     evaluator: &mut E,
     seed: u64,
     control: &JobControl,
 ) -> Result<ProjectionResult> {
+    if domain.config().sample_data.is_some() {
+        return crate::compute_stored_projections(domain, seed, control);
+    }
     compute_projections_with_sampler(
         domain,
         evaluator,
@@ -85,6 +91,7 @@ pub fn compute_projections<E: XRayEvaluator + ?Sized>(
 /// The mixed box uses outer bounds for displayed coordinates and selected solution bounds for every hidden coordinate.
 /// Validate the complete returned sample shape, finite coordinates, and membership before the first model call for each pair.
 /// Record actual sampler calls and optional reported predictor work. Unknown predictor work remains unavailable.
+/// Stored domains invoke neither collaborator and use their source-aware projection path.
 pub fn compute_projections_with_sampler<
     E: XRayEvaluator + ?Sized,
     S: ProjectionSampler + ?Sized,
@@ -95,6 +102,9 @@ pub fn compute_projections_with_sampler<
     seed: u64,
     control: &JobControl,
 ) -> Result<ProjectionResult> {
+    if domain.config().sample_data.is_some() {
+        return crate::compute_stored_projections(domain, seed, control);
+    }
     let config = domain.config();
     config.validate()?;
     let mut plan = config.plan_workload()?;
@@ -295,6 +305,7 @@ pub fn compute_projections_with_sampler<
             is_useful: labels.is_useful.to_vec(),
             model_rejected: rejected,
             violated_requirement: violated,
+            source_indices: None,
         });
         control.advance(0, 1, 0)?;
     }

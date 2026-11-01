@@ -90,7 +90,7 @@ class Wave1AlignmentBehavior(unittest.TestCase):
         outcome = trim_components_with_strategies(
             [CandidateRegion.box_region(domain)], ComponentLayout([[0]], 1), samples,
             [True, True, False], [True, True, True], [-1.0, -1.0, 1.0],
-            options={"passes": "single", "order": "low_to_high", "maximum_candidates": 1,
+            options={"passes": "single", "order": "score-ascending", "maximum_candidates": 1,
                      "retain_diagnostics": False},
         )
         trimmed = outcome["trimming"]

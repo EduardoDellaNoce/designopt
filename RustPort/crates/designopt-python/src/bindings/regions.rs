@@ -200,6 +200,11 @@ fn planar_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<PlanarRegi
         for (key, value) in dictionary {
             match key.extract::<String>()?.as_str() {
                 "tolerance" => options.tolerance = checked_extract(&value)?,
+                "shape_definition" => {
+                    options.shape_definition =
+                        designopt_regions::ShapeDefinition::parse(&value.extract::<String>()?)
+                            .map_err(region_error)?
+                }
                 "measure_samples" => options.measure_samples = checked_extract(&value)?,
                 "measure_estimation_factor" => {
                     options.measure_estimation_factor = checked_extract(&value)?
@@ -260,8 +265,10 @@ fn corner_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<CornerRegi
                     options.measure_estimation_factor = checked_extract(&value)?
                 }
                 "detach_tolerance" => options.detach_tolerance = checked_extract(&value)?,
-                "include_anchors_in_shape_definition" => {
-                    options.include_anchors_in_shape_definition = checked_extract(&value)?
+                "shape_definition" => {
+                    options.shape_definition =
+                        designopt_regions::ShapeDefinition::parse(&value.extract::<String>()?)
+                            .map_err(region_error)?
                 }
                 "normalize_growth_direction" => {
                     options.normalize_growth_direction = checked_extract(&value)?
@@ -283,6 +290,12 @@ fn corner_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<CornerRegi
                 }
                 "redundancy_maximum_cells" => {
                     options.redundancy_maximum_cells = checked_extract(&value)?
+                }
+                "redundancy_neighbor_count" => {
+                    options.redundancy_neighbor_count = checked_extract(&value)?
+                }
+                "sampling_box_maximum_points" => {
+                    options.sampling_box_maximum_points = checked_extract(&value)?
                 }
                 "perform_detailed_redundancy_check" => {
                     options.perform_detailed_redundancy_check = checked_extract(&value)?

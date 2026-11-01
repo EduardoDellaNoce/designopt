@@ -21,7 +21,7 @@ fn settings(value: Option<&Value>) -> BridgeResult<FilterOptions> {
         &[
             "time_constant",
             "initial_value",
-            "first_value_approximation_order",
+            "startup_polynomial_degree",
             "time_constant_policy",
             "continuation_state",
         ],
@@ -35,9 +35,7 @@ fn settings(value: Option<&Value>) -> BridgeResult<FilterOptions> {
                     Some(v.as_real()?)
                 }
             }
-            "first_value_approximation_order" => {
-                o.first_value_approximation_order = v.as_usize()?
-            }
+            "startup_polynomial_degree" => o.startup_polynomial_degree = v.as_usize()?,
             "time_constant_policy" => {
                 o.time_constant_policy = match v.as_text()? {
                     "clamp" => FilterTimeConstantPolicy::Clamp,
@@ -189,7 +187,7 @@ pub(super) fn register(registry: &mut Registry) {
                 req("signal", ParamKind::RealArray),
                 req("times", ParamKind::RealArray),
                 opt("time_constant", ParamKind::Real, "0.01"),
-                kw("first_value_approximation_order", ParamKind::UInt, "3"),
+                kw("startup_polynomial_degree", ParamKind::UInt, "3"),
             ]
         },
         |a, _| {
@@ -197,7 +195,7 @@ pub(super) fn register(registry: &mut Registry) {
                 a1(a.required("signal")?)?.view(),
                 a1(a.required("times")?)?.view(),
                 real_or(a, "time_constant", 0.01)?,
-                size_or(a, "first_value_approximation_order", 3)?,
+                size_or(a, "startup_polynomial_degree", 3)?,
             )?))
         },
     );

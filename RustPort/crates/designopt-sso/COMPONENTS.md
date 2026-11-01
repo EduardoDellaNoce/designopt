@@ -1,5 +1,40 @@
 # Native component solution-space optimization
 
+## Current search policies and evidence
+
+Trimming order names are `score-ascending`, `score-descending`, `score-ascending-then-descending`, and `random`.
+The default examines both stable score orders. Exact ties retain their prior order.
+Native component trimming still defaults to `Full`. PythonPort defaults to the cheaper `Reduced` anchor search.
+This difference exposes an explicit work-versus-quality choice. It is not a claim of identical seeded trajectories.
+
+Default native count-ranked anchored passes reuse the earlier unanchored prefix while that prefix retains their anchor.
+The first cut that excludes the anchor ends the reusable prefix. The anchored search resumes before that cut.
+Snapshots share unchanged concrete regions and retain complete selected evidence, diagnostics, and applied-box markers.
+A construction cap disables ordinary prefix replay. Dynamic providers retain every call.
+Exact planar/corner proposals can also be reused for equal native state, target, membership, and viable-row masks.
+Logical pass counts include replayed passes. Construction counts describe actual attempts rather than replayed work.
+`candidates_evaluated` counts trial and selected-region construction attempts only.
+`trial_membership_requests` separately counts coordinator helper eligibility requests, including fallback and denied execution.
+`trial_membership_rows` counts rows in successfully returned helper masks.
+`trial_membership_classification_calls` counts scored helper classifications confirmed by those successful masks.
+Box membership uses coordinate comparisons, so its scored-classification count is zero.
+Failed helper calls add no returned rows or confirmed calls. Strategy admissions retain any unresolved work reservations separately.
+Opaque whole-trimmer private work remains unobserved. These fields cover coordinator calls only.
+These caches exist only during one trimming call. They never reuse model observations across runs.
+
+Advanced shape sampling pools independent native complement draws when no custom sampler or proposal/batch cap applies.
+Dynamic providers retain the original per-component schedule. Every shape owner's coordinates remain unchanged.
+Only components needed by another owner's rows receive complement draws.
+Pooling changes random-number consumption and can change later search geometry.
+
+The optional hull membership helper admits its fitted-construction and classification work before execution.
+Its returned labels rank a trial only. A selected trial receives its complete final update before publication.
+The component-local exclusion count credits only rejected rows that were inside before the proposed cut.
+
+An unavailable last attempted nonfixed exploration convergence comparison adds `geometry-incomplete`.
+It follows stronger termination reasons. It precedes a sole `iteration-limit`.
+A comparison retained only for fixed-iteration diagnostics does not set this reason.
+
 `designopt_sso::components` grows and trims a Cartesian product of native candidate regions.
 A Cartesian product combines one local design from each component into a full design.
 The implementation evaluates real full-design rows through core `DesignEvaluator`.

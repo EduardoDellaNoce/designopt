@@ -22,6 +22,87 @@ pub(super) type XRayErrors = Arc<Mutex<Option<PyErr>>>;
 pub(super) type InputBinder =
     Arc<dyn Fn(&XRayErrors) -> designopt_xray::InputProvider + Send + Sync>;
 
+/// Immutable native observations with finite design rows and aligned direct measures.
+/// Measures may contain signed infinity but never NaN. Getter arrays are independent copies.
+#[pyclass(name = "XRaySampleData", frozen, module = "designopt_rust")]
+pub(super) struct PyXRaySampleData {
+    inner: designopt_xray::XRaySampleData,
+}
+
+#[pymethods]
+impl PyXRaySampleData {
+    /// Copy nonempty design and performance matrices, optional physical measures, and unique column names.
+    #[new]
+    #[pyo3(signature = (design_samples, performance_measures, *, physical_measures=None, variable_names=None, quantity_names=None))]
+    fn new(
+        design_samples: RealArray2,
+        performance_measures: RealArray2,
+        physical_measures: Option<RealArray2>,
+        variable_names: Option<Vec<String>>,
+        quantity_names: Option<Vec<String>>,
+    ) -> PyResult<Self> {
+        Ok(Self {
+            inner: designopt_xray::XRaySampleData::new(
+                design_samples.0.view(),
+                performance_measures.0.view(),
+                physical_measures.as_ref().map(|array| array.0.view()),
+                variable_names.unwrap_or_default(),
+                quantity_names.unwrap_or_default(),
+            )
+            .map_err(xray_error)?,
+        })
+    }
+
+    /// Return the positive number of stored observations without evaluating a model.
+    #[getter]
+    fn number_rows(&self) -> usize {
+        self.inner.number_rows()
+    }
+
+    /// Return an independent copy of finite stored design coordinates.
+    #[getter]
+    fn design_samples<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray2<f64>> {
+        self.inner.design_samples().to_owned().into_pyarray(py)
+    }
+
+    /// Return an independent copy of direct performance measures, including explicit rejection infinities.
+    #[getter]
+    fn performance_measures<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray2<f64>> {
+        self.inner
+            .performance_measures()
+            .to_owned()
+            .into_pyarray(py)
+    }
+
+    /// Return an independent physical-measure matrix. Zero columns mean no physical requirements.
+    #[getter]
+    fn physical_measures<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray2<f64>> {
+        self.inner.physical_measures().to_owned().into_pyarray(py)
+    }
+
+    /// Return copied design-column names, initially empty until bound to domain records.
+    #[getter]
+    fn variable_names(&self) -> Vec<String> {
+        self.inner.variable_names().to_vec()
+    }
+
+    /// Return copied performance-column names, initially empty until bound to domain records.
+    #[getter]
+    fn quantity_names(&self) -> Vec<String> {
+        self.inner.quantity_names().to_vec()
+    }
+
+    /// Copy observations into the exact requested name order. Unknown, missing, or repeated names fail.
+    fn aligned(&self, variable_names: Vec<String>, quantity_names: Vec<String>) -> PyResult<Self> {
+        Ok(Self {
+            inner: self
+                .inner
+                .aligned(&variable_names, &quantity_names)
+                .map_err(xray_error)?,
+        })
+    }
+}
+
 /// Start an empty exception channel without imposing thread-safety requirements on synchronous model payloads.
 pub(super) fn new_errors() -> XRayErrors {
     Arc::new(Mutex::new(None))
@@ -177,6 +258,54 @@ impl PyXRayDomain {
         })
     }
 
+    /// Create a stored-only domain from observations and complete native configuration JSON.
+    /// Configuration supplies variable names, finite boxes, and direct-measure limits. Model identity is cleared.
+    #[staticmethod]
+    fn from_samples(sample_data: &PyXRaySampleData, configuration: &str) -> PyResult<Self> {
+        let config: XRayConfig = serde_json::from_str(configuration)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        Ok(Self {
+            inner: XRayDomain::from_samples(config, sample_data.inner.clone())
+                .map_err(xray_error)?,
+            errors: None,
+            evaluator_binder: None,
+            sampler_binder: None,
+        })
+    }
+
+    /// Return model or stored, identifying whether any sampler or evaluator work is applicable.
+    #[getter]
+    fn source_mode(&self) -> &'static str {
+        match self.inner.config().source_mode() {
+            designopt_xray::XRaySourceMode::Model => "model",
+            designopt_xray::XRaySourceMode::Stored => "stored",
+        }
+    }
+
+    /// Convert named stored responses with the current raw-measure limits without calling a model.
+    fn stored_evaluation(&self) -> PyResult<PyXRayEvaluation> {
+        Ok(PyXRayEvaluation {
+            inner: designopt_xray::stored_evaluation(&self.inner).map_err(xray_error)?,
+        })
+    }
+
+    /// Select a contained box using only observed rows. Unsampled designs remain untested.
+    /// None uses reduced passes and a 200-pass cap. Effective options affect trimming, not growth or sampling.
+    #[pyo3(signature = (*, options=None, seed=0))]
+    fn trim_stored_box<'py>(
+        &self,
+        py: Python<'py>,
+        options: Option<&Bound<'py, PyDict>>,
+        #[pyo3(from_py_with = super::scalars::checked_extract)] seed: u64,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let options = options
+            .map(|value| super::sso::sso_options(Some(value)))
+            .transpose()?;
+        let result = designopt_xray::trim_stored_box(&self.inner, options.as_ref(), seed)
+            .map_err(xray_error)?;
+        stored_box_to_python(py, result)
+    }
+
     /// Return complete native configuration JSON, preserving signed infinite limit tokens.
     #[getter]
     fn configuration_json(&self) -> PyResult<String> {
@@ -184,7 +313,7 @@ impl PyXRayDomain {
             .map_err(|error| PyValueError::new_err(error.to_string()))
     }
 
-    /// Return exact admitted projection counts. Oversized stored configurations raise only when this plan is requested.
+    /// Return source-aware panel counts. Model sampling applies its row cap here; stored observations bypass that cap.
     #[getter]
     fn work_plan<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         work_plan_to_python(
@@ -490,6 +619,35 @@ pub(super) struct PyXRayEvaluation {
 
 #[pymethods]
 impl PyXRayEvaluation {
+    /// Return an independent core deficit record for numerical inspection.
+    #[getter]
+    fn evaluation(&self) -> PyDesignEvaluation {
+        PyDesignEvaluation {
+            inner: self.inner.evaluation.clone(),
+        }
+    }
+
+    /// Return copied direct performance measures, or None when the evaluator supplied deficits only.
+    #[getter]
+    fn performance_measure<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> Option<Bound<'py, numpy::PyArray2<f64>>> {
+        self.inner
+            .performance_measure
+            .as_ref()
+            .map(|array| array.to_owned().into_pyarray(py))
+    }
+
+    /// Return copied direct physical measures, or None when unavailable. Zero columns retain an explicit empty group.
+    #[getter]
+    fn physical_measure<'py>(&self, py: Python<'py>) -> Option<Bound<'py, numpy::PyArray2<f64>>> {
+        self.inner
+            .physical_measure
+            .as_ref()
+            .map(|array| array.to_owned().into_pyarray(py))
+    }
+
     /// Support type-only metadata parameterization while retaining one native runtime class.
     #[classmethod]
     fn __class_getitem__(
@@ -538,7 +696,7 @@ impl PyXRayEvaluation {
     }
 }
 
-/// Copy counted preflight work, including the explicit inability to enforce a hard model-call deadline.
+/// Copy admitted source-aware work. Stored panels can contain different row counts and require zero evaluations.
 pub(super) fn work_plan_to_python<'py>(
     py: Python<'py>,
     plan: &designopt_xray::XRayWorkPlan,
@@ -554,7 +712,14 @@ pub(super) fn work_plan_to_python<'py>(
         metadata_to_python(py, &plan.numeric_channel_layout)?,
     )?;
     item.set_item("retained_numeric_bytes", plan.retained_numeric_bytes)?;
-    item.set_item("hard_deadline_enforced", plan.hard_deadline_enforced)?;
+    item.set_item(
+        "source_mode",
+        match plan.source_mode {
+            designopt_xray::XRaySourceMode::Model => "model",
+            designopt_xray::XRaySourceMode::Stored => "stored",
+        },
+    )?;
+    item.set_item("per_pair_counts", &plan.per_pair_counts)?;
     Ok(item)
 }
 
@@ -639,6 +804,7 @@ pub(super) fn projection_to_python<'py>(
         projection.model_rejected.to_owned().into_pyarray(py),
     )?;
     item.set_item("violated_requirement", &projection.violated_requirement)?;
+    item.set_item("source_indices", &projection.source_indices)?;
     Ok(item)
 }
 
@@ -652,11 +818,11 @@ pub(super) fn projection_to_python<'py>(
 /// The elapsed-time limit is cooperative and cannot interrupt a running callback.
 /// It must not exceed the configured native resource limit. Sampling is evidence,
 /// not certification of unsampled designs. No GUI or background thread is started.
-#[pyfunction(signature = (domain, evaluator, *, seed=0, maximum_seconds=None))]
+#[pyfunction(signature = (domain, evaluator=None, *, seed=0, maximum_seconds=None))]
 fn compute_xray_projections<'py>(
     py: Python<'py>,
     domain: &PyXRayDomain,
-    evaluator: Bound<'py, PyAny>,
+    evaluator: Option<Bound<'py, PyAny>>,
     #[pyo3(from_py_with = super::scalars::checked_extract)] seed: u64,
     #[pyo3(from_py_with = super::scalars::checked_extract)] maximum_seconds: Option<f64>,
 ) -> PyResult<Bound<'py, PyDict>> {
@@ -671,6 +837,23 @@ fn compute_xray_projections<'py>(
         ));
     }
     let control = JobControl::new(seconds).map_err(xray_error)?;
+    if domain.inner.config().sample_data.is_some() {
+        if evaluator.is_some() {
+            return Err(PyValueError::new_err(
+                "stored observations cannot also receive an evaluator",
+            ));
+        }
+        let result = designopt_xray::compute_stored_projections(&domain.inner, seed, &control)
+            .map_err(xray_error)?;
+        let item = projection_result_to_python(py, &result)?;
+        item.set_item(
+            "progress",
+            progress_to_python(py, &control.progress().map_err(xray_error)?)?,
+        )?;
+        return Ok(item);
+    }
+    let evaluator =
+        evaluator.ok_or_else(|| PyValueError::new_err("model projections require an evaluator"))?;
     let errors = RefCell::new(None);
     let mut adapter = |samples: ArrayView2<'_, f64>, _config: &XRayConfig| {
         let result = evaluator
@@ -749,8 +932,48 @@ pub(super) fn progress_to_python<'py>(
 
 /// Register checked headless study snapshots and complete synchronous projection computation.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<PyXRaySampleData>()?;
     module.add_class::<PyXRayDomain>()?;
     module.add_class::<PyXRayEvaluation>()?;
     module.add_function(wrap_pyfunction!(compute_xray_projections, module)?)?;
     Ok(())
+}
+
+/// Copy observed-only trimming geometry, options, and actual counts into host-owned values.
+pub(super) fn stored_box_to_python<'py>(
+    py: Python<'py>,
+    result: designopt_xray::XRayStoredBoxResult,
+) -> PyResult<Bound<'py, PyDict>> {
+    let item = PyDict::new(py);
+    item.set_item(
+        "candidate_box",
+        Py::new(
+            py,
+            PyDesignBox {
+                inner: result.candidate_box,
+            },
+        )?,
+    )?;
+    item.set_item(
+        "initial_box",
+        Py::new(
+            py,
+            PyDesignBox {
+                inner: result.initial_box,
+            },
+        )?,
+    )?;
+    item.set_item("number_stored_rows", result.number_stored_rows)?;
+    item.set_item("total_valid_rows", result.total_valid_rows)?;
+    item.set_item("number_valid_rows", result.number_valid_rows)?;
+    item.set_item("number_other_rows", result.number_other_rows)?;
+    item.set_item("trimming_complete", result.trimming_complete)?;
+    item.set_item("trimming_passes", result.trimming_passes)?;
+    item.set_item("final_measure", result.final_measure)?;
+    item.set_item("selected_measure", result.selected_measure)?;
+    item.set_item(
+        "options",
+        super::sso::options_to_python(py, &result.options)?,
+    )?;
+    Ok(item)
 }

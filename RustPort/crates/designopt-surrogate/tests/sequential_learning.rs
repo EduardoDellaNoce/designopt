@@ -51,7 +51,7 @@ fn resumed_observations_and_ledger_can_lie_outside_narrowed_proposal_bounds() {
 fn acquisition_rejects_missing_uncertainty() {
     let no_sigma = Prediction::new(array![[0.0]], None, None).unwrap();
     assert!(
-        gaussian_misclassification_acquisition(
+        gaussian_straddle_acquisition(
             &no_sigma,
             &ResponseLimits::broadcast(0.0, 1.0, 1).unwrap(),
             0.0

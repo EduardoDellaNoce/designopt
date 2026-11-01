@@ -20,7 +20,7 @@ pub use base::*;
 pub use box_region::BoundingBoxRegion;
 pub use cuts::{
     CornerCut, CornerGrowthDirection, CornerRegionOptions, CornerRemovalRegion, PlanarCut,
-    PlanarGrowthDirection, PlanarRegion, PlanarRegionOptions, prune_corner_cuts,
+    PlanarGrowthDirection, PlanarRegion, PlanarRegionOptions, ShapeDefinition, prune_corner_cuts,
     prune_corner_cuts_detailed, prune_planar_cuts,
 };
 pub use dynamic::*;

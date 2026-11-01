@@ -100,8 +100,8 @@ fn filter_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<FilterOptions
             match name.as_str() {
                 "time_constant" => result.time_constant = checked_extract(&value)?,
                 "initial_value" => result.initial_value = checked_extract(&value)?,
-                "first_value_approximation_order" => {
-                    result.first_value_approximation_order = checked_extract(&value)?
+                "startup_polynomial_degree" => {
+                    result.startup_polynomial_degree = checked_extract(&value)?
                 }
                 "time_constant_policy" => {
                     result.time_constant_policy = match value.extract::<String>()?.as_str() {
@@ -186,19 +186,19 @@ fn py_low_pass<'py>(
 ///
 /// Return one value per signal sample. The positive polynomial startup degree is
 /// limited natively by available samples. An affine signal keeps its constant slope.
-#[pyfunction(name = "derivative_with_low_pass_filter", signature = (signal, times, time_constant=0.01, *, first_value_approximation_order=3))]
+#[pyfunction(name = "derivative_with_low_pass_filter", signature = (signal, times, time_constant=0.01, *, startup_polynomial_degree=3))]
 fn py_derivative<'py>(
     py: Python<'py>,
     signal: RealArray1,
     times: RealArray1,
     #[pyo3(from_py_with = checked_extract)] time_constant: f64,
-    #[pyo3(from_py_with = checked_extract)] first_value_approximation_order: usize,
+    #[pyo3(from_py_with = checked_extract)] startup_polynomial_degree: usize,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
     Ok(designopt_core::derivative_with_low_pass_filter(
         signal.as_array(),
         times.as_array(),
         time_constant,
-        first_value_approximation_order,
+        startup_polynomial_degree,
     )
     .map_err(native_error)?
     .into_pyarray(py))

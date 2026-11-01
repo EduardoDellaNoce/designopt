@@ -22,6 +22,13 @@ An old anchor survives only when it remains a cut anchor or a required coordinat
 `membership_box` is a certified containing box. `sampling_box` controls proposals.
 Planar proposals tighten the envelope through bounded coordinate linear programs.
 Failed tightening retains the envelope. A small outward rounding guard protects proposal limits.
+Retained successful coordinate optima can certify an unchanged bound after a narrowing update.
+Each reused optimum must satisfy every current cut with the explicit program tolerance.
+Removing an old cut, changing options or inferred envelopes, and growth discard the certificate.
+This native implementation keeps the ordinary growth calculation rather than a transferred plane-growth shortcut.
+Corner proposals tighten the envelope through bounded strict-orthant slice proofs.
+`sampling_box_maximum_points` defaults to 100000 per slice. A capped face stays at its unproved position.
+Neither tightened proposal box replaces the hard membership envelope.
 `plot_envelope` supplies the plotting extent. It does not change the membership certificate.
 
 ## Box trials and labeled evidence
@@ -79,11 +86,22 @@ Cheap corner pruning removes exact duplicates and dominated orthants.
 Detailed pruning proves coverage by the union of other cuts over the bounded domain.
 It checks anchor knots and interval interiors. Strict boundaries remain part of the proof.
 An insufficient partition cap retains every cut. The default cap is 100000 representatives.
+When the full partition is too large, up to `redundancy_neighbor_count` neighbors can provide a smaller complete proof.
+The default is 24; zero disables local proofs. Overlap fractions rank neighbors only.
+Every deletion still needs coverage of every target boundary stratum by retained neighbors.
+A partition whose open interval has no representable midpoint retains its cuts instead of claiming a complete proof.
 
-Update pruning advances its configured cadence when at least two cuts need a pruning event.
+Update pruning advances its cadence only when it adds cuts and at least two combined cuts precede cheap pruning.
 Only updates that add cuts can run a detailed proof. Trial updates skip that proof.
-Growth can run cheap pruning and advance cadence, but it runs no detailed proof.
-The default detailed cadence is one for planar cuts and ten for corner cuts.
+Growth can run cheap pruning but uses no cadence slot. Evidence-only refreshes also use no slot.
+The default detailed cadence is five for planar cuts and ten for corner cuts.
+Cadence one gives the earlier planar policy. Delayed pruning can change later evidence, growth, and region quality.
+
+`ShapeDefinition` sets which geometric evidence rows component search tries to retain.
+Its public names are `none`, `extremes`, and `extremes-and-anchors`.
+Planar regions default to `none`; corner regions default to `extremes-and-anchors`.
+This replaces the corner-only `include_anchors_in_shape_definition` flag without an alias.
+Current geometric labels do not depend on the mask. Later sampled designs and trimming decisions can change.
 
 ## Pending and fitted hulls
 
@@ -93,6 +111,13 @@ The first real refit preserves positive-width seed corners.
 That operation checks a fixed 100000-corner cap before allocation.
 Fitted hulls retain the native incremental visible-facet algorithm.
 Facet edge normalization improves rank decisions without replacing that algorithm.
+
+The policy-bearing exact hull trial helper fits once only after a native order-and-evidence proof.
+Every prior row must occur in the supplied trial rows, so required prior-row classification errors remain observable.
+The fresh fit's inside-row sequence must equal the final sorted, unique inside-row sequence exactly.
+Pending hulls, signed-zero ambiguity, missing rows, and changed inside order take the full refit path.
+`TrimmingTrialWork` reports one region construction and one scored classification over the supplied rows.
+Selected proposals still use the complete merged update. Box-only helper methods keep their original contract.
 
 Fitted classification uses local supporting planes and fixed coordinate summation order.
 Outward offsets retain the fitted inside evidence at explicit zero tolerance.

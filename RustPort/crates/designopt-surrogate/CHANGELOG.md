@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Rename `gaussian_misclassification_acquisition` to `gaussian_straddle_acquisition` without an alias.
+  Keep the same response-unit margin, uncertainty checks, and acquisition defaults.
+
 ### Gaussian processes
 
 - Fit independent outputs with default five-kernel/four-trend, five-fold family selection and a 256-fit cap per output.

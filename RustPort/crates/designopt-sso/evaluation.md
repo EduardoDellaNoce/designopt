@@ -1,5 +1,24 @@
 # Native evaluation adapters
 
+## Native-specific work and retained evidence
+
+PythonPort removed its implicit model-work ledger. Native Rust retains explicit `ModelWorkContext` and leaf-row admission.
+Native Python, C++, and Julia bindings expose those controls and their partial-evidence diagnostics.
+Logical evaluated-design caps and actual nested leaf-row caps measure different work.
+The native `number_of_evaluations` field still counts actual nested leaf rows; it is not a composite invocation count.
+
+Compensation options now use `do_not_optimize_if_initial_is_valid` and `include_invalid_in_closest`.
+A valid initial design satisfies both performance and physical feasibility requirements.
+The second flag permits invalid selected designs in the nearby-start store, including physically infeasible good designs.
+Retired option names have no aliases.
+
+`CompensationRetention::base_evaluations` optionally retains `base_evaluation_records_optimization` for each A-space row.
+Each record holds the full design and the actual performance and physical feasibility deficit matrices.
+The native record has no opaque host metadata field. Disabled retention returns `None`.
+The evaluator creates a record after each completed owned verification of an optimizer proposal.
+Retention adds no model evaluation. Failed verification adds no record, so this list can be shorter than `search_outputs`.
+Existing solver evidence and selected-evaluation retention remain independent.
+
 These adapters convert native model evidence into requirement deficits.
 They do not call Python or another external runtime.
 One design occupies one matrix row.
@@ -333,7 +352,7 @@ It can stop at a point where coordinate moves fail although a combined-coordinat
 A smaller tolerance, more starts, or more sweeps can increase work and improve selected evidence.
 They do not certify an optimum.
 
-`skip_optimization_if_satisfied=true` is an explicit work-saving default.
+`do_not_optimize_if_initial_is_valid=true` is an explicit work-saving default.
 It can return a different margin than examining every start.
 `maximum_optimizations=Some(0)` considers initial designs only.
 The stopping enum distinguishes native constrained proposals, custom proposals, satisfaction, mesh tolerance, sweep limit, and fixed coordinates.

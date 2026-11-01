@@ -12,12 +12,12 @@ use crate::{
     RegionDefinition, RegionError, RegionResult,
 };
 use designopt_core::DesignBox;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 #[path = "cut_lifecycle.rs"]
 mod lifecycle;
 pub use lifecycle::{
     CornerGrowthDirection, CornerRegionOptions, PlanarGrowthDirection, PlanarRegionOptions,
-    prune_corner_cuts_detailed, prune_planar_cuts,
+    ShapeDefinition, prune_corner_cuts_detailed, prune_planar_cuts,
 };
 use lifecycle::{
     detach_corners, evidence_envelope, evidence_rows, extreme_evidence, inside_center,
@@ -233,8 +233,15 @@ pub fn prune_corner_cuts(cuts: &[CornerCut]) -> Vec<CornerCut> {
     retained
 }
 
+/// Successful coordinate optima and their outward-rounded proposal bounds.
+#[derive(Debug, Clone)]
+struct PlanarSamplingOptima {
+    bounds: DesignBox,
+    points: Array2<f64>,
+}
+
 /// A containing box intersected with inclusive half-spaces.
-/// The envelope is an explicit membership restriction, separate from optional evidence.
+/// Stored coordinate optima can certify unchanged proposal bounds after a narrowing update.
 #[derive(Debug, Clone, Serialize)]
 pub struct PlanarRegion {
     bounds: DesignBox,
@@ -246,6 +253,8 @@ pub struct PlanarRegion {
     redundancy_witnesses: Vec<Option<Array1<f64>>>,
     #[serde(skip)]
     sampling_cache: OnceCell<DesignBox>,
+    #[serde(skip)]
+    sampling_optima: RefCell<Option<PlanarSamplingOptima>>,
     initialized: bool,
     redundancy_check_count: usize,
     #[serde(skip)]
@@ -265,6 +274,7 @@ impl PlanarRegion {
         initialized.redundancy_check_count = 0;
         initialized.redundancy_witnesses.clear();
         initialized.sampling_cache.take();
+        initialized.sampling_optima.replace(None);
         initialized.measure_cache.clear();
         Ok(initialized)
     }
@@ -300,6 +310,7 @@ impl PlanarRegion {
             options: PlanarRegionOptions::default(),
             redundancy_witnesses: Vec::new(),
             sampling_cache: OnceCell::new(),
+            sampling_optima: RefCell::new(None),
             initialized: true,
             redundancy_check_count: 0,
             measure_cache: crate::base::MeasureCountCache::default(),
@@ -320,6 +331,7 @@ impl PlanarRegion {
         let infer = !self.initialized && self.definition.is_none();
         if infer {
             self.envelope = evidence_envelope(samples, &self.bounds)?;
+            self.sampling_optima.replace(None);
         }
         self.measure_cache.clear();
         self.sampling_cache.take();
@@ -330,6 +342,7 @@ impl PlanarRegion {
             self.envelope = evidence_envelope(active.view(), &self.bounds)?;
             self.initialized = true;
         }
+        self.mark_anchors()?;
         Ok(self)
     }
     /// Add a matching-dimensional half-space and recompute any retained geometric evidence labels.
@@ -570,6 +583,7 @@ impl CandidateRegion for PlanarRegion {
         let mut grown = self.clone();
         grown.envelope = grown_envelope;
         grown.sampling_cache.take();
+        grown.sampling_optima.replace(None);
         grown.measure_cache.clear();
         let Some(definition) = &self.definition else {
             return Ok(grown);
@@ -623,8 +637,6 @@ impl CandidateRegion for PlanarRegion {
                 false,
                 &[],
             )?;
-            grown.redundancy_check_count =
-                (grown.redundancy_check_count + 1) % self.options.check_redundancy_cadence;
         }
         grown.cuts = cuts;
         let moved = moved_evidence(
@@ -643,7 +655,6 @@ impl CandidateRegion for PlanarRegion {
             self.options.check_duplicate_points_growth,
         )?;
         grown = grown.with_evidence(evidence.view())?;
-        grown.mark_anchors()?;
         Ok(grown)
     }
 }
@@ -661,6 +672,8 @@ pub struct CornerRemovalRegion {
     initialized: bool,
     redundancy_check_count: usize,
     #[serde(skip)]
+    sampling_cache: OnceCell<DesignBox>,
+    #[serde(skip)]
     measure_cache: crate::base::MeasureCountCache,
 }
 
@@ -675,6 +688,7 @@ impl CornerRemovalRegion {
         initialized.definition = None;
         initialized.initialized = true;
         initialized.redundancy_check_count = 0;
+        initialized.sampling_cache.take();
         initialized.measure_cache.clear();
         Ok(initialized)
     }
@@ -710,6 +724,7 @@ impl CornerRemovalRegion {
             options: CornerRegionOptions::default(),
             initialized: true,
             redundancy_check_count: 0,
+            sampling_cache: OnceCell::new(),
             measure_cache: crate::base::MeasureCountCache::default(),
         })
     }
@@ -729,6 +744,7 @@ impl CornerRemovalRegion {
             self.envelope = evidence_envelope(samples, &self.bounds)?;
         }
         self.measure_cache.clear();
+        self.sampling_cache.take();
         let labels = self.classify(samples)?.is_inside;
         self.definition = Some(RegionDefinition::new(samples.to_owned(), labels)?);
         if infer {
@@ -736,6 +752,7 @@ impl CornerRemovalRegion {
             self.envelope = evidence_envelope(active.view(), &self.bounds)?;
             self.initialized = true;
         }
+        self.mark_anchors()?;
         Ok(self)
     }
     /// Add a matching-dimensional strict orthant, prune dominated cuts, and refresh geometric evidence labels.
@@ -790,7 +807,13 @@ impl CandidateRegion for CornerRemovalRegion {
         &self.bounds
     }
     fn sampling_box(&self) -> &DesignBox {
-        &self.envelope
+        self.sampling_cache.get_or_init(|| {
+            lifecycle::corner_sampling_box(
+                &self.envelope,
+                &self.cuts,
+                self.options.sampling_box_maximum_points,
+            )
+        })
     }
     fn measure_is_defined(&self) -> bool {
         self.initialized || self.definition.is_some()
@@ -895,6 +918,7 @@ impl CandidateRegion for CornerRemovalRegion {
         }
         let mut grown = self.clone();
         grown.envelope = self.envelope.grow(&self.bounds, rate)?;
+        grown.sampling_cache.take();
         grown.measure_cache.clear();
         let Some(definition) = &self.definition else {
             return Ok(grown);
@@ -965,8 +989,6 @@ impl CandidateRegion for CornerRemovalRegion {
         }
         if self.options.check_redundant_trimming_growth && cuts.len() > 1 {
             cuts = prune_corner_cuts(&cuts);
-            grown.redundancy_check_count =
-                (grown.redundancy_check_count + 1) % self.options.check_redundancy_cadence;
         }
         detach_corners(&mut cuts, active.view(), self.options.detach_tolerance)?;
         grown.cuts = cuts;
@@ -1019,7 +1041,6 @@ impl CandidateRegion for CornerRemovalRegion {
             self.options.check_duplicate_points_growth,
         )?;
         grown = grown.with_evidence(evidence.view())?;
-        grown.mark_anchors()?;
         Ok(grown)
     }
 }

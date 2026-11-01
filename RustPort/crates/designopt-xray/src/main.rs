@@ -113,6 +113,42 @@ fn run() -> Result<()> {
         )?;
     }
     registry.bind_domain(&mut session.domain)?;
+    if session.domain.config().sample_data.is_some() {
+        if !args.headless || args.render_check {
+            return Err(XRayError::InvalidInput(
+                "stored sources currently use the headless native API or --headless session mode"
+                    .into(),
+            ));
+        }
+        if args.optimize {
+            let selected = designopt_xray::trim_stored_box(&session.domain, None, args.seed)?;
+            println!(
+                "Stored-only trim: {} valid rows and {} other rows inside; complete: {}; passes: {}",
+                selected.number_valid_rows,
+                selected.number_other_rows,
+                selected.trimming_complete,
+                selected.trimming_passes
+            );
+            session.domain.set_solution_box(&selected.candidate_box)?;
+        }
+        if args.diagnostic_archive.is_some() {
+            return Err(XRayError::InvalidInput("stored trimming has no model-optimization diagnostic archive; export its row evidence instead".into()));
+        }
+        let control = JobControl::new(session.domain.config().limits.maximum_wall_time_seconds)?;
+        let result =
+            designopt_xray::compute_stored_projections(&session.domain, args.seed, &control)?;
+        println!(
+            "Stored projections: {}; retained panel rows: {}; evaluator rows: 0; sampler calls: 0",
+            result.projections.len(),
+            result.work_plan.sample_count
+        );
+        session.commit_projections(result)?;
+        if let Some(path) = args.output {
+            let files = session.export_bundle(&path)?;
+            println!("Exported {} files to {}", files.len(), path.display());
+        }
+        return Ok(());
+    }
     let mut evaluator = registry.create_for_domain(&session.domain)?;
     if args.headless || args.render_check {
         if args.optimize {

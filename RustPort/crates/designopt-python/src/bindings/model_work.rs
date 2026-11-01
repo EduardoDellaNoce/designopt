@@ -1010,6 +1010,7 @@ fn compensation_retention(
                 "initial_counts" => options.initial_counts = checked_extract(&value)?,
                 "searches" => options.searches = checked_extract(&value)?,
                 "evaluations" => options.evaluations = checked_extract(&value)?,
+                "base_evaluations" => options.base_evaluations = checked_extract(&value)?,
                 name => {
                     return Err(PyValueError::new_err(format!(
                         "unknown compensation_retention option: {name}"
@@ -1045,14 +1046,14 @@ fn compensation_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Comp
                 "use_given_initial" => options.use_given_initial = checked_extract(&value)?,
                 "use_center" => options.use_center = checked_extract(&value)?,
                 "use_additional" => options.use_additional = checked_extract(&value)?,
-                "skip_optimization_if_satisfied" => {
-                    options.skip_optimization_if_satisfied = checked_extract(&value)?
+                "do_not_optimize_if_initial_is_valid" => {
+                    options.do_not_optimize_if_initial_is_valid = checked_extract(&value)?
                 }
                 "maximum_optimizations" => options.maximum_optimizations = checked_extract(&value)?,
                 "maximum_closest" => options.maximum_closest = checked_extract(&value)?,
                 "append_new_closest" => options.append_new_closest = checked_extract(&value)?,
-                "include_bad_in_closest" => {
-                    options.include_bad_in_closest = checked_extract(&value)?
+                "include_invalid_in_closest" => {
+                    options.include_invalid_in_closest = checked_extract(&value)?
                 }
                 "maximum_cached_designs" => {
                     options.maximum_cached_designs = checked_extract(&value)?

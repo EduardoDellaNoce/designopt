@@ -189,7 +189,6 @@ class XRayOptimizationWorkPlan(TypedDict):
     consolidation_iterations: int
     evaluation_count: int
     largest_batch_size: int
-    hard_deadline_enforced: bool
 
 class XRayOptimizationIteration(TypedDict):
     iteration: int
@@ -300,6 +299,7 @@ class XRayChunkedMetadata(TypedDict, Generic[MetadataT]):
 
 class XRayProjection(TypedDict, Generic[MetadataT]):
     pair: list[int]
+    source_indices: list[int] | None
     samples: FloatArray
     performance_deficit: FloatArray
     physical_deficit: FloatArray
@@ -317,11 +317,12 @@ class XRayProjection(TypedDict, Generic[MetadataT]):
     performance_active: BoolArray
 
 class XRayWorkPlan(TypedDict):
+    source_mode: Literal['model', 'stored']
+    per_pair_counts: list[int]
     pairs: list[list[int]]
     samples_per_pair: int
     sample_count: int
     evaluation_count: int
-    hard_deadline_enforced: bool
     figure_count: int
     numeric_channel_layout: list[XRayNumericChannelLayout]
     retained_numeric_bytes: int
@@ -337,6 +338,13 @@ class XRayEvaluation(Generic[MetadataT]):
 
     def __new__(cls, evaluation: DesignEvaluation, *, performance_measure: ArrayLike | None=None, physical_measure: ArrayLike | None=None, numeric_channels: dict[str, ArrayLike] | None=None, metadata: MetadataT | None=None) -> XRayEvaluation[MetadataT]:
         ...
+
+    @property
+    def evaluation(self) -> DesignEvaluation: ...
+    @property
+    def performance_measure(self) -> FloatArray | None: ...
+    @property
+    def physical_measure(self) -> FloatArray | None: ...
 ```
 
 ## Exact public signatures
@@ -719,7 +727,7 @@ No partial candidate is committed after cancellation or a deadline failure.
 
 ## Persistence and export limits
 
-Portable session JSON uses native schema version 3. Earlier schemas are rejected.
+Portable session JSON uses native schema version 4. Earlier schemas are rejected.
 Restoration loads bounded data only and creates no executable evaluator or sampler.
 Restored declarations are data records, so matching inputs remain unverifiable until a live observer is bound.
 Caller resource-limit changes retain historical producing settings instead of relabeling them current.
@@ -758,3 +766,79 @@ cached selection, native optimization evidence, bounded persistence, workbook ex
 Added explicit worker factories with captured input declarations, separate per-job Python exception channels,
 native job ownership, cooperative cancellation, and optional truthful progress evidence.
 Added selectable native/custom projection policies with checked owned sample returns and optional predictor-work reports.
+
+## Stored observations as the exclusive source
+
+`XRaySampleData` owns nonempty aligned observations. Designs are finite matrices.
+Direct measure matrices reject NaN and preserve signed infinity as explicit rejection evidence.
+Omitted physical measures become an aligned zero-column matrix.
+Optional column names are unique. Getters return independent array and list copies.
+
+`aligned(variable_names, quantity_names)` copies columns into declared record order.
+Missing, unknown, or repeated names fail. Column positions never silently replace named meaning.
+
+```python
+class XRaySampleData:
+    def __new__(cls, design_samples: ArrayLike, performance_measures: ArrayLike, *, physical_measures: ArrayLike | None=None, variable_names: Sequence[str] | None=None, quantity_names: Sequence[str] | None=None) -> XRaySampleData: ...
+    @property
+    def number_rows(self) -> int: ...
+    @property
+    def design_samples(self) -> FloatArray: ...
+    @property
+    def performance_measures(self) -> FloatArray: ...
+    @property
+    def physical_measures(self) -> FloatArray: ...
+    @property
+    def variable_names(self) -> list[str]: ...
+    @property
+    def quantity_names(self) -> list[str]: ...
+    def aligned(self, variable_names: Sequence[str], quantity_names: Sequence[str]) -> XRaySampleData: ...
+```
+
+`XRayDomain.from_samples(sample_data, configuration)` takes the complete native JSON configuration.
+The configuration declares names, outer and solution bounds, raw measure limits, and physical requirement widths.
+The constructor aligns columns and selects the stored source. It clears the model identity.
+`domain.source_mode` returns `"model"` or `"stored"`. The two sources are mutually exclusive.
+
+`domain.stored_evaluation()` converts stored direct measures through the declared requirements.
+It returns `XRayEvaluation[None]` and makes no model call.
+`compute_xray_projections(domain)` needs no evaluator for a stored source.
+Supplying an evaluator in stored mode fails; omitting one in model mode also fails.
+`XRaySession.compute_projections()` supports stored domains without evaluator or sampler factories.
+
+Stored panels filter the original rows by hidden-coordinate intervals and declared design bounds.
+They retain each original row index in `XRayProjection.source_indices`; model panels return `None` there.
+Work plans report `source_mode` and `per_pair_counts`. Stored counts can differ between panels.
+Model plans retain an empty `per_pair_counts` list. Stored plans report zero evaluator work.
+Deadlines remain cooperative. The retired constant `hard_deadline_enforced` field is absent.
+
+Both the domain and session expose `trim_stored_box(options=None, seed=0)`.
+The operation reuses native box trimming on the existing rows and returns `XRayStoredBoxResult`.
+It does not mutate the session, call a model, or sample new designs.
+Its result describes observed rows only and proves no feasibility between those rows.
+Model `compute_optimization()` rejects stored mode and directs callers to this operation.
+
+```python
+class XRayStoredBoxResult(TypedDict):
+    candidate_box: DesignBox
+    initial_box: DesignBox
+    number_stored_rows: int
+    total_valid_rows: int
+    number_valid_rows: int
+    number_other_rows: int
+    trimming_complete: bool
+    trimming_passes: int
+    final_measure: float
+    selected_measure: float
+    options: BoxSsoOptions
+```
+
+Session schema version 4 retains the source and row provenance.
+The source mode does not turn stored observations into callable predictions or a graphical interface.
+
+### Inspect retained X-Ray evaluations
+
+`XRayEvaluation.evaluation` returns an independent normalized deficit evaluation.
+`performance_measure` and `physical_measure` return copied raw measures, or `None` when unavailable.
+An available physical group with no requirements remains a zero-column array.
+These getters inspect retained data. They make no evaluator call and do not change the stored observation source.

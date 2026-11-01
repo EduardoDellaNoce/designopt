@@ -35,6 +35,8 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             path: command.diagnostics,
             scores: command.diagnostics,
             evaluations: command.diagnostics,
+            // Retains completed verification records without requesting extra model rows.
+            base_evaluations: command.diagnostics,
             initial_counts: command.diagnostics,
         },
         ..Default::default()

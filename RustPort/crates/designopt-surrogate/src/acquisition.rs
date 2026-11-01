@@ -65,7 +65,7 @@ impl ResponseLimits {
 /// An unbounded output contributes only its scaled deviation. This is a response-unit margin, not a probability.
 /// Positive infinity as exploration factor selects only the largest standard deviation.
 /// Predictive uncertainty is required even when the exploration factor is zero.
-pub fn gaussian_misclassification_acquisition(
+pub fn gaussian_straddle_acquisition(
     prediction: &Prediction,
     limits: &ResponseLimits,
     exploration_factor: f64,

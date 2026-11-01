@@ -461,7 +461,65 @@ fn prepare_corner_cuts(
     Ok(proposals)
 }
 
+/// Physical work performed by an available exact native trial helper.
+/// Box helpers use coordinate membership only. Hull helpers construct one region and run one scored classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrimmingTrialWork {
+    /// Supplied sample rows tested for membership.
+    pub membership_rows: usize,
+    /// Scored classification calls. Coordinate-only box contains work contributes zero.
+    pub classification_calls: usize,
+    /// Actual fitted trial-region constructions.
+    pub region_constructions: usize,
+}
+
 impl Region {
+    /// Return exact helper work before admission, without fitting, classifying, or querying a provider.
+    /// The geometry policy remains explicit so callers use the same policy for the subsequent helper execution.
+    /// None requires the ordinary full trial path; it does not mean empty geometry.
+    pub fn trimming_trial_work(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        retained: ArrayView1<'_, bool>,
+        _policy: &GeometryWorkPolicy,
+    ) -> RegionResult<Option<TrimmingTrialWork>> {
+        match self {
+            Self::BoundingBox(region) => {
+                Ok(region
+                    .trial_membership_rows(samples, retained)?
+                    .map(|rows| TrimmingTrialWork {
+                        membership_rows: rows,
+                        classification_calls: 0,
+                        region_constructions: 0,
+                    }))
+            }
+            Self::ConvexHull(region) if region.has_exact_trial_fit(samples, retained)? => {
+                Ok(Some(TrimmingTrialWork {
+                    membership_rows: samples.nrows(),
+                    classification_calls: 1,
+                    region_constructions: 1,
+                }))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Run an admitted exact box or guarded hull helper under the supplied geometry work policy.
+    /// Input rows are finite and labels align with them. Results contain one Boolean per supplied row.
+    /// Providers and unsupported variants keep their ordinary full-update path.
+    pub fn trimming_trial_membership_with_policy(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        retained: ArrayView1<'_, bool>,
+        policy: &GeometryWorkPolicy,
+    ) -> RegionResult<Option<Array1<bool>>> {
+        match self {
+            Self::BoundingBox(region) => region.trial_membership(samples, retained),
+            Self::ConvexHull(region) => region.trial_membership(samples, retained, policy),
+            _ => Ok(None),
+        }
+    }
+
     /// Return exact native box trial membership, or `None` when the shortcut is unavailable.
     ///
     /// For bounding boxes, finite local `samples` and aligned `retained` labels follow

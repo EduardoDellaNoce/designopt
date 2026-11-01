@@ -188,9 +188,9 @@ pub fn trimming_order_with(
     let mut descending = indices.clone();
     descending.sort_by(|a, b| scores[*b].partial_cmp(&scores[*a]).unwrap());
     Ok(match mode {
-        TrimmingOrderMode::LowToHigh => vec![ascending],
-        TrimmingOrderMode::HighToLow => vec![descending],
-        TrimmingOrderMode::Both => vec![ascending, descending],
+        TrimmingOrderMode::ScoreAscending => vec![ascending],
+        TrimmingOrderMode::ScoreDescending => vec![descending],
+        TrimmingOrderMode::ScoreAscendingThenDescending => vec![ascending, descending],
         TrimmingOrderMode::Random => {
             let mut order = indices;
             order.shuffle(rng);

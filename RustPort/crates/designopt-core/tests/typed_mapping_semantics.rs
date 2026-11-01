@@ -1,8 +1,8 @@
 //! Typed adapters preserve unavailable groups, source precedence, finite surrogate domains, and moved model evidence.
 
 use designopt_core::{
-    BottomUpMapping, CallableMapping, CallableMappingMetadata, DesignOptError, MappingPrediction,
-    MappingResult, MeasureOutput, SurrogateMapping,
+    BottomUpMapping, CallableMapping, CallableMappingResponseMetadata, DesignOptError,
+    MappingPrediction, MappingResult, MeasureOutput, SurrogateMapping,
 };
 use ndarray::{Array1, Array2, ArrayView2, array};
 
@@ -44,26 +44,30 @@ fn callable_precedence_and_bridge_metadata_preserve_separate_typed_outputs() {
     assert_eq!(first.physical_feasibility().unwrap().dim(), (2, 0));
     assert!(matches!(
         first.metadata(),
-        Some(CallableMappingMetadata::System(Audit { count: 1 }))
+        Some(CallableMappingResponseMetadata::System(Audit { count: 1 }))
     ));
     let second = mapping.response(samples.view()).unwrap();
     assert_eq!(
         second.physical_feasibility().unwrap()[(0, 0)],
         f64::INFINITY
     );
-    let Some(CallableMappingMetadata::Combined(output)) = second.metadata() else {
+    let Some(CallableMappingResponseMetadata::Combined(output)) = second.metadata() else {
         panic!("separate feasibility output was not retained");
     };
-    assert_eq!(output.system_output.as_ref().unwrap().count, 2);
+    assert_eq!(output.system_function_metadata.as_ref().unwrap().count, 2);
     assert_eq!(
-        output.physical_feasibility_output.as_ref().unwrap().count,
+        output
+            .physical_feasibility_function_metadata
+            .as_ref()
+            .unwrap()
+            .count,
         1
     );
     mapping.map(samples.view()).unwrap();
     assert!(mapping.last_output().is_some());
     assert!(matches!(
         mapping.take_output(),
-        Some(CallableMappingMetadata::Combined(_))
+        Some(CallableMappingResponseMetadata::Combined(_))
     ));
     assert!(mapping.last_output().is_none());
     drop(mapping);
@@ -85,7 +89,7 @@ fn default_rows_preserve_absence_and_only_explicit_bridges_create_empty_groups()
     );
     assert!(matches!(
         result.metadata(),
-        Some(CallableMappingMetadata::System("system"))
+        Some(CallableMappingResponseMetadata::System("system"))
     ));
     let mut absent = SurrogateMapping::new().with_default_performance(Some(Array1::zeros(0)));
     let absent_result = absent.response(array![[0.0], [1.0]].view()).unwrap();
@@ -128,8 +132,15 @@ fn surrogate_predictions_keep_mean_groups_and_original_typed_model_evidence() {
         &array![[2.0], [2.0]]
     );
     let metadata = response.metadata().unwrap();
-    assert_eq!(metadata.performance_output.as_ref().unwrap().count, 2);
-    assert!(metadata.physical_feasibility_output.is_none());
+    assert_eq!(
+        metadata
+            .performance_prediction_metadata
+            .as_ref()
+            .unwrap()
+            .count,
+        2
+    );
+    assert!(metadata.physical_feasibility_prediction_metadata.is_none());
     let feasibility = |points: ArrayView2<'_, f64>| {
         feasibility_calls += 1;
         Ok(MappingPrediction::from_values(Array2::zeros((
@@ -144,8 +155,14 @@ fn surrogate_predictions_keep_mean_groups_and_original_typed_model_evidence() {
     assert_eq!(empty.performance_measure().dim(), (0, 1));
     assert_eq!(empty.physical_feasibility_measure().dim(), (0, 1));
     let evidence = mapping.take_output().unwrap();
-    assert_eq!(evidence.performance_output.unwrap().count, 0);
-    assert_eq!(evidence.physical_feasibility_output.unwrap().dim(), (0, 1));
+    assert_eq!(evidence.performance_prediction_metadata.unwrap().count, 0);
+    assert_eq!(
+        evidence
+            .physical_feasibility_prediction_metadata
+            .unwrap()
+            .dim(),
+        (0, 1)
+    );
     drop(mapping);
     assert_eq!((performance_calls, feasibility_calls), (2, 1));
     assert_eq!(local_state.get(), 2);
@@ -208,7 +225,14 @@ fn trusted_ranges_skip_unsupported_predictions_and_retain_model_specific_masks()
         &array![[0.0], [1.0], [2.0], [f64::INFINITY]]
     );
     let evidence = result.metadata().unwrap();
-    assert_eq!(evidence.performance_output.as_ref().unwrap().count, 3);
+    assert_eq!(
+        evidence
+            .performance_prediction_metadata
+            .as_ref()
+            .unwrap()
+            .count,
+        3
+    );
     assert_eq!(
         evidence.performance_prediction_skipped.as_ref().unwrap(),
         &array![false, false, false, true]
@@ -221,7 +245,13 @@ fn trusted_ranges_skip_unsupported_predictions_and_retain_model_specific_masks()
     let empty = mapping.response(array![[0.5]].view()).unwrap();
     assert_eq!(queries.borrow()[1].dim(), (0, 1));
     assert_eq!(empty.performance().unwrap(), &array![[f64::INFINITY]]);
-    assert!(empty.metadata().unwrap().performance_output.is_none());
+    assert!(
+        empty
+            .metadata()
+            .unwrap()
+            .performance_prediction_metadata
+            .is_none()
+    );
     assert_eq!(
         empty
             .metadata()

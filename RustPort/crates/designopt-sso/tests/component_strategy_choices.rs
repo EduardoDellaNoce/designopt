@@ -62,7 +62,7 @@ fn two_components() -> Fixture {
 fn settings() -> ComponentTrimmingOptions {
     ComponentTrimmingOptions {
         passes: TrimmingPasses::Single,
-        order: TrimmingOrderMode::LowToHigh,
+        order: TrimmingOrderMode::ScoreAscending,
         measure: MeasureOptions {
             number_samples: Some(32),
             ..Default::default()
@@ -208,7 +208,7 @@ fn independent_rankings_change_real_geometry_and_keep_first_exact_ties() {
         let result = execute(
             &pass_fixture,
             &ComponentTrimmingOptions {
-                order: TrimmingOrderMode::Both,
+                order: TrimmingOrderMode::ScoreAscendingThenDescending,
                 ..settings()
             },
             &mut ComponentTrimmingStrategies {
@@ -806,7 +806,7 @@ fn whole_trimmer_caps_delegation_and_callback_failures_remain_truthful() {
         &fixture,
         &ComponentTrimmingOptions {
             maximum_passes: Some(1),
-            order: TrimmingOrderMode::Both,
+            order: TrimmingOrderMode::ScoreAscendingThenDescending,
             ..settings()
         },
         &mut ComponentTrimmingStrategies {
@@ -1158,7 +1158,7 @@ fn pass_rankers_inspect_candidate_geometry_and_cuts_without_eager_measures() {
         let outcome = execute(
             &fixture,
             &ComponentTrimmingOptions {
-                order: TrimmingOrderMode::Both,
+                order: TrimmingOrderMode::ScoreAscendingThenDescending,
                 ..settings()
             },
             &mut ComponentTrimmingStrategies {

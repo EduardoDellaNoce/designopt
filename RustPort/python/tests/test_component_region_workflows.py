@@ -513,7 +513,7 @@ class ComponentStrategyBehavior(unittest.TestCase):
         regions = [CandidateRegion.planar(domain, []), CandidateRegion.planar(domain, [])]
         layout = ComponentLayout([[0], [1]], 2)
         samples = np.array([[0.0, 0.0], [0.25, 0.25], [1.0, 0.75]])
-        options: ComponentTrimmingOptions = {"passes": "single", "order": "low_to_high"}
+        options: ComponentTrimmingOptions = {"passes": "single", "order": "score-ascending"}
 
         def choose_later(diagnostic: ComponentCutDiagnostic) -> ArrayLike:
             """Prefer the later component using owned count evidence without reading geometry measures."""
@@ -565,7 +565,7 @@ class ComponentStrategyBehavior(unittest.TestCase):
         outcome = trim_components_with_strategies(regions, ComponentLayout([[0], [1]], 2),
             [[0.0, 0.0], [0.25, 0.25], [1.0, 0.75]], [True, True, False], [True, True, True],
             [-1.0, -1.0, 1.0], cut_ranker=unavailable,
-            options={"passes": "single", "order": "low_to_high"}, limits={"maximum_geometry_queries": 3})
+            options={"passes": "single", "order": "score-ascending"}, limits={"maximum_geometry_queries": 3})
         self.assertGreaterEqual(len(replies), 2)
         for reply in replies:
             self.assertIsNone(reply["value"])
@@ -597,7 +597,7 @@ class ComponentStrategyBehavior(unittest.TestCase):
 
         outcome = trim_components_with_strategies([source], ComponentLayout([[0]], 1), samples,
             [True, True, False], [True, True, True], [-1.0, -1.0, 1.0], pass_ranker=inspect_pass,
-            options={"passes": "single", "order": "low_to_high", "retain_diagnostics": False})
+            options={"passes": "single", "order": "score-ascending", "retain_diagnostics": False})
         result = outcome["trimming"]
         assert result is not None
         self.assertIsNone(result["diagnostics"])
@@ -630,7 +630,7 @@ class ComponentStrategyBehavior(unittest.TestCase):
         region = CandidateRegion.corner_removal(domain, [([0.75], [True])], candidate=domain)
         for cell_cap in (None, 0):
             with self.subTest(maximum_cells=cell_cap):
-                options: ComponentTrimmingOptions = {"passes": "single", "order": "low_to_high",
+                options: ComponentTrimmingOptions = {"passes": "single", "order": "score-ascending",
                     "measure": {"number_samples": 32}, "geometry_work": {"maximum_cells": cell_cap}}
                 outcome = trim_components_with_strategies([region], ComponentLayout([[0]], 1),
                     [[0.0], [0.25]], [True, True], [True, True], [-1.0, -1.0], options=options)
@@ -783,7 +783,7 @@ class ComponentStrategyBehavior(unittest.TestCase):
 
         outcome = trim_components_with_strategies([region], ComponentLayout([[0]], 1),
             [[0.0], [0.25], [1.0]], [True, True, False], [True, True, True], [-1.0, -1.0, 1.0],
-            trimmer=repeat, options={"passes": "single", "order": "low_to_high", "maximum_passes": 1,
+            trimmer=repeat, options={"passes": "single", "order": "score-ascending", "maximum_passes": 1,
                 "measure": {"number_samples": 32},
                 "geometry_work": {"maximum_cells": 1000}},
             limits={"maximum_membership_evaluations": 64})

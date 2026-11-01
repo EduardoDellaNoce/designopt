@@ -146,5 +146,4 @@ fn optimization_plan_keeps_iteration_limits_and_caps_only_planned_rows() {
     );
     assert_eq!(plan.evaluation_count, 25);
     assert_eq!(plan.largest_batch_size, 30);
-    assert!(!plan.hard_deadline_enforced);
 }

@@ -6,8 +6,8 @@ use super::scalars::checked_extract;
 use super::surrogate::PyPrediction;
 use super::{RealArray1, RealArray2, callback_failure, native_error};
 use designopt_core::{
-    BottomUpMapping, CallableMapping, CallableMappingMetadata, MappingPrediction, MappingResult,
-    MeasureOutput, Result, SurrogateMapping, SurrogateMappingOutput,
+    BottomUpMapping, CallableMapping, CallableMappingResponseMetadata, MappingPrediction,
+    MappingResult, MeasureOutput, Result, SurrogateMapping, SurrogateMappingMetadata,
 };
 use designopt_surrogate::PredictionModel;
 use ndarray::{Array2, ArrayView2};
@@ -203,23 +203,26 @@ fn finish<T>(errors: &RefCell<Option<PyErr>>, result: Result<T>) -> PyResult<T> 
 /// Preserve original system metadata directly or create the native separate-source combined output record.
 fn callable_metadata<F>(
     py: Python<'_>,
-    record: &CallableMappingMetadata<Py<PyAny>, F>,
+    record: &CallableMappingResponseMetadata<Py<PyAny>, F>,
     convert: impl Fn(&F) -> Py<PyAny>,
 ) -> PyResult<Py<PyAny>> {
     match record {
-        CallableMappingMetadata::System(value) => Ok(value.clone_ref(py)),
-        CallableMappingMetadata::Combined(record) => {
+        CallableMappingResponseMetadata::System(value) => Ok(value.clone_ref(py)),
+        CallableMappingResponseMetadata::Combined(record) => {
             let result = PyDict::new(py);
             result.set_item(
-                "system_output",
+                "system_function_metadata",
                 record
-                    .system_output
+                    .system_function_metadata
                     .as_ref()
                     .map(|value| value.clone_ref(py)),
             )?;
             result.set_item(
-                "physical_feasibility_output",
-                record.physical_feasibility_output.as_ref().map(convert),
+                "physical_feasibility_function_metadata",
+                record
+                    .physical_feasibility_function_metadata
+                    .as_ref()
+                    .map(convert),
             )?;
             Ok(result.into_any().unbind())
         }
@@ -420,18 +423,24 @@ fn predictor(
 /// Preserve missing model evidence and opaque output identity in a complete native surrogate metadata record.
 fn surrogate_metadata<P, F>(
     py: Python<'_>,
-    record: &SurrogateMappingOutput<P, F>,
+    record: &SurrogateMappingMetadata<P, F>,
     performance: impl Fn(&P) -> Py<PyAny>,
     feasibility: impl Fn(&F) -> Py<PyAny>,
 ) -> PyResult<Py<PyAny>> {
     let result = PyDict::new(py);
     result.set_item(
-        "performance_output",
-        record.performance_output.as_ref().map(performance),
+        "performance_prediction_metadata",
+        record
+            .performance_prediction_metadata
+            .as_ref()
+            .map(performance),
     )?;
     result.set_item(
-        "physical_feasibility_output",
-        record.physical_feasibility_output.as_ref().map(feasibility),
+        "physical_feasibility_prediction_metadata",
+        record
+            .physical_feasibility_prediction_metadata
+            .as_ref()
+            .map(feasibility),
     )?;
     result.set_item(
         "performance_prediction_skipped",

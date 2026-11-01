@@ -95,20 +95,20 @@ pub struct MeasureOutput<M = ()> {
 
 /// Auxiliary outputs from the system and separately executed physical-feasibility functions.
 #[derive(Debug, Clone, Serialize)]
-pub struct CallableMappingOutput<S, F> {
+pub struct CallableMappingMetadata<S, F> {
     /// Original typed system metadata, or unavailable when the system supplies none.
-    pub system_output: Option<S>,
+    pub system_function_metadata: Option<S>,
     /// Separate feasibility callback metadata, or unavailable when it supplies none.
-    pub physical_feasibility_output: Option<F>,
+    pub physical_feasibility_function_metadata: Option<F>,
 }
 
 /// Preserve system metadata directly unless a separate feasibility callback creates a combined output record.
 #[derive(Debug, Clone, Serialize)]
-pub enum CallableMappingMetadata<S, F> {
+pub enum CallableMappingResponseMetadata<S, F> {
     /// System-provided feasibility or a default leaves the original system metadata untouched.
     System(S),
     /// A separately executed feasibility function retains both outputs, even when each is unavailable.
-    Combined(CallableMappingOutput<S, F>),
+    Combined(CallableMappingMetadata<S, F>),
 }
 
 // RBT-12 (Rust Basics Teaching): Separate input and stored lifetimes.
@@ -131,7 +131,7 @@ pub struct CallableMapping<'callback, S, SM, FM = ()> {
     system_function: S,
     feasibility_function: Option<Box<FeasibilityFunction<'callback, FM>>>,
     default_feasibility: Option<Array1<f64>>,
-    last_output: Option<CallableMappingMetadata<SM, FM>>,
+    last_output: Option<CallableMappingResponseMetadata<SM, FM>>,
 }
 
 impl<S, SM> CallableMapping<'static, S, SM, ()>
@@ -186,7 +186,7 @@ where
     pub fn response(
         &mut self,
         samples: ArrayView2<'_, f64>,
-    ) -> Result<MappingResult<CallableMappingMetadata<SM, FM>>> {
+    ) -> Result<MappingResult<CallableMappingResponseMetadata<SM, FM>>> {
         validate_samples(samples)?;
         let result = (self.system_function)(samples)?;
         if result.n_samples != samples.nrows() {
@@ -199,7 +199,7 @@ where
                 result.n_samples,
                 result.performance,
                 result.physical_feasibility,
-                result.metadata.map(CallableMappingMetadata::System),
+                result.metadata.map(CallableMappingResponseMetadata::System),
             );
         }
         if let Some(function) = &mut self.feasibility_function {
@@ -209,10 +209,12 @@ where
                 result.n_samples,
                 result.performance,
                 Some(output.values),
-                Some(CallableMappingMetadata::Combined(CallableMappingOutput {
-                    system_output: result.metadata,
-                    physical_feasibility_output: output.metadata,
-                })),
+                Some(CallableMappingResponseMetadata::Combined(
+                    CallableMappingMetadata {
+                        system_function_metadata: result.metadata,
+                        physical_feasibility_function_metadata: output.metadata,
+                    },
+                )),
             );
         }
         let feasibility =
@@ -221,17 +223,17 @@ where
             result.n_samples,
             result.performance,
             feasibility,
-            result.metadata.map(CallableMappingMetadata::System),
+            result.metadata.map(CallableMappingResponseMetadata::System),
         )
     }
 
     /// Return metadata from the last successful `BottomUpMapping::map` bridge call. Explicit `response` calls return their own metadata.
-    pub fn last_output(&self) -> Option<&CallableMappingMetadata<SM, FM>> {
+    pub fn last_output(&self) -> Option<&CallableMappingResponseMetadata<SM, FM>> {
         self.last_output.as_ref()
     }
 
     /// Move metadata out of the last successful bridge call without requiring metadata to implement Clone.
-    pub fn take_output(&mut self) -> Option<CallableMappingMetadata<SM, FM>> {
+    pub fn take_output(&mut self) -> Option<CallableMappingResponseMetadata<SM, FM>> {
         self.last_output.take()
     }
 }
@@ -277,11 +279,11 @@ pub type MappingPredictor<'callback, M> =
 
 /// Original model outputs and per-design masks for predictions skipped outside each trusted range.
 #[derive(Debug, Clone, Serialize)]
-pub struct SurrogateMappingOutput<P, F> {
+pub struct SurrogateMappingMetadata<P, F> {
     /// Original admitted-row model output, or None when the model was absent or its range skipped every design.
-    pub performance_output: Option<P>,
+    pub performance_prediction_metadata: Option<P>,
     /// Original admitted-row feasibility output, or None when the model was absent or its range skipped every design.
-    pub physical_feasibility_output: Option<F>,
+    pub physical_feasibility_prediction_metadata: Option<F>,
     /// One Boolean per design: true when the performance range skipped it. None when the model is absent.
     pub performance_prediction_skipped: Option<Array1<bool>>,
     /// One Boolean per design: true when the feasibility range skipped it. None when the model is absent.
@@ -296,7 +298,7 @@ pub struct SurrogateMapping<'callback, P = (), F = ()> {
     default_feasibility: Option<Array1<f64>>,
     performance_trusted_range: Option<Array2<f64>>,
     feasibility_trusted_range: Option<Array2<f64>>,
-    last_output: Option<SurrogateMappingOutput<P, F>>,
+    last_output: Option<SurrogateMappingMetadata<P, F>>,
 }
 
 impl SurrogateMapping<'static, (), ()> {
@@ -404,7 +406,7 @@ impl<'callback, P, F> SurrogateMapping<'callback, P, F> {
     pub fn response(
         &mut self,
         samples: ArrayView2<'_, f64>,
-    ) -> Result<MappingResult<SurrogateMappingOutput<P, F>>> {
+    ) -> Result<MappingResult<SurrogateMappingMetadata<P, F>>> {
         validate_samples(samples)?;
         let performance = prediction_or_default(
             &mut self.performance_model,
@@ -422,9 +424,9 @@ impl<'callback, P, F> SurrogateMapping<'callback, P, F> {
             samples.nrows(),
             performance.measure,
             feasibility.measure,
-            Some(SurrogateMappingOutput {
-                performance_output: performance.output,
-                physical_feasibility_output: feasibility.output,
+            Some(SurrogateMappingMetadata {
+                performance_prediction_metadata: performance.output,
+                physical_feasibility_prediction_metadata: feasibility.output,
                 performance_prediction_skipped: performance.skipped,
                 physical_feasibility_prediction_skipped: feasibility.skipped,
             }),
@@ -432,12 +434,12 @@ impl<'callback, P, F> SurrogateMapping<'callback, P, F> {
     }
 
     /// Return typed model evidence from the last successful numeric mapping bridge call.
-    pub fn last_output(&self) -> Option<&SurrogateMappingOutput<P, F>> {
+    pub fn last_output(&self) -> Option<&SurrogateMappingMetadata<P, F>> {
         self.last_output.as_ref()
     }
 
     /// Move the last successful bridge metadata out without requiring either model output type to implement Clone.
-    pub fn take_output(&mut self) -> Option<SurrogateMappingOutput<P, F>> {
+    pub fn take_output(&mut self) -> Option<SurrogateMappingMetadata<P, F>> {
         self.last_output.take()
     }
 }

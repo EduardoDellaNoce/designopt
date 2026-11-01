@@ -14,6 +14,42 @@ use designopt_point::programming::{
 use ndarray::{Array1, Array2, ArrayView2, Axis};
 use serde::Serialize;
 
+/// Evidence rows that component search tries to retain. Geometry membership does not use this policy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShapeDefinition {
+    /// Mark no evidence rows. This is the planar default.
+    #[default]
+    None,
+    /// Mark coordinate extrema of all evidence and of inside evidence.
+    Extremes,
+    /// Mark coordinate extrema and every retained cut anchor. This is the corner default.
+    ExtremesAndAnchors,
+}
+
+impl ShapeDefinition {
+    /// Return the public option name used by every binding.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Extremes => "extremes",
+            Self::ExtremesAndAnchors => "extremes-and-anchors",
+        }
+    }
+
+    /// Parse a case-insensitive public option name. Unknown names return an input error.
+    pub fn parse(name: &str) -> RegionResult<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "none" => Ok(Self::None),
+            "extremes" => Ok(Self::Extremes),
+            "extremes-and-anchors" => Ok(Self::ExtremesAndAnchors),
+            _ => Err(RegionError::InvalidInput(
+                "shape_definition must be none, extremes, or extremes-and-anchors".into(),
+            )),
+        }
+    }
+}
+
 /// Plane-anchor direction used during growth.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub enum PlanarGrowthDirection {
@@ -41,6 +77,8 @@ pub enum CornerGrowthDirection {
 /// Planar lifecycle controls. Pruning never changes the fast classification loop.
 #[derive(Debug, Clone, Serialize)]
 pub struct PlanarRegionOptions {
+    /// Shape rows retained by component search. Default none. More rows can change later search quality and work.
+    pub shape_definition: ShapeDefinition,
     /// Explicit positive estimate count. None uses the evidence-row factor.
     pub measure_samples: Option<usize>,
     /// Positive proposal rows per evidence row, without a hidden count clamp.
@@ -59,7 +97,7 @@ pub struct PlanarRegionOptions {
     pub check_duplicate_points_growth: bool,
     /// Remove duplicate updated evidence rows when true.
     pub check_duplicate_points_update: bool,
-    /// Positive count of pruning events between detailed update proofs. Default one.
+    /// Positive count of cut-adding updates between detailed proofs. Default five. Growth and refreshes do not count.
     pub check_redundancy_cadence: usize,
     /// Permit detailed linear-program proofs when an update adds cuts.
     pub perform_detailed_redundancy_check: bool,
@@ -68,9 +106,10 @@ pub struct PlanarRegionOptions {
 }
 
 impl Default for PlanarRegionOptions {
-    /// Return the target plane-direction, exact-normal, and every-update proof defaults.
+    /// Return plane-direction growth, no shape rows, and a detailed proof every fifth cut-adding update.
     fn default() -> Self {
         Self {
+            shape_definition: ShapeDefinition::None,
             measure_samples: None,
             measure_estimation_factor: 10,
             tolerance: None,
@@ -80,7 +119,7 @@ impl Default for PlanarRegionOptions {
             check_redundant_trimming_update: true,
             check_duplicate_points_growth: false,
             check_duplicate_points_update: true,
-            check_redundancy_cadence: 1,
+            check_redundancy_cadence: 5,
             perform_detailed_redundancy_check: true,
             redundancy_margin: 1e-6,
         }
@@ -114,8 +153,8 @@ pub struct CornerRegionOptions {
     pub measure_estimation_factor: usize,
     /// Nonnegative prior-inside-span fraction used to align neighboring opposite faces.
     pub detach_tolerance: f64,
-    /// Include retained anchors in shape evidence.
-    pub include_anchors_in_shape_definition: bool,
+    /// Shape rows retained by component search. Default coordinate extrema and cut anchors.
+    pub shape_definition: ShapeDefinition,
     /// Normalize evidence directions by domain widths.
     pub normalize_growth_direction: bool,
     /// Anchor axis-weight rule. Default proportional.
@@ -128,10 +167,14 @@ pub struct CornerRegionOptions {
     pub check_duplicate_points_growth: bool,
     /// Remove duplicate updated rows.
     pub check_duplicate_points_update: bool,
-    /// Positive pruning-event cadence. Default ten.
+    /// Positive cut-adding-update cadence. Default ten. Growth and evidence-only refreshes do not count.
     pub check_redundancy_cadence: usize,
     /// Positive maximum partition representatives in a detailed proof. Default 100000.
     pub redundancy_maximum_cells: usize,
+    /// Maximum neighbors in a capped full-partition fallback. Default 24. Zero disables neighbor proofs.
+    pub redundancy_neighbor_count: usize,
+    /// Positive grid-point cap for one sampling-box face proof. Default 100000. A capped face stays conservative.
+    pub sampling_box_maximum_points: usize,
     /// Permit detailed proofs at updates that add cuts.
     pub perform_detailed_redundancy_check: bool,
 }
@@ -143,7 +186,7 @@ impl Default for CornerRegionOptions {
             measure_samples: None,
             measure_estimation_factor: 10,
             detach_tolerance: 0.0,
-            include_anchors_in_shape_definition: true,
+            shape_definition: ShapeDefinition::ExtremesAndAnchors,
             normalize_growth_direction: true,
             growth_direction: CornerGrowthDirection::Proportional,
             check_redundant_trimming_growth: false,
@@ -152,6 +195,8 @@ impl Default for CornerRegionOptions {
             check_duplicate_points_update: true,
             check_redundancy_cadence: 10,
             redundancy_maximum_cells: 100_000,
+            redundancy_neighbor_count: 24,
+            sampling_box_maximum_points: 100_000,
             perform_detailed_redundancy_check: true,
         }
     }
@@ -166,6 +211,7 @@ impl CornerRegionOptions {
             || self.detach_tolerance < 0.0
             || self.check_redundancy_cadence == 0
             || self.redundancy_maximum_cells == 0
+            || self.sampling_box_maximum_points == 0
         {
             return Err(RegionError::InvalidInput("corner detachment must be finite and nonnegative; cadence and cell cap must be positive".into()));
         }
@@ -367,23 +413,9 @@ pub fn prune_corner_cuts_detailed(
     if cuts.len() <= 1 {
         return Ok(cuts.to_vec());
     }
-    let axes: Vec<Vec<f64>> = (0..bounds.dimension())
-        .map(|j| {
-            let mut knots = vec![bounds.lower()[j], bounds.upper()[j]];
-            knots.extend(
-                cuts.iter()
-                    .map(|cut| cut.anchor()[j])
-                    .filter(|&x| x > bounds.lower()[j] && x < bounds.upper()[j]),
-            );
-            knots.sort_by(f64::total_cmp);
-            knots.dedup();
-            let mut axis = knots.clone();
-            axis.extend(knots.windows(2).map(|pair| pair[0] / 2.0 + pair[1] / 2.0));
-            axis.sort_by(f64::total_cmp);
-            axis.dedup();
-            axis
-        })
-        .collect();
+    let Some(axes) = corner_partition_axes(bounds, cuts) else {
+        return Ok(cuts.to_vec());
+    };
     let Some(count) = axes
         .iter()
         .try_fold(1_usize, |count, axis| count.checked_mul(axis.len()))
@@ -441,6 +473,289 @@ pub fn prune_corner_cuts_detailed(
         .zip(keep)
         .filter_map(|(cut, keep)| keep.then_some(cut.clone()))
         .collect())
+}
+
+/// Try local complete coverage proofs only when the full corner partition exceeds its cap.
+/// All cuts and bounds are finite and dimension-aligned. Zero neighbors preserves the full-proof-only policy.
+fn prune_corner_cuts_with_neighbors(
+    cuts: &[CornerCut],
+    bounds: &DesignBox,
+    maximum_cells: usize,
+    neighbor_count: usize,
+) -> RegionResult<Vec<CornerCut>> {
+    if bounds.lengths().iter().any(|width| *width == 0.0) {
+        return prune_corner_cuts_detailed(cuts, bounds, maximum_cells);
+    }
+    let Some(axes) = corner_partition_axes(bounds, cuts) else {
+        return Ok(cuts.to_vec());
+    };
+    let count = axes
+        .iter()
+        .try_fold(1usize, |count, axis| count.checked_mul(axis.len()));
+    if count.is_some_and(|count| count <= maximum_cells) || neighbor_count == 0 {
+        return prune_corner_cuts_detailed(cuts, bounds, maximum_cells);
+    }
+    // Volume overlap only ranks candidate neighbors. A complete strict-boundary partition proves each deletion.
+    let mut keep = vec![true; cuts.len()];
+    for candidate in 0..cuts.len() {
+        let lower = Array1::from_shape_fn(bounds.dimension(), |j| {
+            if cuts[candidate].direction()[j] {
+                cuts[candidate].anchor()[j].clamp(bounds.lower()[j], bounds.upper()[j])
+            } else {
+                bounds.lower()[j]
+            }
+        });
+        let upper = Array1::from_shape_fn(bounds.dimension(), |j| {
+            if cuts[candidate].direction()[j] {
+                bounds.upper()[j]
+            } else {
+                cuts[candidate].anchor()[j].clamp(bounds.lower()[j], bounds.upper()[j])
+            }
+        });
+        if (0..bounds.dimension()).any(|j| lower[j] == upper[j]) {
+            // A cut whose strict removed set has no domain interior is empty only on nonflat domains.
+            if bounds.lengths().iter().all(|width| *width > 0.0) {
+                keep[candidate] = false;
+            }
+            continue;
+        }
+        let mut neighbors: Vec<(usize, f64)> = (0..cuts.len())
+            .filter(|&i| i != candidate && keep[i])
+            .map(|i| {
+                let overlap = (0..bounds.dimension()).fold(1.0, |product, j| {
+                    let low = if cuts[i].direction()[j] {
+                        cuts[i].anchor()[j].clamp(bounds.lower()[j], bounds.upper()[j])
+                    } else {
+                        bounds.lower()[j]
+                    };
+                    let high = if cuts[i].direction()[j] {
+                        bounds.upper()[j]
+                    } else {
+                        cuts[i].anchor()[j].clamp(bounds.lower()[j], bounds.upper()[j])
+                    };
+                    product * (high.min(upper[j]) - low.max(lower[j])).max(0.0)
+                        / (upper[j] - lower[j])
+                });
+                (i, overlap)
+            })
+            .collect();
+        neighbors.sort_by(|(a, x), (b, y)| y.total_cmp(x).then(a.cmp(b)));
+        neighbors.truncate(neighbor_count);
+        if neighbors.iter().map(|(_, overlap)| overlap).sum::<f64>() < 1.0 - 1e-9 {
+            continue;
+        }
+        let local: Vec<_> = std::iter::once(cuts[candidate].clone())
+            .chain(
+                neighbors
+                    .iter()
+                    .filter(|(_, overlap)| *overlap > 0.0)
+                    .map(|(i, _)| cuts[*i].clone()),
+            )
+            .collect();
+        let Some(mut axes) = corner_partition_axes(bounds, &local) else {
+            continue;
+        };
+        for (j, axis) in axes.iter_mut().enumerate() {
+            axis.retain(|value| {
+                if cuts[candidate].direction()[j] {
+                    *value > cuts[candidate].anchor()[j]
+                } else {
+                    *value < cuts[candidate].anchor()[j]
+                }
+            });
+        }
+        let Some(count) = axes
+            .iter()
+            .try_fold(1usize, |count, axis| count.checked_mul(axis.len()))
+        else {
+            continue;
+        };
+        if count > maximum_cells {
+            continue;
+        }
+        let mut point = Array1::zeros(bounds.dimension());
+        let covered = (0..count).all(|mut row| {
+            for (j, axis) in axes.iter().enumerate() {
+                point[j] = axis[row % axis.len()];
+                row /= axis.len();
+            }
+            local[1..]
+                .iter()
+                .any(|cut| corner_removes(cut, point.view()))
+        });
+        keep[candidate] = !covered;
+    }
+    let selected: Vec<_> = cuts
+        .iter()
+        .zip(keep)
+        .filter_map(|(cut, keep)| keep.then_some(cut.clone()))
+        .collect();
+    prune_corner_cuts_detailed(&selected, bounds, maximum_cells)
+}
+
+/// Return the exact coordinate partition used to prove strict-orthant membership.
+/// Endpoints and interval midpoints cover all boundary strata of a finite box.
+/// None means an open stratum has no representable midpoint, so this floating-point proof cannot certify coverage.
+fn corner_partition_axes(bounds: &DesignBox, cuts: &[CornerCut]) -> Option<Vec<Vec<f64>>> {
+    (0..bounds.dimension())
+        .map(|j| {
+            let mut knots = vec![bounds.lower()[j], bounds.upper()[j]];
+            knots.extend(
+                cuts.iter()
+                    .map(|cut| cut.anchor()[j])
+                    .filter(|value| *value > bounds.lower()[j] && *value < bounds.upper()[j]),
+            );
+            knots.sort_by(f64::total_cmp);
+            knots.dedup();
+            let mut axis = knots.clone();
+            for pair in knots.windows(2) {
+                let midpoint = pair[0] / 2.0 + pair[1] / 2.0;
+                if midpoint <= pair[0] || midpoint >= pair[1] {
+                    return None;
+                }
+                axis.push(midpoint);
+            }
+            axis.sort_by(f64::total_cmp);
+            axis.dedup();
+            Some(axis)
+        })
+        .collect()
+}
+
+/// Test strict corner inequalities on one finite point. Equality on any face remains retained.
+fn corner_removes(cut: &CornerCut, point: ndarray::ArrayView1<'_, f64>) -> bool {
+    (0..point.len()).all(|j| {
+        if cut.direction()[j] {
+            point[j] > cut.anchor()[j]
+        } else {
+            point[j] < cut.anchor()[j]
+        }
+    })
+}
+
+/// Tighten a finite envelope by complete corner-slice proofs. Membership keeps the original envelope.
+/// A capped face stays at its unproved coordinate. An empty region returns its original containing envelope.
+pub(super) fn corner_sampling_box(
+    envelope: &DesignBox,
+    cuts: &[CornerCut],
+    maximum_points: usize,
+) -> DesignBox {
+    if cuts.is_empty() {
+        return envelope.clone();
+    }
+    let mut lower = envelope.lower().clone();
+    let mut upper = envelope.upper().clone();
+    for coordinate in 0..envelope.dimension() {
+        for is_lower in [true, false] {
+            let mut candidates = vec![if is_lower {
+                lower[coordinate]
+            } else {
+                upper[coordinate]
+            }];
+            candidates.extend(
+                cuts.iter()
+                    .filter(|cut| cut.direction()[coordinate] != is_lower)
+                    .map(|cut| cut.anchor()[coordinate])
+                    .filter(|value| {
+                        if is_lower {
+                            *value > lower[coordinate] && *value <= upper[coordinate]
+                        } else {
+                            *value >= lower[coordinate] && *value < upper[coordinate]
+                        }
+                    }),
+            );
+            candidates.sort_by(f64::total_cmp);
+            candidates.dedup();
+            if !is_lower {
+                candidates.reverse();
+            }
+            let Some(face) = first_corner_member_slice(
+                &lower,
+                &upper,
+                coordinate,
+                &candidates,
+                cuts,
+                maximum_points,
+            ) else {
+                return envelope.clone();
+            };
+            if is_lower {
+                lower[coordinate] = face;
+            } else {
+                upper[coordinate] = face;
+            }
+        }
+    }
+    // Every selected face lies in the original ordered coordinate interval.
+    DesignBox::new(lower, upper).unwrap_or_else(|_| envelope.clone())
+}
+
+/// Return the first nonempty or capped face; return None only after proving every candidate face empty.
+/// The lower grid uses anchors of lower-directed active cuts. Moving down to a grid knot cannot enter a removed corner.
+fn first_corner_member_slice(
+    lower: &Array1<f64>,
+    upper: &Array1<f64>,
+    coordinate: usize,
+    candidates: &[f64],
+    cuts: &[CornerCut],
+    maximum_points: usize,
+) -> Option<f64> {
+    for &face in candidates {
+        let active: Vec<_> = cuts
+            .iter()
+            .filter(|cut| {
+                if cut.direction()[coordinate] {
+                    face > cut.anchor()[coordinate]
+                } else {
+                    face < cut.anchor()[coordinate]
+                }
+            })
+            .collect();
+        if active.is_empty() {
+            return Some(face);
+        }
+        let dimensions: Vec<_> = (0..lower.len()).filter(|&j| j != coordinate).collect();
+        if dimensions.is_empty() {
+            continue;
+        }
+        let axes: Vec<Vec<f64>> = dimensions
+            .iter()
+            .map(|&j| {
+                let mut axis = vec![lower[j]];
+                axis.extend(
+                    active
+                        .iter()
+                        .filter(|cut| !cut.direction()[j])
+                        .map(|cut| cut.anchor()[j])
+                        .filter(|value| *value > lower[j] && *value <= upper[j]),
+                );
+                axis.sort_by(f64::total_cmp);
+                axis.dedup();
+                axis
+            })
+            .collect();
+        let Some(count) = axes
+            .iter()
+            .try_fold(1usize, |count, axis| count.checked_mul(axis.len()))
+        else {
+            return Some(face);
+        };
+        if count > maximum_points {
+            return Some(face);
+        }
+        let mut point = lower.clone();
+        point[coordinate] = face;
+        for mut row in 0..count {
+            for (&j, axis) in dimensions.iter().zip(&axes) {
+                point[j] = axis[row % axis.len()];
+                row /= axis.len();
+            }
+            if active.iter().all(|cut| !corner_removes(cut, point.view())) {
+                return Some(face);
+            }
+        }
+    }
+    None
 }
 
 /// Return a stable unit vector for finite entries. An all-zero vector stays zero.
@@ -666,7 +981,13 @@ impl super::PlanarRegion {
         options.validate()?;
         self.options = options;
         self.sampling_cache.take();
+        self.sampling_optima.replace(None);
         self.measure_cache.clear();
+        if let Some(definition) = self.definition.take() {
+            let shape = definition.coordinate_extreme_mask();
+            self.definition = Some(definition.with_shape_mask(shape)?);
+        }
+        self.mark_anchors()?;
         Ok(self)
     }
     /// Replace native ranking options. Membership remains deficit-based.
@@ -674,7 +995,7 @@ impl super::PlanarRegion {
         self.scoring = options;
         self
     }
-    /// Return completed pruning events since the last detailed-check cadence boundary.
+    /// Return cut-adding updates since the last detailed-check cadence boundary.
     pub fn redundancy_check_count(&self) -> usize {
         self.redundancy_check_count
     }
@@ -699,7 +1020,6 @@ impl super::PlanarRegion {
             let active = region.definition.as_ref().unwrap().active_design();
             region.envelope = evidence_envelope(active.view(), &region.bounds)?;
         }
-        region.mark_anchors()?;
         Ok(region)
     }
     /// Prepare cuts and final evidence without classification. This is also the source of admission row counts.
@@ -725,6 +1045,7 @@ impl super::PlanarRegion {
         if self.definition.is_none() && !self.initialized {
             region.envelope = evidence_envelope(samples, &self.bounds)?;
             region.initialized = true;
+            region.sampling_optima.replace(None);
             return Ok((region, samples.to_owned()));
         }
         let earlier = extreme_evidence(self.definition.as_ref(), self.bounds.dimension());
@@ -742,22 +1063,33 @@ impl super::PlanarRegion {
                 false,
                 &witnesses,
             )?;
-            region.redundancy_check_count += 1;
-            if region.redundancy_check_count >= self.options.check_redundancy_cadence {
-                region.redundancy_check_count = 0;
-                if !new_cuts.is_empty() && !trial && self.options.perform_detailed_redundancy_check
-                {
-                    (region.cuts, witnesses) = prune_planar_cuts(
-                        &region.cuts,
-                        &self.bounds,
-                        self.options.redundancy_margin,
-                        true,
-                        &witnesses,
-                    )?;
+            if !new_cuts.is_empty() {
+                region.redundancy_check_count += 1;
+                if region.redundancy_check_count >= self.options.check_redundancy_cadence {
+                    region.redundancy_check_count = 0;
+                    if !trial && self.options.perform_detailed_redundancy_check {
+                        (region.cuts, witnesses) = prune_planar_cuts(
+                            &region.cuts,
+                            &self.bounds,
+                            self.options.redundancy_margin,
+                            true,
+                            &witnesses,
+                        )?;
+                    }
                 }
             }
         }
         region.redundancy_witnesses = witnesses;
+        // Retaining every old cut proves this is a narrowing update. A removed old cut discards the certificate.
+        if self.cuts.iter().any(|old| {
+            !region.cuts.iter().any(|cut| {
+                cut.anchor() == old.anchor()
+                    && cut.inward_normal() == old.inward_normal()
+                    && cut.normalization() == old.normalization()
+            })
+        }) {
+            region.sampling_optima.replace(None);
+        }
         let anchors: Vec<_> = region.cuts.iter().map(|cut| cut.anchor().clone()).collect();
         let evidence = evidence_rows(
             &[earlier.view(), samples],
@@ -781,15 +1113,18 @@ impl super::PlanarRegion {
             let active = region.definition.as_ref().unwrap().active_design();
             region.envelope = evidence_envelope(active.view(), &region.bounds)?;
         }
-        region.mark_anchors()?;
         Ok(region)
     }
-    /// Mark retained anchors in addition to the coordinate-extreme shape rows, without further classification.
+    /// Apply the shape-evidence policy without further membership classification.
     pub(super) fn mark_anchors(&mut self) -> RegionResult<()> {
         if let Some(definition) = self.definition.take() {
             let mut shape = definition.is_shape().clone();
-            for (i, row) in definition.samples().rows().into_iter().enumerate() {
-                shape[i] |= self.cuts.iter().any(|cut| row == cut.anchor().view());
+            if self.options.shape_definition == ShapeDefinition::None {
+                shape.fill(false);
+            } else if self.options.shape_definition == ShapeDefinition::ExtremesAndAnchors {
+                for (i, row) in definition.samples().rows().into_iter().enumerate() {
+                    shape[i] |= self.cuts.iter().any(|cut| row == cut.anchor().view());
+                }
             }
             self.definition = Some(definition.with_shape_mask(shape)?);
         }
@@ -797,6 +1132,7 @@ impl super::PlanarRegion {
     }
     /// Tighten proposals with bounded linear programs while leaving the hard membership envelope unchanged.
     pub(super) fn tightened_box(&self) -> RegionResult<DesignBox> {
+        let previous = self.sampling_optima.replace(None);
         if self.cuts.is_empty() {
             return Ok(self.envelope.clone());
         }
@@ -824,32 +1160,80 @@ impl super::PlanarRegion {
         }
         let mut low = Array1::zeros(self.bounds.dimension());
         let mut high = Array1::ones(self.bounds.dimension());
+        let dimension = self.bounds.dimension();
+        let mut optima = Array2::zeros((2 * dimension, dimension));
+        let mut reused = vec![false; 2 * dimension];
+        if let Some(previous) = &previous
+            && previous.points.dim() == optima.dim()
+            && widths.iter().all(|width| *width > 0.0)
+        {
+            for (i, point) in previous.points.rows().into_iter().enumerate() {
+                // Reuse only a finite physical optimum that still satisfies every retained half-space.
+                // A failed direct arithmetic check triggers the ordinary normalized program path.
+                reused[i] = (0..dimension).all(|j| {
+                    point[j] >= self.envelope.lower()[j] && point[j] <= self.envelope.upper()[j]
+                }) && self.cuts.iter().all(|cut| {
+                    cut.deficit(point, Some(self.options.tolerance.unwrap_or(0.0)))
+                        .is_ok_and(|value| value <= 0.0)
+                });
+                if reused[i] {
+                    optima.row_mut(i).assign(&point);
+                }
+            }
+        }
         for axis in 0..self.bounds.dimension() {
             let mut objective = Array1::zeros(self.bounds.dimension());
             objective[axis] = 1.0;
-            let Some((minimum, _)) = solve_unit_lp(objective.clone(), matrix.clone(), rhs.clone())?
-            else {
-                return Ok(self.envelope.clone());
-            };
+            if !reused[axis] {
+                let Some((minimum, point)) =
+                    solve_unit_lp(objective.clone(), matrix.clone(), rhs.clone())?
+                else {
+                    return Ok(self.envelope.clone());
+                };
+                low[axis] = (minimum - 10.0 * f64::EPSILON).clamp(0.0, 1.0);
+                let physical = self
+                    .envelope
+                    .interpolate(point.insert_axis(Axis(0)).view())?;
+                optima.row_mut(axis).assign(&physical.row(0));
+            }
             objective[axis] = -1.0;
-            let Some((negative_maximum, _)) =
-                solve_unit_lp(objective, matrix.clone(), rhs.clone())?
-            else {
-                return Ok(self.envelope.clone());
-            };
-            let rounding = 10.0 * f64::EPSILON;
-            low[axis] = (minimum - rounding).clamp(0.0, 1.0);
-            high[axis] = (-negative_maximum + rounding).clamp(0.0, 1.0);
+            if !reused[dimension + axis] {
+                let Some((negative_maximum, point)) =
+                    solve_unit_lp(objective, matrix.clone(), rhs.clone())?
+                else {
+                    return Ok(self.envelope.clone());
+                };
+                high[axis] = (-negative_maximum + 10.0 * f64::EPSILON).clamp(0.0, 1.0);
+                let physical = self
+                    .envelope
+                    .interpolate(point.insert_axis(Axis(0)).view())?;
+                optima.row_mut(dimension + axis).assign(&physical.row(0));
+            }
             if low[axis] > high[axis] {
                 return Ok(self.envelope.clone());
             }
         }
         let points = evidence_rows(&[], &[low, high], self.bounds.dimension(), false)?;
-        let physical = self.envelope.interpolate(points.view())?;
-        Ok(DesignBox::new(
-            physical.row(0).to_owned(),
-            physical.row(1).to_owned(),
-        )?)
+        let mut physical = self.envelope.interpolate(points.view())?;
+        if let Some(previous) = previous {
+            for axis in 0..dimension {
+                if reused[axis] {
+                    physical[[0, axis]] = previous.bounds.lower()[axis];
+                }
+                if reused[dimension + axis] {
+                    physical[[1, axis]] = previous.bounds.upper()[axis];
+                }
+            }
+        }
+        let bounds = DesignBox::new(physical.row(0).to_owned(), physical.row(1).to_owned())?;
+        if widths.iter().all(|width| *width > 0.0) {
+            self.sampling_optima
+                .replace(Some(super::PlanarSamplingOptima {
+                    bounds: bounds.clone(),
+                    points: optima,
+                }));
+        }
+        Ok(bounds)
     }
 }
 
@@ -863,6 +1247,12 @@ impl super::CornerRemovalRegion {
         options.validate()?;
         self.options = options;
         self.measure_cache.clear();
+        self.sampling_cache.take();
+        if let Some(definition) = self.definition.take() {
+            let shape = definition.coordinate_extreme_mask();
+            self.definition = Some(definition.with_shape_mask(shape)?);
+        }
+        self.mark_anchors()?;
         Ok(self)
     }
     /// Replace native ranking options without changing cut membership.
@@ -870,7 +1260,7 @@ impl super::CornerRemovalRegion {
         self.scoring = options;
         self
     }
-    /// Return pruning events since the last detailed-check cadence boundary.
+    /// Return cut-adding updates since the last detailed-check cadence boundary.
     pub fn redundancy_check_count(&self) -> usize {
         self.redundancy_check_count
     }
@@ -894,7 +1284,6 @@ impl super::CornerRemovalRegion {
             let active = region.definition.as_ref().unwrap().active_design();
             region.envelope = evidence_envelope(active.view(), &region.bounds)?;
         }
-        region.mark_anchors()?;
         Ok(region)
     }
     /// Prepare update evidence and retained cuts without any membership or provider calls.
@@ -923,15 +1312,18 @@ impl super::CornerRemovalRegion {
         }
         if self.options.check_redundant_trimming_update && region.cuts.len() > 1 {
             region.cuts = super::prune_corner_cuts(&region.cuts);
-            region.redundancy_check_count += 1;
-            if region.redundancy_check_count >= self.options.check_redundancy_cadence {
-                region.redundancy_check_count = 0;
-                if !cuts.is_empty() && !trial && self.options.perform_detailed_redundancy_check {
-                    region.cuts = prune_corner_cuts_detailed(
-                        &region.cuts,
-                        &self.bounds,
-                        self.options.redundancy_maximum_cells,
-                    )?;
+            if !cuts.is_empty() {
+                region.redundancy_check_count += 1;
+                if region.redundancy_check_count >= self.options.check_redundancy_cadence {
+                    region.redundancy_check_count = 0;
+                    if !trial && self.options.perform_detailed_redundancy_check {
+                        region.cuts = prune_corner_cuts_with_neighbors(
+                            &region.cuts,
+                            &self.bounds,
+                            self.options.redundancy_maximum_cells,
+                            self.options.redundancy_neighbor_count,
+                        )?;
+                    }
                 }
             }
         }
@@ -971,17 +1363,18 @@ impl super::CornerRemovalRegion {
             let active = region.definition.as_ref().unwrap().active_design();
             region.envelope = evidence_envelope(active.view(), &region.bounds)?;
         }
-        region.mark_anchors()?;
         Ok(region)
     }
-    /// Mark cut anchors as shape rows when requested, without further membership work.
+    /// Apply the shape-evidence policy without further membership classification.
     pub(super) fn mark_anchors(&mut self) -> RegionResult<()> {
-        if self.options.include_anchors_in_shape_definition
-            && let Some(definition) = self.definition.take()
-        {
+        if let Some(definition) = self.definition.take() {
             let mut shape = definition.is_shape().clone();
-            for (i, row) in definition.samples().rows().into_iter().enumerate() {
-                shape[i] |= self.cuts.iter().any(|cut| row == cut.anchor().view());
+            if self.options.shape_definition == ShapeDefinition::None {
+                shape.fill(false);
+            } else if self.options.shape_definition == ShapeDefinition::ExtremesAndAnchors {
+                for (i, row) in definition.samples().rows().into_iter().enumerate() {
+                    shape[i] |= self.cuts.iter().any(|cut| row == cut.anchor().view());
+                }
             }
             self.definition = Some(definition.with_shape_mask(shape)?);
         }

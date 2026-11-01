@@ -188,6 +188,9 @@ impl PyXRayEvaluatorRegistry {
         errors: &XRayErrors,
     ) -> PyResult<EvaluatorRegistry> {
         let mut registry = EvaluatorRegistry::default();
+        if config.sample_data.is_some() {
+            return Ok(registry);
+        }
         if let Some(entry) = self.evaluators.get(&config.evaluator_id) {
             let result = add_evaluator(py, &mut registry, &config.evaluator_id, entry, errors);
             take_error(errors)?;
@@ -429,6 +432,24 @@ impl PyXRayWorker {
             return Err(PyRuntimeError::new_err(
                 "a previous calculation still owns the worker",
             ));
+        }
+        let stored_domain = {
+            let session = session.borrow(py);
+            session
+                .inner
+                .domain
+                .config()
+                .sample_data
+                .as_ref()
+                .map(|_| session.inner.domain.clone())
+        };
+        if let Some(domain) = stored_domain {
+            self.inner
+                .start(kind, &domain, &EvaluatorRegistry::default(), seed)
+                .map_err(xray_error)?;
+            self.errors = None;
+            self.completion_progress = None;
+            return Ok(());
         }
         if kind == JobKind::Projections {
             session
