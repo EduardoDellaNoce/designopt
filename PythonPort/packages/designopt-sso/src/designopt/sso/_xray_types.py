@@ -237,7 +237,7 @@ class XRayOptimizationWorkPlan:
     largest_batch_size: int
 
     def __post_init__(self) -> None:
-        """Require nonnegative integer counts, a Boolean flag, and a batch for nonzero work.
+        """Require nonnegative integer counts and a batch for nonzero work.
 
         No call-time inputs.
 
