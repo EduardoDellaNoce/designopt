@@ -154,10 +154,10 @@ Separate wheels can therefore contribute `designopt.*` packages without sharing 
 - Operators and strategy callbacks receive the generator of the running method.
   Examples are genetic-algorithm operators and candidate samplers.
   They also name it `rng`, but they require a Generator.
-- Four defaults are not `None`, so default fits and reported metrics are reproducible:
-    - The fold partition of `designopt.surrogate.validation.cross_validate` uses `CROSS_VALIDATION_PARTITION_SEED`.
-    - The SVM hyperparameter search of `designopt.surrogate.classification.train_svm_classifier`
-      uses `SVM_HYPERPARAMETER_SEED`.
+- Four defaults use a fixed seed instead of fresh entropy, so default fits and reported metrics are reproducible:
+    - `designopt.surrogate.validation.cross_validate` has `rng=None`, and its fold partition then uses `CROSS_VALIDATION_PARTITION_SEED`.
+    - `designopt.surrogate.classification.train_svm_classifier` has `rng=None`, and its hyperparameter search then uses
+      `SVM_HYPERPARAMETER_SEED`.
     - `CascadeForwardSurrogate.rng` and `GaussianProcessSurrogate.rng` default to the seed 0.
 - The Monte Carlo `estimate_measure` of planar and corner SSO regions takes an integer `seed` instead.
   The sample count and the seed also identify its cached estimate.
