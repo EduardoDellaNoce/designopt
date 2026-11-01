@@ -38,11 +38,11 @@ pub struct PlanarCut {
 
 impl PlanarCut {
     /// Construct equal-length finite vectors with a nonzero scaled inward direction.
-    /// Zero scale entries become one. Signed scales are valid and affect the retained direction.
+    /// Every normalization entry must be strictly positive, so a scale cannot reverse the retained side.
     pub fn new(
         anchor: Array1<f64>,
         inward_normal: Array1<f64>,
-        mut normalization: Array1<f64>,
+        normalization: Array1<f64>,
     ) -> RegionResult<Self> {
         if anchor.is_empty()
             || anchor.len() != inward_normal.len()
@@ -52,12 +52,12 @@ impl PlanarCut {
                 .chain(inward_normal.iter())
                 .chain(normalization.iter())
                 .any(|x| !x.is_finite())
+            || normalization.iter().any(|x| *x <= 0.0)
         {
             return Err(RegionError::InvalidInput(
-                "planar cut vectors must be finite, nonempty, and equally sized".into(),
+                "planar cut vectors must be finite, nonempty, and equally sized, with positive normalization".into(),
             ));
         }
-        normalization.mapv_inplace(|x| if x == 0.0 { 1.0 } else { x });
         let direction = &inward_normal / &normalization;
         if direction.iter().any(|x| !x.is_finite())
             || direction.iter().all(|x| *x == 0.0)
@@ -85,7 +85,7 @@ impl PlanarCut {
     pub fn inward_normal(&self) -> &Array1<f64> {
         &self.inward_normal
     }
-    /// Return finite nonzero coordinate scales, including signed scales.
+    /// Return the finite positive coordinate scales.
     pub fn normalization(&self) -> &Array1<f64> {
         &self.normalization
     }
@@ -95,7 +95,8 @@ impl PlanarCut {
     }
 
     /// Return one signed retained-side deficit for a finite point of matching dimension.
-    /// Optional tolerance is a nonnegative offset in projection units. `None` uses local roundoff.
+    /// Optional tolerance is a nonnegative offset in projection units.
+    /// `None` uses `10 * eps * sum(|(anchor - point) * direction|)`, the forward rounding bound of the sum.
     /// Negative or zero deficits retain the point. The default allowance depends only on this point/cut pair.
     /// Form the scaled direction before multiplying displacement. This avoids recoverable intermediate underflow.
     /// A nonzero product lost to underflow makes the projection unavailable; it never becomes a false boundary.
@@ -139,7 +140,7 @@ impl PlanarCut {
             projection += term;
             magnitude += term.abs();
         }
-        let offset = tolerance.unwrap_or(32.0 * f64::EPSILON * magnitude);
+        let offset = tolerance.unwrap_or(10.0 * f64::EPSILON * magnitude);
         let deficit = projection - offset;
         if !deficit.is_finite() || (tolerance.is_none() && !magnitude.is_finite()) {
             return Err(unavailable(
@@ -238,6 +239,8 @@ pub fn prune_corner_cuts(cuts: &[CornerCut]) -> Vec<CornerCut> {
 struct PlanarSamplingOptima {
     bounds: DesignBox,
     points: Array2<f64>,
+    /// Cuts added since these optima were calculated. Only these cuts can cut off a stored optimum.
+    new_cuts: Vec<PlanarCut>,
 }
 
 /// A containing box intersected with inclusive half-spaces.
@@ -320,7 +323,7 @@ impl PlanarRegion {
     pub fn cuts(&self) -> &[PlanarCut] {
         &self.cuts
     }
-    /// Select geometric-mean feasible scores and violation-norm infeasible scores when true.
+    /// Select geometric-mean scores for inside rows and violation-norm scores for outside rows when true.
     /// This changes ranking only. Every half-space remains required for membership.
     pub fn with_variant_score(mut self, enabled: bool) -> Self {
         self.scoring.enabled = enabled;
@@ -354,7 +357,6 @@ impl PlanarRegion {
             Array2::zeros((0, self.bounds.dimension())).view(),
             &[cut],
             false,
-            &GeometryWorkPolicy::default(),
         )
     }
 
@@ -506,7 +508,6 @@ impl PlanarRegion {
             } else {
                 &self.bounds
             },
-            &self.bounds,
             samples,
         )?;
         let mut deficits = Array2::zeros((samples.nrows(), self.cuts.len()));
@@ -585,10 +586,10 @@ impl CandidateRegion for PlanarRegion {
         grown.sampling_cache.take();
         grown.sampling_optima.replace(None);
         grown.measure_cache.clear();
-        let Some(definition) = &self.definition else {
+        if self.definition.is_none() && self.cuts.is_empty() {
             return Ok(grown);
-        };
-        let center = inside_center(Some(definition), &self.bounds)?;
+        }
+        let center = inside_center(self.definition.as_ref(), &self.bounds)?;
         let center_unit = self
             .bounds
             .unit_coordinates(center.clone().insert_axis(ndarray::Axis(0)).view())?
@@ -596,10 +597,10 @@ impl CandidateRegion for PlanarRegion {
             .to_owned();
         let widths = self.bounds.lengths();
         let mut cuts = Vec::new();
+        // The grown envelope is the grown sampling box when every kept plane moved by the full rate.
+        let mut every_plane_moved_by_rate =
+            self.options.growth_direction == PlanarGrowthDirection::PlaneDirection;
         for cut in &self.cuts {
-            if !cut_restricts_domain(cut, &self.bounds)? {
-                continue;
-            }
             let anchor_unit = self
                 .bounds
                 .unit_coordinates(cut.anchor.clone().insert_axis(ndarray::Axis(0)).view())?
@@ -616,7 +617,9 @@ impl CandidateRegion for PlanarRegion {
                 }
             };
             let direction = unit_direction(vector.view())?;
-            let next = (&anchor_unit + &(direction * rate)).mapv(|value| value.clamp(0.0, 1.0));
+            let target = &anchor_unit + &(direction * rate);
+            let next = target.mapv(|value| value.clamp(0.0, 1.0));
+            let is_clipped = next != target;
             let anchor = self
                 .bounds
                 .interpolate(next.insert_axis(ndarray::Axis(0)).view())?
@@ -624,8 +627,10 @@ impl CandidateRegion for PlanarRegion {
                 .to_owned();
             let moved =
                 PlanarCut::new(anchor, cut.inward_normal.clone(), cut.normalization.clone())?;
+            // A cut is deleted only after its move, when its half-space retains the domain.
             if cut_restricts_domain(&moved, &self.bounds)? {
                 cuts.push(moved);
+                every_plane_moved_by_rate &= !is_clipped;
             }
         }
         grown.redundancy_witnesses.clear();
@@ -639,8 +644,12 @@ impl CandidateRegion for PlanarRegion {
             )?;
         }
         grown.cuts = cuts;
+        let prior = self.definition.as_ref().map_or_else(
+            || Array2::zeros((0, self.bounds.dimension())),
+            |definition| definition.samples().clone(),
+        );
         let moved = moved_evidence(
-            definition.samples().view(),
+            prior.view(),
             &self.bounds,
             &center,
             rate,
@@ -649,12 +658,31 @@ impl CandidateRegion for PlanarRegion {
         )?;
         let anchors: Vec<_> = grown.cuts.iter().map(|cut| cut.anchor.clone()).collect();
         let evidence = evidence_rows(
-            &[definition.samples().view(), moved.view()],
+            &[prior.view(), moved.view()],
             &anchors,
             self.bounds.dimension(),
             self.options.check_duplicate_points_growth,
         )?;
         grown = grown.with_evidence(evidence.view())?;
+        // Moving a plane outward by the rate moves each stored optimum along its own axis by at most the rate.
+        // The moved point stays in the grown region and reaches a face of the grown envelope.
+        // That envelope is therefore the smallest box of the region, and no linear program is needed.
+        if every_plane_moved_by_rate && let Some(optima) = self.sampling_optima.borrow().as_ref() {
+            let dimension = widths.len();
+            let mut points = optima.points.clone();
+            for j in 0..dimension {
+                let shift = rate * widths[j];
+                points[[j, j]] = (points[[j, j]] - shift).max(self.bounds.lower()[j]);
+                points[[dimension + j, j]] =
+                    (points[[dimension + j, j]] + shift).min(self.bounds.upper()[j]);
+            }
+            let _ = grown.sampling_cache.set(grown.envelope.clone());
+            grown.sampling_optima.replace(Some(PlanarSamplingOptima {
+                bounds: grown.envelope.clone(),
+                points,
+                new_cuts: Vec::new(),
+            }));
+        }
         Ok(grown)
     }
 }
@@ -673,6 +701,10 @@ pub struct CornerRemovalRegion {
     redundancy_check_count: usize,
     #[serde(skip)]
     sampling_cache: OnceCell<DesignBox>,
+    /// Box that contains the region and starts the face search. None starts from the envelope.
+    /// The result differs from an envelope start only when `sampling_box_maximum_points` stops a face.
+    #[serde(skip)]
+    sampling_start: Option<DesignBox>,
     #[serde(skip)]
     measure_cache: crate::base::MeasureCountCache,
 }
@@ -689,6 +721,7 @@ impl CornerRemovalRegion {
         initialized.initialized = true;
         initialized.redundancy_check_count = 0;
         initialized.sampling_cache.take();
+        initialized.sampling_start = None;
         initialized.measure_cache.clear();
         Ok(initialized)
     }
@@ -725,6 +758,7 @@ impl CornerRemovalRegion {
             initialized: true,
             redundancy_check_count: 0,
             sampling_cache: OnceCell::new(),
+            sampling_start: None,
             measure_cache: crate::base::MeasureCountCache::default(),
         })
     }
@@ -742,6 +776,7 @@ impl CornerRemovalRegion {
         let infer = !self.initialized && self.definition.is_none();
         if infer {
             self.envelope = evidence_envelope(samples, &self.bounds)?;
+            self.sampling_start = None;
         }
         self.measure_cache.clear();
         self.sampling_cache.take();
@@ -764,7 +799,6 @@ impl CornerRemovalRegion {
             Array2::zeros((0, self.bounds.dimension())).view(),
             &[cut],
             false,
-            &GeometryWorkPolicy::default(),
         )
     }
 }
@@ -782,7 +816,6 @@ impl CornerRemovalRegion {
             } else {
                 &self.bounds
             },
-            &self.bounds,
             samples,
         )?;
         let mut deficits = Array2::zeros((samples.nrows(), self.cuts.len()));
@@ -809,7 +842,7 @@ impl CandidateRegion for CornerRemovalRegion {
     fn sampling_box(&self) -> &DesignBox {
         self.sampling_cache.get_or_init(|| {
             lifecycle::corner_sampling_box(
-                &self.envelope,
+                self.sampling_start.as_ref().unwrap_or(&self.envelope),
                 &self.cuts,
                 self.options.sampling_box_maximum_points,
             )
@@ -836,6 +869,9 @@ impl CandidateRegion for CornerRemovalRegion {
     fn classify(&self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
         self.classify_with_options(samples, true)
     }
+    /// Return the exact measure from the anchor-coordinate cells, or None when the cells exceed `maximum_cells`.
+    /// None selects the Monte Carlo estimate, which is the only measure that Python uses for cut regions.
+    /// The exact value has the same expectation and no sampling error.
     fn exact_measure(&self, policy: &GeometryWorkPolicy) -> RegionResult<Option<f64>> {
         if !self.measure_is_defined() {
             return Ok(None);
@@ -857,10 +893,13 @@ impl CandidateRegion for CornerRemovalRegion {
             );
             axis.sort_by(f64::total_cmp);
             axis.dedup();
-            cells = cells.checked_mul(axis.len() - 1).ok_or_else(|| {
-                unavailable(GeometryStatus::WorkLimit, "corner cell count overflowed")
-            })?;
-            check_work(cells, policy.maximum_cells, "corner measure cells")?;
+            let Some(count) = cells.checked_mul(axis.len() - 1) else {
+                return Ok(None);
+            };
+            cells = count;
+            if policy.maximum_cells.is_some_and(|cap| cells > cap) {
+                return Ok(None);
+            }
             axes.push(axis);
         }
         let mut total = 0.0;
@@ -919,6 +958,8 @@ impl CandidateRegion for CornerRemovalRegion {
         let mut grown = self.clone();
         grown.envelope = self.envelope.grow(&self.bounds, rate)?;
         grown.sampling_cache.take();
+        // Growth can add points anywhere in the grown envelope, so the face search starts there.
+        grown.sampling_start = None;
         grown.measure_cache.clear();
         let Some(definition) = &self.definition else {
             return Ok(grown);
@@ -926,7 +967,7 @@ impl CandidateRegion for CornerRemovalRegion {
         let active = definition.active_design();
         let widths = self.bounds.lengths();
         let scale = if self.options.normalize_growth_direction {
-            widths.mapv(|value| if value > f64::EPSILON { value } else { 1.0 })
+            widths.clone()
         } else {
             Array1::ones(widths.len())
         };
@@ -1018,7 +1059,7 @@ impl CandidateRegion for CornerRemovalRegion {
                 .filter_map(|(i, inside)| (!inside).then_some(i))
                 .collect::<Vec<_>>(),
         );
-        let extremes = extreme_evidence(Some(definition), self.bounds.dimension());
+        let extremes = extreme_evidence(Some(definition), self.bounds.dimension(), true);
         let contained_extremes = self.bounds.contains(extremes.view())?;
         let extremes = extremes.select(
             ndarray::Axis(0),

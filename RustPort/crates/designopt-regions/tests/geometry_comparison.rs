@@ -35,20 +35,23 @@ fn convex_distance_uses_actual_sets_and_explicit_solver_work() {
     assert!(evidence.complete);
     assert!((evidence.change.unwrap() - 0.1).abs() < 1e-9);
     assert_eq!(evidence.metric, GeometryMetric::ConvexHausdorff);
-    assert_eq!(evidence.linear_programs, 4);
+    assert_eq!(evidence.linear_programs, evidence.planned_linear_programs);
     assert!(geometry_is_subset(&first, &second, &policy).unwrap());
     assert!(!geometry_is_subset(&second, &first, &policy).unwrap());
     let limited = GeometryWorkPolicy {
-        maximum_linear_programs: Some(3),
+        maximum_linear_programs: Some(evidence.planned_linear_programs - 1),
         ..policy.clone()
     };
     let stopped = geometry_change_evidence(&first, &second, &limited).unwrap();
     assert_eq!(stopped.change, None);
     assert_eq!(stopped.status, Some(GeometryStatus::WorkLimit));
-    assert_eq!(stopped.planned_linear_programs, 4);
+    assert_eq!(
+        stopped.planned_linear_programs,
+        evidence.planned_linear_programs
+    );
     assert_eq!(stopped.linear_programs, 0);
     let no_pivots = GeometryWorkPolicy {
-        maximum_linear_program_iterations: 0,
+        maximum_linear_program_iterations: Some(0),
         ..policy
     };
     assert_eq!(

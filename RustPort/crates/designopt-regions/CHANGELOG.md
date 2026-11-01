@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### Region geometry alignment
+
+- Hull fits follow `normalize_variables`: the rank test uses physical or normalized coordinates and the usual numerical rank rule.
+  Facets are built in evidence-box coordinates, so construction tolerances are relative to the evidence.
+  A hull can now be unavailable for strongly anisotropic physical evidence, and available for small evidence in a large domain.
+- Hull vertices exclude points that are not extreme. Facet references are facet centers. Rows that differ only in the sign of a zero merge.
+- `trimming_trial_membership` takes the geometry policy, and the hull helper applies to unsorted and duplicate rows with one fit.
+- Add `Region::has_exact_proposal_masks` and `Region::proposal_membership`: planar and corner trial membership from a mask without a trial region.
+- Remove the classification-row accounting API, `TrimmingTrialWork`, and `GeometryWorkPolicy::maximum_candidates`.
+  Remove the unused policy from `updated`, `planar_trimming_candidates`, and `corner_removal_candidates`.
+- `sample_rejection` defaults to 1000 batches of the requested row count. An exhausted limit returns `WorkLimit` and no partial sample.
+  `batch_size` is optional. A different proposal count can change the random stream and a seeded result.
+- `HitAndRunOptions` holds `maximum_proposals`, `maximum_transitions`, and `retain_history`, and no longer holds unused sampling controls.
+- Box scores divide by the width of the box, and a fixed coordinate uses its physical distance. This changes scores, not labels.
+  An analytical region without a score function reports the box score.
+- The automatic planar allowance is `10 * eps`, as in the Python package, and no longer `32 * eps`. This can change a label on a plane by rounding.
+- `PlanarCut::new` rejects normalization entries that are not positive.
+- Planar pruning merges only exactly equal unit normals, and detailed proofs do the rest. A cut that retains the domain stays until growth or a detailed proof removes it, so later anchors can change.
+- Planar growth moves each cut before its deletion test. An axis-aligned sampling box uses exact faces.
+  Plane-direction growth uses the grown envelope without linear programs. Corner updates start the face search from the previous sampling box.
+- An exact corner measure above `maximum_cells` selects the Monte Carlo estimate and no longer returns `WorkLimit`.
+- An empty cut list on a fitted hull refits with the update rule, so it refreshes the evidence.
+- One-dimensional planar proposals order the normals -1, then +1. An exact cost tie can therefore select another cut.
+- `maximum_linear_program_iterations` is optional and grows with the program.
+- Remove `format_version`, `executable_in_export`, and `portable_restore` from region exports and component metadata.
+- A dynamic query no longer copies the snapshot. `DynamicRegion::new` still checks that a clone keeps the configuration.
+
 ### Candidate search policies and certified trial reuse
 
 - Add `ShapeDefinition::{None, Extremes, ExtremesAndAnchors}` with public names

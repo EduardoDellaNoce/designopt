@@ -360,15 +360,11 @@ impl Serialize for DynamicRegionCut {
             source_snapshot: RegionSnapshotId,
             descriptor: &'a RegionDescriptor,
             metadata: &'a Value,
-            executable_in_export: bool,
-            portable_restore: bool,
         }
         Metadata {
             source_snapshot: self.source_snapshot,
             descriptor: &self.descriptor,
             metadata: &self.metadata,
-            executable_in_export: false,
-            portable_restore: false,
         }
         .serialize(serializer)
     }
@@ -387,7 +383,7 @@ pub trait DynamicRegionProvider: Any {
     fn config_snapshot(&self) -> RegionResult<DynamicRegionSnapshot>;
     /// Classify finite sample rows of local dimension. Return aligned authoritative labels and non-NaN scores.
     fn classify(&mut self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification>;
-    /// Sample at most count finite feasible rows using the supplied generator and explicit work limits.
+    /// Sample at most count finite inside rows using the supplied generator and explicit work limits.
     /// Returned counts include provider work. The wrapper adds its independent validation membership work.
     fn sample(
         &mut self,
@@ -637,7 +633,7 @@ impl DynamicRegion {
         options: &RegionSamplingOptions,
     ) -> RegionResult<RegionSamplingResult> {
         self.require(self.capabilities().sampling, "sampling")?;
-        if options.batch_size == 0 {
+        if options.batch_size == Some(0) {
             return Err(invalid("sampling batch_size must be positive"));
         }
         count
@@ -745,11 +741,6 @@ impl DynamicRegion {
         let proposed = self
             .working_copy()?
             .propose_trimming(samples, target, keep, policy)?;
-        check_work(
-            proposed.len(),
-            policy.maximum_candidates,
-            "custom trimming candidates",
-        )?;
         proposed
             .into_iter()
             .map(|proposal| {
@@ -799,11 +790,6 @@ impl DynamicRegion {
         if retained.len() != samples.nrows() {
             return Err(invalid("trimming retained labels must match sample rows"));
         }
-        check_work(
-            cuts.len(),
-            policy.maximum_candidates,
-            "selected custom trimming cuts",
-        )?;
         if cuts
             .iter()
             .any(|cut| cut.source_snapshot != self.id || cut.descriptor != *self.descriptor())
@@ -914,36 +900,19 @@ impl DynamicRegion {
         Ok(())
     }
 
-    /// Copy data-only region metadata. The export contains no executable callbacks or portable restore promise.
+    /// Copy data-only region metadata. An export holds no executable callbacks and promises no portable restore.
     pub fn export_metadata(&self) -> DynamicRegionExport {
         DynamicRegionExport {
-            format_version: 1,
             source_snapshot: self.id,
             snapshot: self.snapshot.as_ref().clone(),
-            executable_in_export: false,
-            portable_restore: false,
         }
     }
 
-    /// Detach mutable state and reject clones that change geometry configuration before execution.
+    /// Detach mutable state for one operation.
+    /// `new` checks that a clone keeps the configuration, so a query does not copy the snapshot again.
+    /// The cost of a query therefore does not grow with the stored evidence of the snapshot.
     fn working_copy(&self) -> RegionResult<Box<dyn DynamicRegionProvider>> {
-        let provider = self.provider.clone_box()?;
-        let snapshot = provider.config_snapshot()?;
-        snapshot.validate()?;
-        // Attached evidence is diagnostic. It need not be copied into the mathematical provider.
-        if snapshot.descriptor != self.snapshot.descriptor
-            || snapshot.bounds != self.snapshot.bounds
-            || snapshot.sampling_box != self.snapshot.sampling_box
-            || snapshot.membership_box != self.snapshot.membership_box
-            || snapshot.capabilities != self.snapshot.capabilities
-            || snapshot.complete_dependency_key != self.snapshot.complete_dependency_key
-        {
-            return Err(RegionError::CallbackFailure {
-                operation: "clone_box".into(),
-                message: "detached clone changed the frozen geometry configuration".into(),
-            });
-        }
-        Ok(provider)
+        self.provider.clone_box()
     }
 
     /// Freeze returned geometry and reject changes to declared domain or implementation identity.
@@ -1095,10 +1064,20 @@ impl DynamicRegionProvider for AnalyticalProvider {
     }
     /// Evaluate analytical scores, optionally intersecting labels and scores with the proposal box.
     fn classify(&mut self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
-        let mut score = match &mut self.score {
-            Some(provider) => provider.score(samples)?,
-            None => Array1::zeros(samples.nrows()),
+        let Some(provider) = &mut self.score else {
+            // Without a score function the box alone decides, and its score is the region score.
+            // Without a box every row is inside. A NaN score would mean unavailable, but region scores
+            // exclude NaN, so the score is the inside value zero, as in Python.
+            return if self.consider_sampling_box {
+                classify_box(self.snapshot.sampling_box(), samples)
+            } else {
+                Ok(RegionClassification {
+                    is_inside: Array1::from_elem(samples.nrows(), true),
+                    score: Array1::zeros(samples.nrows()),
+                })
+            };
         };
+        let mut score = provider.score(samples)?;
         if score.len() != samples.nrows() || score.iter().any(|score| score.is_nan()) {
             return Err(invalid(
                 "analytical score callback must return one non-NaN score per row",
@@ -1106,11 +1085,7 @@ impl DynamicRegionProvider for AnalyticalProvider {
         }
         let mut is_inside = score.mapv(|score| score <= 0.0);
         if self.consider_sampling_box {
-            let bounded = classify_box(
-                self.snapshot.sampling_box(),
-                self.snapshot.bounds(),
-                samples,
-            )?;
+            let bounded = classify_box(self.snapshot.sampling_box(), samples)?;
             for row in 0..samples.nrows() {
                 is_inside[row] &= bounded.is_inside[row];
                 score[row] = score[row].max(bounded.score[row]);
@@ -1123,11 +1098,8 @@ impl DynamicRegionProvider for AnalyticalProvider {
 /// Data-only export. Its process-local source identity cannot recreate executable geometry.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DynamicRegionExport {
-    format_version: u32,
     source_snapshot: RegionSnapshotId,
     snapshot: DynamicRegionSnapshot,
-    executable_in_export: bool,
-    portable_restore: bool,
 }
 
 impl DynamicRegionExport {
@@ -1140,11 +1112,6 @@ impl DynamicRegionExport {
     pub fn from_json(json: &str) -> RegionResult<Self> {
         let wire: ExportWire = serde_json::from_str(json)
             .map_err(|error| invalid(format!("invalid custom region metadata: {error}")))?;
-        if wire.format_version != 1 || wire.executable_in_export || wire.portable_restore {
-            return Err(invalid(
-                "unsupported custom metadata format or executable restoration claim",
-            ));
-        }
         let definition = wire
             .snapshot
             .definition
@@ -1168,11 +1135,8 @@ impl DynamicRegionExport {
             snapshot = snapshot.with_complete_dependency_key(key)?;
         }
         Ok(Self {
-            format_version: 1,
             source_snapshot: wire.source_snapshot,
             snapshot,
-            executable_in_export: false,
-            portable_restore: false,
         })
     }
 }
@@ -1241,11 +1205,8 @@ impl RegionRegistry {
 
 #[derive(Deserialize)]
 struct ExportWire {
-    format_version: u32,
     source_snapshot: RegionSnapshotId,
     snapshot: SnapshotWire,
-    executable_in_export: bool,
-    portable_restore: bool,
 }
 #[derive(Deserialize)]
 struct SnapshotWire {
@@ -1462,13 +1423,6 @@ fn validate_work(
     if let Some(work) = work {
         if let Some(cells) = work.geometry_cells {
             check_work(cells, policy.maximum_cells, "custom geometry cells")?;
-        }
-        if let Some(candidates) = work.candidates {
-            check_work(
-                candidates,
-                policy.maximum_candidates,
-                "custom geometry candidates",
-            )?;
         }
         if work
             .elapsed_seconds

@@ -475,7 +475,6 @@ fn opaque_trimming_cuts_preserve_their_frozen_origin() {
             .is_err()
     );
     let exported = serde_json::to_value(&cut).unwrap();
-    assert_eq!(exported["executable_in_export"], false);
     assert!(exported.get("payload").is_none());
 }
 
@@ -648,8 +647,6 @@ fn metadata_export_requires_explicit_registry_restoration() {
     let export = region.export_metadata();
     let json = serde_json::to_string(&export).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(value["executable_in_export"], false);
-    assert_eq!(value["portable_restore"], false);
     assert_eq!(
         value["snapshot"]["descriptor"]["restore"]["key"],
         "fixture.disk.restore"
@@ -682,9 +679,6 @@ fn metadata_export_requires_explicit_registry_restoration() {
         region.classify(points.view()).unwrap()
     );
     assert_ne!(restored.snapshot_id(), region.snapshot_id());
-    let mut invalid_export = value;
-    invalid_export["executable_in_export"] = json!(true);
-    assert!(DynamicRegionExport::from_json(&invalid_export.to_string()).is_err());
 }
 
 /// Validation membership work cannot exceed the sampler cap, and invalid input cannot bypass provider boundaries.
@@ -757,17 +751,13 @@ fn provider_boundaries_enforce_work_and_numerical_contracts() {
         maximum_proposals: Some(1),
         ..RegionSamplingOptions::default()
     };
-    match region.sample(2, &mut ChaCha8Rng::seed_from_u64(42), &options) {
+    assert!(matches!(
+        region.sample(2, &mut ChaCha8Rng::seed_from_u64(42), &options),
         Err(RegionError::GeometryUnavailable {
             status: GeometryStatus::WorkLimit,
             ..
-        }) => (),
-        Ok(partial) => {
-            assert!(partial.attempted_count <= 1);
-            assert_ne!(partial.termination, RegionSamplingTermination::Complete);
-        }
-        other => panic!("unexpected sampling work result: {other:?}"),
-    }
+        })
+    ));
     let invalid_policy = MeasureOptions {
         number_samples: Some(0),
         ..MeasureOptions::default()

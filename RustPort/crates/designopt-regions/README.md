@@ -102,22 +102,26 @@ The hard membership box and plotting envelope remain unchanged.
 `redundancy_neighbor_count`, default 24, permits local complete proofs when the full corner partition is too large.
 Zero disables local proofs. Estimated overlap chooses neighbors but never proves deletion.
 
-Planar sampling retains successful coordinate-bound optima.
-A narrowing update reuses an old bound only when its optimum still satisfies every retained half-space.
-Removing an old cut, changing options or envelope, and growth discard those proof points.
+Planar `sampling_box()` moves one box face per cut when every cut is axis-aligned.
+Other cuts use one linear program per bound. The program results retain their optima.
+A narrowing update reuses an old bound exactly when its optimum satisfies every cut added since its solve.
+A redundancy removal keeps the optima, except with a positive tolerance, where it can enlarge the shifted region.
+Plane-direction growth without a clipped kept anchor sets the box to the grown envelope and needs no program.
 Proposal rounding never decides geometric membership.
 
-`Region::trimming_trial_work` returns physical membership rows, scored calls, and region constructions before admission.
-`trimming_trial_membership_with_policy` performs an admitted exact helper under the same geometry policy.
+`Region::trimming_trial_membership` returns exact box or hull trial labels with one membership pass, or `None`.
 Box helpers use coordinate membership and construct no trial region.
-Guarded fitted-hull helpers perform one fit and one scored classification.
-The native guard requires identical fresh/final inside-row order and includes every old row in the queries.
-Pending hulls, ambiguous signed zeros, missing rows, and changed inside order keep the full trial path.
+Hull helpers perform one fit and one scored classification.
+The hull helper needs mixed labels, rows inside the domain, and every prior inside row among the trial rows.
+It then fits the sorted unique rows and classifies the original rows, which equals the full refit.
+`Region::has_exact_proposal_masks` states when a proposal mask equals the removal that the applied cut performs.
+This holds for planar regions and for corner regions with zero `detach_tolerance`.
+`Region::proposal_membership` then returns the trial membership without a trial region.
 A selected proposal always receives its ordinary full update, including retained evidence.
-Detailed update cadence defaults to one for planar cuts and ten for corner cuts.
+Detailed update cadence defaults to five for planar cuts and ten for corner cuts.
 Growth performs no detailed proof. Trial updates skip detailed proof.
 Scoring choices use positive facet weights and independent core good/bad rules; membership stays sign-based.
-See [GEOMETRY_LIFECYCLE.md](GEOMETRY_LIFECYCLE.md) for complete options, admission costs, and limits.
+See [GEOMETRY_LIFECYCLE.md](GEOMETRY_LIFECYCLE.md) for complete options and limits.
 
 ## Concrete geometry
 
@@ -155,33 +159,40 @@ Fit and evidence refresh use inclusive comparisons without unused violation scor
 Explicit `classify` still reports unrepresentable scores as unavailable arithmetic.
 
 `BoundingBoxRegion::trial_membership(samples, retained)` returns exact mixed-update membership when proved, otherwise `None`.
-`Region::trimming_trial_membership` dispatches that shortcut only for native boxes.
-Every other region returns `Ok(None)` without provider queries or input validation.
+`Region::trimming_trial_membership` dispatches that shortcut for boxes and hulls.
+Planar, corner, and dynamic regions return `Ok(None)` without provider queries or input validation.
 Nonmixed labels and duplicate face conflicts require the ordinary full trial path.
 A trial object has the full update's box and measure, but `definition()` returns `None`.
 Zero-bound trial objects use the full merge to preserve signed-zero bound bits.
 Apply the selected cut with `trial=false` before retaining complete evidence.
-See [GEOMETRY_LIFECYCLE.md](GEOMETRY_LIFECYCLE.md#box-trials-and-labeled-evidence) for exact admission costs.
+See [GEOMETRY_LIFECYCLE.md](GEOMETRY_LIFECYCLE.md#box-trials-and-labeled-evidence) for the update rules.
 
 ### Convex hull
 
 `ConvexHullRegion::fit` constructs a real full-dimensional convex hull in any positive dimension.
-Hull options expose projection and growth units without replacing the incremental construction.
+Hull options expose fit and growth units without replacing the incremental construction.
 The defining steps remain visible in `src/hull.rs`:
 
-1. Select an affine-independent simplex using pivoted orthogonal residuals.
+1. Test the affine rank in the fit coordinates, and select an affine-independent simplex using pivoted orthogonal residuals.
 2. Orient its boundary facets away from a fixed interior point.
 3. Insert each remaining point.
 4. Remove facets visible from that point.
 5. Connect the point to the visible boundary's horizon ridges.
 6. Check closed boundary topology and containment of all selected evidence.
-7. Sum simplex cones from the interior point to calculate volume.
+7. Drop points that are not extreme, such as a point in the middle of a straight edge.
+8. Sum simplex cones from the interior point to calculate volume.
 
 A facet is a flat boundary simplex. A ridge is a shared boundary between facets.
 Visibility means that a point lies outside a facet's supporting half-space.
 The horizon separates visible facets from retained facets.
 An affine-independent simplex spans all design coordinates.
 
+`normalize_variables` selects the fit coordinates. The default uses physical coordinates.
+The rank test counts singular values above `max(rows, columns) * eps * largest singular value`.
+The tolerance follows the coordinate scales, so strongly different units can reject evidence that normalized coordinates accept.
+Facets are built in the coordinates of the evidence box, because a hull does not change under that scaling.
+Construction tolerances are therefore relative to the evidence, and small evidence in a large domain stays available.
+The construction tolerance is `128 * eps * d^1.5`. Evidence thinner than this relative width is unavailable, also where the rank test passes.
 The implementation uses a singular-value decomposition to find each facet normal.
 Rank-deficient evidence, unreliable facets, and failed consistency checks return unavailable geometry.
 The implementation never substitutes a bounding box for a hull.
@@ -199,8 +210,8 @@ Refitting includes original and moved vertices, so growth contains the prior hul
 A half-space includes a plane and all points on one side.
 For each `PlanarCut`, retained points satisfy
 `(point - anchor) dot (inward_normal / normalization) >= 0`.
-Zero normalization entries become one. Signed normalization changes the retained direction.
-Default membership applies a local floating-point allowance for each point/cut pair.
+Every normalization entry must be strictly positive.
+Default membership applies the allowance `10 * eps * sum(|(anchor - point) * direction|)` for each point/cut pair.
 The projection forms the scaled direction before multiplying physical displacement.
 This order preserves small representable deficits when normal and scale are both large.
 A nonzero product lost to underflow returns unavailable arithmetic instead of false boundary membership.
@@ -223,8 +234,8 @@ Call `convex_hull` explicitly when exact vertex-based volume is needed and the g
 This avoids treating an empty estimate as an empty-set proof.
 
 Planar growth expands the envelope and moves anchors opposite their scaled inward normals.
-Anchors are plane parameters. They can lie outside the design domain.
-The implementation does not clip their coordinates, because clipping can tighten a mixed-direction plane.
+Growth clips each moved anchor to the domain, and then it deletes a cut whose half-space retains the domain, because such a cut no longer removes any design.
+An anchor inside the domain only moves outward under this clip. An anchor outside the domain can tighten its plane.
 
 ### Corner removal
 
@@ -238,6 +249,8 @@ Equality on any face remains inside.
 `exact_measure` partitions coordinate intervals at every anchor, then tests each resulting cell.
 Membership is constant within each cell. Boundary faces have zero ambient measure.
 The policy checks the complete cell count before cell enumeration.
+More cells than `maximum_cells` return `None`, which selects the Monte Carlo estimate.
+The Python implementation uses only that estimate for cut regions. The exact value has the same expectation and no sampling error.
 Growth moves each removed orthant away from the retained region and expands the envelope.
 The removed set can only shrink inside the outer domain.
 
@@ -265,7 +278,8 @@ A refit can retain rows that a proposal mask removed.
 Coordinators must check actual post-fit membership before accepting a cut.
 `Region::apply_trimmings` applies several selected cuts together.
 Planar and corner regions insert every concrete cut. Boxes and hulls refit once from retained labels.
-An empty cut list only refreshes evidence. It does not change the geometry.
+An empty cut list is an evidence refresh. Planar and corner regions keep earlier extrema and anchors.
+Boxes and hulls merge the labels and refit, so labels that agree with the geometry keep it.
 The method validates each cut's coordinate dimension before applying it.
 
 ## Sampling and measure
@@ -273,13 +287,14 @@ The method validates each cut's coordinate dimension before applying it.
 `sample_uniform` draws independent uniform box rows, including fixed coordinates.
 `sample_rejection` rejects proposal-box rows outside the region.
 Its accepted rows are independent uniform region samples when the proposal box contains the region.
-An empty or zero-measure region can require unlimited work when callers disable every cap.
-Use explicit proposal or batch limits when this is possible.
-Default rejection limits are disabled. The default batch size is 1,024.
-Each batch is bounded by the remaining requested count, batch size, and remaining proposal allowance.
-Rejected proposals consume allowance. A completed partial result keeps its explicit limit reason.
+The default limit is 1000 batches, and the default batch holds the requested row count, as in the Python package.
+There is no default proposal cap. An empty region therefore ends after at most `1000 * count` proposals.
+Each batch is bounded by the requested count, the optional batch size, and the remaining proposal allowance.
+An exhausted limit returns `GeometryStatus::WorkLimit` and no partial sample, as the Python implementation raises an error.
+Its message states the limit and the counts. It does not prove that the region is empty.
+A request with every limit disabled does not end for an empty region.
 
-`sample_hit_and_run` uses a seeded feasible point and repeated random line transitions.
+`sample_hit_and_run` uses a seeded inside point and repeated random line transitions.
 This is a Markov chain: each new point depends on the current point and fresh randomness.
 Gaussian directions are isotropic in unit-domain coordinates.
 Box, hull, and planar inequalities clip the line chord.
@@ -287,9 +302,10 @@ Corner cuts subtract every removed interval, including disconnected intervals.
 The next position is uniform over all retained line intervals.
 Every returned row passes actual region membership.
 Finite burn-in and thinning do not prove mixing, uniform marginal output, or independent samples.
-Direction and seed-search limits remain explicit.
+Direction, transition, proposal, and seed-search limits remain explicit. These limits return partial rows.
+This sampler uses only exact chords. It does not mix in a ball walk or thin rows by distance.
 
-Sampler results contain actual work counts, termination, partial rows, and optional history.
+Sampler results contain actual work counts, termination, and optional history.
 A work-limited result never reports `Complete` unless it filled the requested output.
 
 `estimate_measure` prefers exact geometry by default.
@@ -358,9 +374,10 @@ No complete path infers geometry from sampled volume equality.
 ## Work and failure signals
 
 `GeometryWorkPolicy` defaults to 100,000 live hull facets, 100,000 exact geometry cells, and one million planar boundary combinations.
-Default trimming candidate enumeration has no cap.
+`maximum_facets` has no the Python package counterpart. It exists because allocation is the real hazard of a high-dimensional hull.
 `maximum_linear_programs` defaults to `None` and counts the complete requested convex comparison.
-`maximum_linear_program_iterations` defaults to 1000 pivots per distance solve.
+`maximum_linear_program_iterations` defaults to `None`, which uses `10 * (rows + variables)` pivots, so a larger program can use more pivots.
+A floor of 1000 pivots applies, because Bland's rule can need more pivots than the dual simplex method.
 Rounded box descriptions use no corner reconstruction cells.
 Other planar reconstructions charge all planned original and projected-model combinations before their solves.
 Solve counts are checked before solver calls. A pivot-limited or uncertified result cannot claim a complete comparison.

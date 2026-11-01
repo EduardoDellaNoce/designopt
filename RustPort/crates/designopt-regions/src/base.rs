@@ -7,6 +7,7 @@ use designopt_core::{DesignBox, DesignOptError};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use serde::Serialize;
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use crate::{
@@ -68,27 +69,27 @@ impl From<DesignOptError> for RegionError {
 /// A region value or a typed validation/geometry failure.
 pub type RegionResult<T> = std::result::Result<T, RegionError>;
 
-/// Explicit enumeration limits. Reaching a limit produces an unavailable result.
+/// Explicit geometry limits. Reaching a limit produces an unavailable result.
 ///
 /// These limits never substitute a cheaper hull or a shorter candidate search.
 /// `None` disables a limit. Defaults permit 100,000 live hull facets and geometry cells.
-/// Candidate enumeration is unrestricted by default, including every corner orientation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GeometryWorkPolicy {
     /// Decimal places of normalized comparison descriptions, from zero through fifteen. Default twelve.
     pub precision_digits: u32,
     /// Maximum planar boundary combinations. None disables this cap. Default one million.
     pub maximum_combinations: Option<usize>,
-    /// Maximum live hull facets, including facets created by one insertion.
+    /// Maximum live hull facets, including facets created by one insertion. Default 100,000.
+    /// The Python package has no such limit. This cap exists because allocation is the real hazard:
+    /// the facet count of a hull can grow as `rows^(dimension / 2)`, and the cap reports `WorkLimit` before memory ends.
     pub maximum_facets: Option<usize>,
     /// Maximum coordinate cells or half-space intersections in an exact calculation.
     pub maximum_cells: Option<usize>,
-    /// Maximum trimming directions or box corners per operation.
-    pub maximum_candidates: Option<usize>,
     /// Maximum convex-distance linear programs per complete comparison. None disables this count cap.
     pub maximum_linear_programs: Option<usize>,
     /// Maximum simplex pivots per convex-distance solve. A zero cap permits no pivot work.
-    pub maximum_linear_program_iterations: usize,
+    /// None uses a limit that grows with the size of the program.
+    pub maximum_linear_program_iterations: Option<usize>,
 }
 
 impl Default for GeometryWorkPolicy {
@@ -99,9 +100,8 @@ impl Default for GeometryWorkPolicy {
             maximum_combinations: Some(1_000_000),
             maximum_facets: Some(100_000),
             maximum_cells: Some(100_000),
-            maximum_candidates: None,
             maximum_linear_programs: None,
-            maximum_linear_program_iterations: 1000,
+            maximum_linear_program_iterations: None,
         }
     }
 }
@@ -114,6 +114,15 @@ impl GeometryWorkPolicy {
         }
         Ok(())
     }
+}
+
+/// Return the pivot limit of one internal linear program with `rows` constraints and `variables` variables.
+///
+/// The limit is `10 * (rows + variables)`, so a large program can use more pivots than a small one.
+/// The floor of 1000 pivots exists because the native comparison programs use Bland's rule.
+/// Bland's rule prevents cycling, but it can need more pivots than a dual simplex method.
+pub(crate) fn linear_program_iteration_limit(rows: usize, variables: usize) -> usize {
+    rows.saturating_add(variables).saturating_mul(10).max(1000)
 }
 
 /// Ranking policy for facet or cut deficits. Labels always come from the unweighted deficit signs.
@@ -203,31 +212,42 @@ impl RegionDefinition {
         Ok(definition)
     }
 
-    /// Return extrema of all and inside evidence without copying or relabeling sample rows.
+    /// Return the mask of rows at the coordinate extrema of all and of inside evidence.
     pub(crate) fn coordinate_extreme_mask(&self) -> Array1<bool> {
         let mut is_shape = Array1::from_elem(self.samples.nrows(), false);
-        for select_inside in [false, true] {
-            for j in 0..self.samples.ncols() {
-                let indices: Vec<usize> = (0..self.samples.nrows())
-                    .filter(|&i| !select_inside || self.is_inside[i])
-                    .collect();
-                if let Some(&first) = indices.first() {
-                    let mut low = first;
-                    let mut high = first;
-                    for i in indices {
-                        if self.samples[[i, j]] < self.samples[[low, j]] {
-                            low = i;
-                        }
-                        if self.samples[[i, j]] > self.samples[[high, j]] {
-                            high = i;
-                        }
-                    }
-                    is_shape[low] = true;
-                    is_shape[high] = true;
-                }
-            }
+        for index in self.coordinate_extreme_rows() {
+            is_shape[index] = true;
         }
         is_shape
+    }
+
+    /// Return row indices of the smallest and largest value of each coordinate.
+    /// All rows come first, then inside rows. An exact tie keeps the first row, and an index can repeat.
+    pub(crate) fn coordinate_extreme_rows(&self) -> Vec<usize> {
+        let mut extreme_rows = Vec::new();
+        for select_inside in [false, true] {
+            let selected: Vec<usize> = (0..self.samples.nrows())
+                .filter(|&i| !select_inside || self.is_inside[i])
+                .collect();
+            let Some(&first) = selected.first() else {
+                continue;
+            };
+            let mut lows = vec![first; self.samples.ncols()];
+            let mut highs = vec![first; self.samples.ncols()];
+            for j in 0..self.samples.ncols() {
+                for &i in &selected {
+                    if self.samples[[i, j]] < self.samples[[lows[j], j]] {
+                        lows[j] = i;
+                    }
+                    if self.samples[[i, j]] > self.samples[[highs[j], j]] {
+                        highs[j] = i;
+                    }
+                }
+            }
+            extreme_rows.extend(lows);
+            extreme_rows.extend(highs);
+        }
+        extreme_rows
     }
 
     /// Return finite sample rows without copying them.
@@ -537,20 +557,27 @@ pub(crate) fn checked_volume(bounds: &DesignBox) -> RegionResult<f64> {
     Ok(volume)
 }
 
-/// Return inclusive box labels and normalized signed face deficits for finite query rows.
-/// Domain normalization keeps scores dimensionless; zero-width faces use the outer span.
+/// Return inclusive box labels and normalized signed face violations for finite query rows.
+///
+/// The score of one coordinate is its larger face violation divided by the width of `bounds`.
+/// A fixed coordinate has no width, so its score is the absolute physical distance to the fixed value.
+/// The row score is the largest coordinate score: negative in the strict interior, zero on a face, and positive outside.
+/// The Python package scores box membership with the same rule.
 pub(crate) fn classify_box(
     bounds: &DesignBox,
-    domain: &DesignBox,
     points: ArrayView2<'_, f64>,
 ) -> RegionResult<RegionClassification> {
     validate_points(points, bounds.dimension())?;
-    let widths = domain.lengths();
+    let widths = bounds.lengths();
     let mut score = Array1::from_elem(points.nrows(), f64::NEG_INFINITY);
     for (i, row) in points.rows().into_iter().enumerate() {
         for j in 0..row.len() {
-            let value = ((bounds.lower()[j] - row[j]) / widths[j])
-                .max((row[j] - bounds.upper()[j]) / widths[j]);
+            let value = if widths[j] > 0.0 {
+                ((bounds.lower()[j] - row[j]) / widths[j])
+                    .max((row[j] - bounds.upper()[j]) / widths[j])
+            } else {
+                (row[j] - bounds.lower()[j]).abs()
+            };
             if !value.is_finite() {
                 return Err(unavailable(
                     GeometryStatus::ArithmeticUnavailable,
@@ -568,6 +595,55 @@ pub(crate) fn classify_box(
         ));
     }
     Ok(RegionClassification { is_inside, score })
+}
+
+/// Order equally sized finite rows lexicographically. Negative and positive zero tie.
+pub(crate) fn compare_rows(first: ArrayView1<'_, f64>, second: ArrayView1<'_, f64>) -> Ordering {
+    for (left, right) in first.iter().zip(second) {
+        if left != right {
+            return left.total_cmp(right);
+        }
+    }
+    Ordering::Equal
+}
+
+/// Return coordinate equality of equally sized finite rows. Negative and positive zero are equal.
+pub(crate) fn equal_rows(first: ArrayView1<'_, f64>, second: ArrayView1<'_, f64>) -> bool {
+    first.iter().zip(second).all(|(left, right)| left == right)
+}
+
+/// Return row indices in sorted order, with the last row of each group of equal coordinates.
+/// The sort is stable, so the last row is the latest row in the input order.
+pub(crate) fn sorted_unique_last_rows(points: ArrayView2<'_, f64>) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..points.nrows()).collect();
+    order.sort_by(|&first, &second| compare_rows(points.row(first), points.row(second)));
+    let mut unique: Vec<usize> = Vec::new();
+    for index in order {
+        match unique.last_mut() {
+            Some(last) if equal_rows(points.row(*last), points.row(index)) => *last = index,
+            _ => unique.push(index),
+        }
+    }
+    unique
+}
+
+/// Merge prior and new labeled rows into sorted unique rows. The latest label wins at equal coordinates.
+/// Inputs are finite rows of one width with aligned labels. Return the rows and their labels.
+pub(crate) fn merge_labeled_rows(
+    prior: ArrayView2<'_, f64>,
+    prior_labels: ArrayView1<'_, bool>,
+    samples: ArrayView2<'_, f64>,
+    labels: ArrayView1<'_, bool>,
+) -> RegionResult<(Array2<f64>, Array1<bool>)> {
+    let points = ndarray::concatenate(Axis(0), &[prior, samples])
+        .map_err(|error| RegionError::InvalidInput(error.to_string()))?;
+    let merged = ndarray::concatenate(Axis(0), &[prior_labels, labels])
+        .map_err(|error| RegionError::InvalidInput(error.to_string()))?;
+    let unique = sorted_unique_last_rows(points.view());
+    Ok((
+        points.select(Axis(0), &unique),
+        merged.select(Axis(0), &unique),
+    ))
 }
 
 /// Find the tight coordinate box of selected finite rows. Require at least one selected row.
@@ -600,8 +676,9 @@ pub(crate) fn evidence_box(
     Ok(DesignBox::new(lower, upper)?)
 }
 
-/// Enumerate all `2^dimension` box corners, checking address and caller work limits first.
-pub fn box_corners(bounds: &DesignBox, policy: &GeometryWorkPolicy) -> RegionResult<Array2<f64>> {
+/// Enumerate the corners of every positive-width coordinate. A fixed coordinate keeps its one value.
+/// Return `2^active` rows, or unavailable geometry when the count exceeds addressable memory.
+pub fn box_corners(bounds: &DesignBox) -> RegionResult<Array2<f64>> {
     let active: Vec<usize> = (0..bounds.dimension())
         .filter(|&j| bounds.lower()[j] < bounds.upper()[j])
         .collect();
@@ -613,7 +690,6 @@ pub fn box_corners(bounds: &DesignBox, policy: &GeometryWorkPolicy) -> RegionRes
                 "box corner count exceeds addressable memory",
             )
         })?;
-    check_work(count, policy.maximum_candidates, "box corners")?;
     count.checked_mul(bounds.dimension()).ok_or_else(|| {
         unavailable(
             GeometryStatus::WorkLimit,

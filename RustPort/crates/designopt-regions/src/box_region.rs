@@ -4,17 +4,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::base::{
-    checked_volume, classify_box, evidence_box, unavailable, validate_contained, validate_domain,
-    validate_points,
+    checked_volume, classify_box, equal_rows, evidence_box, merge_labeled_rows, unavailable,
+    validate_contained, validate_domain, validate_points,
 };
 use crate::{
     CandidateRegion, GeometryStatus, GeometryWorkPolicy, RegionClassification, RegionDefinition,
     RegionError, RegionResult,
 };
 use designopt_core::DesignBox;
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use serde::Serialize;
-use std::cmp::Ordering;
 
 /// An inclusive candidate box inside a positive-width outer domain.
 /// Stored labels describe evidence; coordinate extrema of selected rows define fitted membership.
@@ -101,7 +100,7 @@ impl BoundingBoxRegion {
     /// Coordinate equality treats negative and positive zero as the same point.
     ///
     /// This method performs one membership-only pass over the supplied rows when it returns `Some`.
-    /// It performs no scored classification or provider calls. Admit those rows before calling it.
+    /// It performs no scored classification or provider calls.
     pub fn trial_membership(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -110,48 +109,6 @@ impl BoundingBoxRegion {
         self.mixed_trial_box(samples, retained)?
             .map(|candidate| candidate.contains(samples).map_err(RegionError::from))
             .transpose()
-    }
-
-    /// Return the exact optional membership-row cost without running a membership pass.
-    /// Inputs and fallback conditions equal `trial_membership`. No provider or score is queried.
-    pub(crate) fn trial_membership_rows(
-        &self,
-        samples: ArrayView2<'_, f64>,
-        retained: ArrayView1<'_, bool>,
-    ) -> RegionResult<Option<usize>> {
-        Ok(self
-            .mixed_trial_box(samples, retained)?
-            .map(|_| samples.nrows()))
-    }
-
-    /// Return actual old-evidence membership rows for one labeled update, before admission.
-    /// Finite aligned inputs are required. Pure fit and duplicate checks perform no membership pass.
-    /// A cheap trial costs zero rows. A mixed full merge tests every prior row once.
-    pub(crate) fn trimming_classification_rows(
-        &self,
-        samples: ArrayView2<'_, f64>,
-        retained: ArrayView1<'_, bool>,
-        trial: bool,
-    ) -> RegionResult<usize> {
-        validate_update(samples, retained, self.bounds.dimension())?;
-        if trial
-            && let Some(candidate) = self.mixed_trial_box(samples, retained)?
-            && !has_zero_bound(&candidate)
-        {
-            return Ok(0);
-        }
-        if !mixed_labels(retained) {
-            return Ok(0);
-        }
-        let rows = self.definition.as_ref().map_or_else(
-            || if self.has_fitted_box { 2 } else { 0 },
-            |definition| definition.samples().nrows(),
-        );
-        if self.definition.is_some() || self.has_fitted_box {
-            // Check the same fresh fit that the merge uses, without testing prior membership yet.
-            evidence_box(&self.bounds, samples, retained)?;
-        }
-        Ok(rows)
     }
 
     /// Merge finite labeled rows and refit. A trial returns the same box without an evidence record.
@@ -262,38 +219,8 @@ impl BoundingBoxRegion {
                 }
             }
         }
-        let row_count = prior
-            .nrows()
-            .checked_add(samples.nrows())
-            .ok_or_else(|| RegionError::InvalidInput("box evidence row count overflowed".into()))?;
-        let mut points = Array2::zeros((row_count, self.bounds.dimension()));
-        let mut labels = Array1::from_elem(row_count, false);
-        for (index, row) in prior.rows().into_iter().chain(samples.rows()).enumerate() {
-            points.row_mut(index).assign(&row);
-            labels[index] = if index < prior.nrows() {
-                prior_labels[index]
-            } else {
-                retained[index - prior.nrows()]
-            };
-        }
-        let mut order: Vec<usize> = (0..row_count).collect();
-        // Stable numeric sorting groups equal coordinates, including either sign of zero.
-        // Replacing the group index selects the last label and the last row's coordinate bits.
-        order.sort_by(|&first, &second| compare_rows(points.row(first), points.row(second)));
-        let mut unique: Vec<usize> = Vec::new();
-        for index in order {
-            if let Some(last) = unique.last_mut()
-                && equal_rows(points.row(*last), points.row(index))
-            {
-                *last = index;
-            } else {
-                unique.push(index);
-            }
-        }
-        Ok((
-            points.select(Axis(0), &unique),
-            labels.select(Axis(0), &unique),
-        ))
+        // Equal coordinates include either sign of zero. The latest row supplies the label and the coordinate bits.
+        merge_labeled_rows(prior.view(), prior_labels.view(), samples, retained)
     }
 }
 
@@ -325,25 +252,6 @@ fn has_zero_bound(candidate: &DesignBox) -> bool {
         .iter()
         .chain(candidate.upper())
         .any(|value| *value == 0.0)
-}
-
-/// Return coordinate equality for equally sized finite rows. Signed zeros compare equal.
-fn equal_rows(first: ArrayView1<'_, f64>, second: ArrayView1<'_, f64>) -> bool {
-    first
-        .iter()
-        .zip(second)
-        .all(|(&left, &right)| left == right)
-}
-
-/// Order equally sized finite rows lexicographically. Signed zeros remain tied.
-fn compare_rows(first: ArrayView1<'_, f64>, second: ArrayView1<'_, f64>) -> Ordering {
-    for (&left, &right) in first.iter().zip(second) {
-        let order = left.partial_cmp(&right).expect("box evidence is finite");
-        if order != Ordering::Equal {
-            return order;
-        }
-    }
-    Ordering::Equal
 }
 
 /// Build retained finite box evidence with supplied labels and nearest projected face-support rows.
@@ -401,7 +309,7 @@ impl CandidateRegion for BoundingBoxRegion {
         self.definition.as_ref()
     }
     fn classify(&self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
-        classify_box(&self.candidate, &self.bounds, samples)
+        classify_box(&self.candidate, samples)
     }
     fn exact_measure(&self, _policy: &GeometryWorkPolicy) -> RegionResult<Option<f64>> {
         Ok(Some(checked_volume(&self.candidate)?))

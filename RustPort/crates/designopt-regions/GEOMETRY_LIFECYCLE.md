@@ -20,13 +20,16 @@ Later evidence refreshes preserve that explicit or initialized envelope.
 An old anchor survives only when it remains a cut anchor or a required coordinate extremum.
 
 `membership_box` is a certified containing box. `sampling_box` controls proposals.
-Planar proposals tighten the envelope through bounded coordinate linear programs.
+Planar proposals move one box face per cut when every cut is axis-aligned.
+Other cuts tighten the envelope through bounded coordinate linear programs.
 Failed tightening retains the envelope. A small outward rounding guard protects proposal limits.
 Retained successful coordinate optima can certify an unchanged bound after a narrowing update.
-Each reused optimum must satisfy every current cut with the explicit program tolerance.
-Removing an old cut, changing options or inferred envelopes, and growth discard the certificate.
-This native implementation keeps the ordinary growth calculation rather than a transferred plane-growth shortcut.
+Each reused optimum must satisfy every cut added since its solve, with the explicit program tolerance.
+A cut removal discards the optima only with a positive tolerance. Changing options or inferred envelopes also discards them.
+Plane-direction growth without a clipped kept anchor moves the optima along their axes.
+The grown envelope is then the smallest box of the region, so no linear program runs.
 Corner proposals tighten the envelope through bounded strict-orthant slice proofs.
+An update starts this search from the previous sampling box, or from the envelope after a growth or an anchor alignment.
 `sampling_box_maximum_points` defaults to 100000 per slice. A capped face stays at its unproved position.
 Neither tightened proposal box replaces the hard membership envelope.
 `plot_envelope` supplies the plotting extent. It does not change the membership certificate.
@@ -77,7 +80,8 @@ Isotropic, removed-corner, and diagonal directions are explicit alternatives.
 Growth keeps out-of-domain evidence unchanged and moves only in-domain copies.
 Pending explicit seeds grow their box faces before evidence defines cut motion.
 
-Cheap planar pruning merges exactly equal unit normals and keeps the strongest threshold.
+Growth moves each cut first, and it deletes a cut when the moved half-space retains the domain.
+Cheap planar pruning merges exactly equal unit normals and keeps the strongest threshold at its own position.
 Detailed pruning solves bounded linear programs. The default keep-side margin is `1e-6`.
 Failed solves retain the cut. Stored witnesses can avoid repeated proofs.
 Distinct near-parallel normals remain distinct.
@@ -112,19 +116,19 @@ That operation checks a fixed 100000-corner cap before allocation.
 Fitted hulls retain the native incremental visible-facet algorithm.
 Facet edge normalization improves rank decisions without replacing that algorithm.
 
-The policy-bearing exact hull trial helper fits once only after a native order-and-evidence proof.
-Every prior row must occur in the supplied trial rows, so required prior-row classification errors remain observable.
-The fresh fit's inside-row sequence must equal the final sorted, unique inside-row sequence exactly.
-Pending hulls, signed-zero ambiguity, missing rows, and changed inside order take the full refit path.
-`TrimmingTrialWork` reports one region construction and one scored classification over the supplied rows.
-Selected proposals still use the complete merged update. Box-only helper methods keep their original contract.
+The exact hull trial helper needs mixed labels, rows inside the domain, and every prior inside row among the trial rows.
+The new labels then replace all prior inside rows, so the final inside rows depend only on the trial rows.
+The helper fits the sorted unique rows once and classifies the original rows. This equals the full refit.
+Other cases take the full refit path. Selected proposals still use the complete merged update.
 
 Fitted classification uses local supporting planes and fixed coordinate summation order.
 Outward offsets retain the fitted inside evidence at explicit zero tolerance.
 `facet_deficits` returns the adjusted per-facet matrix.
 An explicit nonnegative tolerance bypasses automatic allowance construction.
 Omitted tolerance infers local floating-point allowances.
-Physical unit-normal projection is the default. Domain-normalized projection remains optional.
+Facet reference points are facet centers, and the automatic allowance uses the range of those centers.
+`normalize_variables` selects the coordinates of the rank test, the projections, and an explicit tolerance.
+Physical coordinates are the default. Domain-normalized coordinates remain optional.
 
 `RegionScoringOptions` selects positive scalar or per-facet weights and independent built-in score rules.
 Weights and scoring rules change ranking. Deficit signs continue to define membership.
@@ -166,29 +170,6 @@ Positive explicit membership tolerance returns `MembershipTolerance` for nominal
 
 `maximum_combinations` limits planar intersection reconstruction separately from partition cells.
 `maximum_cells` limits corner partitions and box corner enumeration.
+An exact corner measure above this limit returns `None`, which selects the Monte Carlo estimate.
 Work evidence reports planned and actual solver calls. Limits never select a cheaper geometry rule.
 The optimized corner face-merging algorithm and planar classification loop remain in use.
-
-## Admission before classification
-
-The following native accessors perform pure preparation. They invoke no provider callbacks or membership passes.
-
-| Accessor | Membership rows charged by the later operation |
-| --- | --- |
-| `evidence_classification_rows(samples)` | Supplied rows; fitted hulls also append their stored vertices. Boxes use membership-only `contains`. |
-| `trimming_classification_rows(samples, retained, cuts, trial, policy)` | Exact prepared update rows. Mixed box or hull refits charge prior rows against the fresh fit. Cheap box trials charge zero. |
-| `trimming_trial_membership_rows(samples, retained)` | `Some(samples.nrows())` for a proved box shortcut; `None` for fallback or other variants. |
-| `proposal_classification_rows(samples, target, keep, planar, corner, policy)` | Original row count times actual distinct nonzero proposal directions. |
-
-Cut application uses the same final-evidence preparation as its accessor.
-Proposal masks classify the original rows once per actual direction.
-An empty keep set returns no proposals and charges zero rows.
-Dynamic geometry retains its provider-specific admission path.
-
-Box membership shortcuts and mixed-evidence restrictions call `contains`, without scored `classify` calls.
-Admit their actual rows once. Do not add a provider query or an extra classification to measure that cost.
-For box updates, the prior row count comes from retained evidence.
-An evidence-free fitted trial uses two seed corners; a new domain without fitted evidence uses zero.
-A mixed full apply tests those prior rows once. A nonmixed apply tests none.
-Signed-zero and duplicate-conflict trial fallbacks use the same prior-row cost as their full merge.
-The explicit trial-membership pass has a separate admission from any later trial construction or full apply.

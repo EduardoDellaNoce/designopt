@@ -43,7 +43,7 @@ pub struct PlanarTrimmingOptions {
     pub normalize_variables: bool,
     /// Optional nonnegative projection offset used when calculating permitted displacement.
     pub tolerance: Option<f64>,
-    /// Optional pre-enumeration proposal-count cap.
+    /// Optional pre-enumeration proposal-count cap. Default None, as in Python.
     pub maximum_candidates: Option<usize>,
 }
 
@@ -100,7 +100,7 @@ pub struct CornerTrimmingOptions {
     pub consider_only_keep_in_slack: bool,
     /// Divide by full supplied sample spans when true. This can change limiting faces.
     pub normalize_variables: bool,
-    /// Optional orientation-count cap checked before enumeration.
+    /// Optional orientation-count cap checked before enumeration. Default None, which means no cap.
     pub maximum_candidates: Option<usize>,
 }
 
@@ -163,9 +163,8 @@ pub fn planar_trimming_candidates(
     target: usize,
     keep: ArrayView1<'_, bool>,
     options: &PlanarTrimmingOptions,
-    policy: &GeometryWorkPolicy,
 ) -> RegionResult<Vec<TrimmingProposal>> {
-    planar_trimming_candidates_with_tolerance(samples, target, keep, options, policy, None)
+    planar_trimming_candidates_with_tolerance(samples, target, keep, options, None)
 }
 
 /// Construct planar masks using a stored nonnegative membership tolerance, separate from proposal eligibility tolerance.
@@ -174,7 +173,6 @@ pub fn planar_trimming_candidates_with_tolerance(
     target: usize,
     keep: ArrayView1<'_, bool>,
     options: &PlanarTrimmingOptions,
-    policy: &GeometryWorkPolicy,
     tolerance: Option<f64>,
 ) -> RegionResult<Vec<TrimmingProposal>> {
     if tolerance.is_some_and(|value| !value.is_finite() || value < 0.0) {
@@ -182,7 +180,7 @@ pub fn planar_trimming_candidates_with_tolerance(
             "membership tolerance must be finite and nonnegative".into(),
         ));
     }
-    prepare_planar_cuts(samples, target, keep, options, policy)?
+    prepare_planar_cuts(samples, target, keep, options)?
         .into_iter()
         .map(|cut| {
             let removal = Array1::from_iter(
@@ -206,7 +204,6 @@ fn prepare_planar_cuts(
     target: usize,
     keep: ArrayView1<'_, bool>,
     options: &PlanarTrimmingOptions,
-    policy: &GeometryWorkPolicy,
 ) -> RegionResult<Vec<PlanarCut>> {
     options.validate()?;
     validate_proposal_inputs(samples, target, keep, options.trimming_slack)?;
@@ -251,11 +248,6 @@ fn prepare_planar_cuts(
         options.maximum_candidates,
         "planar trimming candidates",
     )?;
-    check_work(
-        references.len() + 1,
-        policy.maximum_candidates,
-        "planar trimming candidates",
-    )?;
     let retained = samples.select(Axis(0), &kept);
     let center = retained
         .mean_axis(Axis(0))
@@ -283,6 +275,11 @@ fn prepare_planar_cuts(
         if !normals.contains(&normal) {
             normals.push(normal);
         }
+    }
+    // One coordinate has at most the normals -1 and +1, in this order.
+    // An exact tie in the later ranking keeps the first proposal, so the order can select the cut.
+    if samples.ncols() == 1 {
+        normals.sort_by(|first, second| first[0].total_cmp(&second[0]));
     }
     let mut proposals = Vec::new();
     for normal in normals {
@@ -338,9 +335,8 @@ pub fn corner_removal_candidates(
     target: usize,
     keep: ArrayView1<'_, bool>,
     options: &CornerTrimmingOptions,
-    policy: &GeometryWorkPolicy,
 ) -> RegionResult<Vec<TrimmingProposal>> {
-    prepare_corner_cuts(samples, target, keep, options, policy)?
+    prepare_corner_cuts(samples, target, keep, options)?
         .into_iter()
         .map(|cut| {
             let removal = Array1::from_iter(
@@ -364,7 +360,6 @@ fn prepare_corner_cuts(
     target: usize,
     keep: ArrayView1<'_, bool>,
     options: &CornerTrimmingOptions,
-    policy: &GeometryWorkPolicy,
 ) -> RegionResult<Vec<CornerCut>> {
     options.validate()?;
     validate_proposal_inputs(samples, target, keep, options.trimming_slack)?;
@@ -387,11 +382,6 @@ fn prepare_corner_cuts(
     check_work(
         count,
         options.maximum_candidates,
-        "corner trimming orientations",
-    )?;
-    check_work(
-        count,
-        policy.maximum_candidates,
         "corner trimming orientations",
     )?;
     let kept: Vec<usize> = keep
@@ -461,53 +451,14 @@ fn prepare_corner_cuts(
     Ok(proposals)
 }
 
-/// Physical work performed by an available exact native trial helper.
-/// Box helpers use coordinate membership only. Hull helpers construct one region and run one scored classification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TrimmingTrialWork {
-    /// Supplied sample rows tested for membership.
-    pub membership_rows: usize,
-    /// Scored classification calls. Coordinate-only box contains work contributes zero.
-    pub classification_calls: usize,
-    /// Actual fitted trial-region constructions.
-    pub region_constructions: usize,
-}
-
 impl Region {
-    /// Return exact helper work before admission, without fitting, classifying, or querying a provider.
-    /// The geometry policy remains explicit so callers use the same policy for the subsequent helper execution.
-    /// None requires the ordinary full trial path; it does not mean empty geometry.
-    pub fn trimming_trial_work(
-        &self,
-        samples: ArrayView2<'_, f64>,
-        retained: ArrayView1<'_, bool>,
-        _policy: &GeometryWorkPolicy,
-    ) -> RegionResult<Option<TrimmingTrialWork>> {
-        match self {
-            Self::BoundingBox(region) => {
-                Ok(region
-                    .trial_membership_rows(samples, retained)?
-                    .map(|rows| TrimmingTrialWork {
-                        membership_rows: rows,
-                        classification_calls: 0,
-                        region_constructions: 0,
-                    }))
-            }
-            Self::ConvexHull(region) if region.has_exact_trial_fit(samples, retained)? => {
-                Ok(Some(TrimmingTrialWork {
-                    membership_rows: samples.nrows(),
-                    classification_calls: 1,
-                    region_constructions: 1,
-                }))
-            }
-            _ => Ok(None),
-        }
-    }
-
-    /// Run an admitted exact box or guarded hull helper under the supplied geometry work policy.
-    /// Input rows are finite and labels align with them. Results contain one Boolean per supplied row.
-    /// Providers and unsupported variants keep their ordinary full-update path.
-    pub fn trimming_trial_membership_with_policy(
+    /// Return exact box or hull trial membership, or `None` when the shortcut does not apply.
+    ///
+    /// `samples` holds finite rows, and `retained` holds one label per row. A result has one label per row.
+    /// `None` requires the ordinary full trial. It does not mean empty geometry.
+    /// Other variants return `None` without validation or provider queries.
+    /// A selected proposal still needs its ordinary full update, which retains evidence.
+    pub fn trimming_trial_membership(
         &self,
         samples: ArrayView2<'_, f64>,
         retained: ArrayView1<'_, bool>,
@@ -520,155 +471,48 @@ impl Region {
         }
     }
 
-    /// Return exact native box trial membership, or `None` when the shortcut is unavailable.
+    /// Return whether proposal masks equal the removal that an applied cut performs on current members.
     ///
-    /// For bounding boxes, finite local `samples` and aligned `retained` labels follow
-    /// `BoundingBoxRegion::trial_membership`. A returned vector includes one Boolean per supplied row.
-    /// Other variants return `Ok(None)` without validation, scored classification, or provider queries.
-    /// A missing shortcut requires the ordinary full trial path; it does not mean empty geometry.
-    /// Admit `trimming_trial_membership_rows` before calling an available shortcut.
-    pub fn trimming_trial_membership(
+    /// This is true for planar regions, and for corner regions with zero `detach_tolerance`.
+    /// A trial adds one cut to the current cuts. Current members already pass the earlier cuts and the envelope.
+    /// An update keeps the envelope, and redundancy removal deletes only cuts that other cuts imply.
+    /// A current member therefore leaves the trial exactly when its mask entry is true.
+    /// Planar masks must use the tolerance of the region, as `propose_trimming` does.
+    /// A positive `detach_tolerance` moves earlier anchors, which can change the membership of other rows.
+    pub fn has_exact_proposal_masks(&self) -> bool {
+        match self {
+            Self::Planar(_) => true,
+            Self::CornerRemoval(region) => region.options().detach_tolerance == 0.0,
+            _ => false,
+        }
+    }
+
+    /// Return the trial membership of one proposal from its mask, without a trial region.
+    ///
+    /// `is_inside` holds the current membership of each row, and `removal` holds the proposal mask of the same rows.
+    /// The result is `is_inside & !removal`. `None` means that this region has no exact masks: use a trial or a full update.
+    /// The proof is in `has_exact_proposal_masks`. The caller should still compare the applied membership of the selected cuts.
+    pub fn proposal_membership(
         &self,
-        samples: ArrayView2<'_, f64>,
-        retained: ArrayView1<'_, bool>,
+        is_inside: ArrayView1<'_, bool>,
+        removal: ArrayView1<'_, bool>,
     ) -> RegionResult<Option<Array1<bool>>> {
-        match self {
-            Self::BoundingBox(region) => region.trial_membership(samples, retained),
-            _ => Ok(None),
-        }
-    }
-
-    /// Return the optional exact row cost of `trimming_trial_membership`, without testing membership.
-    /// Bounding-box preparation checks finite rows, aligned labels, the fresh fit, and duplicate face conflicts.
-    /// `Some(n)` admits exactly one membership-only pass over `n` supplied rows. Its scored-classification cost is zero.
-    /// `None` means fallback. Every other variant returns `Ok(None)` without provider queries or input validation.
-    pub fn trimming_trial_membership_rows(
-        &self,
-        samples: ArrayView2<'_, f64>,
-        retained: ArrayView1<'_, bool>,
-    ) -> RegionResult<Option<usize>> {
-        match self {
-            Self::BoundingBox(region) => region.trial_membership_rows(samples, retained),
-            _ => Ok(None),
-        }
-    }
-
-    /// Return exact native evidence-classification rows before admission. This method never calls a provider.
-    /// A fitted hull appends its vertices. Bounding boxes test supplied rows with `contains`, without scores.
-    /// Other native variants classify only the supplied rows.
-    pub fn evidence_classification_rows(
-        &self,
-        samples: ArrayView2<'_, f64>,
-    ) -> RegionResult<usize> {
-        validate_points(samples, self.bounds().dimension())?;
-        if self.as_dynamic().is_some() {
-            return Err(unavailable(
-                GeometryStatus::CapabilityUnavailable,
-                "dynamic evidence uses provider admission",
-            ));
-        }
-        samples
-            .nrows()
-            .checked_add(match self {
-                Self::ConvexHull(hull) if hull.is_fitted() => hull.vertices().nrows(),
-                _ => 0,
-            })
-            .ok_or_else(|| RegionError::InvalidInput("evidence row count overflowed".into()))
-    }
-    /// Return exact native cut-refresh classification rows from the same pure preparation as application.
-    /// Pruning and detachment use stored geometry only. No membership pass or provider classification runs here.
-    /// Box counts include prior rows restricted by a fresh mixed fit. Those passes use `contains`, not scored `classify`.
-    /// Cheap evidence-free box trials cost zero rows. Explicit trial membership has its separate row accessor.
-    pub fn trimming_classification_rows(
-        &self,
-        samples: ArrayView2<'_, f64>,
-        retained: ArrayView1<'_, bool>,
-        cuts: &[RegionCut],
-        trial: bool,
-        policy: &GeometryWorkPolicy,
-    ) -> RegionResult<usize> {
-        validate_points(samples, self.bounds().dimension())?;
-        if retained.len() != samples.nrows() {
+        if is_inside.len() != removal.len() {
             return Err(RegionError::InvalidInput(
-                "retained labels must match rows".into(),
+                "proposal masks must match the membership rows".into(),
             ));
         }
-        match self {
-            Self::BoundingBox(region) => {
-                if cuts.iter().any(|cut| match cut {
-                    RegionCut::Planar(value) => value.anchor().len() != self.bounds().dimension(),
-                    _ => true,
-                }) {
-                    return Err(RegionError::InvalidInput(
-                        "box trimming requires dimension-matching planar cuts".into(),
-                    ));
-                }
-                region.trimming_classification_rows(samples, retained, trial)
-            }
-            Self::Planar(region) => {
-                let cuts = cuts
-                    .iter()
-                    .map(|cut| match cut {
-                        RegionCut::Planar(value) => Ok(value.clone()),
-                        _ => Err(RegionError::InvalidInput("planar cut type differs".into())),
-                    })
-                    .collect::<RegionResult<Vec<_>>>()?;
-                Ok(region
-                    .prepare_update(samples, &cuts, trial, policy)?
-                    .1
-                    .nrows())
-            }
-            Self::CornerRemoval(region) => {
-                let cuts = cuts
-                    .iter()
-                    .map(|cut| match cut {
-                        RegionCut::Corner(value) => Ok(value.clone()),
-                        _ => Err(RegionError::InvalidInput("corner cut type differs".into())),
-                    })
-                    .collect::<RegionResult<Vec<_>>>()?;
-                Ok(region
-                    .prepare_update(samples, &cuts, trial, policy)?
-                    .1
-                    .nrows())
-            }
-            Self::Dynamic(_) => Err(unavailable(
-                GeometryStatus::CapabilityUnavailable,
-                "dynamic trimming uses provider admission",
-            )),
-            Self::ConvexHull(hull) if !hull.is_fitted() => {
-                hull.refit_classification_rows(retained, policy)
-            }
-            _ if cuts.is_empty() => self.evidence_classification_rows(samples),
-            Self::ConvexHull(hull) => hull.refit_classification_rows(retained, policy),
+        if !self.has_exact_proposal_masks() {
+            return Ok(None);
         }
+        Ok(Some(Array1::from_iter(
+            is_inside
+                .iter()
+                .zip(removal)
+                .map(|(inside, removed)| *inside && !*removed),
+        )))
     }
-    /// Return original sample rows times actual proposal directions, before any mask classification.
-    /// Empty keep sets cost zero. Preparation contains no provider calls. One call is charged per actual direction.
-    pub fn proposal_classification_rows(
-        &self,
-        samples: ArrayView2<'_, f64>,
-        target: usize,
-        keep: ArrayView1<'_, bool>,
-        planar: &PlanarTrimmingOptions,
-        corner: &CornerTrimmingOptions,
-        policy: &GeometryWorkPolicy,
-    ) -> RegionResult<usize> {
-        let directions = match self {
-            Self::Dynamic(_) => {
-                return Err(unavailable(
-                    GeometryStatus::CapabilityUnavailable,
-                    "dynamic proposals use provider admission",
-                ));
-            }
-            Self::CornerRemoval(_) => {
-                prepare_corner_cuts(samples, target, keep, corner, policy)?.len()
-            }
-            _ => prepare_planar_cuts(samples, target, keep, planar, policy)?.len(),
-        };
-        samples.nrows().checked_mul(directions).ok_or_else(|| {
-            RegionError::InvalidInput("proposal classification row count overflowed".into())
-        })
-    }
+
     /// Attach finite geometry-labeled evidence without changing the concrete candidate set.
     /// Hulls append their boundary vertices. Boxes retain nearest projected face supports.
     /// This refresh replaces box evidence without merging labels or refitting geometry.
@@ -686,6 +530,8 @@ impl Region {
 
     /// Apply multiple defining cuts with one concrete refit or cut insertion sequence.
     /// Boxes and hulls refit once from retained labels. Cut regions store every supplied matching cut.
+    /// An empty cut list is an evidence refresh that keeps earlier evidence.
+    /// Planar and corner regions then keep earlier extrema and anchors. Boxes and hulls merge the labels and refit.
     /// The caller must verify actual membership; combined sample-backed cuts can differ from their mask union.
     pub fn apply_trimmings(
         &self,
@@ -738,14 +584,6 @@ impl Region {
         {
             return Ok(Self::ConvexHull(hull.refit(samples, retained, policy)?));
         }
-        if cuts.is_empty()
-            && !matches!(
-                self,
-                Self::BoundingBox(_) | Self::Planar(_) | Self::CornerRemoval(_)
-            )
-        {
-            return self.with_evidence(samples);
-        }
         if cuts.iter().any(|cut| match cut {
             RegionCut::Planar(value) => value.anchor().len() != self.bounds().dimension(),
             RegionCut::Corner(value) => value.anchor().len() != self.bounds().dimension(),
@@ -764,13 +602,13 @@ impl Region {
                 }
                 Ok(Self::BoundingBox(region.trimmed(samples, retained, trial)?))
             }
-            Self::ConvexHull(_) => {
+            Self::ConvexHull(region) => {
                 if cuts.iter().any(|cut| !matches!(cut, RegionCut::Planar(_))) {
                     return Err(RegionError::InvalidInput(
                         "box/hull trimming requires planar cuts".into(),
                     ));
                 }
-                self.apply_trimming(samples, retained, &cuts[0], policy)
+                Ok(Self::ConvexHull(region.refit(samples, retained, policy)?))
             }
             Self::Planar(region) => {
                 let values = cuts
@@ -782,9 +620,7 @@ impl Region {
                         )),
                     })
                     .collect::<RegionResult<Vec<_>>>()?;
-                Ok(Self::Planar(
-                    region.updated(samples, &values, trial, policy)?,
-                ))
+                Ok(Self::Planar(region.updated(samples, &values, trial)?))
             }
             Self::CornerRemoval(region) => {
                 let values = cuts
@@ -797,7 +633,7 @@ impl Region {
                     })
                     .collect::<RegionResult<Vec<_>>>()?;
                 Ok(Self::CornerRemoval(
-                    region.updated(samples, &values, trial, policy)?,
+                    region.updated(samples, &values, trial)?,
                 ))
             }
             Self::Dynamic(_) => Err(unavailable(
@@ -820,18 +656,15 @@ impl Region {
         validate_points(samples, self.bounds().dimension())?;
         match self {
             Self::Dynamic(region) => region.propose_trimming(samples, target, keep, policy),
-            Self::CornerRemoval(_) => {
-                corner_removal_candidates(samples, target, keep, corner, policy)
-            }
+            Self::CornerRemoval(_) => corner_removal_candidates(samples, target, keep, corner),
             Self::Planar(region) => planar_trimming_candidates_with_tolerance(
                 samples,
                 target,
                 keep,
                 planar,
-                policy,
                 region.options().tolerance,
             ),
-            _ => planar_trimming_candidates(samples, target, keep, planar, policy),
+            _ => planar_trimming_candidates(samples, target, keep, planar),
         }
     }
 

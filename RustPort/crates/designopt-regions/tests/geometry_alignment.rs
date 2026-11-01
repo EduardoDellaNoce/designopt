@@ -26,10 +26,6 @@ fn initial_evidence_defines_an_envelope_without_replacing_explicit_seeds() {
     assert_eq!(undefined.fraction_interval, None);
     assert_eq!((undefined.sample_count, undefined.evaluations), (0, 0));
     let rows = array![[0.25], [0.75]];
-    assert_eq!(
-        pending.evidence_classification_rows(rows.view()).unwrap(),
-        2
-    );
     let refreshed = pending.with_evidence(rows.view()).unwrap();
     assert!(!refreshed.needs_initial_evidence());
     assert_eq!(refreshed.membership_box().unwrap().lower(), &array![0.25]);
@@ -116,12 +112,7 @@ fn corner_union_proofs_obey_caps_and_update_cadence() {
         .with_evidence(array![[0.0, 0.0], [1.0, 1.0]].view())
         .unwrap();
     let refreshed = region
-        .updated(
-            Array2::zeros((0, 2)).view(),
-            &[],
-            false,
-            &GeometryWorkPolicy::default(),
-        )
+        .updated(Array2::zeros((0, 2)).view(), &[], false)
         .unwrap();
     assert_eq!(refreshed.cuts().len(), 3);
     let changed = refreshed
@@ -129,7 +120,6 @@ fn corner_union_proofs_obey_caps_and_update_cadence() {
             Array2::zeros((0, 2)).view(),
             &[CornerCut::new(array![0.1, 0.1], array![false, false]).unwrap()],
             false,
-            &GeometryWorkPolicy::default(),
         )
         .unwrap();
     assert_eq!(changed.cuts().len(), 3);
@@ -146,9 +136,9 @@ fn corner_union_proofs_obey_caps_and_update_cadence() {
     );
 }
 
-/// Pure admission accessors match the final evidence pass and the actual distinct proposal directions.
+/// The proposal tolerance selects slack references, and the mask reports the rows that the cut removes.
 #[test]
-fn native_cut_admission_counts_match_prepared_operations() {
+fn planar_proposal_tolerance_selects_slack_references_without_extending_the_shift() {
     let domain = DesignBox::new(array![0.0], array![1.0]).unwrap();
     let rows = array![[0.0], [0.55], [1.0]];
     let region = Region::Planar(
@@ -162,19 +152,6 @@ fn native_cut_admission_counts_match_prepared_operations() {
         tolerance: Some(0.2),
         ..Default::default()
     };
-    assert_eq!(
-        region
-            .proposal_classification_rows(
-                rows.view(),
-                0,
-                keep.view(),
-                &options,
-                &Default::default(),
-                &Default::default()
-            )
-            .unwrap(),
-        3
-    );
     let proposals = region
         .propose_trimming(
             rows.view(),
@@ -191,27 +168,6 @@ fn native_cut_admission_counts_match_prepared_operations() {
         _ => unreachable!(),
     }
     assert_eq!(proposals[0].removal, array![true, false, false]);
-    let cuts = vec![proposals[0].cut.clone()];
-    let cost = region
-        .trimming_classification_rows(rows.view(), keep.view(), &cuts, false, &Default::default())
-        .unwrap();
-    let updated = region
-        .apply_trimmings(rows.view(), keep.view(), &cuts, &Default::default())
-        .unwrap();
-    assert_eq!(cost, updated.definition().unwrap().samples().nrows());
-    assert_eq!(
-        region
-            .proposal_classification_rows(
-                rows.view(),
-                0,
-                array![false, false, false].view(),
-                &options,
-                &Default::default(),
-                &Default::default()
-            )
-            .unwrap(),
-        0
-    );
 }
 
 /// Pending hulls grow as boxes and postpone corner expansion until a real refit needs the seed.

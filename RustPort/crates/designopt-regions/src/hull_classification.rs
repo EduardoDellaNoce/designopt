@@ -3,8 +3,8 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::{ConvexHullRegion, HullFacet};
-use crate::base::{unavailable, validate_domain, validate_points};
+use super::ConvexHullRegion;
+use crate::base::{merge_labeled_rows, unavailable, validate_domain, validate_points};
 use crate::{
     CandidateRegion, GeometryStatus, GeometryWorkPolicy, RegionError, RegionResult,
     RegionScoringOptions,
@@ -13,10 +13,12 @@ use designopt_core::DesignBox;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use serde::Serialize;
 
-/// Hull membership and growth choices. Fitting retains the native incremental hull algorithm.
+/// Hull fit, membership, and growth choices. Fitting retains the native incremental hull algorithm.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct HullRegionOptions {
-    /// Fit/classification projection units use domain scales when true. Default false uses unit physical normals.
+    /// Use domain-normalized fit coordinates when true. Default false uses physical coordinates.
+    /// This selects the coordinates of the rank test, the facet projections, and an explicit tolerance.
+    /// The rank test can reject strongly anisotropic physical evidence that normalized coordinates accept.
     pub normalize_variables: bool,
     /// Normalize radial growth directions by domain widths. Default false uses physical directions.
     pub normalize_growth_direction: bool,
@@ -94,7 +96,7 @@ impl ConvexHullRegion {
             &self.classification_offsets,
         )
     }
-    /// Place every plane at the farther of its original position and its outermost inside evidence projection.
+    /// Place every plane at the farther of its facet center and its outermost inside evidence projection.
     /// Fixed coordinate accumulation makes later batch sizes irrelevant to these placements.
     pub(super) fn rebuild_classification(&mut self) -> RegionResult<()> {
         let dimension = self.bounds.dimension();
@@ -103,15 +105,18 @@ impl ConvexHullRegion {
         self.classification_normals = Array2::zeros((self.facets.len(), dimension));
         self.classification_offsets = Array1::zeros(self.facets.len());
         for (index, facet) in self.facets.iter().enumerate() {
-            let reference = self.vertices.row(facet.vertices[0]);
+            // The reference point of each facet is its center, the mean of its vertices.
+            let mut reference = Array1::zeros(dimension);
+            for &vertex in &facet.vertices {
+                reference += &(&self.vertices.row(vertex) / facet.vertices.len() as f64);
+            }
             self.classification_references
                 .row_mut(index)
                 .assign(&reference);
             let mut normal = facet.normal.clone();
-            let mut scale = 1.0;
             if !self.options.normalize_variables {
                 normal /= &widths;
-                scale = normal
+                let scale = normal
                     .iter()
                     .fold(0.0_f64, |norm, value| norm.hypot(*value));
                 if !scale.is_finite() || scale == 0.0 {
@@ -123,10 +128,7 @@ impl ConvexHullRegion {
                 normal /= scale;
             }
             self.classification_normals.row_mut(index).assign(&normal);
-            let stored = (facet.offset
-                - facet.normal.dot(&self.unit_vertices.row(facet.vertices[0])))
-                / scale;
-            let mut offset = stored.max(0.0);
+            let mut offset = 0.0_f64;
             if let Some(definition) = &self.definition {
                 for (row, inside) in definition
                     .samples()
@@ -135,7 +137,7 @@ impl ConvexHullRegion {
                     .zip(definition.is_inside())
                 {
                     if *inside {
-                        offset = offset.max(self.local_projection(row, index)?);
+                        offset = offset.max(self.local_projection(row, index, widths.view())?);
                     }
                 }
             }
@@ -150,8 +152,13 @@ impl ConvexHullRegion {
         Ok(())
     }
     /// Return a fixed-order local facet projection for one finite physical point.
-    fn local_projection(&self, point: ArrayView1<'_, f64>, facet: usize) -> RegionResult<f64> {
-        let widths = self.bounds.lengths();
+    /// `widths` holds the domain widths, which divide the difference in normalized fit coordinates.
+    fn local_projection(
+        &self,
+        point: ArrayView1<'_, f64>,
+        facet: usize,
+        widths: ArrayView1<'_, f64>,
+    ) -> RegionResult<f64> {
         let mut projection = 0.0;
         for j in 0..point.len() {
             let difference = point[j] - self.classification_references[[facet, j]];
@@ -195,7 +202,7 @@ impl ConvexHullRegion {
         let mut extent = Array1::zeros(self.bounds.dimension());
         if tolerance.is_none() {
             for j in 0..extent.len() {
-                let column = self.vertices.column(j);
+                let column = self.classification_references.column(j);
                 extent[j] = column.iter().copied().fold(f64::NEG_INFINITY, f64::max)
                     - column.iter().copied().fold(f64::INFINITY, f64::min);
                 if self.options.normalize_variables {
@@ -206,7 +213,7 @@ impl ConvexHullRegion {
         let mut result = Array2::zeros((samples.nrows(), self.facets.len()));
         for (i, point) in samples.rows().into_iter().enumerate() {
             for facet in 0..self.facets.len() {
-                let projection = self.local_projection(point, facet)?;
+                let projection = self.local_projection(point, facet, widths.view())?;
                 let allowance = if let Some(value) = tolerance {
                     value
                 } else {
@@ -245,27 +252,8 @@ impl ConvexHullRegion {
         }
         Ok(result)
     }
-    /// Convert an explicit classifier tolerance to the stored domain-unit plane units for bounded chord sampling.
-    /// Inferred tolerances use nominal chord endpoints; returned samples still pass the classifier.
-    pub fn facet_unit_tolerance(&self, facet: &HullFacet) -> f64 {
-        self.options.classification_tolerance.map_or(0.0, |value| {
-            if self.options.normalize_variables {
-                value
-            } else {
-                value
-                    * facet
-                        .normal
-                        .iter()
-                        .zip(self.bounds.lengths())
-                        .fold(0.0_f64, |norm, (normal, width)| norm.hypot(normal / width))
-            }
-        })
-    }
     /// Return prior labeled rows for a refit. A pending positive-width seed contributes its complete box corners.
-    fn refit_prior(
-        &self,
-        policy: &GeometryWorkPolicy,
-    ) -> RegionResult<(Array2<f64>, Array1<bool>)> {
+    fn refit_prior(&self) -> RegionResult<(Array2<f64>, Array1<bool>)> {
         let mut rows: Vec<Vec<f64>> = Vec::new();
         let mut labels = Vec::new();
         if let Some(definition) = &self.definition {
@@ -296,7 +284,7 @@ impl ConvexHullRegion {
                     "pending hull fit exceeds the fixed 100000 corner limit",
                 ));
             }
-            let corners = crate::box_corners(&self.envelope, policy)?;
+            let corners = crate::box_corners(&self.envelope)?;
             rows.extend(corners.rows().into_iter().map(|row| row.to_vec()));
             labels.extend(std::iter::repeat_n(true, corners.nrows()));
         }
@@ -309,111 +297,50 @@ impl ConvexHullRegion {
             Array1::from_vec(labels),
         ))
     }
-    /// Return exact prior-evidence rows classified by a mixed-label refit. Pure preparation never calls a provider.
-    pub fn refit_classification_rows(
-        &self,
-        retained: ArrayView1<'_, bool>,
-        policy: &GeometryWorkPolicy,
-    ) -> RegionResult<usize> {
-        let mixed = retained.iter().any(|value| *value) && retained.iter().any(|value| !*value);
-        let prior = self.refit_prior(policy)?;
-        Ok(if mixed { prior.0.nrows() } else { 0 })
-    }
-
-    /// Prove that one fresh native fit also has the final merged fit's exact inside-row order.
-    /// Finite aligned rows and mixed labels are required. Every prior row must occur in the query.
-    /// This stronger guard preserves failures of the full path's prior-evidence classification.
-    /// Pending hulls, signed-zero ambiguities, missing prior rows, and changed inside order use the full path.
-    pub(crate) fn has_exact_trial_fit(
-        &self,
-        samples: ArrayView2<'_, f64>,
-        retained: ArrayView1<'_, bool>,
-    ) -> RegionResult<bool> {
-        validate_points(samples, self.bounds.dimension())?;
-        if samples.nrows() != retained.len() {
-            return Err(RegionError::InvalidInput(
-                "hull labels must match rows".into(),
-            ));
-        }
-        if !self.fitted
-            || !retained.iter().any(|value| *value)
-            || !retained.iter().any(|value| !*value)
-        {
-            return Ok(false);
-        }
-        let Some(prior) = &self.definition else {
-            return Ok(false);
-        };
-        if samples
-            .iter()
-            .chain(prior.samples().iter())
-            .any(|value| *value == 0.0 && value.is_sign_negative())
-            || !self.bounds.contains(samples)?.iter().all(|inside| *inside)
-            || prior
-                .samples()
-                .rows()
-                .into_iter()
-                .any(|row| !samples.rows().into_iter().any(|point| point == row))
-        {
-            return Ok(false);
-        }
-        // The full refit sorts with this exact stable order, then lets later duplicates replace earlier labels.
-        let mut ordered: Vec<_> = samples
-            .rows()
-            .into_iter()
-            .zip(retained)
-            .map(|(row, label)| (row.to_vec(), *label))
-            .collect();
-        ordered.sort_by(|a, b| {
-            a.0.iter()
-                .zip(&b.0)
-                .map(|(a, b)| a.total_cmp(b))
-                .find(|order| !order.is_eq())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        let mut unique: Vec<(Vec<f64>, bool)> = Vec::new();
-        for row in ordered {
-            if let Some(previous) = unique.last_mut()
-                && previous.0 == row.0
-            {
-                previous.1 = row.1;
-            } else {
-                unique.push(row);
-            }
-        }
-        let final_inside: Vec<_> = unique
-            .iter()
-            .filter(|(_, label)| *label)
-            .map(|(row, _)| row)
-            .collect();
-        let fresh_inside: Vec<_> = samples
-            .rows()
-            .into_iter()
-            .zip(retained)
-            .filter(|(_, label)| **label)
-            .map(|(row, _)| row.to_vec())
-            .collect();
-        Ok(final_inside.len() > self.bounds.dimension()
-            && final_inside.len() == fresh_inside.len()
-            && final_inside.iter().zip(&fresh_inside).all(|(a, b)| *a == b))
-    }
-
-    /// Fit and classify a proven trial once, using the caller's native geometry work policy.
-    /// Return one exact final-trial label per supplied row, or None when the proof is unavailable.
-    /// A fit or classification failure remains an error. Selected proposals still require the full refit.
+    /// Return the membership of one mixed-label trial with one fit, or None when the shortcut does not apply.
+    ///
+    /// `samples` holds finite rows, and `retained` holds one label per row. The result has one label per row.
+    /// None means that the labels are not mixed, a row lies outside the domain, or a prior inside row is missing from `samples`.
+    /// A fit or classification failure remains an error.
+    ///
+    /// A full refit also fits the new inside rows to restrict prior inside rows, and then it fits the merged rows.
+    /// When every prior inside row occurs in `samples`, the new labels replace all of them.
+    /// The inside rows of the merged fit then depend only on `samples`, so one fit of those sorted unique rows gives the same hull.
     pub(crate) fn trial_membership(
         &self,
         samples: ArrayView2<'_, f64>,
         retained: ArrayView1<'_, bool>,
         policy: &GeometryWorkPolicy,
     ) -> RegionResult<Option<Array1<bool>>> {
-        if !self.has_exact_trial_fit(samples, retained)? {
+        validate_points(samples, self.bounds.dimension())?;
+        if samples.nrows() != retained.len() {
+            return Err(RegionError::InvalidInput(
+                "hull labels must match rows".into(),
+            ));
+        }
+        if !retained.iter().any(|value| *value)
+            || !retained.iter().any(|value| !*value)
+            || !self.bounds.contains(samples)?.iter().all(|inside| *inside)
+        {
             return Ok(None);
         }
-        let fitted = Self::fit_with_options(
-            self.bounds.clone(),
+        let (prior, prior_labels) = self.refit_prior()?;
+        for (row, inside) in prior.rows().into_iter().zip(&prior_labels) {
+            if *inside && !samples.rows().into_iter().any(|point| point == row) {
+                return Ok(None);
+            }
+        }
+        let dimension = self.bounds.dimension();
+        let (points, labels) = merge_labeled_rows(
+            Array2::zeros((0, dimension)).view(),
+            Array1::from_elem(0, false).view(),
             samples,
             retained,
+        )?;
+        let fitted = Self::fit_with_options(
+            self.bounds.clone(),
+            points.view(),
+            labels.view(),
             policy,
             self.options.clone(),
         )?;
@@ -433,7 +360,7 @@ impl ConvexHullRegion {
                 "hull labels must match rows".into(),
             ));
         }
-        let (prior, mut prior_labels) = self.refit_prior(policy)?;
+        let (prior, mut prior_labels) = self.refit_prior()?;
         if prior.nrows() > 0
             && retained.iter().any(|value| *value)
             && retained.iter().any(|value| !*value)
@@ -450,42 +377,8 @@ impl ConvexHullRegion {
                 *value &= allowed[i];
             }
         }
-        let mut rows: Vec<(Vec<f64>, bool)> = prior
-            .rows()
-            .into_iter()
-            .zip(prior_labels)
-            .map(|(row, label)| (row.to_vec(), label))
-            .chain(
-                samples
-                    .rows()
-                    .into_iter()
-                    .zip(retained)
-                    .map(|(row, label)| (row.to_vec(), *label)),
-            )
-            .collect();
-        rows.sort_by(|a, b| {
-            a.0.iter()
-                .zip(&b.0)
-                .map(|(a, b)| a.total_cmp(b))
-                .find(|order| !order.is_eq())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        let mut unique: Vec<(Vec<f64>, bool)> = Vec::new();
-        for row in rows {
-            if let Some(previous) = unique.last_mut()
-                && previous.0 == row.0
-            {
-                previous.1 = row.1;
-            } else {
-                unique.push(row);
-            }
-        }
-        let labels = Array1::from_iter(unique.iter().map(|row| row.1));
-        let points = Array2::from_shape_vec(
-            (unique.len(), self.bounds.dimension()),
-            unique.into_iter().flat_map(|row| row.0).collect(),
-        )
-        .map_err(|error| RegionError::InvalidInput(error.to_string()))?;
+        let (points, labels) =
+            merge_labeled_rows(prior.view(), prior_labels.view(), samples, retained)?;
         Self::fit_with_options(
             self.bounds.clone(),
             points.view(),

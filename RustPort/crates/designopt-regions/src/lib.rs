@@ -2,7 +2,7 @@
 //!
 //! A sample occupies one matrix row. Membership labels are authoritative.
 //! Scores rank rows and need not equal physical distances. Finite evidence never certifies
-//! model feasibility between samples. Geometry failures never become successful empty results.
+//! that designs between samples are good. Geometry failures never become successful empty results.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

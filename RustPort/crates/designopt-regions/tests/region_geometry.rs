@@ -148,34 +148,40 @@ fn cuts_keep_boundaries_and_compute_real_geometry() {
             .abs()
             < 1e-12
     );
+    // Too many cells select the Monte Carlo estimate. They do not end the measure request.
     let limited = GeometryWorkPolicy {
         maximum_cells: Some(2),
         ..policy
     };
-    assert!(matches!(
-        corner.exact_measure(&limited),
-        Err(RegionError::GeometryUnavailable {
-            status: GeometryStatus::WorkLimit,
-            ..
-        })
-    ));
-    let external_anchor = PlanarCut::new(array![-5., 5.], array![1., 1.], array![1., 1.]).unwrap();
-    let external = PlanarRegion::new(square_domain(), vec![external_anchor])
+    assert_eq!(corner.exact_measure(&limited).unwrap(), None);
+    let estimated = estimate_measure(
+        &corner,
+        &MeasureOptions {
+            number_samples: Some(20_000),
+            ..MeasureOptions::default()
+        },
+        &limited,
+    )
+    .unwrap();
+    assert!(!estimated.exact);
+    assert!((estimated.value.unwrap() - 0.75).abs() < 0.02);
+    // Growth moves a cut first. It deletes the cut when the moved half-space retains the domain.
+    let near_corner = PlanarCut::new(array![0.05, 0.], array![1., 1.], array![1., 1.]).unwrap();
+    let expanded = PlanarRegion::new(square_domain(), vec![near_corner])
         .unwrap()
-        .with_evidence(array![[0., 0.], [0.2, 0.2]].view())
-        .unwrap();
-    let expanded = external
+        .with_evidence(array![[0.1, 0.1], [0.2, 0.2]].view())
+        .unwrap()
         .expanded(0.1, &GeometryWorkPolicy::default())
         .unwrap();
+    assert!(expanded.cuts().is_empty());
     assert!(
         expanded
-            .classify(array![[0., 0.], [0.2, 0.2]].view())
+            .classify(array![[0.1, 0.1], [0.2, 0.2]].view())
             .unwrap()
             .is_inside
             .iter()
             .all(|v| *v)
     );
-    assert!(expanded.definition().unwrap().samples().nrows() >= 2);
     let tiny_domain = DesignBox::new(array![0.0], array![f64::from_bits(2)]).unwrap();
     let tiny = CornerRemovalRegion::from_box(
         tiny_domain.clone(),
@@ -229,9 +235,9 @@ fn scaled_planar_projection_keeps_representable_deficits() {
     ));
 }
 
-/// Rejection limits retain truthful partial output; repeated measure requests use an isolated seed.
+/// Exhausted rejection limits raise WorkLimit without a partial sample. Repeated measure requests use an isolated seed.
 #[test]
-fn sampling_limits_and_seeded_measure_remain_truthful() {
+fn rejection_limits_raise_work_limit_and_seeded_measure_is_repeatable() {
     let cut = PlanarCut::new(array![0.25, 0.], array![-1., 0.], array![1., 1.]).unwrap();
     let region = Region::Planar(
         PlanarRegion::from_box(square_domain(), square_domain(), vec![cut]).unwrap(),
@@ -243,22 +249,16 @@ fn sampling_limits_and_seeded_measure_remain_truthful() {
         &mut rng,
         &RegionSamplingOptions {
             maximum_proposals: Some(4),
-            retain_history: true,
             ..RegionSamplingOptions::default()
         },
-    )
-    .unwrap();
-    assert_eq!(result.termination, RegionSamplingTermination::ProposalLimit);
-    assert_eq!(result.attempted_count, 4);
-    assert!(result.samples.nrows() <= 4);
-    assert!(
-        region
-            .classify(result.samples.view())
-            .unwrap()
-            .is_inside
-            .iter()
-            .all(|v| *v)
     );
+    assert!(matches!(
+        result,
+        Err(RegionError::GeometryUnavailable {
+            status: GeometryStatus::WorkLimit,
+            ..
+        })
+    ));
     let options = MeasureOptions {
         number_samples: Some(20_000),
         ..MeasureOptions::default()
@@ -324,13 +324,11 @@ fn hit_and_run_keeps_all_disconnected_line_intervals() {
 fn trimming_proposals_preserve_defining_boundary_semantics() {
     let samples = array![[0., 0.], [0.2, 0.2], [0.8, 0.8]];
     let keep = array![true, true, false];
-    let policy = GeometryWorkPolicy::default();
     let planes = planar_trimming_candidates(
         samples.view(),
         2,
         keep.view(),
         &PlanarTrimmingOptions::default(),
-        &policy,
     )
     .unwrap();
     assert!(
@@ -343,7 +341,6 @@ fn trimming_proposals_preserve_defining_boundary_semantics() {
         2,
         keep.view(),
         &CornerTrimmingOptions::default(),
-        &policy,
     )
     .unwrap();
     assert_eq!(corners.len(), 4);
@@ -353,9 +350,97 @@ fn trimming_proposals_preserve_defining_boundary_semantics() {
         ..CornerTrimmingOptions::default()
     };
     assert!(
-        corner_removal_candidates(samples.view(), 2, keep.view(), &options, &policy)
+        corner_removal_candidates(samples.view(), 2, keep.view(), &options)
             .unwrap()
             .iter()
             .all(|proposal| !proposal.removal[2])
     );
+}
+
+/// The default limit ends a request for an empty region after 1000 batches of the requested row count.
+/// Regression: the default had no limit, so an empty region ran forever.
+#[test]
+fn default_rejection_limit_ends_a_request_for_an_empty_region() {
+    let outside = PlanarCut::new(array![2.0, 0.0], array![1.0, 0.0], array![1.0, 1.0]).unwrap();
+    let empty = Region::Planar(
+        PlanarRegion::from_box(square_domain(), square_domain(), vec![outside]).unwrap(),
+    );
+    let mut rng = ChaCha8Rng::seed_from_u64(1);
+    match sample_rejection(&empty, 2, &mut rng, &RegionSamplingOptions::default()) {
+        Err(RegionError::GeometryUnavailable {
+            status: GeometryStatus::WorkLimit,
+            message,
+        }) => assert!(
+            message.contains("1000 batches and 2000 proposals"),
+            "{message}"
+        ),
+        other => panic!("unexpected sampling result: {other:?}"),
+    }
+}
+
+/// Hit-and-run chords stay in hull and planar regions. Regression: no test exercised these two chord rules.
+#[test]
+fn hit_and_run_chords_stay_inside_hull_and_planar_regions() {
+    let triangle = array![[0.1, 0.1], [0.9, 0.1], [0.1, 0.9]];
+    let hull = ConvexHullRegion::fit(
+        square_domain(),
+        triangle.view(),
+        array![true, true, true].view(),
+        &GeometryWorkPolicy::default(),
+    )
+    .unwrap();
+    let cut = PlanarCut::new(array![1.0, 0.0], array![-1.0, -1.0], array![1.0, 1.0]).unwrap();
+    let planar = PlanarRegion::from_box(square_domain(), square_domain(), vec![cut]).unwrap();
+    for region in [Region::ConvexHull(hull), Region::Planar(planar)] {
+        let sampled = sample_hit_and_run(
+            &region,
+            50,
+            &mut ChaCha8Rng::seed_from_u64(3),
+            &HitAndRunOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(sampled.termination, RegionSamplingTermination::Complete);
+        assert_eq!(sampled.samples.nrows(), 50);
+        assert!(sampled.samples.column(0).iter().any(|value| *value > 0.3));
+        assert!(
+            region
+                .classify(sampled.samples.view())
+                .unwrap()
+                .is_inside
+                .iter()
+                .all(|inside| *inside)
+        );
+    }
+}
+
+/// Box scores use the width of the box, and a fixed coordinate uses its physical distance.
+/// Regression: scores used the domain width, so a row 0.25 outside a box of width 0.5 scored 0.25 instead of 0.5.
+#[test]
+fn box_scores_use_the_box_width_and_fixed_coordinates_use_physical_distance() {
+    let candidate = DesignBox::new(array![0.0, 0.25], array![0.5, 0.25]).unwrap();
+    let region = BoundingBoxRegion::from_box(square_domain(), candidate).unwrap();
+    let score = region
+        .classify(array![[0.75, 0.25], [0.25, 0.5]].view())
+        .unwrap()
+        .score;
+    assert_eq!(score, array![0.5, 0.25]);
+}
+
+/// An analytical region without a score function reports the box score.
+/// Regression: every inside row scored zero, which reads as a row on the boundary.
+#[test]
+fn analytical_region_without_a_score_function_reports_the_box_score() {
+    let region = analytical_region(
+        RegionDescriptor::new("fixture.analytical", 1, serde_json::json!({})).unwrap(),
+        square_domain(),
+        None,
+        true,
+        None,
+    )
+    .unwrap();
+    let classified = region
+        .classify(array![[0.5, 0.5], [1.5, 0.5]].view())
+        .unwrap();
+    assert_eq!(classified.is_inside, array![true, false]);
+    assert_eq!(classified.score, array![-0.5, 0.5]);
 }

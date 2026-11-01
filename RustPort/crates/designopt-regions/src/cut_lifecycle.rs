@@ -4,8 +4,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{CornerCut, PlanarCut};
-use crate::base::{unavailable, validate_points};
-use crate::{GeometryStatus, RegionDefinition, RegionError, RegionResult};
+use crate::base::{
+    linear_program_iteration_limit, sorted_unique_last_rows, unavailable, validate_points,
+};
+use crate::{CandidateRegion, GeometryStatus, RegionDefinition, RegionError, RegionResult};
 use designopt_core::DesignBox;
 use designopt_point::OptimizationStatus;
 use designopt_point::programming::{
@@ -225,8 +227,60 @@ type PrunedPlanarCuts = (Vec<PlanarCut>, Vec<Option<Array1<f64>>>);
 /// A cut, unit normal, threshold, and optional physical witness used during pruning.
 type PlanarCutCandidate = (PlanarCut, Array1<f64>, f64, Option<Array1<f64>>);
 
-/// Keep cuts with distinct exact unit normals, and prove additional redundancy with bounded linear programs.
-/// Return retained cuts and aligned physical witness points. Failed solves retain their cut.
+/// Find weaker cuts among cuts with exactly equal unit normals in domain coordinates.
+///
+/// Return one removal flag per cut. Each group keeps its strictly strongest cut, and a tie keeps the earliest cut.
+/// Equal unit normals give parallel planes, so the larger threshold contains the other half-space.
+/// A cut without a finite unit normal joins no group. A group stays intact when a comparison is unavailable.
+fn parallel_dominance(cuts: &[PlanarCut], widths: &Array1<f64>) -> Vec<bool> {
+    let normals: Vec<Option<Array1<f64>>> = cuts
+        .iter()
+        .map(|cut| {
+            let coefficients = &cut.direction() * widths;
+            unit_direction(coefficients.view())
+                .ok()
+                .filter(|unit| unit.iter().all(|value| value.is_finite()))
+                .filter(|unit| unit.iter().any(|value| *value != 0.0))
+        })
+        .collect();
+    let mut redundant = vec![false; cuts.len()];
+    let mut grouped = vec![false; cuts.len()];
+    for first in 0..cuts.len() {
+        let Some(unit) = &normals[first] else {
+            continue;
+        };
+        if grouped[first] {
+            continue;
+        }
+        let group: Vec<usize> = (first..cuts.len())
+            .filter(|&index| normals[index].as_ref() == Some(unit))
+            .collect();
+        let mut keep = first;
+        let mut resolved = true;
+        for &current in &group[1..] {
+            match cuts[current].deficit(cuts[keep].anchor().view(), Some(0.0)) {
+                Ok(difference) if difference > 0.0 => keep = current,
+                Ok(_) => (),
+                Err(_) => {
+                    resolved = false;
+                    break;
+                }
+            }
+        }
+        for &index in &group {
+            grouped[index] = true;
+            redundant[index] = resolved && index != keep;
+        }
+    }
+    redundant
+}
+
+/// Remove cuts that are parallel to a stronger cut, and optionally prove further redundancy with linear programs.
+///
+/// With `detailed` true, each cut is tested in input order against the cuts that remain and the domain.
+/// A cut is redundant when its minimum signed distance over that set is at least `redundancy_margin` domain widths.
+/// Return retained cuts and aligned physical witness points. A failed solve keeps its cut.
+/// A stored witness on the keep side of the margin proves that a cut is needed, so it replaces a repeated solve.
 /// The finite nonnegative margin lies on the keep side, so near-parallel narrow strips are preserved.
 pub fn prune_planar_cuts(
     cuts: &[PlanarCut],
@@ -247,8 +301,12 @@ pub fn prune_planar_cuts(
         ));
     }
     let widths = bounds.lengths();
+    let redundant = parallel_dominance(cuts, &widths);
     let mut retained: Vec<PlanarCutCandidate> = Vec::new();
     for (index, cut) in cuts.iter().enumerate() {
+        if redundant[index] {
+            continue;
+        }
         let direction = cut.direction();
         let coefficients = &direction * &widths;
         let unit = unit_direction(coefficients.view())?;
@@ -265,28 +323,14 @@ pub fn prune_planar_cuts(
             .sum::<f64>()
             / scale
             / norm;
-        if !threshold.is_finite() {
+        if detailed && !threshold.is_finite() {
             return Err(unavailable(
                 GeometryStatus::ArithmeticUnavailable,
                 "planar redundancy threshold is not finite",
             ));
         }
-        let minimum: f64 = unit.iter().map(|value| value.min(0.0)).sum();
-        let maximum: f64 = unit.iter().map(|value| value.max(0.0)).sum();
-        if minimum >= threshold {
-            continue;
-        }
-        if maximum < threshold {
-            return Ok((vec![cut.clone()], vec![None]));
-        }
         let witness = witnesses.get(index).cloned().flatten();
-        if let Some(position) = retained.iter().position(|(_, other, _, _)| *other == unit) {
-            if threshold > retained[position].2 {
-                retained[position] = (cut.clone(), unit, threshold, witness);
-            }
-        } else {
-            retained.push((cut.clone(), unit, threshold, witness));
-        }
+        retained.push((cut.clone(), unit, threshold, witness));
     }
     let mut keep = vec![true; retained.len()];
     if detailed && retained.len() > 1 {
@@ -351,12 +395,14 @@ pub fn prune_planar_cuts(
 }
 
 /// Solve a finite linear objective over unit-box inequalities. A failed solve returns None, not a proof.
+/// The pivot limit grows with the program size (`linear_program_iteration_limit`).
 pub(super) fn solve_unit_lp(
     linear: Array1<f64>,
     matrix: Array2<f64>,
     rhs: Array1<f64>,
 ) -> RegionResult<Option<(f64, Array1<f64>)>> {
     let dimension = linear.len();
+    let rows = matrix.nrows();
     let model = LinearProgram {
         linear,
         constant: 0.0,
@@ -371,6 +417,7 @@ pub(super) fn solve_unit_lp(
     let result = solve_linear_program(
         &model,
         &SimplexOptions {
+            max_iterations: linear_program_iteration_limit(rows, dimension),
             retain_history: false,
             ..Default::default()
         },
@@ -391,7 +438,6 @@ pub(super) fn solve_unit_lp(
 
 /// Remove cuts whose strict removed set is covered by the other retained cuts throughout the bounded domain.
 /// Enumerate knots and interval interiors. A cap prevents the proof and keeps every cut.
-/// Fixed internal batches bound temporary storage without changing proof decisions.
 pub fn prune_corner_cuts_detailed(
     cuts: &[CornerCut],
     bounds: &DesignBox,
@@ -444,16 +490,9 @@ pub fn prune_corner_cuts_detailed(
         })
     };
     let mut removals = vec![0_usize; count];
-    for start in (0..count).step_by(16_384) {
-        for (row, removal_count) in removals
-            .iter_mut()
-            .enumerate()
-            .take(count.min(start + 16_384))
-            .skip(start)
-        {
-            let point = point_at(row);
-            *removal_count = cuts.iter().filter(|cut| removed(cut, &point)).count();
-        }
+    for (row, removal_count) in removals.iter_mut().enumerate() {
+        let point = point_at(row);
+        *removal_count = cuts.iter().filter(|cut| removed(cut, &point)).count();
     }
     let mut keep = vec![true; cuts.len()];
     for candidate in 0..cuts.len() {
@@ -483,9 +522,6 @@ fn prune_corner_cuts_with_neighbors(
     maximum_cells: usize,
     neighbor_count: usize,
 ) -> RegionResult<Vec<CornerCut>> {
-    if bounds.lengths().iter().any(|width| *width == 0.0) {
-        return prune_corner_cuts_detailed(cuts, bounds, maximum_cells);
-    }
     let Some(axes) = corner_partition_axes(bounds, cuts) else {
         return Ok(cuts.to_vec());
     };
@@ -513,10 +549,8 @@ fn prune_corner_cuts_with_neighbors(
             }
         });
         if (0..bounds.dimension()).any(|j| lower[j] == upper[j]) {
-            // A cut whose strict removed set has no domain interior is empty only on nonflat domains.
-            if bounds.lengths().iter().all(|width| *width > 0.0) {
-                keep[candidate] = false;
-            }
+            // The strict removed set of this cut holds no point of the positive-width domain.
+            keep[candidate] = false;
             continue;
         }
         let mut neighbors: Vec<(usize, f64)> = (0..cuts.len())
@@ -633,8 +667,8 @@ fn corner_removes(cut: &CornerCut, point: ndarray::ArrayView1<'_, f64>) -> bool 
     })
 }
 
-/// Tighten a finite envelope by complete corner-slice proofs. Membership keeps the original envelope.
-/// A capped face stays at its unproved coordinate. An empty region returns its original containing envelope.
+/// Tighten a box that contains the region by complete corner-slice proofs. Membership keeps the envelope.
+/// A capped face stays at its unproved coordinate. An empty region returns the supplied box.
 pub(super) fn corner_sampling_box(
     envelope: &DesignBox,
     cuts: &[CornerCut],
@@ -792,63 +826,36 @@ pub(super) fn evidence_rows(
         rows.extend(part.rows().into_iter().map(|row| row.to_vec()));
     }
     rows.extend(anchors.iter().map(|anchor| anchor.to_vec()));
-    if unique {
-        rows.sort_by(|a, b| {
-            a.iter()
-                .zip(b)
-                .map(|(a, b)| a.total_cmp(b))
-                .find(|order| !order.is_eq())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        rows.dedup();
-    }
-    Array2::from_shape_vec(
+    let joined = Array2::from_shape_vec(
         (rows.len(), dimension),
         rows.into_iter().flatten().collect(),
     )
-    .map_err(|error| RegionError::InvalidInput(error.to_string()))
+    .map_err(|error| RegionError::InvalidInput(error.to_string()))?;
+    Ok(if unique {
+        joined.select(Axis(0), &sorted_unique_last_rows(joined.view()))
+    } else {
+        joined
+    })
 }
 
-/// Keep the coordinate extrema of all prior rows and of prior inside rows, in original order.
+/// Return the prior rows at the coordinate extrema of all rows and of inside rows.
+/// Stored shape flags can also mark cut anchors, so the extrema are recomputed. An obsolete anchor does not survive.
+/// With `sorted_once` true each row occurs once in input order, as corner regions keep it.
+/// Otherwise the rows follow the extrema order and can repeat, as planar regions keep them.
 pub(super) fn extreme_evidence(
     definition: Option<&RegionDefinition>,
     dimension: usize,
+    sorted_once: bool,
 ) -> Array2<f64> {
-    match definition {
-        Some(value) => {
-            // Stored shape flags can also mark cut anchors. Recompute extrema so an
-            // obsolete anchor does not survive merely because it was once a cut.
-            let mut extrema = vec![false; value.samples().nrows()];
-            for inside_only in [false, true] {
-                for axis in 0..dimension {
-                    let mut selected = (0..value.samples().nrows())
-                        .filter(|&row| !inside_only || value.is_inside()[row]);
-                    if let Some(first) = selected.next() {
-                        let (mut low, mut high) = (first, first);
-                        for row in selected {
-                            if value.samples()[[row, axis]] < value.samples()[[low, axis]] {
-                                low = row;
-                            }
-                            if value.samples()[[row, axis]] > value.samples()[[high, axis]] {
-                                high = row;
-                            }
-                        }
-                        extrema[low] = true;
-                        extrema[high] = true;
-                    }
-                }
-            }
-            value.samples().select(
-                Axis(0),
-                &extrema
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, shape)| shape.then_some(i))
-                    .collect::<Vec<_>>(),
-            )
-        }
-        None => Array2::zeros((0, dimension)),
+    let Some(definition) = definition else {
+        return Array2::zeros((0, dimension));
+    };
+    let mut rows = definition.coordinate_extreme_rows();
+    if sorted_once {
+        rows.sort_unstable();
+        rows.dedup();
     }
+    definition.samples().select(Axis(0), &rows)
 }
 
 /// Move finite in-domain rows on bounded rays about a centroid. Outside rows are excluded from the returned copies.
@@ -1022,13 +1029,12 @@ impl super::PlanarRegion {
         }
         Ok(region)
     }
-    /// Prepare cuts and final evidence without classification. This is also the source of admission row counts.
+    /// Prepare cuts and final evidence without classification.
     pub(crate) fn prepare_update(
         &self,
         samples: ArrayView2<'_, f64>,
         new_cuts: &[PlanarCut],
         trial: bool,
-        _policy: &crate::GeometryWorkPolicy,
     ) -> RegionResult<(Self, Array2<f64>)> {
         validate_points(samples, self.bounds.dimension())?;
         let mut region = self.clone();
@@ -1048,7 +1054,7 @@ impl super::PlanarRegion {
             region.sampling_optima.replace(None);
             return Ok((region, samples.to_owned()));
         }
-        let earlier = extreme_evidence(self.definition.as_ref(), self.bounds.dimension());
+        let earlier = extreme_evidence(self.definition.as_ref(), self.bounds.dimension(), false);
         let mut witnesses = if self.redundancy_witnesses.len() == self.cuts.len() {
             self.redundancy_witnesses.clone()
         } else {
@@ -1080,15 +1086,14 @@ impl super::PlanarRegion {
             }
         }
         region.redundancy_witnesses = witnesses;
-        // Retaining every old cut proves this is a narrowing update. A removed old cut discards the certificate.
-        if self.cuts.iter().any(|old| {
-            !region.cuts.iter().any(|cut| {
-                cut.anchor() == old.anchor()
-                    && cut.inward_normal() == old.inward_normal()
-                    && cut.normalization() == old.normalization()
-            })
-        }) {
+        // A redundancy removal keeps the nominal region, so the stored optima stay valid.
+        // With a positive tolerance the programs bound shifted cuts, and a removal can enlarge that shifted region.
+        let is_tolerance_positive = self.options.tolerance.is_some_and(|value| value > 0.0);
+        if is_tolerance_positive && region.cuts.len() < self.cuts.len() + new_cuts.len() {
             region.sampling_optima.replace(None);
+        }
+        if let Some(optima) = region.sampling_optima.get_mut().as_mut() {
+            optima.new_cuts.extend_from_slice(new_cuts);
         }
         let anchors: Vec<_> = region.cuts.iter().map(|cut| cut.anchor().clone()).collect();
         let evidence = evidence_rows(
@@ -1105,9 +1110,8 @@ impl super::PlanarRegion {
         samples: ArrayView2<'_, f64>,
         cuts: &[PlanarCut],
         trial: bool,
-        policy: &crate::GeometryWorkPolicy,
     ) -> RegionResult<Self> {
-        let (region, evidence) = self.prepare_update(samples, cuts, trial, policy)?;
+        let (region, evidence) = self.prepare_update(samples, cuts, trial)?;
         let mut region = region.with_evidence(evidence.view())?;
         if self.definition.is_none() && !self.initialized {
             let active = region.definition.as_ref().unwrap().active_design();
@@ -1130,50 +1134,89 @@ impl super::PlanarRegion {
         }
         Ok(())
     }
-    /// Tighten proposals with bounded linear programs while leaving the hard membership envelope unchanged.
+    /// Tighten the envelope to the coordinate extremes of the cuts, leaving the hard membership envelope unchanged.
+    ///
+    /// Axis-aligned cuts move one box face each, without a program. Other cuts use one linear program per
+    /// bound and positive-width coordinate, in envelope-normalized coordinates.
+    /// Each program limit widens by ten floating-point spacings of the unit interval, which absorbs solver rounding.
+    /// A failed program keeps the envelope, which also contains the region.
+    /// A stored optimum that satisfies every cut added since its solve stays optimal for the smaller region,
+    /// so its bound stays exactly and its program does not run again.
+    /// A positive tolerance shifts each cut outward, so the box holds every row that membership accepts.
     pub(super) fn tightened_box(&self) -> RegionResult<DesignBox> {
         let previous = self.sampling_optima.replace(None);
         if self.cuts.is_empty() {
             return Ok(self.envelope.clone());
         }
-        let widths = self.envelope.lengths();
-        let matrix = Array2::from_shape_fn((self.cuts.len(), self.bounds.dimension()), |(i, j)| {
-            -self.cuts[i].direction()[j] * widths[j]
-        });
-        let rhs = Array1::from_iter(self.cuts.iter().map(|cut| {
-            cut.direction()
-                .iter()
-                .enumerate()
-                .map(|(j, w)| (self.envelope.lower()[j] - cut.anchor()[j]) * w)
-                .sum::<f64>()
-                + self.options.tolerance.unwrap_or(0.0)
-        }));
-        if matrix
-            .iter()
-            .chain(rhs.iter())
-            .any(|value| !value.is_finite())
-        {
-            return Err(unavailable(
-                GeometryStatus::ArithmeticUnavailable,
-                "planar proposal coefficients are not finite",
-            ));
-        }
-        let mut low = Array1::zeros(self.bounds.dimension());
-        let mut high = Array1::ones(self.bounds.dimension());
+        let tolerance = self
+            .options
+            .tolerance
+            .filter(|value| *value > 0.0)
+            .unwrap_or(0.0);
         let dimension = self.bounds.dimension();
-        let mut optima = Array2::zeros((2 * dimension, dimension));
+        let directions: Vec<Array1<f64>> = self.cuts.iter().map(|cut| cut.direction()).collect();
+        let is_axis_aligned = directions
+            .iter()
+            .all(|direction| direction.iter().filter(|value| **value != 0.0).count() == 1);
+        if is_axis_aligned {
+            let mut lower = self.envelope.lower().clone();
+            let mut upper = self.envelope.upper().clone();
+            for (cut, direction) in self.cuts.iter().zip(&directions) {
+                let Some(axis) = direction.iter().position(|value| *value != 0.0) else {
+                    continue;
+                };
+                let face = cut.anchor()[axis] - tolerance / direction[axis];
+                if direction[axis] > 0.0 {
+                    lower[axis] = lower[axis].max(face);
+                } else {
+                    upper[axis] = upper[axis].min(face);
+                }
+            }
+            return Ok(DesignBox::new(lower, upper).unwrap_or_else(|_| self.envelope.clone()));
+        }
+        // Rows g * u >= h in envelope-normalized coordinates u in [0, 1].
+        let widths = self.envelope.lengths();
+        let active: Vec<usize> = (0..dimension).filter(|&j| widths[j] > 0.0).collect();
+        let mut row_matrix: Vec<Array1<f64>> = Vec::new();
+        let mut row_offset: Vec<f64> = Vec::new();
+        for (cut, direction) in self.cuts.iter().zip(&directions) {
+            let row = Array1::from_iter(active.iter().map(|&j| direction[j] * widths[j]));
+            let offset = (0..dimension)
+                .map(|j| direction[j] * (cut.anchor()[j] - self.envelope.lower()[j]))
+                .sum::<f64>()
+                - tolerance;
+            if !offset.is_finite() || row.iter().any(|value| !value.is_finite()) {
+                return Ok(self.envelope.clone());
+            }
+            let scale = row
+                .iter()
+                .fold(0.0_f64, |largest, value| largest.max(value.abs()));
+            if scale == 0.0 {
+                // A constant cut that excludes the envelope keeps the envelope. Otherwise it restricts nothing.
+                if offset > 0.0 {
+                    return Ok(self.envelope.clone());
+                }
+                continue;
+            }
+            row_matrix.push(row / scale);
+            row_offset.push(offset / scale);
+        }
+        if active.is_empty() || row_matrix.is_empty() {
+            return Ok(self.envelope.clone());
+        }
+        let matrix =
+            Array2::from_shape_fn((row_matrix.len(), active.len()), |(i, a)| -row_matrix[i][a]);
+        let rhs = Array1::from_iter(row_offset.iter().map(|value| -value));
+        let has_points = active.len() == dimension;
         let mut reused = vec![false; 2 * dimension];
+        let mut optima = Array2::zeros((2 * dimension, dimension));
         if let Some(previous) = &previous
-            && previous.points.dim() == optima.dim()
-            && widths.iter().all(|width| *width > 0.0)
+            && has_points
         {
             for (i, point) in previous.points.rows().into_iter().enumerate() {
-                // Reuse only a finite physical optimum that still satisfies every retained half-space.
-                // A failed direct arithmetic check triggers the ordinary normalized program path.
-                reused[i] = (0..dimension).all(|j| {
-                    point[j] >= self.envelope.lower()[j] && point[j] <= self.envelope.upper()[j]
-                }) && self.cuts.iter().all(|cut| {
-                    cut.deficit(point, Some(self.options.tolerance.unwrap_or(0.0)))
+                // A failed direct arithmetic check selects the ordinary program.
+                reused[i] = previous.new_cuts.iter().all(|cut| {
+                    cut.deficit(point, Some(tolerance))
                         .is_ok_and(|value| value <= 0.0)
                 });
                 if reused[i] {
@@ -1181,9 +1224,11 @@ impl super::PlanarRegion {
                 }
             }
         }
-        for axis in 0..self.bounds.dimension() {
-            let mut objective = Array1::zeros(self.bounds.dimension());
-            objective[axis] = 1.0;
+        let mut low = Array1::zeros(dimension);
+        let mut high = Array1::ones(dimension);
+        for (position, &axis) in active.iter().enumerate() {
+            let mut objective = Array1::zeros(active.len());
+            objective[position] = 1.0;
             if !reused[axis] {
                 let Some((minimum, point)) =
                     solve_unit_lp(objective.clone(), matrix.clone(), rhs.clone())?
@@ -1191,12 +1236,14 @@ impl super::PlanarRegion {
                     return Ok(self.envelope.clone());
                 };
                 low[axis] = (minimum - 10.0 * f64::EPSILON).clamp(0.0, 1.0);
-                let physical = self
-                    .envelope
-                    .interpolate(point.insert_axis(Axis(0)).view())?;
-                optima.row_mut(axis).assign(&physical.row(0));
+                if has_points {
+                    let physical = self
+                        .envelope
+                        .interpolate(point.insert_axis(Axis(0)).view())?;
+                    optima.row_mut(axis).assign(&physical.row(0));
+                }
             }
-            objective[axis] = -1.0;
+            objective[position] = -1.0;
             if !reused[dimension + axis] {
                 let Some((negative_maximum, point)) =
                     solve_unit_lp(objective, matrix.clone(), rhs.clone())?
@@ -1204,16 +1251,15 @@ impl super::PlanarRegion {
                     return Ok(self.envelope.clone());
                 };
                 high[axis] = (-negative_maximum + 10.0 * f64::EPSILON).clamp(0.0, 1.0);
-                let physical = self
-                    .envelope
-                    .interpolate(point.insert_axis(Axis(0)).view())?;
-                optima.row_mut(dimension + axis).assign(&physical.row(0));
-            }
-            if low[axis] > high[axis] {
-                return Ok(self.envelope.clone());
+                if has_points {
+                    let physical = self
+                        .envelope
+                        .interpolate(point.insert_axis(Axis(0)).view())?;
+                    optima.row_mut(dimension + axis).assign(&physical.row(0));
+                }
             }
         }
-        let points = evidence_rows(&[], &[low, high], self.bounds.dimension(), false)?;
+        let points = evidence_rows(&[], &[low, high], dimension, false)?;
         let mut physical = self.envelope.interpolate(points.view())?;
         if let Some(previous) = previous {
             for axis in 0..dimension {
@@ -1225,12 +1271,16 @@ impl super::PlanarRegion {
                 }
             }
         }
+        if (0..dimension).any(|axis| physical[[0, axis]] > physical[[1, axis]]) {
+            return Ok(self.envelope.clone());
+        }
         let bounds = DesignBox::new(physical.row(0).to_owned(), physical.row(1).to_owned())?;
-        if widths.iter().all(|width| *width > 0.0) {
+        if has_points {
             self.sampling_optima
                 .replace(Some(super::PlanarSamplingOptima {
                     bounds: bounds.clone(),
                     points: optima,
+                    new_cuts: Vec::new(),
                 }));
         }
         Ok(bounds)
@@ -1248,6 +1298,7 @@ impl super::CornerRemovalRegion {
         self.options = options;
         self.measure_cache.clear();
         self.sampling_cache.take();
+        self.sampling_start = None;
         if let Some(definition) = self.definition.take() {
             let shape = definition.coordinate_extreme_mask();
             self.definition = Some(definition.with_shape_mask(shape)?);
@@ -1292,7 +1343,6 @@ impl super::CornerRemovalRegion {
         samples: ArrayView2<'_, f64>,
         cuts: &[CornerCut],
         trial: bool,
-        _policy: &crate::GeometryWorkPolicy,
     ) -> RegionResult<(Self, Array2<f64>)> {
         validate_points(samples, self.bounds.dimension())?;
         let mut region = self.clone();
@@ -1308,8 +1358,16 @@ impl super::CornerRemovalRegion {
         if self.definition.is_none() && !self.initialized {
             region.envelope = evidence_envelope(samples, &self.bounds)?;
             region.initialized = true;
+            region.sampling_start = None;
             return Ok((region, samples.to_owned()));
         }
+        // New cuts only remove points, so the previous box still contains the region.
+        // Aligned anchors can add points, so that search starts from the envelope.
+        region.sampling_start = if !cuts.is_empty() && self.options.detach_tolerance > 0.0 {
+            None
+        } else {
+            Some(self.sampling_box().clone())
+        };
         if self.options.check_redundant_trimming_update && region.cuts.len() > 1 {
             region.cuts = super::prune_corner_cuts(&region.cuts);
             if !cuts.is_empty() {
@@ -1339,7 +1397,7 @@ impl super::CornerRemovalRegion {
                 self.options.detach_tolerance,
             )?;
         }
-        let earlier = extreme_evidence(self.definition.as_ref(), self.bounds.dimension());
+        let earlier = extreme_evidence(self.definition.as_ref(), self.bounds.dimension(), true);
         let anchors: Vec<_> = region.cuts.iter().map(|cut| cut.anchor().clone()).collect();
         let evidence = evidence_rows(
             &[earlier.view(), samples],
@@ -1355,9 +1413,8 @@ impl super::CornerRemovalRegion {
         samples: ArrayView2<'_, f64>,
         cuts: &[CornerCut],
         trial: bool,
-        policy: &crate::GeometryWorkPolicy,
     ) -> RegionResult<Self> {
-        let (region, evidence) = self.prepare_update(samples, cuts, trial, policy)?;
+        let (region, evidence) = self.prepare_update(samples, cuts, trial)?;
         let mut region = region.with_evidence(evidence.view())?;
         if self.definition.is_none() && !self.initialized {
             let active = region.definition.as_ref().unwrap().active_design();

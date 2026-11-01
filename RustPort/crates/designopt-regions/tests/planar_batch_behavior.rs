@@ -15,8 +15,8 @@ use ndarray::{Array2, Axis, Slice, array};
 fn planar_batch_scores_match_scalar_queries_for_strided_points() {
     let domain = DesignBox::new(array![-1.0, -1.0], array![1.0, 1.0]).unwrap();
     let cuts = vec![
-        PlanarCut::new(array![0.25, -0.5], array![3.0, -2.0], array![2.0, -4.0]).unwrap(),
-        PlanarCut::new(array![-0.25, 0.25], array![-2.0, 1.0], array![4.0, -2.0]).unwrap(),
+        PlanarCut::new(array![0.25, -0.5], array![3.0, 2.0], array![2.0, 4.0]).unwrap(),
+        PlanarCut::new(array![-0.25, 0.25], array![-2.0, -1.0], array![4.0, 2.0]).unwrap(),
     ];
     let backing = array![
         [-0.5, f64::NAN, 0.25, f64::NAN],
@@ -96,7 +96,7 @@ fn planar_queries_preserve_subnormal_and_zero_normal_behavior() {
             message: "a nonzero planar projection term underflowed".into(),
         }
     );
-    let skip = PlanarCut::new(array![f64::MAX, 0.0], array![-0.0, 1.0], array![1.0, -0.0]).unwrap();
+    let skip = PlanarCut::new(array![f64::MAX, 0.0], array![-0.0, 1.0], array![1.0, 1.0]).unwrap();
     assert_eq!(
         skip.deficit(array![-f64::MAX, 0.0].view(), None)
             .unwrap()

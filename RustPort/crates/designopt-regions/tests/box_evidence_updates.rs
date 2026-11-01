@@ -32,21 +32,9 @@ fn mixed_update_restricts_prior_evidence_and_the_last_duplicate_label_wins() {
     let policy = GeometryWorkPolicy::default();
     assert_eq!(
         original
-            .trimming_trial_membership_rows(samples.view(), retained.view())
+            .trimming_trial_membership(samples.view(), retained.view(), &policy)
             .unwrap(),
         None
-    );
-    assert_eq!(
-        original
-            .trimming_trial_membership(samples.view(), retained.view())
-            .unwrap(),
-        None
-    );
-    assert_eq!(
-        original
-            .trimming_classification_rows(samples.view(), retained.view(), &[], false, &policy)
-            .unwrap(),
-        3
     );
     let updated = original
         .apply_trimmings(samples.view(), retained.view(), &[], &policy)
@@ -89,7 +77,7 @@ fn nonmixed_updates_preserve_other_inside_evidence_and_report_missing_inside_row
     );
     assert_eq!(
         original
-            .trimming_trial_membership(array![[0.75]].view(), array![true].view())
+            .trimming_trial_membership(array![[0.75]].view(), array![true].view(), &policy)
             .unwrap(),
         None
     );
@@ -154,20 +142,14 @@ fn evidence_refresh_replaces_rows_without_refitting_or_unused_score_errors() {
 
 /// Both cut dispatch methods preserve exact trial geometry; the full update retains all merged evidence.
 #[test]
-fn cheap_box_trials_match_full_updates_and_charge_only_actual_membership_rows() {
+fn cheap_box_trials_match_full_updates() {
     let original = interval_evidence();
     let samples = array![[0.2], [0.8], [1.0]];
     let retained = array![true, true, false];
     let policy = GeometryWorkPolicy::default();
     let description = interval_description();
-    assert_eq!(
-        original
-            .trimming_trial_membership_rows(samples.view(), retained.view())
-            .unwrap(),
-        Some(3)
-    );
     let membership = original
-        .trimming_trial_membership(samples.view(), retained.view())
+        .trimming_trial_membership(samples.view(), retained.view(), &policy)
         .unwrap()
         .unwrap();
     assert_eq!(membership, array![true, true, false]);
@@ -180,30 +162,6 @@ fn cheap_box_trials_match_full_updates_and_charge_only_actual_membership_rows() 
             membership
         );
     }
-    assert_eq!(
-        original
-            .trimming_classification_rows(
-                samples.view(),
-                retained.view(),
-                std::slice::from_ref(&description),
-                true,
-                &policy,
-            )
-            .unwrap(),
-        0
-    );
-    assert_eq!(
-        original
-            .trimming_classification_rows(
-                samples.view(),
-                retained.view(),
-                std::slice::from_ref(&description),
-                false,
-                &policy,
-            )
-            .unwrap(),
-        3
-    );
     let full = original
         .apply_trimming_trial(
             samples.view(),
@@ -263,15 +221,9 @@ fn signed_zero_equality_and_zero_bound_trial_fallback_preserve_full_results() {
     let retained = array![true, true, false];
     assert_eq!(
         original
-            .trimming_trial_membership(samples.view(), retained.view())
+            .trimming_trial_membership(samples.view(), retained.view(), &policy)
             .unwrap(),
         Some(array![true, true, false])
-    );
-    assert_eq!(
-        original
-            .trimming_classification_rows(samples.view(), retained.view(), &[], true, &policy)
-            .unwrap(),
-        3
     );
     let full = original
         .apply_trimmings_trial(samples.view(), retained.view(), &[], false, &policy)
@@ -301,7 +253,7 @@ fn signed_zero_equality_and_zero_bound_trial_fallback_preserve_full_results() {
     let conflict_labels = array![true, false, true];
     assert_eq!(
         original
-            .trimming_trial_membership(conflict.view(), conflict_labels.view())
+            .trimming_trial_membership(conflict.view(), conflict_labels.view(), &policy)
             .unwrap(),
         None
     );
@@ -405,37 +357,38 @@ fn trial_membership_fallback_does_not_query_other_regions_or_hide_box_input_erro
     let others = [
         dynamic,
         Region::Planar(PlanarRegion::new(domain.clone(), vec![]).unwrap()),
-        Region::CornerRemoval(CornerRemovalRegion::new(domain.clone(), vec![]).unwrap()),
-        Region::ConvexHull(ConvexHullRegion::new(domain).unwrap()),
+        Region::CornerRemoval(CornerRemovalRegion::new(domain, vec![]).unwrap()),
     ];
+    let policy = GeometryWorkPolicy::default();
     let invalid = array![[f64::NAN, f64::INFINITY]];
     let wrong_length = array![true, false];
     for region in others {
         assert_eq!(
             region
-                .trimming_trial_membership(invalid.view(), wrong_length.view())
-                .unwrap(),
-            None
-        );
-        assert_eq!(
-            region
-                .trimming_trial_membership_rows(invalid.view(), wrong_length.view())
+                .trimming_trial_membership(invalid.view(), wrong_length.view(), &policy)
                 .unwrap(),
             None
         );
     }
     let box_region = interval_evidence();
     assert!(matches!(
-        box_region.trimming_trial_membership(invalid.view(), wrong_length.view()),
+        box_region.trimming_trial_membership(invalid.view(), wrong_length.view(), &policy),
         Err(RegionError::InvalidInput(_))
     ));
     assert!(matches!(
-        box_region.trimming_trial_membership(array![[0.2], [0.8]].view(), array![true].view()),
+        box_region.trimming_trial_membership(
+            array![[0.2], [0.8]].view(),
+            array![true].view(),
+            &policy
+        ),
         Err(RegionError::InvalidInput(_))
     ));
     assert!(matches!(
-        box_region
-            .trimming_trial_membership(array![[1.2], [0.8]].view(), array![true, false].view()),
+        box_region.trimming_trial_membership(
+            array![[1.2], [0.8]].view(),
+            array![true, false].view(),
+            &policy
+        ),
         Err(RegionError::InvalidInput(_))
     ));
 }

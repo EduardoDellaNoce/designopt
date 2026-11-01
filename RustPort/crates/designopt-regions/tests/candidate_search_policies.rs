@@ -6,7 +6,8 @@
 use designopt_core::DesignBox;
 use designopt_regions::{
     CandidateRegion, ConvexHullRegion, CornerCut, CornerRegionOptions, CornerRemovalRegion,
-    GeometryWorkPolicy, PlanarCut, PlanarRegion, PlanarRegionOptions, Region, ShapeDefinition,
+    GeometryWorkPolicy, PlanarCut, PlanarRegion, PlanarRegionOptions, PlanarTrimmingOptions,
+    Region, ShapeDefinition, planar_trimming_candidates,
 };
 use ndarray::{Array2, array};
 
@@ -55,10 +56,10 @@ fn shape_policy_and_redundancy_cadence_leave_current_membership_unchanged() {
     let policy = GeometryWorkPolicy::default();
     let added = PlanarCut::new(array![0.6, 0.0], array![1.0, 0.0], array![1.0, 1.0]).unwrap();
     let updated = region
-        .updated(Array2::zeros((0, 2)).view(), &[added], false, &policy)
+        .updated(Array2::zeros((0, 2)).view(), &[added], false)
         .unwrap();
     assert_eq!(updated.redundancy_check_count(), 1);
-    let refreshed = updated.updated(points.view(), &[], false, &policy).unwrap();
+    let refreshed = updated.updated(points.view(), &[], false).unwrap();
     assert_eq!(refreshed.redundancy_check_count(), 1);
     let grown = refreshed.expanded(0.05, &policy).unwrap();
     assert_eq!(grown.redundancy_check_count(), 1);
@@ -114,12 +115,7 @@ fn neighbor_proofs_remove_only_fully_covered_corners() {
     )
     .unwrap();
     let pruned = region
-        .updated(
-            Array2::zeros((0, 2)).view(),
-            &other,
-            false,
-            &GeometryWorkPolicy::default(),
-        )
+        .updated(Array2::zeros((0, 2)).view(), &other, false)
         .unwrap();
     assert!(
         !pruned
@@ -137,9 +133,10 @@ fn neighbor_proofs_remove_only_fully_covered_corners() {
     );
 }
 
-/// Protect exact hull helper labels, full-update equivalence, work metadata, and conservative order fallback.
+/// A hull trial equals the full refit for unsorted and duplicate rows.
+/// Regression: the shortcut fired only for sorted unique inside rows, so a real workflow fitted twice.
 #[test]
-fn hull_trial_reuse_requires_identical_native_inside_order() {
+fn hull_trial_membership_equals_the_full_refit_for_unsorted_and_duplicate_rows() {
     let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
     let corners = array![[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
     let policy = GeometryWorkPolicy::default();
@@ -150,51 +147,184 @@ fn hull_trial_reuse_requires_identical_native_inside_order() {
         &policy,
     )
     .unwrap();
-    let points = array![[0.0, 0.0], [0.0, 1.0], [0.5, 0.5], [1.0, 0.0], [1.0, 1.0]];
-    let labels = array![true, true, false, true, true];
-    let full = hull.refit(points.view(), labels.view(), &policy).unwrap();
-    let region = Region::ConvexHull(hull);
-    let work = region
-        .trimming_trial_work(points.view(), labels.view(), &policy)
-        .unwrap()
-        .unwrap();
-    assert_eq!(
+    let cases = [
         (
-            work.membership_rows,
-            work.classification_calls,
-            work.region_constructions
+            array![[1.0, 1.0], [0.0, 0.0], [0.5, 0.5], [1.0, 0.0], [0.0, 1.0]],
+            array![true, true, false, true, true],
         ),
-        (5, 1, 1)
-    );
-    let trial = region
-        .trimming_trial_membership_with_policy(points.view(), labels.view(), &policy)
-        .unwrap()
-        .unwrap();
-    assert_eq!(trial, full.classify(points.view()).unwrap().is_inside);
-    let reversed = points.select(ndarray::Axis(0), &[4, 3, 2, 1, 0]);
-    assert!(
-        region
-            .trimming_trial_work(reversed.view(), labels.view(), &policy)
+        (
+            array![
+                [1.0, 1.0],
+                [0.0, 0.0],
+                [1.0, 0.0],
+                [0.0, 1.0],
+                [0.9, 0.9],
+                [0.9, 0.9]
+            ],
+            array![true, true, true, true, true, false],
+        ),
+    ];
+    let region = Region::ConvexHull(hull.clone());
+    for (points, labels) in cases {
+        let full = hull.refit(points.view(), labels.view(), &policy).unwrap();
+        let trial = region
+            .trimming_trial_membership(points.view(), labels.view(), &policy)
             .unwrap()
-            .is_none()
+            .expect("every prior inside row occurs in the trial rows");
+        assert_eq!(trial, full.classify(points.view()).unwrap().is_inside);
+    }
+    let missing = array![[0.0, 0.0], [0.5, 0.5], [1.0, 0.0], [0.0, 1.0]];
+    let labels = array![true, false, true, true];
+    assert_eq!(
+        region
+            .trimming_trial_membership(missing.view(), labels.view(), &policy)
+            .unwrap(),
+        None
     );
 }
 
-/// Protect proposal-bound certificates after narrowing; membership remains independent of cached LP rounding.
+/// Exact masks equal the applied membership of current members, without a trial region.
+/// Regression: no native helper existed, so each proposal built and classified one trial region.
 #[test]
-fn retained_planar_coordinate_optima_keep_conservative_proposal_bounds() {
+fn proposal_masks_equal_applied_membership_for_planar_and_corner_regions() {
     let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
-    let first = PlanarCut::new(array![0.3, 0.3], array![1.0, 1.0], array![1.0, 1.0]).unwrap();
-    let region = PlanarRegion::from_box(bounds.clone(), bounds, vec![first]).unwrap();
-    let before = region.sampling_box().clone();
-    let second = PlanarCut::new(array![0.2, 0.2], array![1.0, 2.0], array![1.0, 1.0]).unwrap();
-    let updated = region
-        .updated(
-            Array2::zeros((0, 2)).view(),
-            &[second],
-            false,
+    let rows = array![[0.1, 0.1], [0.2, 0.8], [0.8, 0.2], [0.5, 0.5], [0.9, 0.9]];
+    let keep = array![true, true, true, true, false];
+    let policy = GeometryWorkPolicy::default();
+    let regions = [
+        Region::Planar(
+            PlanarRegion::from_box(bounds.clone(), bounds.clone(), vec![])
+                .unwrap()
+                .with_evidence(rows.view())
+                .unwrap(),
+        ),
+        Region::CornerRemoval(
+            CornerRemovalRegion::from_box(bounds.clone(), bounds.clone(), vec![])
+                .unwrap()
+                .with_evidence(rows.view())
+                .unwrap(),
+        ),
+    ];
+    for region in regions {
+        let inside = region.classify(rows.view()).unwrap().is_inside;
+        let proposals = region
+            .propose_trimming(
+                rows.view(),
+                4,
+                keep.view(),
+                &Default::default(),
+                &Default::default(),
+                &policy,
+            )
+            .unwrap();
+        assert!(!proposals.is_empty());
+        for proposal in proposals {
+            let membership = region
+                .proposal_membership(inside.view(), proposal.removal.view())
+                .unwrap()
+                .unwrap();
+            let applied = region
+                .apply_trimming(rows.view(), keep.view(), &proposal.cut, &policy)
+                .unwrap();
+            assert_eq!(membership, applied.classify(rows.view()).unwrap().is_inside);
+        }
+    }
+    let detached = Region::CornerRemoval(
+        CornerRemovalRegion::from_box(bounds.clone(), bounds, vec![])
+            .unwrap()
+            .with_options(CornerRegionOptions {
+                detach_tolerance: 0.1,
+                ..CornerRegionOptions::default()
+            })
+            .unwrap(),
+    );
+    assert_eq!(
+        detached
+            .proposal_membership(array![true].view(), array![false].view())
+            .unwrap(),
+        None
+    );
+}
+
+/// One coordinate proposes the normal -1 first, so an exact cost tie has one documented winner.
+/// Regression: normals kept the order found, so an exact cost tie could select another cut.
+#[test]
+fn one_dimensional_planar_proposals_order_the_normals_negative_first() {
+    let rows = array![[0.5], [0.8], [0.2]];
+    let keep = array![false, true, true];
+    let proposals = planar_trimming_candidates(
+        rows.view(),
+        0,
+        keep.view(),
+        &PlanarTrimmingOptions::default(),
+    )
+    .unwrap();
+    let normals: Vec<f64> = proposals
+        .iter()
+        .map(|proposal| match &proposal.cut {
+            designopt_regions::RegionCut::Planar(cut) => cut.inward_normal()[0],
+            _ => unreachable!(),
+        })
+        .collect();
+    assert_eq!(normals, vec![-1.0, 1.0]);
+}
+
+/// An evidence refresh without cuts keeps earlier extrema and anchors of a corner region.
+/// Regression: the refresh replaced the evidence, so later shape rows lost the anchors.
+#[test]
+fn empty_cut_refresh_keeps_corner_anchors_and_earlier_extrema() {
+    let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
+    let cut = CornerCut::new(array![0.7, 0.7], array![true, true]).unwrap();
+    let region = Region::CornerRemoval(
+        CornerRemovalRegion::from_box(bounds.clone(), bounds, vec![])
+            .unwrap()
+            .with_evidence(array![[0.0, 0.0], [1.0, 0.0]].view())
+            .unwrap()
+            .updated(Array2::zeros((0, 2)).view(), &[cut], false)
+            .unwrap(),
+    );
+    let new_rows = array![[0.4, 0.4]];
+    let refreshed = region
+        .apply_trimmings(
+            new_rows.view(),
+            array![true].view(),
+            &[],
             &GeometryWorkPolicy::default(),
         )
+        .unwrap();
+    let definition = refreshed.definition().unwrap();
+    let has_row = |expected: [f64; 2]| {
+        definition
+            .samples()
+            .rows()
+            .into_iter()
+            .position(|row| row[0] == expected[0] && row[1] == expected[1])
+    };
+    assert!(has_row([0.0, 0.0]).is_some());
+    assert!(has_row([0.4, 0.4]).is_some());
+    let anchor = has_row([0.7, 0.7]).expect("the refresh keeps the anchor row");
+    assert!(definition.is_shape()[anchor]);
+}
+
+/// Axis-aligned cuts give the exact box without rounding widening.
+/// Growth with plane-direction motion gives the grown envelope. Oblique cuts stay conservative.
+/// Regression: every cut used a linear program, which widened axis-aligned faces by a rounding allowance.
+#[test]
+fn planar_sampling_box_uses_exact_axis_faces_and_keeps_conservative_oblique_bounds() {
+    let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
+    let axis = PlanarCut::new(array![0.25, 0.0], array![1.0, 0.0], array![1.0, 1.0]).unwrap();
+    let region = PlanarRegion::from_box(bounds.clone(), bounds.clone(), vec![axis]).unwrap();
+    assert_eq!(region.sampling_box().lower(), &array![0.25, 0.0]);
+    let oblique = PlanarCut::new(array![0.3, 0.3], array![1.0, 1.0], array![1.0, 1.0]).unwrap();
+    let region = PlanarRegion::from_box(bounds.clone(), bounds, vec![oblique])
+        .unwrap()
+        .with_evidence(array![[0.5, 0.5], [0.9, 0.9]].view())
+        .unwrap();
+    let before = region.sampling_box().clone();
+    assert!(before.lower().iter().all(|value| *value < 1e-12));
+    let second = PlanarCut::new(array![0.2, 0.2], array![1.0, 2.0], array![1.0, 1.0]).unwrap();
+    let updated = region
+        .updated(Array2::zeros((0, 2)).view(), &[second], false)
         .unwrap();
     assert_eq!(updated.sampling_box(), &before);
     let points = array![[0.0, 0.0], [0.0, 0.6], [0.6, 0.0], [1.0, 1.0]];
@@ -202,4 +332,16 @@ fn retained_planar_coordinate_optima_keep_conservative_proposal_bounds() {
         updated.classify(points.view()).unwrap().is_inside,
         array![false, true, true, true]
     );
+    let grown = updated
+        .expanded(0.05, &GeometryWorkPolicy::default())
+        .unwrap();
+    assert_eq!(grown.sampling_box(), grown.membership_box().unwrap());
+}
+
+/// A normalization that is not positive could reverse the retained side, so construction rejects it.
+#[test]
+fn planar_cuts_require_positive_normalization() {
+    for scale in [0.0, -1.0] {
+        assert!(PlanarCut::new(array![0.5], array![1.0], array![scale]).is_err());
+    }
 }

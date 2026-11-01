@@ -273,12 +273,10 @@ It exports no executable payload or callback.
 
 `DynamicRegion` implements `Serialize` through `export_metadata`.
 Its output includes copied bounds, evidence, capabilities, descriptor, and source identity.
-It always states `executable_in_export=false` and `portable_restore=false`.
-It contains no provider object, executable closure, or opaque cut payload.
+An export holds data only: it contains no provider object, executable closure, or opaque cut payload.
 There is no general `Deserialize` implementation for executable regions.
 
 `DynamicRegionExport::from_json` validates metadata without running callbacks.
-It rejects unsupported format versions and executable-restoration claims.
 
 Descriptors default to `RegionRestorePolicy::MetadataOnly`.
 An explicit registry dependency uses this checked configuration:

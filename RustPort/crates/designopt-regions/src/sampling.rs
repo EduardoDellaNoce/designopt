@@ -18,16 +18,16 @@ use rand_chacha::ChaCha8Rng;
 use serde::Serialize;
 use std::time::Instant;
 
-/// Explicit sampler limits and optional diagnostics.
-/// Limits apply before new work. `None` leaves a limit disabled.
+/// Rejection sampler limits and optional diagnostics.
+/// The defaults are 1000 batches per request, a batch of the requested row count, and no proposal cap.
 #[derive(Debug, Clone, Serialize)]
 pub struct RegionSamplingOptions {
-    /// Maximum region membership rows per request, including rejected proposals.
+    /// Maximum region membership rows per request, including rejected proposals. Default None, no cap.
     pub maximum_proposals: Option<usize>,
-    /// Maximum proposal batches per request.
+    /// Maximum proposal batches per request. Default 1000. None disables this cap.
     pub maximum_batches: Option<usize>,
-    /// Positive proposal batch size. The final batch never exceeds the remaining requested rows.
-    pub batch_size: usize,
+    /// Positive maximum proposal rows per batch. Default None, so one batch holds the requested row count.
+    pub batch_size: Option<usize>,
     /// Maximum rejected rows retained as padding. Zero avoids their storage.
     pub maximum_padding: usize,
     /// Retain cumulative acceptance/work history when true.
@@ -35,20 +35,22 @@ pub struct RegionSamplingOptions {
 }
 
 impl Default for RegionSamplingOptions {
-    /// Leave proposal work unlimited and retain no optional arrays.
-    /// Set explicit caps when empty or very small regions are possible.
+    /// Return 1000 batches of the requested row count, no proposal cap, and no optional arrays.
+    /// An empty region therefore ends with an error after at most `1000 * count` proposals.
     fn default() -> Self {
         Self {
             maximum_proposals: None,
-            maximum_batches: None,
-            batch_size: 1024,
+            maximum_batches: Some(1000),
+            batch_size: None,
             maximum_padding: 0,
             retain_history: false,
         }
     }
 }
 
-/// Ordinary sampler completion or a declared work limit. A partial sample is never marked complete.
+/// Completion or work limit of a sampler result. A partial sample is never marked complete.
+/// Rejection sampling raises a `WorkLimit` geometry error instead of a partial result.
+/// Hit-and-run and custom providers report their limits with these values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RegionSamplingTermination {
@@ -75,7 +77,7 @@ pub struct RegionSamplingRecord {
     pub batches: usize,
 }
 
-/// Feasible rows, optional rejected padding, and truthful sampler work signals.
+/// Rows inside the region, optional rejected padding, and truthful sampler work signals.
 #[derive(Debug, Clone, Serialize)]
 pub struct RegionSamplingResult {
     /// Accepted finite rows. A limited request can return fewer than requested.
@@ -136,12 +138,16 @@ pub fn sample_region(
     sample_rejection(region, count, rng, options)
 }
 
-/// Draw independent uniform feasible rows by rejecting uniform proposal-box rows outside the region.
+/// Draw independent uniform rows inside the region by rejecting uniform proposal-box rows outside it.
 ///
 /// Require a positive batch size and a proposal box containing every accepted point.
-/// Return partial rows and an explicit stop reason when a caller work limit is reached.
-/// With disabled limits, an empty or zero-measure region can keep this operation running indefinitely.
-/// Padding records rejected rows only. It does not become model-feasible evidence.
+/// The result holds exactly `count` rows. Each batch holds `min(count, batch_size, remaining proposals)` rows.
+/// Rows after the last needed accepted row are unused, so they do not become padding.
+/// An exhausted limit returns unavailable geometry with status `WorkLimit` and no partial sample, as the Python implementation raises an error.
+/// Such an error does not prove that the region is empty. Its message states the limit and the counts.
+/// The default of 1000 batches ends a request for an empty or zero-measure region.
+/// If every limit is disabled, such a request does not end.
+/// Padding records rejected rows only. It does not show that a requirement is met or violated.
 pub fn sample_rejection<R: CandidateRegion + ?Sized>(
     region: &R,
     count: usize,
@@ -157,7 +163,7 @@ pub fn sample_rejection<R: CandidateRegion + ?Sized>(
             "dynamic region does not declare proposal-restricted rejection sampling",
         ));
     }
-    if options.batch_size == 0 {
+    if options.batch_size == Some(0) {
         return Err(RegionError::InvalidInput(
             "sampling batch_size must be positive".into(),
         ));
@@ -173,23 +179,33 @@ pub fn sample_rejection<R: CandidateRegion + ?Sized>(
     let mut proposals = 0usize;
     let mut batches = 0usize;
     let mut history = options.retain_history.then(Vec::new);
-    let mut termination = RegionSamplingTermination::Complete;
     while accepted < count {
-        if options
+        let limit = if options.maximum_batches.is_some_and(|cap| batches >= cap) {
+            Some("batch")
+        } else if options
             .maximum_proposals
             .is_some_and(|cap| proposals >= cap)
         {
-            termination = RegionSamplingTermination::ProposalLimit;
-            break;
-        }
-        if options.maximum_batches.is_some_and(|cap| batches >= cap) {
-            termination = RegionSamplingTermination::BatchLimit;
-            break;
+            Some("proposal")
+        } else {
+            None
+        };
+        if let Some(limit) = limit {
+            return Err(unavailable(
+                GeometryStatus::WorkLimit,
+                format!(
+                    "rejection sampling reached its {limit} limit after {batches} batches and {proposals} proposals; accepted {accepted} of {count} rows"
+                ),
+            ));
         }
         let remaining = options
             .maximum_proposals
             .map_or(usize::MAX, |cap| cap - proposals);
-        let batch_count = options.batch_size.min(count - accepted).min(remaining);
+        let batch_count = options
+            .batch_size
+            .unwrap_or(count)
+            .min(count)
+            .min(remaining);
         let points = sample_box(region.sampling_box(), batch_count, rng)?;
         let labels = region.classify(points.view())?.is_inside;
         proposals = proposals
@@ -197,6 +213,9 @@ pub fn sample_rejection<R: CandidateRegion + ?Sized>(
             .ok_or_else(|| RegionError::InvalidInput("sampler work counter overflowed".into()))?;
         batches += 1;
         for (i, row) in points.rows().into_iter().enumerate() {
+            if accepted == count {
+                break;
+            }
             if labels[i] {
                 samples.extend(row.iter().copied());
                 accepted += 1;
@@ -219,7 +238,7 @@ pub fn sample_rejection<R: CandidateRegion + ?Sized>(
         attempted_count: proposals,
         batches,
         direction_draws: 0,
-        termination,
+        termination: RegionSamplingTermination::Complete,
         history,
         elapsed_seconds: start.elapsed().as_secs_f64(),
     })
@@ -238,8 +257,12 @@ pub struct HitAndRunOptions {
     pub maximum_seed_proposals: usize,
     /// Optional finite initial point. It must pass region membership.
     pub initial_point: Option<Array1<f64>>,
-    /// Membership budget and optional history/padding. The batch cap counts completed chain transitions.
-    pub sampling: RegionSamplingOptions,
+    /// Maximum membership rows per request, including seed rows. Default None, no cap.
+    pub maximum_proposals: Option<usize>,
+    /// Maximum completed chain transitions per request. Default None, no cap.
+    pub maximum_transitions: Option<usize>,
+    /// Retain cumulative acceptance and work history when true. Default false.
+    pub retain_history: bool,
 }
 
 impl Default for HitAndRunOptions {
@@ -251,15 +274,19 @@ impl Default for HitAndRunOptions {
             maximum_direction_attempts: 100,
             maximum_seed_proposals: 10_000,
             initial_point: None,
-            sampling: RegionSamplingOptions::default(),
+            maximum_proposals: None,
+            maximum_transitions: None,
+            retain_history: false,
         }
     }
 }
 
-/// Draw feasible rows with exact bounded line chords for all native region variants.
+/// Draw rows inside a native region with a hit-and-run Markov chain over bounded line chords.
 ///
 /// Gaussian directions are isotropic in unit-domain coordinates. Each transition samples uniformly
 /// from all retained line intervals. Corner cuts can split a chord into disconnected intervals.
+/// Chords use the nominal planes and an explicit tolerance. The automatic rounding allowance of membership
+/// can accept a slightly longer chord, so a chord can be shorter than the accepted set by a rounding amount.
 /// A bounded seed search or explicit seed initializes the chain. Every returned row passes membership.
 /// Finite burn-in and thinning do not prove mixing or independence. Limits return partial output.
 pub fn sample_hit_and_run(
@@ -274,12 +301,9 @@ pub fn sample_hit_and_run(
             "dynamic hit-and-run requires a provider for complete line intervals; proposal bounds are insufficient",
         ));
     }
-    if options.thinning == 0
-        || options.maximum_direction_attempts == 0
-        || options.sampling.batch_size == 0
-    {
+    if options.thinning == 0 || options.maximum_direction_attempts == 0 {
         return Err(RegionError::InvalidInput(
-            "hit-and-run thinning, direction attempts, and batch size must be positive".into(),
+            "hit-and-run thinning and direction attempts must be positive".into(),
         ));
     }
     let start = Instant::now();
@@ -292,7 +316,7 @@ pub fn sample_hit_and_run(
         batches: 0,
         direction_draws: 0,
         termination: RegionSamplingTermination::Complete,
-        history: options.sampling.retain_history.then(Vec::new),
+        history: options.retain_history.then(Vec::new),
         elapsed_seconds: 0.0,
     };
     if count == 0 {
@@ -305,7 +329,7 @@ pub fn sample_hit_and_run(
                 "hit-and-run seed dimension or values are invalid".into(),
             ));
         }
-        if options.sampling.maximum_proposals == Some(0) {
+        if options.maximum_proposals == Some(0) {
             result.termination = RegionSamplingTermination::ProposalLimit;
             return Ok(result);
         }
@@ -324,7 +348,6 @@ pub fn sample_hit_and_run(
                 continue;
             }
             if options
-                .sampling
                 .maximum_proposals
                 .is_some_and(|cap| result.attempted_count >= cap)
             {
@@ -338,37 +361,42 @@ pub fn sample_hit_and_run(
         }
     }
     if seed.is_none() {
-        let available =
-            options
-                .sampling
-                .maximum_proposals
-                .map_or(options.maximum_seed_proposals, |cap| {
-                    cap.saturating_sub(result.attempted_count)
-                        .min(options.maximum_seed_proposals)
-                });
+        let available = options
+            .maximum_proposals
+            .map_or(options.maximum_seed_proposals, |cap| {
+                cap.saturating_sub(result.attempted_count)
+                    .min(options.maximum_seed_proposals)
+            });
         let seed_options = RegionSamplingOptions {
             maximum_proposals: Some(available),
             maximum_batches: None,
-            batch_size: options.sampling.batch_size,
+            batch_size: None,
             maximum_padding: 0,
             retain_history: false,
         };
-        let found = sample_rejection(region, 1, rng, &seed_options)?;
-        result.attempted_count += found.attempted_count;
-        if found.samples.nrows() == 1 {
-            seed = Some(found.samples.row(0).to_owned());
-        } else {
-            result.termination = if options
-                .sampling
-                .maximum_proposals
-                .is_some_and(|cap| result.attempted_count >= cap)
-            {
-                RegionSamplingTermination::ProposalLimit
-            } else {
-                RegionSamplingTermination::NoSeed
-            };
-            result.elapsed_seconds = start.elapsed().as_secs_f64();
-            return Ok(result);
+        match sample_rejection(region, 1, rng, &seed_options) {
+            Ok(found) => {
+                result.attempted_count += found.attempted_count;
+                seed = Some(found.samples.row(0).to_owned());
+            }
+            // The only limit of this request is `available` proposals, and all of them ran.
+            Err(RegionError::GeometryUnavailable {
+                status: GeometryStatus::WorkLimit,
+                ..
+            }) => {
+                result.attempted_count += available;
+                result.termination = if options
+                    .maximum_proposals
+                    .is_some_and(|cap| result.attempted_count >= cap)
+                {
+                    RegionSamplingTermination::ProposalLimit
+                } else {
+                    RegionSamplingTermination::NoSeed
+                };
+                result.elapsed_seconds = start.elapsed().as_secs_f64();
+                return Ok(result);
+            }
+            Err(error) => return Err(error),
         }
     }
     let mut current =
@@ -384,8 +412,7 @@ pub fn sample_hit_and_run(
     let mut samples = Vec::new();
     'chain: for step in 0..transitions {
         if options
-            .sampling
-            .maximum_batches
+            .maximum_transitions
             .is_some_and(|cap| result.batches >= cap)
         {
             result.termination = RegionSamplingTermination::BatchLimit;
@@ -394,7 +421,6 @@ pub fn sample_hit_and_run(
         let mut completed = false;
         for _ in 0..options.maximum_direction_attempts {
             if options
-                .sampling
                 .maximum_proposals
                 .is_some_and(|cap| result.attempted_count >= cap)
             {
@@ -763,7 +789,7 @@ fn normal_upper_tail(z: f64) -> f64 {
     0.5 * factor * value
 }
 
-/// Calculate every retained line interval through a feasible point for a native bounded region.
+/// Calculate every retained line interval through an inside point of a native bounded region.
 /// The line is `point + t * direction`. Half-spaces clip one interval; corner cuts subtract open intervals.
 fn line_intervals(
     region: &Region,
@@ -794,17 +820,24 @@ fn line_intervals(
     };
     match region {
         Region::ConvexHull(hull) => {
+            // Use the classification planes, so the chord follows the same offsets as membership.
+            let (references, normals, offsets) = hull.classification_planes();
             let widths = region.bounds().lengths();
-            let unit = Array1::from_shape_fn(point.len(), |j| {
-                (point[j] - region.bounds().lower()[j]) / widths[j]
-            });
-            let unit_direction = &direction / &widths;
-            for face in hull.facets() {
+            let normalize = hull.options().normalize_variables;
+            let tolerance = hull.classification_tolerance().unwrap_or(0.0);
+            for facet in 0..offsets.len() {
+                let mut projection = 0.0;
+                let mut slope = 0.0;
+                for j in 0..point.len() {
+                    let scale = if normalize { widths[j] } else { 1.0 };
+                    projection += (point[j] - references[[facet, j]]) / scale * normals[[facet, j]];
+                    slope += direction[j] / scale * normals[[facet, j]];
+                }
                 clip(
                     &mut low,
                     &mut high,
-                    face.normal.dot(&unit) - face.offset - hull.facet_unit_tolerance(face),
-                    face.normal.dot(&unit_direction),
+                    projection - offsets[facet] - tolerance,
+                    slope,
                 );
             }
         }

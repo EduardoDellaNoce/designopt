@@ -6,7 +6,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::base::{check_work, unavailable};
+use crate::base::{check_work, linear_program_iteration_limit, unavailable};
 use crate::cuts::combination_count;
 use crate::{
     CandidateRegion, CornerRemovalRegion, GeometryStatus, GeometryWorkPolicy, Region, RegionError,
@@ -44,7 +44,7 @@ fn rounded_box(domain: &DesignBox, bounds: &DesignBox, digits: u32) -> RegionRes
     let scale = 10.0_f64.powi(digits as i32);
     Ok(domain
         .unit_coordinates(bounds.as_array().view())?
-        .mapv(|value| (value * scale).round_ties_even() / scale))
+        .mapv(|value| (value * scale).round() / scale))
 }
 
 /// Refuse a nominal-boundary comparison when positive configured tolerance changes the accepted set.
@@ -79,7 +79,7 @@ fn rounded_vertices(vertices: ConvexVertices, digits: u32) -> RegionResult<Conve
         .into_iter()
         .map(|row| {
             row.iter()
-                .map(|value| exact_float((value * scale).round_ties_even() / scale))
+                .map(|value| exact_float((value * scale).round() / scale))
                 .collect()
         })
         .collect();
@@ -132,7 +132,9 @@ fn directed_vertex_distance(
     // Degenerate distance models retain Bland's pivot rule independently of the public solver default.
     // Endpoint certification still decides success; feasible points alone do not prove a minimum.
     let options = SimplexOptions {
-        max_iterations: policy.maximum_linear_program_iterations,
+        max_iterations: policy
+            .maximum_linear_program_iterations
+            .unwrap_or_else(|| linear_program_iteration_limit(2 * dimension + 1, variables)),
         pivot_rule: PivotRule::Bland,
         feasibility_tolerance: LP_TOLERANCE,
         optimality_tolerance: LP_TOLERANCE,
@@ -731,7 +733,6 @@ fn convex_vertices(
             .collect();
         let corners = corner_count(active.len())?;
         check_work(corners, policy.maximum_cells, "convex box vertices")?;
-        check_work(corners, policy.maximum_candidates, "convex box vertices")?;
         check_matrix_allocation(corners, polytope.bounds.dimension())?;
         work.cells = work.cells.saturating_add(corners);
         let vertices = (0..corners)
@@ -1005,102 +1006,6 @@ fn model_conversion_error() -> RegionError {
         GeometryStatus::ArithmeticUnavailable,
         "plane coefficient conversion cannot certify bounded geometry within the supported coordinate tolerance",
     )
-}
-
-/// Return the largest source-vertex distance to a convex target by solving one minimax program per source row.
-#[allow(
-    dead_code,
-    reason = "Keep the exact half-space diagnostic solver beside rounded comparison geometry."
-)]
-fn directed_convex_distance(
-    source: &ConvexVertices,
-    target: &ConvexPolytope,
-    policy: &GeometryWorkPolicy,
-    work: &mut ComparisonWork,
-) -> RegionResult<f64> {
-    let dimension = source.points.ncols();
-    let variables = dimension + 1;
-    let mut lower = Array1::zeros(variables);
-    let mut upper = Array1::ones(variables);
-    for j in 0..dimension {
-        lower[j] = target.bounds.lower()[j];
-        upper[j] = target.bounds.upper()[j];
-    }
-    let mut objective = Array1::zeros(variables);
-    objective[dimension] = 1.0;
-    let count = target.normals.len() + 2 * dimension;
-    let mut matrix = Array2::zeros((count, variables));
-    let mut rhs = Array1::zeros(count);
-    for (i, (normal, &offset)) in target.normals.iter().zip(&target.offsets).enumerate() {
-        for j in 0..dimension {
-            matrix[[i, j]] = normal[j];
-        }
-        rhs[i] = offset;
-    }
-    for j in 0..dimension {
-        let i = target.normals.len() + 2 * j;
-        matrix[[i, j]] = 1.0;
-        matrix[[i, dimension]] = -1.0;
-        matrix[[i + 1, j]] = -1.0;
-        matrix[[i + 1, dimension]] = -1.0;
-    }
-    let constraints =
-        LinearConstraints::new(matrix, rhs, Array2::zeros((0, variables)), Array1::zeros(0))?;
-    let mut program = LinearProgram::new(objective, ProgramBounds::new(lower, upper)?)?;
-    program.constraints = constraints;
-    let options = SimplexOptions {
-        max_iterations: policy.maximum_linear_program_iterations,
-        pivot_rule: PivotRule::Bland,
-        feasibility_tolerance: LP_TOLERANCE,
-        optimality_tolerance: LP_TOLERANCE,
-        retain_history: false,
-    };
-    let mut largest = 0.0_f64;
-    for (index, point) in source.points.rows().into_iter().enumerate() {
-        for j in 0..dimension {
-            let i = target.normals.len() + 2 * j;
-            program.constraints.inequality_rhs[i] = point[j];
-            program.constraints.inequality_rhs[i + 1] = -point[j];
-        }
-        work.solves += 1;
-        let result = solve_linear_program(&program, &options)?;
-        work.pivots = work.pivots.saturating_add(result.n_iterations);
-        if result.status == OptimizationStatus::MaxIterations {
-            return Err(unavailable(
-                GeometryStatus::WorkLimit,
-                "convex distance reached its simplex pivot cap",
-            ));
-        }
-        if result.status != OptimizationStatus::Optimal
-            || !result.success
-            || result.feasible != Some(true)
-        {
-            return Err(unavailable(
-                GeometryStatus::ArithmeticUnavailable,
-                format!(
-                    "convex distance lacks an optimality certificate: {}",
-                    result.message
-                ),
-            ));
-        }
-        let distance = result.objective_value.ok_or_else(|| {
-            unavailable(
-                GeometryStatus::ArithmeticUnavailable,
-                "convex distance objective is unavailable",
-            )
-        })?;
-        if !distance.is_finite()
-            || distance < 0.0
-            || (distance == 0.0 && !exact_model_inside(&target.nominal, &source.nominal[index]))
-        {
-            return Err(unavailable(
-                GeometryStatus::ArithmeticUnavailable,
-                "convex distance cannot represent a nonzero separation",
-            ));
-        }
-        largest = largest.max(distance);
-    }
-    Ok(largest)
 }
 
 /// Form the exact plane offset sum(direction*(domain_lower-anchor)) without floating-point conversion.
@@ -1410,8 +1315,8 @@ fn face_row(axis: usize, plane: f64, lower: &[f64], upper: &[f64]) -> Vec<f64> {
 fn canonical_faces(mut rows: Vec<Vec<f64>>, digits: u32) -> Vec<Vec<f64>> {
     for row in &mut rows {
         for value in row {
-            let rounded = (*value * 10.0_f64.powi(digits as i32)).round_ties_even()
-                / 10.0_f64.powi(digits as i32);
+            let rounded =
+                (*value * 10.0_f64.powi(digits as i32)).round() / 10.0_f64.powi(digits as i32);
             *value = if rounded == 0.0 { 0.0 } else { rounded };
         }
     }

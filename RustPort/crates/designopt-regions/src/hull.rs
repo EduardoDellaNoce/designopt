@@ -1,7 +1,11 @@
 //! Full-dimensional convex hulls from an incremental visible-facet algorithm.
 //!
-//! Fit in unit-domain coordinates. Start with an affine-independent simplex.
-//! Insert each remaining point by replacing visible facets with facets on the horizon.
+//! A rank test in the fit coordinates decides whether the evidence is full-dimensional.
+//! `normalize_variables` selects those coordinates.
+//! The facets are then built in the coordinates of the evidence box. A hull is invariant under this
+//! coordinate scaling, so the scaling changes rounding only. It makes the construction tolerances relative to the evidence.
+//! The construction starts with an affine-independent simplex.
+//! It inserts each remaining point by replacing visible facets with facets on the horizon.
 //! The horizon contains ridges shared by one visible and one retained facet.
 //! A final closed-boundary and point-containment check rejects inconsistent geometry.
 
@@ -9,8 +13,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::base::{
-    check_work, classify_box, evidence_box, unavailable, validate_domain, validate_points,
-    validate_rate,
+    check_work, classify_box, evidence_box, sorted_unique_last_rows, unavailable, validate_domain,
+    validate_points, validate_rate,
 };
 use crate::{
     CandidateRegion, GeometryStatus, GeometryWorkPolicy, RegionClassification, RegionDefinition,
@@ -61,7 +65,7 @@ impl ConvexHullRegion {
     ///
     /// Inputs have one row per sample and one column per domain coordinate.
     /// Require at least `dimension + 1` affine-independent inside rows within the domain.
-    /// Normalize by domain widths before the incremental hull calculation.
+    /// The rank test uses physical coordinates. Use `fit_with_options` to select domain-normalized coordinates.
     /// Return retained evidence, boundary facets, and ambient volume.
     /// Near-degenerate facets and inconsistent boundaries return unavailable geometry.
     /// The policy limits live facets before each complete insertion; it does not approximate the hull.
@@ -109,83 +113,47 @@ impl ConvexHullRegion {
             (points[[i, j]] - bounds.lower()[j]) / widths[j]
         });
         validate_points(unit.view(), dimension)?;
+        let fit_points = if options.normalize_variables {
+            unit.view()
+        } else {
+            points.view()
+        };
+        if !has_full_affine_rank(fit_points)? {
+            return Err(unavailable(
+                GeometryStatus::Degenerate,
+                "inside hull evidence lacks full affine rank in the fit coordinates",
+            ));
+        }
+        // A positive rank proves positive evidence spans. Construction tolerances are relative to these spans.
+        let spans = envelope.lengths();
+        let scaled = Array2::from_shape_fn(points.dim(), |(i, j)| {
+            (points[[i, j]] - envelope.lower()[j]) / spans[j]
+        });
+        validate_points(scaled.view(), dimension)?;
         let tolerance = 128.0 * f64::EPSILON * (dimension as f64).powf(1.5);
-        let initial = initial_simplex(unit.view(), tolerance)?;
-        let mut interior = Array1::zeros(dimension);
-        for &i in &initial {
-            interior += &(&unit.row(i) / (dimension + 1) as f64);
-        }
-
-        let mut facets = Vec::new();
-        check_work(dimension + 1, policy.maximum_facets, "initial hull facets")?;
-        for omitted in 0..initial.len() {
-            let face: Vec<usize> = initial
-                .iter()
-                .enumerate()
-                .filter_map(|(j, &i)| (j != omitted).then_some(i))
-                .collect();
-            facets.push(make_facet(unit.view(), face, interior.view(), tolerance)?);
-        }
-        for point in 0..unit.nrows() {
-            if initial.contains(&point) {
-                continue;
-            }
-            let visible: Vec<bool> = facets
-                .iter()
-                .map(|face| face.normal.dot(&unit.row(point)) - face.offset > tolerance)
-                .collect();
-            if !visible.iter().any(|v| *v) {
-                continue;
-            }
-            // Internal ridges occur twice among visible facets. Horizon ridges occur once.
-            let mut ridges: BTreeMap<Vec<usize>, usize> = BTreeMap::new();
-            for (face, &is_visible) in facets.iter().zip(&visible) {
-                if !is_visible {
-                    continue;
-                }
-                for omitted in 0..dimension {
-                    let mut ridge: Vec<usize> = face
-                        .vertices
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(j, &i)| (j != omitted).then_some(i))
-                        .collect();
-                    ridge.sort_unstable();
-                    *ridges.entry(ridge).or_default() += 1;
+        let (mut facets, mut interior) = build_facets(scaled.view(), tolerance, policy)?;
+        validate_hull(scaled.view(), &facets, tolerance)?;
+        // A point in the middle of a flat face is not a vertex, so it is dropped.
+        // Growth moves every vertex, so such a point would otherwise bulge past its neighbors.
+        let extreme = extreme_points(scaled.nrows(), &facets, dimension, tolerance);
+        if extreme.len() < facet_vertices(&facets).len()
+            && let Ok((simplified, center)) =
+                build_facets(scaled.select(Axis(0), &extreme).view(), tolerance, policy)
+        {
+            let mut simplified = simplified;
+            for face in &mut simplified {
+                for vertex in &mut face.vertices {
+                    *vertex = extreme[*vertex];
                 }
             }
-            if ridges.values().any(|&count| count > 2) {
-                return Err(unavailable(
-                    GeometryStatus::HullConsistency,
-                    "visible hull ridges do not form a manifold",
-                ));
+            // A failed check keeps the complete triangulation, which describes the same set.
+            if validate_hull(scaled.view(), &simplified, tolerance).is_ok() {
+                facets = simplified;
+                interior = center;
             }
-            let horizon: Vec<Vec<usize>> = ridges
-                .into_iter()
-                .filter_map(|(ridge, count)| (count == 1).then_some(ridge))
-                .collect();
-            let retained = facets.len() - visible.iter().filter(|v| **v).count();
-            check_work(
-                retained.checked_add(horizon.len()).ok_or_else(|| {
-                    unavailable(GeometryStatus::WorkLimit, "hull facet count overflowed")
-                })?,
-                policy.maximum_facets,
-                "hull insertion facets",
-            )?;
-            let mut updated: Vec<HullFacet> = facets
-                .into_iter()
-                .zip(visible)
-                .filter_map(|(face, remove)| (!remove).then_some(face))
-                .collect();
-            for mut ridge in horizon {
-                ridge.push(point);
-                updated.push(make_facet(unit.view(), ridge, interior.view(), tolerance)?);
-            }
-            facets = updated;
         }
-        validate_hull(unit.view(), &facets, tolerance)?;
         // Each boundary simplex and the fixed interior point form a disjoint volume cone.
-        let mut unit_measure = 0.0;
+        let mut scaled_measure = 0.0;
         let mut compensation = 0.0;
         let factorial = (1..=dimension)
             .try_fold(1.0_f64, |product, i| {
@@ -200,7 +168,7 @@ impl ConvexHullRegion {
             })?;
         for face in &facets {
             let matrix = DMatrix::from_fn(dimension, dimension, |row, col| {
-                unit[[face.vertices[col], row]] - interior[row]
+                scaled[[face.vertices[col], row]] - interior[row]
             });
             let cone = matrix.determinant().abs() / factorial;
             if !cone.is_finite() || cone == 0.0 {
@@ -210,24 +178,38 @@ impl ConvexHullRegion {
                 ));
             }
             let adjusted = cone - compensation;
-            let next = unit_measure + adjusted;
-            compensation = (next - unit_measure) - adjusted;
-            unit_measure = next;
+            let next = scaled_measure + adjusted;
+            compensation = (next - scaled_measure) - adjusted;
+            scaled_measure = next;
         }
-        let log_measure = unit_measure.ln() + widths.iter().map(|v| v.ln()).sum::<f64>();
-        let measure = log_measure.exp();
+        let measure = physical_measure(scaled_measure, spans.view());
         if !measure.is_finite() || measure <= 0.0 {
             return Err(unavailable(
                 GeometryStatus::ArithmeticUnavailable,
                 "physical hull measure is unrepresentable",
             ));
         }
-        let indices: Vec<usize> = facets
-            .iter()
-            .flat_map(|face| face.vertices.iter().copied())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        for face in &mut facets {
+            // A plane normal transforms with the inverse of the coordinate scale.
+            let normal =
+                Array1::from_shape_fn(dimension, |j| face.normal[j] * widths[j] / spans[j]);
+            let largest = normal
+                .iter()
+                .fold(0.0_f64, |value, entry| value.max(entry.abs()));
+            let normal = normal.mapv(|entry| entry / largest);
+            let norm = normal
+                .iter()
+                .fold(0.0_f64, |value, entry| value.hypot(*entry));
+            face.normal = normal.mapv(|entry| entry / norm);
+            face.offset = face.normal.dot(&unit.row(face.vertices[0]));
+            if !face.offset.is_finite() || face.normal.iter().any(|entry| !entry.is_finite()) {
+                return Err(unavailable(
+                    GeometryStatus::ArithmeticUnavailable,
+                    "unit-domain hull normal is unavailable",
+                ));
+            }
+        }
+        let indices = facet_vertices(&facets);
         let mut remap = vec![usize::MAX; unit.nrows()];
         for (new, &old) in indices.iter().enumerate() {
             remap[old] = new;
@@ -346,11 +328,11 @@ impl CandidateRegion for ConvexHullRegion {
     }
     fn classify(&self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
         if !self.fitted {
-            return classify_box(&self.envelope, &self.bounds, samples);
+            return classify_box(&self.envelope, samples);
         }
         let deficits = self.facet_deficits(samples, None)?;
         let (inside, score) = self.options.scoring.score(deficits.view())?;
-        let mut result = classify_box(&self.bounds, &self.bounds, samples)?;
+        let mut result = classify_box(&self.bounds, samples)?;
         for i in 0..samples.nrows() {
             result.is_inside[i] &= inside[i];
             result.score[i] = result.score[i].max(score[i]);
@@ -422,14 +404,195 @@ impl CandidateRegion for ConvexHullRegion {
                     + (row[j] + step * direction[j]).clamp(0.0, 1.0) * widths[j];
             }
         }
-        Self::fit(
+        let unique = expanded.select(Axis(0), &sorted_unique_last_rows(expanded.view()));
+        Self::fit_with_options(
             self.bounds.clone(),
-            expanded.view(),
-            Array1::from_elem(expanded.nrows(), true).view(),
+            unique.view(),
+            Array1::from_elem(unique.nrows(), true).view(),
             policy,
-        )?
-        .with_options(self.options.clone())
+            self.options.clone(),
+        )
     }
+}
+
+/// Return whether finite rows span every coordinate.
+///
+/// One coordinate needs distinct extrema. More coordinates use the differences from the first row.
+/// A singular value counts when it exceeds `max(rows, columns) * eps(largest singular value)`.
+/// The tolerance follows the supplied coordinate scales, so strongly different units can hide an independent direction.
+/// Return unavailable arithmetic when a difference is not finite.
+fn has_full_affine_rank(points: ArrayView2<'_, f64>) -> RegionResult<bool> {
+    let (rows, dimension) = points.dim();
+    if dimension == 1 {
+        let column = points.column(0);
+        return Ok(column.iter().copied().fold(f64::INFINITY, f64::min)
+            < column.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+    }
+    let offsets = DMatrix::from_fn(rows, dimension, |i, j| points[[i, j]] - points[[0, j]]);
+    if offsets.iter().any(|value| !value.is_finite()) {
+        return Err(unavailable(
+            GeometryStatus::ArithmeticUnavailable,
+            "hull point offsets exceed the floating-point range",
+        ));
+    }
+    let singular_values = offsets.svd(false, false).singular_values;
+    let largest = singular_values
+        .iter()
+        .copied()
+        .fold(0.0_f64, |value, entry| value.max(entry));
+    let tolerance = rows.max(dimension) as f64 * (largest.next_up() - largest);
+    Ok(singular_values
+        .iter()
+        .filter(|value| **value > tolerance)
+        .count()
+        == dimension)
+}
+
+/// Build simplicial facets of finite full-rank rows with incremental visible-facet insertion.
+/// Return the facets, whose vertices index `points`, and the interior point of the initial simplex.
+/// The policy limits live facets before each complete insertion. It does not approximate the hull.
+fn build_facets(
+    points: ArrayView2<'_, f64>,
+    tolerance: f64,
+    policy: &GeometryWorkPolicy,
+) -> RegionResult<(Vec<HullFacet>, Array1<f64>)> {
+    let dimension = points.ncols();
+    let initial = initial_simplex(points, tolerance)?;
+    let mut interior = Array1::zeros(dimension);
+    for &i in &initial {
+        interior += &(&points.row(i) / (dimension + 1) as f64);
+    }
+    let mut facets = Vec::new();
+    check_work(dimension + 1, policy.maximum_facets, "initial hull facets")?;
+    for omitted in 0..initial.len() {
+        let face: Vec<usize> = initial
+            .iter()
+            .enumerate()
+            .filter_map(|(j, &i)| (j != omitted).then_some(i))
+            .collect();
+        facets.push(make_facet(points, face, interior.view(), tolerance)?);
+    }
+    for point in 0..points.nrows() {
+        if initial.contains(&point) {
+            continue;
+        }
+        let visible: Vec<bool> = facets
+            .iter()
+            .map(|face| face.normal.dot(&points.row(point)) - face.offset > tolerance)
+            .collect();
+        if !visible.iter().any(|v| *v) {
+            continue;
+        }
+        // Internal ridges occur twice among visible facets. Horizon ridges occur once.
+        let mut ridges: BTreeMap<Vec<usize>, usize> = BTreeMap::new();
+        for (face, &is_visible) in facets.iter().zip(&visible) {
+            if !is_visible {
+                continue;
+            }
+            for omitted in 0..dimension {
+                let mut ridge: Vec<usize> = face
+                    .vertices
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(j, &i)| (j != omitted).then_some(i))
+                    .collect();
+                ridge.sort_unstable();
+                *ridges.entry(ridge).or_default() += 1;
+            }
+        }
+        if ridges.values().any(|&count| count > 2) {
+            return Err(unavailable(
+                GeometryStatus::HullConsistency,
+                "visible hull ridges do not form a manifold",
+            ));
+        }
+        let horizon: Vec<Vec<usize>> = ridges
+            .into_iter()
+            .filter_map(|(ridge, count)| (count == 1).then_some(ridge))
+            .collect();
+        let retained = facets.len() - visible.iter().filter(|v| **v).count();
+        check_work(
+            retained.checked_add(horizon.len()).ok_or_else(|| {
+                unavailable(GeometryStatus::WorkLimit, "hull facet count overflowed")
+            })?,
+            policy.maximum_facets,
+            "hull insertion facets",
+        )?;
+        let mut updated: Vec<HullFacet> = facets
+            .into_iter()
+            .zip(visible)
+            .filter_map(|(face, remove)| (!remove).then_some(face))
+            .collect();
+        for mut ridge in horizon {
+            ridge.push(point);
+            updated.push(make_facet(points, ridge, interior.view(), tolerance)?);
+        }
+        facets = updated;
+    }
+    Ok((facets, interior))
+}
+
+/// Return the sorted point indices that occur as facet vertices.
+fn facet_vertices(facets: &[HullFacet]) -> Vec<usize> {
+    facets
+        .iter()
+        .flat_map(|face| face.vertices.iter().copied())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// Return the sorted facet vertices whose incident facet normals span every coordinate.
+/// The normals at a vertex in the middle of a flat face or a straight edge span fewer coordinates.
+/// Such a point lies in the hull of the other vertices, so the hull does not need it.
+fn extreme_points(
+    point_count: usize,
+    facets: &[HullFacet],
+    dimension: usize,
+    tolerance: f64,
+) -> Vec<usize> {
+    let mut incident: Vec<Vec<usize>> = vec![Vec::new(); point_count];
+    for (index, face) in facets.iter().enumerate() {
+        for &vertex in &face.vertices {
+            incident[vertex].push(index);
+        }
+    }
+    let mut extreme = Vec::new();
+    for (vertex, faces) in incident.iter().enumerate() {
+        let mut basis: Vec<Array1<f64>> = Vec::new();
+        for &face in faces {
+            if basis.len() == dimension {
+                break;
+            }
+            let mut residual = facets[face].normal.clone();
+            for _ in 0..2 {
+                for vector in &basis {
+                    let projection = residual.dot(vector);
+                    residual -= &(vector * projection);
+                }
+            }
+            let norm = residual.iter().fold(0.0_f64, |norm, &v| norm.hypot(v));
+            if norm > tolerance {
+                basis.push(residual / norm);
+            }
+        }
+        if basis.len() == dimension {
+            extreme.push(vertex);
+        }
+    }
+    extreme
+}
+
+/// Convert a measure in evidence-box coordinates to a physical measure by a direct product.
+/// A logarithm sum replaces the product only when the product in this order overflows or underflows.
+fn physical_measure(scaled_measure: f64, spans: ArrayView1<'_, f64>) -> f64 {
+    let direct = spans
+        .iter()
+        .fold(scaled_measure, |product, span| product * span);
+    if direct.is_finite() && direct > 0.0 {
+        return direct;
+    }
+    (scaled_measure.ln() + spans.iter().map(|span| span.ln()).sum::<f64>()).exp()
 }
 
 /// Select a full-dimensional initial simplex with pivoted, twice-orthogonalized residuals.
