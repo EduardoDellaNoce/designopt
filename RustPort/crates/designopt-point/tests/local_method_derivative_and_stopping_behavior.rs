@@ -1,11 +1,11 @@
-//! Protect intentional point-local changes from the pinned Python development target.
+//! Protect local-method derivative sharing, stencil preflight, restart, and stationarity decisions.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::Result;
 use designopt_point::differentiation::{
-    CoordinateControl, DEFAULT_HESSIAN_STEP, finite_difference_gradient,
+    CoordinateControl, DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP, finite_difference_gradient,
     finite_difference_gradient_and_hessian, finite_difference_hessian, projected_gradient_norm,
 };
 use designopt_point::gradient_methods::{
@@ -368,4 +368,10 @@ fn relative_stationarity_uses_the_initial_gradient_scale() -> Result<()> {
     );
     assert_eq!(result.n_iterations, 1);
     Ok(())
+}
+
+/// Protect the default first-derivative step against a hard-coded literal that differs from `cbrt(EPSILON)`.
+#[test]
+fn default_gradient_step_is_the_cube_root_of_machine_epsilon() {
+    assert_eq!(DEFAULT_GRADIENT_STEP, f64::EPSILON.cbrt());
 }

@@ -119,6 +119,41 @@ fn rank_deficient_residuals_retain_minimum_norm_and_stationarity_evidence() {
     assert!(result.final_residuals.unwrap()[1] > 1.9);
 }
 
+/// Protect the rank rule `max(rows, columns) * EPSILON`: a singular value of 1e-13 counts as nonzero.
+#[test]
+fn default_rank_cutoff_keeps_small_but_resolvable_singular_values() {
+    let mut residual = |x: ArrayView1<'_, f64>| -> Result<Array1<f64>> {
+        Ok(array![x[0] - 1.0, 1e-13 * x[1] - 1e-13])
+    };
+    let mut jacobian = |_: ArrayView1<'_, f64>| Ok(array![[1.0, 0.0], [0.0, 1e-13]]);
+    let mut options = GaussNewtonOptions::default();
+    options.common.max_iterations = 1;
+    let result = gauss_newton(
+        &mut residual,
+        array![0.0, 0.0].view(),
+        None,
+        &options,
+        Some(&mut jacobian),
+        None,
+    )
+    .unwrap();
+    assert_eq!(result.history[0].jacobian_rank, 2);
+    options.common.rank_tolerance = Some(1e-12);
+    let mut residual = |x: ArrayView1<'_, f64>| -> Result<Array1<f64>> {
+        Ok(array![x[0] - 1.0, 1e-13 * x[1] - 1e-13])
+    };
+    let result = gauss_newton(
+        &mut residual,
+        array![0.0, 0.0].view(),
+        None,
+        &options,
+        Some(&mut jacobian),
+        None,
+    )
+    .unwrap();
+    assert_eq!(result.history[0].jacobian_rank, 1);
+}
+
 /// Verify central Jacobians and adaptive damping on a nonlinear scalar residual.
 #[test]
 fn nonlinear_residuals_converge_with_native_damping_and_numerical_jacobians() {

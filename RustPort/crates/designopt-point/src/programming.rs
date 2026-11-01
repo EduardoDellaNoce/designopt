@@ -246,13 +246,15 @@ pub struct SimplexOptions {
 }
 
 impl Default for SimplexOptions {
-    /// Return 1000 pivots, 1e-9 endpoint tolerances, and retained history.
+    /// Return 100 pivots, 1e-10 endpoint tolerances, and retained history.
+    ///
+    /// The Python package `simplex` uses the same pivot limit and tolerance.
     fn default() -> Self {
         Self {
-            max_iterations: 1000,
+            max_iterations: 100,
             pivot_rule: PivotRule::Dantzig,
-            feasibility_tolerance: 1e-9,
-            optimality_tolerance: 1e-9,
+            feasibility_tolerance: 1e-10,
+            optimality_tolerance: 1e-10,
             retain_history: true,
         }
     }
@@ -286,13 +288,15 @@ pub struct ActiveSetOptions {
 }
 
 impl Default for ActiveSetOptions {
-    /// Return 200 active-set attempts, 100 repair pivots, and retained history.
+    /// Return 100 active-set attempts, 100 repair pivots, 1e-10 tolerances, and retained history.
+    ///
+    /// The the Python package active-set solver uses the same limits and tolerances.
     fn default() -> Self {
         Self {
-            max_iterations: 200,
+            max_iterations: 100,
             feasibility_max_iterations: 100,
-            feasibility_tolerance: 1e-9,
-            optimality_tolerance: 1e-9,
+            feasibility_tolerance: 1e-10,
+            optimality_tolerance: 1e-10,
             rank_tolerance: 1e-12,
             retain_history: true,
         }

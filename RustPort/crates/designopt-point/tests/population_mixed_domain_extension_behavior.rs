@@ -44,12 +44,12 @@ fn scalar_families_preserve_integer_physical_evidence_and_independent_caps() {
         let population = PopulationOptions {
             population_size: 4,
             max_iterations: 4,
-            max_evaluations: 100,
+            max_evaluations: Some(100),
             population_tolerance: None,
             ..PopulationOptions::default()
         };
         let feasibility = PopulationFeasibilityOptions {
-            max_constraint_evaluations: 11,
+            max_constraint_evaluations: Some(11),
             ..PopulationFeasibilityOptions::default()
         };
         let mut rng = ChaCha8Rng::seed_from_u64(312 + method);
@@ -326,7 +326,7 @@ fn mixed_pareto_archive_is_verified_within_its_separate_cap() {
             ..ParetoSearchOptions::default()
         };
         let feasibility = PopulationFeasibilityOptions {
-            max_constraint_evaluations: cap,
+            max_constraint_evaluations: Some(cap),
             ..PopulationFeasibilityOptions::default()
         };
         let mut rng = ChaCha8Rng::seed_from_u64(23);

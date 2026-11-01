@@ -62,6 +62,20 @@ An incomplete poll cannot certify geometric convergence.
 A geometrically converged but physically infeasible result has `success=false` and `feasible=false`.
 Failure to find a feasible design is not an infeasibility certificate.
 
+## Deliberate differences from Python result signals
+
+Two stopping decisions differ from Python `pattern_search`. Both make the result signal more truthful.
+
+1. No nonzero bounded poll direction. Python reports `CONVERGED` with the message "No nonzero bounded poll direction remains."
+   Rust reports `Converged` only when every coordinate is fixed.
+   Otherwise it reports `NoRepresentableProgress`, because rounding can remove every poll point without proving stationarity.
+2. Mesh tolerance. Python converges as soon as `mesh_size <= mesh_tolerance`, also after an accepted poll.
+   Rust requires a complete unsuccessful poll at a mesh at or below `mesh_tolerance`.
+   An improving poll is therefore never reported as convergence.
+   Python can report `CONVERGED` after an improving step when `initial_mesh_size <= mesh_tolerance`.
+
+Python does not follow these rules yet. The maintainer decides whether it changes.
+
 ## Physical budgets and failures
 
 Objective and residual callbacks have separate hard caps.

@@ -1,4 +1,4 @@
-//! Protect the intentional population decisions added after the Python/Rust split.
+//! Protect population operator, projection, reuse, and budget decisions.
 //!
 //! Small explicit populations expose callback counts, projection, and ordinary stopping behavior.
 //! These cases do not establish global convergence or cross-language random-stream identity.

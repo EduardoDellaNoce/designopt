@@ -74,7 +74,11 @@ where
 }
 
 /// Relative step balancing truncation and rounding in a three-point first derivative.
-pub const DEFAULT_GRADIENT_STEP: f64 = 6.055454452393343e-6;
+///
+/// The value is the cube root of the double-precision machine epsilon, `f64::EPSILON.cbrt()`.
+/// The literal is the correctly rounded cube root, the value that the Python package also uses. The compiler
+/// cannot evaluate `cbrt` in a constant, so a test checks the literal against `cbrt`.
+pub const DEFAULT_GRADIENT_STEP: f64 = 6.055454452393339e-6;
 /// Relative step balancing truncation and rounding in a three-point second derivative.
 pub const DEFAULT_HESSIAN_STEP: f64 = 1e-4;
 

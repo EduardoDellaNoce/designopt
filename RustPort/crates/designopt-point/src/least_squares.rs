@@ -67,8 +67,11 @@ pub struct LeastSquaresOptions {
     pub step_tolerance: f64,
     /// Positive relative step for bounded three-point differences when no analytic Jacobian is supplied.
     pub jacobian_step: f64,
-    /// Positive relative singular-value threshold for minimum-norm linear residual solves.
-    pub rank_tolerance: f64,
+    /// Relative singular-value threshold in `(0, 1)` for minimum-norm linear residual solves.
+    /// `None` uses `max(rows, columns) * EPSILON` of each solved matrix, the usual pseudoinverse rule and
+    /// the NumPy `lstsq` rule `rcond=None`. A singular value at or below the threshold times the
+    /// largest singular value counts as zero.
+    pub rank_tolerance: Option<f64>,
     /// Retain selected attempted-step records. Progress observation does not require history.
     pub retain_history: bool,
     /// Positive spacing for retained records. The first and latest attempts are also selected.
@@ -86,7 +89,7 @@ impl Default for LeastSquaresOptions {
             gradient_tolerance: 1e-8,
             step_tolerance: 1e-12,
             jacobian_step: f64::EPSILON.cbrt(),
-            rank_tolerance: 1e-12,
+            rank_tolerance: None,
             retain_history: true,
             history_stride: 1,
             history_limit: None,
@@ -105,18 +108,17 @@ impl LeastSquaresOptions {
                 return invalid(&format!("{name} must be finite and nonnegative"));
             }
         }
-        for (name, value) in [
-            ("jacobian_step", self.jacobian_step),
-            ("rank_tolerance", self.rank_tolerance),
-        ] {
-            if !value.is_finite() || value <= 0.0 {
-                return invalid(&format!("{name} must be finite and positive"));
-            }
+        if !self.jacobian_step.is_finite() || self.jacobian_step <= 0.0 {
+            return invalid("jacobian_step must be finite and positive");
         }
-        if self.rank_tolerance >= 1.0 || self.history_stride == 0 || self.history_limit == Some(0) {
-            return invalid(
-                "rank_tolerance must be below one; history spacing and an optional cap must be positive",
-            );
+        if self
+            .rank_tolerance
+            .is_some_and(|value| !value.is_finite() || value <= 0.0 || value >= 1.0)
+        {
+            return invalid("rank_tolerance must lie strictly between zero and one");
+        }
+        if self.history_stride == 0 || self.history_limit == Some(0) {
+            return invalid("history spacing and an optional cap must be positive");
         }
         Ok(())
     }
@@ -547,12 +549,17 @@ fn infinity_norm(values: impl IntoIterator<Item = f64>) -> f64 {
     })
 }
 
+/// Return the relative singular-value cutoff: the supplied value, or `max(rows, columns) * EPSILON`.
+fn rank_cutoff(rank_tolerance: Option<f64>, rows: usize, columns: usize) -> f64 {
+    rank_tolerance.unwrap_or(rows.max(columns) as f64 * f64::EPSILON)
+}
+
 /// Solve the direct or augmented residual model and return the undamped numerical Jacobian rank.
 fn linear_step(
     jacobian: &Array2<f64>,
     residual: &Array1<f64>,
     damping: Option<f64>,
-    tolerance: f64,
+    rank_tolerance: Option<f64>,
 ) -> Option<(Array1<f64>, usize)> {
     let m = jacobian.nrows();
     let n = jacobian.ncols();
@@ -564,7 +571,7 @@ fn linear_step(
     };
     let matrix = DMatrix::from_fn(m, n, |i, j| jacobian[(i, j)] / matrix_scale);
     let svd = matrix.clone().svd(true, true);
-    let cutoff = tolerance * svd.singular_values.max();
+    let cutoff = rank_cutoff(rank_tolerance, m, n) * svd.singular_values.max();
     let rank = svd
         .singular_values
         .iter()
@@ -586,7 +593,7 @@ fn linear_step(
             return None;
         }
         let factor = augmented.svd(true, true);
-        let threshold = tolerance * factor.singular_values.max();
+        let threshold = rank_cutoff(rank_tolerance, m + n, n) * factor.singular_values.max();
         factor.solve(&rhs, threshold).ok()?
     } else {
         let target = DVector::from_iterator(m, residual.iter().map(|&v| -v / matrix_scale));

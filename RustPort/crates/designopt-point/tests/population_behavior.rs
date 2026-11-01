@@ -20,7 +20,7 @@ fn alternative_strategies_remain_bounded_and_budgeted() {
     let common = PopulationOptions {
         population_size: 6,
         max_iterations: 10,
-        max_evaluations: 18,
+        max_evaluations: Some(18),
         population_tolerance: None,
         sampling: PopulationSampling::LatinHypercube,
         ..PopulationOptions::default()
@@ -74,7 +74,7 @@ fn alternative_strategies_remain_bounded_and_budgeted() {
     }
     let swarm = ParticleSwarmOptions {
         population: PopulationOptions {
-            max_evaluations: 17,
+            max_evaluations: Some(17),
             ..common
         },
         velocity_bounds: VelocityBounds::PerCoordinate(array![0.2, 0.3]),
@@ -432,7 +432,7 @@ fn sampling_threshold_and_explicit_budget_remain_distinct() {
 fn zero_and_short_budgets_return_only_evaluated_evidence() {
     let bounds = square_bounds();
     let mut options = DifferentialEvolutionOptions::default();
-    options.population.max_evaluations = 0;
+    options.population.max_evaluations = Some(0);
     let zero = differential_evolution(
         &mut quadratic_value,
         &bounds,
@@ -447,7 +447,7 @@ fn zero_and_short_budgets_return_only_evaluated_evidence() {
     assert!(!zero.qualification_available);
     assert!(!zero.success && !zero.feasible);
     assert_eq!(zero.status, PopulationStop::MaxEvaluations);
-    options.population.max_evaluations = 2;
+    options.population.max_evaluations = Some(2);
     let partial = differential_evolution(
         &mut quadratic_value,
         &bounds,
@@ -631,7 +631,7 @@ fn pareto_archive_has_tradeoffs_without_false_budget_success() {
     let options = ParetoSearchOptions {
         population_size: 8,
         max_iterations: 2,
-        max_evaluations: 24,
+        max_evaluations: Some(24),
         archive_size_limit: Some(12),
         ..ParetoSearchOptions::default()
     };
@@ -665,7 +665,7 @@ fn pareto_archive_has_tradeoffs_without_false_budget_success() {
     assert!(result.pareto_designs.column(0).iter().any(|x| *x == 0.0));
     assert!(result.pareto_designs.column(0).iter().any(|x| *x == 1.0));
     let capped = ParetoSearchOptions {
-        max_evaluations: 15,
+        max_evaluations: Some(15),
         ..options
     };
     let result = pareto_search(
@@ -738,4 +738,26 @@ fn pareto_stall_and_dimension_validation_provide_truthful_signals() {
         ),
         Err(DesignOptError::Evaluation(_))
     ));
+}
+
+/// Protect the uncapped default: differential evolution runs past 100000 callback rows, as in the Python package.
+#[test]
+fn differential_evolution_default_has_no_evaluation_cap() {
+    let bounds = square_bounds();
+    let mut rng = ChaCha8Rng::seed_from_u64(5);
+    let options = DifferentialEvolutionOptions {
+        population: PopulationOptions {
+            population_size: 4,
+            max_iterations: 30_000,
+            population_tolerance: None,
+            ..PopulationOptions::default()
+        },
+        ..DifferentialEvolutionOptions::default()
+    };
+    // A constant objective never improves, so every iteration keeps evaluating changed trial rows.
+    let mut constant = |_: ArrayView1<'_, f64>| -> Result<f64> { Ok(1.0) };
+    let result =
+        differential_evolution(&mut constant, &bounds, None, &mut rng, &options, None).unwrap();
+    assert_eq!(result.status, PopulationStop::MaxIterations);
+    assert!(result.evaluations > 100_000, "{}", result.evaluations);
 }

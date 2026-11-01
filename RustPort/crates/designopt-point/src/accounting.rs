@@ -7,8 +7,9 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::cell::{RefCell, RefMut};
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::rc::Rc;
 
 use designopt_core::{DesignOptError, Result};
 
@@ -60,10 +61,10 @@ impl std::error::Error for EvaluationBudgetExceeded {}
 ///
 /// Clones share capacity, counts, and the denial flag. Nested probes must use a clone.
 /// A denial stays visible even when a custom callback catches its returned error.
-/// No lock is held during a user callback.
+/// No borrow is held during a user callback. The ledger is single-threaded, like the callbacks.
 #[derive(Clone, Debug)]
 pub struct EvaluationLedger {
-    state: Arc<Mutex<LedgerState>>,
+    state: Rc<RefCell<LedgerState>>,
 }
 
 #[derive(Debug)]
@@ -78,7 +79,7 @@ impl EvaluationLedger {
     /// Create an empty ledger with the supplied nonnegative total callback-row limit.
     pub fn new(budget: EvaluationBudget) -> Self {
         Self {
-            state: Arc::new(Mutex::new(LedgerState {
+            state: Rc::new(RefCell::new(LedgerState {
                 budget,
                 counts: EvaluationCounts::default(),
                 reserved: 0,
@@ -155,9 +156,9 @@ impl EvaluationLedger {
         })
     }
 
-    /// Borrow ledger state for a short accounting update. Recover state after mutex poisoning.
-    fn lock(&self) -> MutexGuard<'_, LedgerState> {
-        self.state.lock().unwrap_or_else(|error| error.into_inner())
+    /// Borrow ledger state for a short accounting update.
+    fn lock(&self) -> RefMut<'_, LedgerState> {
+        self.state.borrow_mut()
     }
 }
 
@@ -175,7 +176,7 @@ pub struct EvaluationReservation {
 impl EvaluationReservation {
     /// Check shared-ledger identity before a counted objective consumes this reservation.
     pub(crate) fn belongs_to(&self, ledger: &EvaluationLedger) -> bool {
-        Arc::ptr_eq(&self.ledger.state, &ledger.state)
+        Rc::ptr_eq(&self.ledger.state, &ledger.state)
     }
 
     /// Record one objective callback batch containing `rows` designs before invoking it.

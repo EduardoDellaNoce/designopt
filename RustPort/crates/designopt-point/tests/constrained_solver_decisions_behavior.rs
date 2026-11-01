@@ -1,4 +1,4 @@
-//! Protect changed constrained-solver decisions with small analytic problems.
+//! Protect constrained-solver decisions with small analytic problems.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

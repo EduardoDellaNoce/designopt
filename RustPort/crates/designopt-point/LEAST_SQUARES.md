@@ -64,7 +64,8 @@ A zero row budget leaves residuals, objective, and feasibility unavailable.
 `solver_status` preserves the solver reason before later shared qualification.
 
 Defaults are 100 completed steps, unlimited rows, gradient tolerance `1e-8`,
-relative step tolerance `1e-12`, Jacobian step `cbrt(EPSILON)`, and rank threshold `1e-12`.
+relative step tolerance `1e-12`, Jacobian step `cbrt(EPSILON)`, and rank threshold `max(rows, columns) * EPSILON`.
+`rank_tolerance` replaces that threshold with a relative singular-value cutoff in `(0, 1)`.
 History stores starting residual/Jacobian data, bounded directions, acceptance, damping, and actual counts.
 History retention does not change callback timing or work.
 

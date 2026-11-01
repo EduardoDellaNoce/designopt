@@ -409,7 +409,7 @@ They do not treat every overflowing norm as an equal violation.
 
 The solver's `max_evaluations` is the hard total objective-plus-constraint row cap.
 `PopulationFeasibilityOptions::max_constraint_evaluations` is a separate hard residual-callback cap.
-The default constraint cap is 100000. It is ignored when no constraint callback is declared.
+The default constraint cap is `None` (unlimited). It is ignored when no constraint callback is declared.
 `counts.objective` and `counts.constraints` count actual callback rows separately.
 `objective_batches` and `constraint_batches` count actual callback invocations.
 Each native scalar callback is one row and one batch. A vector result still consumes only one row.
@@ -709,7 +709,7 @@ Run the owned component suites with the installed compiler:
 $env:PATH = 'C:\Users\del\.cargo\bin;' + $env:PATH
 $env:CARGO_HOME = Join-Path (Get-Location) '.cargo-home'
 $env:CARGO_TARGET_DIR = Join-Path (Get-Location) '.artifacts/2026-10-22_rust-port/build'
-cargo test --offline --manifest-path RustPort/Cargo.toml -p designopt-point --test population_behavior --test population_domain_behavior --test population_remaining_domain_behavior --test benchmark_behavior
+cargo test --offline --manifest-path RustPort/Cargo.toml -p designopt-point --test population_behavior --test population_domain_behavior --test population_mixed_domain_extension_behavior --test benchmark_behavior
 ```
 
 These tests check behavior, budgets, replay, boundary handling, diagnostics, and selected mathematical reference values.

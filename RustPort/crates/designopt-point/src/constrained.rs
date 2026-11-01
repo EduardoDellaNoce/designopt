@@ -108,6 +108,12 @@ impl ConstraintResiduals {
     }
 }
 
+/// Constraint tolerance that applies when the caller supplies none. Python uses the same value.
+///
+/// Feasibility means an inequality residual is at most this value and an equality residual has
+/// absolute value at most this value. Hosts that omit tolerances use this one constant.
+pub const DEFAULT_CONSTRAINT_TOLERANCE: f64 = 1e-6;
+
 /// Give every physical residual its own finite, nonnegative absolute tolerance.
 #[derive(Clone, Debug)]
 pub struct ConstraintTolerances {
@@ -126,6 +132,16 @@ impl ConstraintTolerances {
         };
         value.validate()?;
         Ok(value)
+    }
+
+    /// Construct `DEFAULT_CONSTRAINT_TOLERANCE` (1e-6) for the specified row counts.
+    ///
+    /// Inputs are the inequality and equality row counts. The output has one tolerance per row.
+    pub fn default_for(inequalities: usize, equalities: usize) -> Self {
+        Self {
+            inequality: Array1::from_elem(inequalities, DEFAULT_CONSTRAINT_TOLERANCE),
+            equality: Array1::from_elem(equalities, DEFAULT_CONSTRAINT_TOLERANCE),
+        }
     }
 
     /// Construct equal tolerances for the specified inequality and equality counts.
@@ -732,10 +748,15 @@ pub struct PenaltyOptions {
 }
 
 impl Default for PenaltyOptions {
-    /// Start exterior penalties at one and halve the divisor after each outer solve.
+    /// Start exterior penalties at one, halve the divisor after each outer solve, and allow 100 solves.
+    ///
+    /// The Python package also uses 100 outer iterations.
     fn default() -> Self {
         Self {
-            common: ConstrainedOptions::default(),
+            common: ConstrainedOptions {
+                max_iterations: 100,
+                ..Default::default()
+            },
             duality_gap_tolerance: 1e-6,
             penalty_function: None,
             barrier_function: None,

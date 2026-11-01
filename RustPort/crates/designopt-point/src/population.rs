@@ -78,8 +78,9 @@ pub struct PopulationOptions {
     pub population_size: usize,
     /// Maximum completed generations, excluding initialization.
     pub max_iterations: usize,
-    /// Maximum total objective and constraint callback rows, including initialization and invalid observations.
-    pub max_evaluations: usize,
+    /// Maximum total objective and constraint callback rows, including initialization and invalid
+    /// observations. `None` is unlimited, as in the Python package; only generations bound the work.
+    pub max_evaluations: Option<usize>,
     /// Optional absolute current-population objective-range tolerance. None disables this test.
     pub population_tolerance: Option<f64>,
     /// Policy for nonfinite objective observations.
@@ -101,7 +102,7 @@ impl Default for PopulationOptions {
             evaluation_ledger: None,
             population_size: 40,
             max_iterations: 100,
-            max_evaluations: 100_000,
+            max_evaluations: None,
             population_tolerance: Some(1e-5),
             convergence_tolerance: None,
             invalid_objective: InvalidObjectivePolicy::Error,
@@ -1330,7 +1331,7 @@ fn genetic_fitness(values: &[Option<f64>], strategy: GeneticFitness) -> Vec<f64>
         }
         GeneticFitness::Rank => {
             let mut ordered = finite;
-            ordered.sort_by(|&a, &b| values[a].unwrap().partial_cmp(&values[b].unwrap()).unwrap());
+            ordered.sort_by(|&a, &b| values[a].unwrap().total_cmp(&values[b].unwrap()));
             for (rank, &i) in ordered.iter().enumerate() {
                 fitness[i] = (ordered.len() - rank) as f64;
             }
@@ -1508,7 +1509,7 @@ pub fn covariance_matrix_adaptation(
     let shared = PopulationOptions {
         population_size: n,
         max_iterations: options.max_iterations,
-        max_evaluations: options.max_evaluations,
+        max_evaluations: Some(options.max_evaluations),
         evaluation_ledger: options.evaluation_ledger.clone(),
         population_tolerance: None,
         convergence_tolerance: None,
@@ -1625,8 +1626,7 @@ pub fn covariance_matrix_adaptation(
         order.sort_by(|&a, &b| {
             state.objectives[a]
                 .unwrap()
-                .partial_cmp(&state.objectives[b].unwrap())
-                .unwrap()
+                .total_cmp(&state.objectives[b].unwrap())
         });
         if order.len() < mu {
             run.record(iteration, &state, None, &mut progress);
@@ -1845,7 +1845,7 @@ pub fn brute_force_sampling(
     let shared = PopulationOptions {
         population_size: count.max(1),
         max_iterations: usize::MAX,
-        max_evaluations: options.max_evaluations,
+        max_evaluations: Some(options.max_evaluations),
         evaluation_ledger: options.evaluation_ledger.clone(),
         population_tolerance: None,
         convergence_tolerance: None,
@@ -1976,8 +1976,8 @@ pub enum InfeasibleSpreadPolicy {
 #[derive(Clone, Debug)]
 pub struct PopulationFeasibilityOptions {
     /// Additional hard residual-callback cap. The solver's total objective-plus-constraint cap also applies.
-    /// This cap is ignored when no residual callback is declared.
-    pub max_constraint_evaluations: usize,
+    /// `None` is unlimited, as in the Python package. The cap is ignored when no residual callback is declared.
+    pub max_constraint_evaluations: Option<usize>,
     /// Round integer proposals, then clip them to ceil(lower) through floor(upper).
     pub integer_projection: IntegerProjection,
     /// Declared tolerance-adjusted violation measure for infeasible-candidate comparisons.
@@ -1989,7 +1989,7 @@ pub struct PopulationFeasibilityOptions {
 impl Default for PopulationFeasibilityOptions {
     fn default() -> Self {
         Self {
-            max_constraint_evaluations: 100_000,
+            max_constraint_evaluations: None,
             integer_projection: IntegerProjection::TiesToEven,
             violation_measure: PopulationViolationMeasure::MaximumExcess,
             infeasible_spread: InfeasibleSpreadPolicy::ContinueSearch,
@@ -2493,7 +2493,7 @@ pub fn brute_force_sampling_with_callbacks(
     let shared = PopulationOptions {
         population_size: pair_count.max(1),
         max_iterations: usize::MAX,
-        max_evaluations: options.max_evaluations,
+        max_evaluations: Some(options.max_evaluations),
         evaluation_ledger: options.evaluation_ledger.clone(),
         population_tolerance: None,
         convergence_tolerance: None,
@@ -2708,20 +2708,17 @@ impl<'options> PhysicalPopulationRun<'options> {
         let requested = count.checked_mul(if has_constraints { 2 } else { 1 });
         if self.ledger.exhausted()
             || requested.is_none_or(|rows| {
-                rows > self
-                    .options
-                    .max_evaluations
-                    .saturating_sub(self.ledger.counts().total())
+                rows > rows_left(self.options.max_evaluations, self.ledger.counts().total())
             })
         {
             return Some(FeasiblePopulationStop::MaxTotalEvaluations);
         }
         if has_constraints
             && count
-                > self
-                    .feasibility
-                    .max_constraint_evaluations
-                    .saturating_sub(self.ledger.counts().constraints)
+                > rows_left(
+                    self.feasibility.max_constraint_evaluations,
+                    self.ledger.counts().constraints,
+                )
         {
             return Some(FeasiblePopulationStop::MaxConstraintEvaluations);
         }
@@ -3023,11 +3020,10 @@ fn compare_violation(
         return std::cmp::Ordering::Equal;
     }
     if scale.is_infinite() {
-        return a.violation_scale.partial_cmp(&b.violation_scale).unwrap();
+        return a.violation_scale.total_cmp(&b.violation_scale);
     }
     ((a.violation_scale / scale) * a.scaled_violation)
-        .partial_cmp(&((b.violation_scale / scale) * b.scaled_violation))
-        .unwrap()
+        .total_cmp(&((b.violation_scale / scale) * b.scaled_violation))
 }
 
 /// Prefer lower physical violation, then a lower finite scalar on an exact norm tie.
@@ -3872,7 +3868,7 @@ pub fn covariance_matrix_adaptation_with_callbacks(
     let shared = PopulationOptions {
         population_size: n,
         max_iterations: options.max_iterations,
-        max_evaluations: options.max_evaluations,
+        max_evaluations: Some(options.max_evaluations),
         evaluation_ledger: options.evaluation_ledger.clone(),
         population_tolerance: Some(options.objective_tolerance),
         invalid_objective: options.invalid_objective,
@@ -4138,7 +4134,8 @@ pub struct ParetoSearchOptions {
     /// Maximum completed generations. The default is 100.
     pub max_iterations: usize,
     /// Hard total objective and constraint callback-row budget, including initialization.
-    pub max_evaluations: usize,
+    /// `None` is unlimited, as in the Python package.
+    pub max_evaluations: Option<usize>,
     /// Per-child probability of convex parental crossover, in `[0, 1]`.
     pub crossover_rate: f64,
     /// Per-coordinate mutation probability, in `[0, 1]`.
@@ -4168,7 +4165,7 @@ impl Default for ParetoSearchOptions {
             population_size: 100,
             offspring_size: None,
             max_iterations: 100,
-            max_evaluations: 100_000,
+            max_evaluations: None,
             crossover_rate: 0.8,
             mutation_rate: 0.2,
             mutation_scale: 0.1,
@@ -4551,8 +4548,8 @@ struct MultiobjectiveCalls<'a> {
 impl MultiobjectiveCalls<'_> {
     /// Evaluate one design and return its finite objective vector or an explicit invalid marker.
     /// Admit all scalar objective callbacks in the next complete vector-objective batch.
-    fn reserve_batch(&mut self, count: usize, limit: usize) -> bool {
-        if self.ledger.exhausted() || count > limit.saturating_sub(self.ledger.counts().total()) {
+    fn reserve_batch(&mut self, count: usize, limit: Option<usize>) -> bool {
+        if self.ledger.exhausted() || count > rows_left(limit, self.ledger.counts().total()) {
             return false;
         }
         match self.ledger.reserve(count, 0) {
@@ -4670,7 +4667,7 @@ fn crowding_distances(values: &[Array1<f64>]) -> Result<Vec<f64>> {
     let mut distances = vec![0.0; count];
     for (column, _) in values[0].iter().enumerate() {
         let mut order: Vec<usize> = (0..count).collect();
-        order.sort_by(|&a, &b| values[a][column].partial_cmp(&values[b][column]).unwrap());
+        order.sort_by(|&a, &b| values[a][column].total_cmp(&values[b][column]));
         distances[order[0]] = f64::INFINITY;
         distances[order[count - 1]] = f64::INFINITY;
         let low = values[order[0]][column];
@@ -5189,20 +5186,15 @@ pub fn pareto_search_with_callbacks(
     if let Some(constraints) = problem.constraints.as_mut() {
         let final_reservation = run.ledger.reserve(0, archive.len());
         if final_reservation.is_err()
+            || archive.len() > rows_left(options.max_evaluations, run.ledger.counts().total())
             || archive.len()
-                > options
-                    .max_evaluations
-                    .saturating_sub(run.ledger.counts().total())
-            || archive.len()
-                > feasibility
-                    .max_constraint_evaluations
-                    .saturating_sub(run.counts.constraints)
+                > rows_left(
+                    feasibility.max_constraint_evaluations,
+                    run.counts.constraints,
+                )
         {
             status = if final_reservation.is_err()
-                || archive.len()
-                    > options
-                        .max_evaluations
-                        .saturating_sub(run.ledger.counts().total())
+                || archive.len() > rows_left(options.max_evaluations, run.ledger.counts().total())
             {
                 FeasiblePopulationStop::MaxTotalEvaluations
             } else {
@@ -5326,20 +5318,17 @@ impl<'a> PhysicalParetoRun<'a> {
         let requested = count.checked_mul(if has_constraints { 2 } else { 1 });
         if self.ledger.exhausted()
             || requested.is_none_or(|rows| {
-                rows > self
-                    .options
-                    .max_evaluations
-                    .saturating_sub(self.ledger.counts().total())
+                rows > rows_left(self.options.max_evaluations, self.ledger.counts().total())
             })
         {
             return Some(FeasiblePopulationStop::MaxTotalEvaluations);
         }
         if has_constraints
             && count
-                > self
-                    .feasibility
-                    .max_constraint_evaluations
-                    .saturating_sub(self.ledger.counts().constraints)
+                > rows_left(
+                    self.feasibility.max_constraint_evaluations,
+                    self.ledger.counts().constraints,
+                )
         {
             return Some(FeasiblePopulationStop::MaxConstraintEvaluations);
         }
@@ -5661,11 +5650,7 @@ impl<'a> ScalarRun<'a> {
     /// Test whether `count` additional objective calls fit the hard remaining budget.
     fn fits(&mut self, count: usize) -> bool {
         if self.ledger.exhausted()
-            || count
-                > self
-                    .options
-                    .max_evaluations
-                    .saturating_sub(self.ledger.counts().total())
+            || count > rows_left(self.options.max_evaluations, self.ledger.counts().total())
         {
             return false;
         }
@@ -5808,6 +5793,11 @@ impl<'a> ScalarRun<'a> {
             history: self.history,
         }
     }
+}
+
+/// Return how many more callback rows fit under an optional total limit. `None` is unlimited.
+fn rows_left(limit: Option<usize>, used: usize) -> usize {
+    limit.map_or(usize::MAX, |limit| limit.saturating_sub(used))
 }
 
 /// Fill missing initial rows and admit the complete initialization before any objective callback.

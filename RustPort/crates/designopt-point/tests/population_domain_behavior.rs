@@ -51,7 +51,7 @@ fn additive_entry_preserves_continuous_search_and_optional_diagnostics() {
     .unwrap();
     let mut problem = PopulationProblem::new(&mut objective, &bounds);
     let feasibility = PopulationFeasibilityOptions {
-        max_constraint_evaluations: 0,
+        max_constraint_evaluations: Some(0),
         ..PopulationFeasibilityOptions::default()
     };
     let mut callbacks = 0;
@@ -112,7 +112,7 @@ fn mixed_integer_differential_evolution_preserves_physical_evidence() {
         population: PopulationOptions {
             population_size: 4,
             max_iterations: 10,
-            max_evaluations: 100,
+            max_evaluations: Some(100),
             population_tolerance: None,
             ..PopulationOptions::default()
         },
@@ -120,7 +120,7 @@ fn mixed_integer_differential_evolution_preserves_physical_evidence() {
         ..DifferentialEvolutionOptions::default()
     };
     let feasibility = PopulationFeasibilityOptions {
-        max_constraint_evaluations: 17,
+        max_constraint_evaluations: Some(17),
         ..PopulationFeasibilityOptions::default()
     };
     let result = differential_evolution_with_domain(
@@ -191,7 +191,7 @@ fn total_row_and_additional_constraint_caps_are_hard() {
             population: PopulationOptions {
                 population_size: 4,
                 max_iterations: 5,
-                max_evaluations: objective_cap,
+                max_evaluations: Some(objective_cap),
                 population_tolerance: None,
                 ..PopulationOptions::default()
             },
@@ -199,7 +199,7 @@ fn total_row_and_additional_constraint_caps_are_hard() {
             ..DifferentialEvolutionOptions::default()
         };
         let feasibility = PopulationFeasibilityOptions {
-            max_constraint_evaluations: constraint_cap,
+            max_constraint_evaluations: Some(constraint_cap),
             ..PopulationFeasibilityOptions::default()
         };
         let result = differential_evolution_with_domain(
@@ -343,7 +343,7 @@ fn mixed_sampling_uses_feasible_thresholds_and_complete_batch_caps() {
     assert!(!observed[0].physically_feasible);
     assert_eq!(observed[1].point, array![2.0]);
     let feasibility = PopulationFeasibilityOptions {
-        max_constraint_evaluations: 3,
+        max_constraint_evaluations: Some(3),
         ..feasibility
     };
     let options = BruteForceOptions {

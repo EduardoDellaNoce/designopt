@@ -988,7 +988,7 @@ fn approximately_feasible_origins_cannot_certify_infeasible_models_unbounded() {
                 );
                 assert!(!result.success);
                 assert!(result.unbounded_ray.is_none());
-                if epsilon <= 1e-9 {
+                if epsilon <= 1e-10 {
                     assert_eq!(
                         result.feasible,
                         Some(true),

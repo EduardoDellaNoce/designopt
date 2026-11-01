@@ -354,11 +354,7 @@ pub fn nelder_mead(
         message = "All coordinates are fixed. No bounded design motion is available.";
     } else {
         'updates: for iteration in 1..=options.max_iterations {
-            vertices.sort_by(|a, b| {
-                a.value
-                    .partial_cmp(&b.value)
-                    .expect("finite objective values")
-            });
+            vertices.sort_by(|a, b| a.value.total_cmp(&b.value));
             let (diameter, spread) = simplex_measures(&vertices);
             if !diameter.is_finite() || !spread.is_finite() {
                 status = OptimizationStatus::NumericalError;

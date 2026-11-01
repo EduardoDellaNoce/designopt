@@ -1,4 +1,4 @@
-//! Protect result and callback-domain decisions identified by the independent source review.
+//! Protect result signals, callback domains, and recovery limits of the constrained solvers.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
