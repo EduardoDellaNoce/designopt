@@ -16,7 +16,7 @@ fn new(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     if covariance.is_some() || trend.is_some() {
         let NativeFamily::Gaussian(model) = &mut family else {
             return Err(BridgeError::invalid(
-                "covariance and trend require gaussian_process",
+                "covariance and trend require gaussian-process",
             ));
         };
         if let Some(callback) = covariance {
@@ -221,7 +221,7 @@ pub(super) fn family_kind(family: &NativeFamily) -> &'static str {
     match family {
         NativeFamily::Linear(_) => "linear",
         NativeFamily::Polynomial(_) => "polynomial",
-        NativeFamily::Gaussian(_) => "gaussian_process",
+        NativeFamily::Gaussian(_) => "gaussian-process",
         NativeFamily::Radial(_) => "radial-basis",
         NativeFamily::Kernel(_) => "kernel-ridge",
         NativeFamily::SupportVector(_) => "support-vector-regression",
@@ -231,7 +231,7 @@ pub(super) fn family_kind(family: &NativeFamily) -> &'static str {
         NativeFamily::Nonlinear(_) => "nonlinear",
         NativeFamily::Stepwise(_) => "stepwise-linear",
         NativeFamily::RandomFeature(_) => "random-feature-kernel",
-        NativeFamily::Factory(_) => "regression_factory",
+        NativeFamily::Factory(_) => "regression-factory",
     }
 }
 

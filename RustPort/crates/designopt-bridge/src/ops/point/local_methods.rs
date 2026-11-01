@@ -1,7 +1,7 @@
 //! Native residual, trust-region, and bounded simplex workflows.
 use super::support::*;
 use crate::{Args, BridgeError, BridgeResult, CallContext, ParamKind as K, Registry, Value};
-use designopt_point::constrained::{ConstraintResiduals, NonlinearConstraints};
+use designopt_point::constrained::ConstraintResiduals;
 use designopt_point::differentiation::{Hessian, ObjectiveHessian};
 use designopt_point::least_squares::*;
 use designopt_point::nelder_mead::*;
@@ -297,11 +297,8 @@ fn simplex(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             None,
         )
     };
-    let tolerances = constraints
-        .map(|_| super::constrained::tolerances(args, initial.view(), &mut residual))
-        .transpose()?;
-    let mut nonlinear = tolerances
-        .map(|tolerances| NonlinearConstraints::new(&mut residual, tolerances))
+    let mut nonlinear = constraints
+        .map(|_| super::constrained::nonlinear_constraints(args, &mut residual))
         .transpose()?;
     let mut observer = |record: &NelderMeadIteration| {
         callbacks.observe(progress.expect("supplied progress"), record.value())

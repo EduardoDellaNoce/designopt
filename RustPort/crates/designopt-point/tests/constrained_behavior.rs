@@ -425,3 +425,85 @@ fn default_inner_solvers_follow_the_reference_methods() -> Result<()> {
     assert!(result.success && (result.point[0] - 0.5).abs() < 2e-6);
     Ok(())
 }
+
+/// Protect against an uncounted row probe: an omitted tolerance gets its rows from the first counted
+/// residual call, so the callback count equals the reported count, and a zero budget makes no call.
+/// A multiplier seed still needs the matching row count, and it is checked once that count is known.
+#[test]
+fn omitted_tolerance_counts_every_residual_call() -> Result<()> {
+    let bounds = PointBounds::new(array![-2.0], array![2.0])?;
+    for budget in [Some(0), Some(1), Some(40)] {
+        for method in ["augmented-lagrangian", "sqp"] {
+            let calls = std::cell::Cell::new(0);
+            let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 1.0).powi(2));
+            let mut residuals = |x: ArrayView1<'_, f64>| {
+                calls.set(calls.get() + 1);
+                ConstraintResiduals::new(array![x[0] - 0.5], array![])
+            };
+            let mut constraints =
+                NonlinearConstraints::with_optional_tolerances(&mut residuals, None, None)?;
+            let common = ConstrainedOptions {
+                max_evaluations: budget,
+                ..Default::default()
+            };
+            let result = if method == "sqp" {
+                let options = SequentialOptions {
+                    common,
+                    ..Default::default()
+                };
+                sequential_quadratic_programming(
+                    &mut objective,
+                    array![0.0].view(),
+                    &bounds,
+                    &mut constraints,
+                    &options,
+                    None,
+                )?
+            } else {
+                let options = AugmentedLagrangianOptions {
+                    common,
+                    ..Default::default()
+                };
+                augmented_lagrangian(
+                    &mut objective,
+                    array![0.0].view(),
+                    &bounds,
+                    &mut constraints,
+                    &options,
+                    None,
+                )?
+            };
+            let rows_known = constraints.rows_known();
+            drop(constraints);
+            assert_eq!(
+                calls.get(),
+                result.counts.constraints,
+                "{method} {budget:?}"
+            );
+            assert_eq!(rows_known, calls.get() > 0, "{method} {budget:?}");
+            if budget.is_some_and(|limit| limit < 2) {
+                assert_eq!(calls.get(), 0, "{method} {budget:?}");
+                assert!(result.inequality_multipliers.is_empty());
+            }
+        }
+    }
+    let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 1.0).powi(2));
+    let mut residuals =
+        |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 0.5], array![]);
+    let mut constraints =
+        NonlinearConstraints::with_optional_tolerances(&mut residuals, None, None)?;
+    let options = SequentialOptions {
+        initial_inequality_multipliers: Some(array![1.0, 1.0]),
+        ..Default::default()
+    };
+    let error = sequential_quadratic_programming(
+        &mut objective,
+        array![0.0].view(),
+        &bounds,
+        &mut constraints,
+        &options,
+        None,
+    );
+    assert!(error.is_err());
+    Ok(())
+}

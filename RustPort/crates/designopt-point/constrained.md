@@ -11,6 +11,12 @@ Each objective callback receives one finite design vector.
 `ConstraintTolerances` supplies one finite nonnegative tolerance per physical residual.
 These tolerances qualify feasibility. They do not shift the mathematical constraint boundary.
 
+`NonlinearConstraints::with_optional_tolerances(callback, None, None)` is the omitted form.
+The absolute tolerance `DEFAULT_CONSTRAINT_TOLERANCE` (`1e-6`) applies to every row.
+The first residual evaluation of the solver fixes the row counts, so later evaluations must return the same counts.
+No callback runs before the solver starts. Every physical callback therefore counts and stays under `max_evaluations`.
+A zero budget makes no callback, and the tolerance vectors and multipliers stay empty.
+
 Native SQP also accepts a bound-only model through `NonlinearConstraints::bound_only(callback)`.
 The callback must return two genuinely empty residual vectors. Its output widths remain validated.
 SQP keeps the same displacement-bound quadratic program and final feasible-direction verification.

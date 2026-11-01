@@ -188,47 +188,19 @@ impl ToValue for ConstrainedInnerResult {
     }
 }
 
-/// Read physical tolerance vectors. A supplied family fixes both row counts: an omitted sibling family is empty.
-/// When a host omits both families, every row takes `DEFAULT_CONSTRAINT_TOLERANCE`. Native tolerances need the
-/// row counts, so this case calls the residual callback once at `initial` before the solver starts.
-/// That one call is outside the solver's own callback counts.
-pub(super) fn tolerances(
+/// Bind `residual` to the host's physical tolerance vectors.
+///
+/// A supplied family fixes both row counts, and an omitted sibling family is empty. When a host omits both
+/// families, `DEFAULT_CONSTRAINT_TOLERANCE` applies to every row of the first counted residual evaluation.
+pub(super) fn nonlinear_constraints<'a>(
     args: &Args,
-    initial: ArrayView1<'_, f64>,
-    residual: &mut dyn FnMut(ArrayView1<'_, f64>) -> designopt_core::Result<ConstraintResiduals>,
-) -> BridgeResult<ConstraintTolerances> {
-    let inequality = optional::<Array1<f64>>(args, "inequality_tolerances")?;
-    let equality = optional::<Array1<f64>>(args, "equality_tolerances")?;
-    if inequality.is_none() && equality.is_none() {
-        let rows = residual(initial)?;
-        return Ok(ConstraintTolerances::default_for(
-            rows.inequality.len(),
-            rows.equality.len(),
-        ));
-    }
-    Ok(ConstraintTolerances::new(
-        inequality.unwrap_or_else(|| Array1::zeros(0)),
-        equality.unwrap_or_else(|| Array1::zeros(0)),
+    residual: &'a mut dyn ConstraintCallback,
+) -> BridgeResult<NonlinearConstraints<'a>> {
+    Ok(NonlinearConstraints::with_optional_tolerances(
+        residual,
+        optional::<Array1<f64>>(args, "inequality_tolerances")?,
+        optional::<Array1<f64>>(args, "equality_tolerances")?,
     )?)
-}
-
-/// Return the midpoint of finite bounds, rounded on integer coordinates. A population method probes residual widths here.
-pub(super) fn width_probe(
-    domain: &designopt_core::DesignBox,
-    integers: &[usize],
-) -> BridgeResult<Array1<f64>> {
-    let mut point = (domain.lower() + domain.upper()) / 2.0;
-    if point.iter().any(|value| !value.is_finite()) {
-        return Err(BridgeError::invalid(
-            "omitted constraint tolerances need finite bounds",
-        ));
-    }
-    for &index in integers {
-        if let Some(value) = point.get_mut(index) {
-            *value = value.round();
-        }
-    }
-    Ok(point)
 }
 
 /// Reject tolerances that have no constraints callback, so an unused input cannot hide a mistake.
@@ -550,8 +522,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let mut residual = |point: ArrayView1<'_, f64>| {
         callbacks.call::<ConstraintResiduals>(constraint, vec![point.value()], None)
     };
-    let limits = tolerances(args, initial.view(), &mut residual)?;
-    let mut nonlinear = NonlinearConstraints::new(&mut residual, limits)?;
+    let mut nonlinear = nonlinear_constraints(args, &mut residual)?;
     let mut observer = |record: &ConstrainedIteration| {
         callbacks.observe(progress.expect("supplied progress"), record.value())
     };
@@ -654,8 +625,7 @@ fn feasible(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let mut residual = |point: ArrayView1<'_, f64>| {
         callbacks.call::<ConstraintResiduals>(callback, vec![point.value()], None)
     };
-    let limits = tolerances(args, initial.view(), &mut residual)?;
-    let mut nonlinear = NonlinearConstraints::new(&mut residual, limits)?;
+    let mut nonlinear = nonlinear_constraints(args, &mut residual)?;
     let result = super::constrained_callbacks::with_callbacks(
         args.optional("callbacks"),
         &domain,

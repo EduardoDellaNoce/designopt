@@ -8,7 +8,7 @@ use crate::{
     Args, BridgeError, BridgeResult, CallContext, CallbackRef, ParamKind as K, Registry, Value,
 };
 use designopt_core::DesignBox;
-use designopt_point::constrained::{ConstraintResiduals, NonlinearConstraints};
+use designopt_point::constrained::ConstraintResiduals;
 use designopt_point::population::*;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rand::{RngCore, SeedableRng};
@@ -227,20 +227,15 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         )
     };
     let integer_variables = optional::<Vec<usize>>(args, "integer_variables")?.unwrap_or_default();
-    let tolerances = if constraints.is_some() {
-        let probe = super::constrained::width_probe(&domain, &integer_variables)?;
-        Some(super::constrained::tolerances(
+    let mut nonlinear = if constraints.is_some() {
+        Some(super::constrained::nonlinear_constraints(
             args,
-            probe.view(),
             &mut residual,
         )?)
     } else {
         super::constrained::reject_unused_tolerances(args)?;
         None
     };
-    let mut nonlinear = tolerances
-        .map(|tolerances| NonlinearConstraints::new(&mut residual, tolerances))
-        .transpose()?;
     let mut problem = PopulationProblem::new(&mut scalar, &domain);
     problem.constraints = nonlinear.as_mut();
     problem.integer_variables = integer_variables;
@@ -448,20 +443,15 @@ fn pareto(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         )
     };
     let integer_variables = optional::<Vec<usize>>(args, "integer_variables")?.unwrap_or_default();
-    let tolerances = if constraints.is_some() {
-        let probe = super::constrained::width_probe(&bounds, &integer_variables)?;
-        Some(super::constrained::tolerances(
+    let mut nonlinear = if constraints.is_some() {
+        Some(super::constrained::nonlinear_constraints(
             args,
-            probe.view(),
             &mut residual,
         )?)
     } else {
         super::constrained::reject_unused_tolerances(args)?;
         None
     };
-    let mut nonlinear = tolerances
-        .map(|tolerances| NonlinearConstraints::new(&mut residual, tolerances))
-        .transpose()?;
     let mut problem = ParetoProblem::new(&mut vector, &bounds);
     problem.constraints = nonlinear.as_mut();
     problem.integer_variables = integer_variables;

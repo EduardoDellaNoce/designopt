@@ -107,9 +107,10 @@ class RegionClassification(TypedDict):
 class GeometryWorkPolicy(TypedDict, total=False):
     maximum_facets: int | None
     maximum_cells: int | None
-    maximum_candidates: int | None
     maximum_linear_programs: int | None
     maximum_linear_program_iterations: int
+    precision_digits: int
+    maximum_combinations: int | None
 
 class RegionSamplingOptions(TypedDict, total=False):
     maximum_proposals: int | None
@@ -124,7 +125,9 @@ class HitAndRunOptions(TypedDict, total=False):
     maximum_direction_attempts: int
     maximum_seed_proposals: int
     initial_point: FloatArray | None
-    sampling: RegionSamplingOptions
+    maximum_proposals: int | None
+    maximum_transitions: int | None
+    retain_history: bool
 
 class RegionSamplingRecord(TypedDict):
     accepted: int
@@ -194,7 +197,6 @@ class ComponentTrimmingOptions(TypedDict, total=False):
     passes: Literal["single", "full", "reduced"]
     order: Literal["score-ascending", "score-descending", "score-ascending-then-descending", "random"]
     maximum_passes: int | None
-    maximum_candidates: int | None
     planar: PlanarTrimmingOptions
     corner: CornerTrimmingOptions
     geometry_work: GeometryWorkPolicy
@@ -220,8 +222,8 @@ class ComponentSsoOptions(TypedDict, total=False):
     maximum_purity_for_adaptation: float
     minimum_growth_factor: float
     maximum_growth_factor: float
-    growth_adaptation: Literal["linear", "volume", "volume_conservative"]
-    apply_leanness: Literal["always", "end_only", "never"]
+    growth_adaptation: Literal["linear", "volume", "volume-conservative"]
+    apply_leanness: Literal["always", "end-only", "never"]
     use_padding: bool
     minimum_padding: int
     maximum_padding: int | None
@@ -252,6 +254,10 @@ class ComponentSsoOptions(TypedDict, total=False):
     retain_evaluations: bool
     retain_regions: bool
     retain_trimming: bool
+    performance_scoring: DeficitScoringOptions
+    physical_scoring: DeficitScoringOptions
+    performance_weights: ArrayLike | None
+    physical_weights: ArrayLike | None
 
 class ComponentCutRecord(TypedDict):
     component: int
@@ -261,6 +267,7 @@ class ComponentCutRecord(TypedDict):
     residual_exclusions: int
     weighted_measure: float | None
     measure_status: Literal["work-limit", "degenerate", "arithmetic-unavailable", "hull-consistency", "capability-unavailable", "membership-tolerance"] | None
+    viable_volume: float | None
 
 class ComponentTrimResult(TypedDict):
     timings: TrimmingTimings | None
@@ -276,6 +283,7 @@ class ComponentTrimResult(TypedDict):
     status: Literal["complete", "work-limit", "geometry-unavailable", "completion-unavailable"]
     geometry_status: Literal["work-limit", "degenerate", "arithmetic-unavailable", "hull-consistency", "capability-unavailable", "membership-tolerance"] | None
     diagnostics: list[ComponentCutRecord] | None
+    unavailable_trials: int
 
 class ComponentTrimData(TypedDict):
     samples: FloatArray
@@ -297,6 +305,7 @@ class ComponentLeannessResult(TypedDict):
     measure: float | None
     diagnostics: list[ComponentCutRecord] | None
     elapsed_seconds: float
+    unavailable_trials: int
 
 class ComponentGeometryEvidence(TypedDict):
     change: float | None
@@ -410,6 +419,7 @@ class ComponentOptimizationResult(TypedDict):
     final_component_measures: list[MeasureEstimate]
     elapsed_seconds: float
     random_provenance: RandomProvenance | None
+    provider_geometry_work: list[DynamicWorkEvidence | None]
 
 ```
 
@@ -562,8 +572,7 @@ class NearestNeighborParameters(TypedDict, total=False):
     maximum_starts: int
     normalize: bool
 
-class NearestNeighborPath(TypedDict):
-    nearest_neighbor: NearestNeighborParameters
+NearestNeighborPath = TypedDict("NearestNeighborPath", {"nearest-neighbor": NearestNeighborParameters})
 
 CompensationPathPolicy = Literal["input-order"] | NearestNeighborPath
 
@@ -635,7 +644,6 @@ class CompensationSolverEvidence(TypedDict):
     complementarity: float | None
     elapsed_seconds: float
     message: str
-    options: str
 
 class CompensationBaseEvaluationRecord(TypedDict):
     """Keeps an owned optimizer-verification design and its raw deficit matrices.
@@ -719,6 +727,7 @@ class DynamicWorkEvidence(TypedDict):
     candidates: int | None
     callback_calls: int | None
     elapsed_seconds: float | None
+    membership_evaluations: int | None
 
 class RegionGeometryEvidence(TypedDict):
     change: float | None
@@ -925,6 +934,9 @@ class AssignmentGeneticOptions(TypedDict, total=False):
     maximum_generations: int
     mutation_probability: float
     tournament_size: int
+    elite_count: int
+    stall_generations: int | None
+    function_tolerance: float
 
 class FamilyOptimizationOptions(TypedDict, Generic[MembershipOptionT, CommonOptimizerOptionT], total=False):
     assignment_search: FamilyAssignmentSearch
@@ -1146,7 +1158,7 @@ class ComponentBatchRun(TypedDict):
     case: ComponentBatchCase
     result: ComponentBatchOutput
 
-FamilyTermination: TypeAlias = Literal['complete', 'assignment_limit', 'pattern_limit', 'common_design_limit', 'classification_limit', 'evaluation-limit', 'cancelled', 'search-miss', 'witness_found']
+FamilyTermination: TypeAlias = Literal['complete', 'assignment-limit', 'pattern-limit', 'common-design-limit', 'evaluation-limit', 'cancelled', 'witness-found']
 
 FamilyStopReason: TypeAlias = Literal['completed', 'evaluation-budget', 'cancelled']
 
@@ -1423,6 +1435,8 @@ class RegionMetadataData(TypedDict):
     format_version: int
     source_snapshot: int
     snapshot: DynamicRegionSnapshot
+    executable_in_export: bool
+    portable_restore: bool
 
 class RegionMetadata:
     @staticmethod
@@ -1644,6 +1658,8 @@ class DynamicCutMetadata(TypedDict):
     source_snapshot: int
     descriptor: RegionDescriptor
     metadata: RegionJson
+    executable_in_export: bool
+    portable_restore: bool
 
 class DynamicCutTag(TypedDict):
     dynamic: DynamicCutMetadata
@@ -1687,7 +1703,7 @@ class ComponentMeasureReply(TypedDict):
     value: float | None
     status: Literal["work-limit", "degenerate", "arithmetic-unavailable", "hull-consistency", "capability-unavailable", "membership-tolerance"] | None
 
-ComponentCutMeasureQuery = Literal["viable_volume", "component_measure", "total_measure", "weighted_measure"]
+ComponentCutMeasureQuery = Literal["viable-volume", "component-measure", "total-measure", "weighted-measure"]
 ComponentCutRanker = Callable[[ComponentCutDiagnostic], ArrayLike | Generator[ComponentCutMeasureQuery, ComponentMeasureReply, ArrayLike]]
 ComponentPassRanker = Callable[[ComponentPassDiagnostic], ArrayLike | Generator[Literal["viable_volume", "total_measure"], ComponentMeasureReply, ArrayLike]]
 
@@ -1799,12 +1815,8 @@ Requested trial construction, trial measures, and selected-cut diagnostics belon
 Apply completes selected updates and checks their actual membership.
 Ordering, initial preparation, complete-pass comparisons, and final summary measures remain outside these stages.
 
-ComponentTrimResult.applied_box_components lists completed full native box updates in the winning pass.
-These zero-based indices remain available without diagnostics. Bounds alone do not establish update completion.
 Selected box updates preserve merged prior evidence. Opaque whole-trimmer output retains mandatory evidence attachment.
 Concrete boxes can rank exact trial membership without constructing trial regions.
-The construction cap counts actual trial and selected full constructions.
-Avoiding trial construction can admit more search under that cap and change the selected result.
 Dynamic providers retain their authoritative trial, final, membership, containment, and measure callbacks.
 
 Box IterationTimings includes trimming_order, leanness, and measure alongside every existing stage.

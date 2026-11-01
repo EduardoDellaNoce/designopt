@@ -304,10 +304,10 @@ pub(super) fn cut_rank(
 ) -> ComponentStrategyResult<Vec<f64>> {
     let owned = step(cut_to_python(callback.py(), diagnostic), errors)?;
     rank(callback, owned, errors, |query| match query {
-        "viable_volume" => diagnostic.viable_volume(),
-        "component_measure" => diagnostic.component_measure(),
-        "total_measure" => diagnostic.total_measure(),
-        "weighted_measure" => diagnostic.weighted_measure(),
+        "viable-volume" => diagnostic.viable_volume(),
+        "component-measure" => diagnostic.component_measure(),
+        "total-measure" => diagnostic.total_measure(),
+        "weighted-measure" => diagnostic.weighted_measure(),
         _ => step(
             Err(PyValueError::new_err(
                 "unknown lazy component measure request",
@@ -326,8 +326,8 @@ pub(super) fn pass_rank(
 ) -> ComponentStrategyResult<Vec<f64>> {
     let owned = step(pass_to_python(callback.py(), diagnostic), errors)?;
     rank(callback, owned, errors, |query| match query {
-        "viable_volume" => diagnostic.viable_volume(),
-        "total_measure" => diagnostic.total_measure(),
+        "viable-volume" => diagnostic.viable_volume(),
+        "total-measure" => diagnostic.total_measure(),
         _ => step(
             Err(PyValueError::new_err(
                 "a pass supports only viable_volume or total_measure",

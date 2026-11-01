@@ -57,7 +57,7 @@ fn names_preserve_requirement_space_and_search_policies() {
     check_names(
         &[
             (LeannessPolicy::Always, "always"),
-            (LeannessPolicy::EndOnly, "end_only"),
+            (LeannessPolicy::EndOnly, "end-only"),
             (LeannessPolicy::Never, "never"),
         ],
         LeannessPolicy::as_str,
@@ -67,7 +67,7 @@ fn names_preserve_requirement_space_and_search_policies() {
         &[
             (GrowthAdaptation::Linear, "linear"),
             (GrowthAdaptation::Volume, "volume"),
-            (GrowthAdaptation::VolumeConservative, "volume_conservative"),
+            (GrowthAdaptation::VolumeConservative, "volume-conservative"),
         ],
         GrowthAdaptation::as_str,
         GrowthAdaptation::from_name,

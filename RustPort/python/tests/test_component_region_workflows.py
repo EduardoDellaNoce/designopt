@@ -520,7 +520,7 @@ class ComponentStrategyBehavior(unittest.TestCase):
         self.assertFalse(selected["candidate_regions"][1].contains([[1.0]])[0])
         self.assertTrue(selected["candidate_regions"][0].contains([[1.0]])[0])
         native_measure_calls: list[int] = []
-        for requests in (("total_measure",), ("total_measure", "component_measure", "weighted_measure")):
+        for requests in (("total-measure",), ("total-measure", "component-measure", "weighted-measure")):
             names = cast(tuple[ComponentCutMeasureQuery, ...], requests)
 
             def measured(diagnostic: ComponentCutDiagnostic) -> Generator[ComponentCutMeasureQuery, ComponentMeasureReply, ArrayLike]:

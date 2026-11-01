@@ -21,7 +21,7 @@ class GaussianProfiledFamilies(unittest.TestCase):
             {"training_indices": [1, 3], "validation_indices": [0, 2]},
             {"training_indices": [0, 2], "validation_indices": [1, 3]},
         ])
-        model = Surrogate("gaussian_process", options={
+        model = Surrogate("gaussian-process", options={
             "kernel_candidates": None, "basis_candidates": ["zero", "constant"],
             "model_selection_plan": plan, "optimize_hyperparameters": False,
             "signal_standard_deviation": 2.0, "noise_standard_deviation": 0.1,
@@ -36,7 +36,7 @@ class GaussianProfiledFamilies(unittest.TestCase):
         assert lengths is not None
         self.assertEqual(lengths.shape, (2, 1))
         diagnostics = model.diagnostics
-        assert diagnostics is not None and diagnostics["kind"] == "gaussian_process"
+        assert diagnostics is not None and diagnostics["kind"] == "gaussian-process"
         self.assertEqual([output["model_selection_fit_count"] for output in diagnostics["outputs"]], [4, 4])
         lengths[:] = 99.0
         np.testing.assert_array_equal(model.fitted_length_scales, [[1.0], [1.0]])
@@ -55,7 +55,7 @@ class GaussianProfiledFamilies(unittest.TestCase):
                 raise failure
             return float(np.mean((truth - predicted) ** 2))
 
-        template = Surrogate("gaussian_process", options={
+        template = Surrogate("gaussian-process", options={
             "kernel_candidates": None, "basis_candidates": ["zero", "constant"],
             "model_selection_folds": 2, "optimize_hyperparameters": False,
         })

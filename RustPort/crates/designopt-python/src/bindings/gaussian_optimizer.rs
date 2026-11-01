@@ -20,19 +20,19 @@ fn coordinate_result<'py>(
     let result = PyDict::new(py);
     match value {
         GaussianLogParameter::LengthScale { coordinate } => {
-            result.set_item("kind", "length_scale")?;
+            result.set_item("kind", "length-scale")?;
             result.set_item("coordinate", coordinate)?;
         }
         GaussianLogParameter::RationalQuadraticShape => {
-            result.set_item("kind", "rational_quadratic_shape")?;
+            result.set_item("kind", "rational-quadratic-shape")?;
             result.set_item("coordinate", py.None())?;
         }
         GaussianLogParameter::SignalStandardDeviation => {
-            result.set_item("kind", "signal_standard_deviation")?;
+            result.set_item("kind", "signal-standard-deviation")?;
             result.set_item("coordinate", py.None())?;
         }
         GaussianLogParameter::NoiseStandardDeviationOffset => {
-            result.set_item("kind", "noise_standard_deviation_offset")?;
+            result.set_item("kind", "noise-standard-deviation-offset")?;
             result.set_item("coordinate", py.None())?;
         }
     }
@@ -359,7 +359,7 @@ fn optimization(
     options.optimize_noise = false;
     options.optimize_shape = false;
     for name in names {
-        match name.to_lowercase().replace(['_', '-'], "").as_str() {
+        match name.as_str() {
             "all" | "auto" => {
                 options.optimize_length_scales = true;
                 options.optimize_signal = true;
@@ -367,13 +367,13 @@ fn optimization(
                 options.optimize_shape = true;
             }
             "none" | "off" => {}
-            "lengthscale" | "kernelscale" => options.optimize_length_scales = true,
+            "length-scale" | "kernel-scale" => options.optimize_length_scales = true,
             "signal" => options.optimize_signal = true,
             "noise" | "sigma" => options.optimize_noise = true,
             "shape" => options.optimize_shape = true,
             _ => {
                 return Err(PyValueError::new_err(
-                    "continuous optimization accepts length_scale, signal, noise, shape; use candidates for family choices",
+                    "continuous optimization accepts length-scale, kernel-scale, signal, noise, shape; use candidates for family choices",
                 ));
             }
         }
@@ -701,10 +701,10 @@ fn termination(value: designopt_surrogate::HyperparameterTermination) -> &'stati
     use designopt_surrogate::HyperparameterTermination as T;
     match value {
         T::Fixed => "fixed",
-        T::StepTolerance => "step_tolerance",
+        T::StepTolerance => "step-tolerance",
         T::IterationLimit => "iteration-limit",
-        T::NumericalFailure => "numerical_failure",
-        T::OptimizerConverged => "optimizer_converged",
-        T::OptimizerNonconvergence => "optimizer_nonconvergence",
+        T::NumericalFailure => "numerical-failure",
+        T::OptimizerConverged => "optimizer-converged",
+        T::OptimizerNonconvergence => "optimizer-nonconvergence",
     }
 }

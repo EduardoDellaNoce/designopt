@@ -264,7 +264,9 @@ pub fn pattern_search_with_constraints(
         ));
     }
     let tolerances = &constraints.tolerances;
-    if tolerances.inequality.is_empty() && tolerances.equality.is_empty()
+    if constraints.rows_known()
+        && tolerances.inequality.is_empty()
+        && tolerances.equality.is_empty()
         || tolerances
             .inequality
             .iter()

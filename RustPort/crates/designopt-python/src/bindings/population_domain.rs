@@ -565,18 +565,14 @@ fn optimize_population_domain<'py>(
     };
     let integer_variables = integer_variables.unwrap_or_default();
     let mut nonlinear = if constraints.is_some() {
-        let probe = super::constrained::width_probe(&bounds.inner, &integer_variables)?;
-        let tolerances = super::constrained::tolerances_or_default(
-            inequality_tolerances,
-            equality_tolerances,
-            probe.view(),
-            &mut residuals,
-        );
-        if let Some(error) = errors.borrow_mut().take() {
-            return Err(error);
-        }
-        let tolerances = tolerances.map_err(native_error)?;
-        Some(NonlinearConstraints::new(&mut residuals, tolerances).map_err(native_error)?)
+        Some(
+            NonlinearConstraints::with_optional_tolerances(
+                &mut residuals,
+                inequality_tolerances.map(|array| array.0),
+                equality_tolerances.map(|array| array.0),
+            )
+            .map_err(native_error)?,
+        )
     } else {
         None
     };
@@ -1033,18 +1029,14 @@ fn pareto_search_domain<'py>(
     };
     let integer_variables = integer_variables.unwrap_or_default();
     let mut nonlinear = if constraints.is_some() {
-        let probe = super::constrained::width_probe(&bounds.inner, &integer_variables)?;
-        let tolerances = super::constrained::tolerances_or_default(
-            inequality_tolerances,
-            equality_tolerances,
-            probe.view(),
-            &mut residuals,
-        );
-        if let Some(error) = errors.borrow_mut().take() {
-            return Err(error);
-        }
-        let tolerances = tolerances.map_err(native_error)?;
-        Some(NonlinearConstraints::new(&mut residuals, tolerances).map_err(native_error)?)
+        Some(
+            NonlinearConstraints::with_optional_tolerances(
+                &mut residuals,
+                inequality_tolerances.map(|array| array.0),
+                equality_tolerances.map(|array| array.0),
+            )
+            .map_err(native_error)?,
+        )
     } else {
         None
     };

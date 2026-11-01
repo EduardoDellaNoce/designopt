@@ -810,7 +810,7 @@ fn py_sample_region(
         }
         _ => {
             return Err(PyValueError::new_err(
-                "method must be native, rejection, or hit_and_run",
+                "method must be native, rejection, or hit-and-run",
             ));
         }
     };

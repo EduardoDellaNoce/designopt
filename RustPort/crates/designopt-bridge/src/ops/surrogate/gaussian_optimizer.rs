@@ -106,12 +106,12 @@ fn with_gaussian_covariance_optimizer(
     let _model_call = state.scoped_latch(&context.failure_latch);
     let NativeModelState::Native { family, session } = &mut state else {
         return Err(BridgeError::invalid(
-            "covariance optimizer requires a gaussian_process surrogate",
+            "covariance optimizer requires a gaussian-process surrogate",
         ));
     };
     let NativeFamily::Gaussian(model) = family.as_mut() else {
         return Err(BridgeError::invalid(
-            "covariance optimizer requires a gaussian_process surrogate",
+            "covariance optimizer requires a gaussian-process surrogate",
         ));
     };
     let name = args
@@ -147,12 +147,12 @@ fn with_gaussian_selection_loss(args: &Args, context: &mut CallContext) -> Bridg
     let _model_call = state.scoped_latch(&context.failure_latch);
     let NativeModelState::Native { family, session } = &mut state else {
         return Err(BridgeError::invalid(
-            "selection loss requires gaussian_process",
+            "selection loss requires gaussian-process",
         ));
     };
     let NativeFamily::Gaussian(model) = family.as_mut() else {
         return Err(BridgeError::invalid(
-            "selection loss requires gaussian_process",
+            "selection loss requires gaussian-process",
         ));
     };
     let callback = args.callback("loss")?.clone();

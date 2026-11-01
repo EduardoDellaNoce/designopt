@@ -136,7 +136,7 @@ Base estimator controls outside these tunable fields remain explicit, including 
 Native estimator algorithms and random draws differ from sklearn. This policy does not claim matching optimization trajectories.
 Diagnostics retain selected settings and actual fit counts. Optional history records every trial and score.
 
-The Python native entry point is `Surrogate("regression_factory", options=...)`.
+The Python native entry point is `Surrogate("regression-factory", options=...)`.
 Options are `family`, `estimator_options`, `search` (auto or none), `trials`, `folds`, `seed`, `retain_history`, and `candidates`.
 Candidate entries are complete option dictionaries for the selected family.
 They are not sklearn pipeline parameter aliases.

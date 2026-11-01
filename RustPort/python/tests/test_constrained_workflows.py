@@ -1,11 +1,14 @@
 """Protect original-model constrained evidence and callback failures across native transformations."""
 
+from collections.abc import Callable, Mapping
+from typing import cast
 import unittest
 
 import numpy as np
 
-from designopt_rust import ConstraintResiduals, DesignBox, PointBounds, find_feasible_start, optimize_constrained
-from designopt_rust.contracts import ConstrainedMethod, ConstrainedOptions, FloatArray
+from designopt_rust import (ConstraintResiduals, DesignBox, PointBounds, find_feasible_start, nelder_mead,
+    optimize_constrained, optimize_population_domain, pareto_search_domain, pattern_search_with_constraints)
+from designopt_rust.contracts import ConstrainedMethod, ConstrainedOptions, EvaluationCounts, FloatArray
 
 
 class NativeConstrainedBehavior(unittest.TestCase):
@@ -54,6 +57,49 @@ class NativeConstrainedBehavior(unittest.TestCase):
 
         self.assertIs(solve(5e-7), True)
         self.assertIs(solve(5e-6), False)
+
+    def test_omitted_tolerances_count_every_residual_call(self) -> None:
+        """Protect against an uncounted row probe: callback calls equal reported counts, and a zero budget makes no call."""
+        Residual = Callable[[FloatArray], ConstraintResiduals]
+        box = DesignBox([0.0], [1.0])
+
+        def scalar(x: FloatArray) -> float:
+            """Return a smooth objective with its minimum at the lower bound."""
+            return float(x[0] ** 2)
+
+        def solvers(budget: int) -> dict[str, Callable[[Residual], Mapping[str, object]]]:
+            """Return every host path that accepts omitted tolerances, under one evaluation budget."""
+            common: ConstrainedOptions = {"common": {"max_evaluations": budget}}
+            methods: tuple[ConstrainedMethod, ...] = ("penalty", "log-barrier", "inverse-barrier",
+                "augmented-lagrangian", "slp", "sqp", "mma")
+            paths: dict[str, Callable[[Residual], Mapping[str, object]]] = {
+                method: (lambda residual, method=method: optimize_constrained(method, scalar, residual, [0.5], box, options=common))
+                for method in methods
+            }
+            paths["feasible-start"] = lambda residual: find_feasible_start(residual, [0.5], box, options={"max_evaluations": budget})
+            paths["nelder-mead"] = lambda residual: nelder_mead(scalar, [0.5], box, constraints=residual, options={"max_evaluations": budget})
+            paths["pattern-search"] = lambda residual: pattern_search_with_constraints(scalar, [0.5], box, residual,
+                options={"search": {"max_evaluations": budget}})
+            paths["population"] = lambda residual: optimize_population_domain("differential-evolution", scalar, box, constraints=residual,
+                options={"population": {"population_size": 4, "max_iterations": 2, "max_evaluations": budget}})
+            paths["pareto"] = lambda residual: pareto_search_domain(lambda x: np.array([x[0], 1.0 - x[0]]), box, constraints=residual,
+                options={"population_size": 4, "max_iterations": 2, "max_evaluations": budget})
+            return paths
+
+        for budget in (0, 30):
+            for name, solve in solvers(budget).items():
+                with self.subTest(path=name, budget=budget):
+                    calls = 0
+
+                    def residual(x: FloatArray) -> ConstraintResiduals:
+                        """Count one physical residual call."""
+                        nonlocal calls
+                        calls += 1
+                        return ConstraintResiduals([0.25 - x[0]])
+
+                    result = solve(residual)
+                    self.assertEqual(calls, cast(EvaluationCounts, result["counts"])["constraints"])
+                    self.assertEqual(calls > 0, budget > 0)
 
     def test_inner_differential_evolution_seed_repeats_the_trajectory(self) -> None:
         """Protect the seeded inner solver: one seed repeats the result, and default penalty runs need finite bounds."""

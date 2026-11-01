@@ -187,11 +187,11 @@ class SsoAlignmentBehavior(unittest.TestCase):
         domain = DesignBox([0.0], [1.0])
         replies: list[float] = []
 
-        def cut(diagnostic: ComponentCutDiagnostic) -> Generator[Literal["viable_volume"], ComponentMeasureReply, ArrayLike]:
+        def cut(diagnostic: ComponentCutDiagnostic) -> Generator[Literal["viable-volume"], ComponentMeasureReply, ArrayLike]:
             """Request one trial's viable volume twice and rank from its cached observation."""
             del diagnostic
-            first = yield "viable_volume"
-            second = yield "viable_volume"
+            first = yield "viable-volume"
+            second = yield "viable-volume"
             self.assertIsNone(first["status"])
             self.assertEqual(first, second)
             value = first["value"]
@@ -199,10 +199,10 @@ class SsoAlignmentBehavior(unittest.TestCase):
             replies.append(value)
             return [value]
 
-        def pass_rank(diagnostic: ComponentPassDiagnostic) -> Generator[Literal["viable_volume"], ComponentMeasureReply, ArrayLike]:
+        def pass_rank(diagnostic: ComponentPassDiagnostic) -> Generator[Literal["viable-volume"], ComponentMeasureReply, ArrayLike]:
             """Request the completed pass's viable volume without requesting geometry measurement."""
             del diagnostic
-            reply = yield "viable_volume"
+            reply = yield "viable-volume"
             self.assertIsNone(reply["status"])
             value = reply["value"]
             assert value is not None

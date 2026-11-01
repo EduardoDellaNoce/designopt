@@ -180,10 +180,10 @@ pub(super) fn cut_rank(
     let mut services = Services(|name: &str, args: &Value| {
         no_arguments(args)?;
         match name {
-            "viable_volume" => measure_reply(diagnostic.viable_volume()),
-            "component_measure" => measure_reply(diagnostic.component_measure()),
-            "total_measure" => measure_reply(diagnostic.total_measure()),
-            "weighted_measure" => measure_reply(diagnostic.weighted_measure()),
+            "viable-volume" => measure_reply(diagnostic.viable_volume()),
+            "component-measure" => measure_reply(diagnostic.component_measure()),
+            "total-measure" => measure_reply(diagnostic.total_measure()),
+            "weighted-measure" => measure_reply(diagnostic.weighted_measure()),
             _ => Err(BridgeError::invalid(
                 "unknown lazy component measure request",
             )),
@@ -210,8 +210,8 @@ pub(super) fn pass_rank(
     let mut services = Services(|name: &str, args: &Value| {
         no_arguments(args)?;
         match name {
-            "viable_volume" => measure_reply(diagnostic.viable_volume()),
-            "total_measure" => measure_reply(diagnostic.total_measure()),
+            "viable-volume" => measure_reply(diagnostic.viable_volume()),
+            "total-measure" => measure_reply(diagnostic.total_measure()),
             _ => Err(BridgeError::invalid(
                 "a pass supports only viable_volume or total_measure",
             )),

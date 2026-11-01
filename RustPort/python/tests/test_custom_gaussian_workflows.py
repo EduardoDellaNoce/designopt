@@ -43,18 +43,18 @@ class CustomGaussianWorkflows(unittest.TestCase):
             self.assertTrue(np.isfinite(objective))
             return {"status": "converged", "log_parameters": initial}
 
-        template = Surrogate("gaussian_process", options={"kernel_candidates": None, "basis_candidates": None, "basis": "zero", "standardize": False,
+        template = Surrogate("gaussian-process", options={"kernel_candidates": None, "basis_candidates": None, "basis": "zero", "standardize": False,
                              "length_scales": [0.5], "noise_standard_deviation": float(np.sqrt(0.1)), "optimizer_starts": 2,
                              "maximum_search_iterations": 2, "fit_failure_action": "error"})
         model = with_gaussian_covariance_optimizer(template, optimizer, name="fixture")
         model.fit([[0.0], [1.0]], [[0.0], [1.0]])
         self.assertIsNone(template.training_data)
         diagnostics = model.diagnostics
-        assert diagnostics is not None and diagnostics["kind"] == "gaussian_process"
+        assert diagnostics is not None and diagnostics["kind"] == "gaussian-process"
         output = diagnostics["outputs"][0]
         evidence = output["covariance_optimizer"]
         assert evidence is not None
-        self.assertEqual(output["search_termination"], "optimizer_converged")
+        self.assertEqual(output["search_termination"], "optimizer-converged")
         self.assertIsNone(output["primary_search_termination"])
         self.assertEqual(evidence["actual_optimizer_calls"], 2)
         self.assertEqual(evidence["actual_objective_calls"], 2)
@@ -89,7 +89,7 @@ class CustomGaussianWorkflows(unittest.TestCase):
             return {"status": "converged", "log_parameters": problem["initial"],
                     "iterations": cast(int, True) if mode[0] == "boolean" else None}
 
-        template = Surrogate("gaussian_process", options={"kernel_candidates": None, "basis_candidates": None, "basis": "zero", "optimizer_starts": 1})
+        template = Surrogate("gaussian-process", options={"kernel_candidates": None, "basis_candidates": None, "basis": "zero", "optimizer_starts": 1})
         model = with_gaussian_covariance_optimizer(template, optimizer)
         model.fit([[0.0], [1.0]], [[0.0], [1.0]])
         before = model.predict([[0.5]]).mean
@@ -129,7 +129,7 @@ class CustomGaussianWorkflows(unittest.TestCase):
             return result
 
         samples = np.array([[0.0], [1.0]])
-        model = Surrogate("gaussian_process", options={"kernel_candidates": None, "basis_candidates": None, "basis": "zero", "standardize": False,
+        model = Surrogate("gaussian-process", options={"kernel_candidates": None, "basis_candidates": None, "basis": "zero", "standardize": False,
                           "length_scales": [0.25], "noise_standard_deviation": float(np.sqrt(0.1)), "optimize_hyperparameters": False,
                           "fit_failure_action": "error"}, covariance=covariance)
         self.assertIsNone(model.diagnostics)
@@ -163,7 +163,7 @@ class CustomGaussianWorkflows(unittest.TestCase):
             distance = (left[:, None, :] - right[None, :, :]) / scales
             return np.exp(-0.5 * np.sum(distance**2, axis=2))
 
-        model = Surrogate("gaussian_process", options={"kernel_candidates": None, "basis_candidates": None, "optimize_hyperparameters": False}, covariance=covariance)
+        model = Surrogate("gaussian-process", options={"kernel_candidates": None, "basis_candidates": None, "optimize_hyperparameters": False}, covariance=covariance)
         model.fit([[0.0], [1.0]], [[0.0], [1.0]])
         before = model.predict([[0.5]]).mean
         for operation in ("fit", "predict"):
@@ -200,7 +200,7 @@ class CustomGaussianWorkflows(unittest.TestCase):
             samples[:] = 123.0
             return result
 
-        model = Surrogate("gaussian_process", options={"kernel_candidates": None, "basis_candidates": None, "optimize_hyperparameters": False,
+        model = Surrogate("gaussian-process", options={"kernel_candidates": None, "basis_candidates": None, "optimize_hyperparameters": False,
                           "standardize": False, "fit_failure_action": "error"}, trend=trend)
         model.fit([[0.0], [1.0], [2.0]], [[1.0], [3.0], [5.0]])
         np.testing.assert_allclose(model.predict([[3.0]]).mean, [[7.0]], atol=1e-10)
@@ -217,15 +217,15 @@ class CustomGaussianWorkflows(unittest.TestCase):
             """Return an invalid complex covariance to exercise the copied-array boundary."""
             return np.ones((left.shape[0], right.shape[0]), dtype=np.complex128)
 
-        model = Surrogate("gaussian_process", options={"kernel_candidates": None, "basis_candidates": None, "optimize_hyperparameters": False}, covariance=covariance)
+        model = Surrogate("gaussian-process", options={"kernel_candidates": None, "basis_candidates": None, "optimize_hyperparameters": False}, covariance=covariance)
         with self.assertRaises(TypeError):
             model.fit([[0.0], [1.0]], [[0.0], [1.0]])
         with self.assertRaises(TypeError):
-            Surrogate("gaussian_process", options={"kernel_candidates": None, "basis_candidates": None, "optimizer_starts": cast(int, True)})
+            Surrogate("gaussian-process", options={"kernel_candidates": None, "basis_candidates": None, "optimizer_starts": cast(int, True)})
         with self.assertRaises(TypeError):
-            Surrogate("gaussian_process", options={"kernel_candidates": None, "basis_candidates": None, "noise_standard_deviation": cast(float, np.complex128(1.0 + 2.0j))})
+            Surrogate("gaussian-process", options={"kernel_candidates": None, "basis_candidates": None, "noise_standard_deviation": cast(float, np.complex128(1.0 + 2.0j))})
         with self.assertRaises(ValueError):
-            Surrogate("gaussian_process", options=cast(GaussianProcessOptions, {"unknown": 1.0}))
+            Surrogate("gaussian-process", options=cast(GaussianProcessOptions, {"unknown": 1.0}))
 
     def test_nonlinear_response_and_jacobian_keep_owned_inputs_and_original_failures(self) -> None:
         """Native nonlinear least squares uses copied response/Jacobian arguments and preserves its previous fit after callback failure."""

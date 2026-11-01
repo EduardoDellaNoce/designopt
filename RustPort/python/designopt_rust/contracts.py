@@ -704,7 +704,7 @@ class ConstrainedIteration(TypedDict):
     inequality_multipliers: FloatArray
     equality_multipliers: FloatArray
     penalty_parameter: float
-    inner_result: ConstrainedLimitedMemoryResult | ConstrainedPatternResult | CustomInnerResult | None
+    inner_result: ConstrainedInnerResult | None
     program_result: ProgramResult | None
     approximation_result: MmaSubproblemResult | None
     moving_asymptotes: MovingAsymptotesDiagnostics | None
@@ -873,10 +873,8 @@ class PopulationIteration(TypedDict):
     population: ScalarPopulation | None
     details: PopulationDetails | None
 
-class PopulationResult(TypedDict):
-    """Return the best finite observation, native stop reason, exact work, and seed provenance."""
-    method: PopulationMethod | Literal['covariance-matrix-adaptation', 'sampling']
-    seed: int
+class PopulationResultFields(TypedDict):
+    """Hold the fields of every scalar population result: the best finite observation, native stop reason, and exact work."""
     random_algorithm: str
     point: FloatArray | None
     objective_value: float | None
@@ -894,6 +892,11 @@ class PopulationResult(TypedDict):
     qualification_available: bool
     counts: EvaluationCounts
     planned_initial_population: FloatArray | None
+
+class PopulationResult(PopulationResultFields):
+    """Return a scalar population result with its method and seed provenance."""
+    method: PopulationMethod | Literal['covariance-matrix-adaptation', 'sampling']
+    seed: int
 
 PopulationProgress: TypeAlias = Callable[[PopulationIteration], bool]
 
@@ -1598,6 +1601,12 @@ class CustomInnerResult(TypedDict):
     n_iterations: int | None
     message: str
 
+class ConstrainedDifferentialEvolutionResult(PopulationResultFields):
+    """Identify a native differential-evolution inner solve. Its stream comes from the base seed, so it holds no seed."""
+    method: Literal['differential-evolution']
+
+ConstrainedInnerResult: TypeAlias = ConstrainedDifferentialEvolutionResult | GradientOptimizationResult | ConstrainedLimitedMemoryResult | ConstrainedPatternResult | CustomInnerResult
+
 class FeasibleStartResult(TypedDict):
     """Return recovery evidence. A denied final observation leaves feasibility unavailable and cannot establish success."""
     point: FloatArray
@@ -1609,7 +1618,7 @@ class FeasibleStartResult(TypedDict):
     solver_status: OptimizationStatus
     counts: EvaluationCounts
     elapsed_seconds: float
-    inner_results: list[PointOptimizationResult | PatternSearchResult | CustomInnerResult]
+    inner_results: list[ConstrainedInnerResult]
 
 class CovarianceMatrixAdaptationOptions(TypedDict, total=False):
     """Describe checked native fields for CovarianceMatrixAdaptationOptions."""
@@ -2261,7 +2270,9 @@ class HitAndRunOptions(TypedDict, total=False):
     maximum_direction_attempts: int
     maximum_seed_proposals: int
     initial_point: FloatArray | None
-    sampling: RegionSamplingOptions
+    maximum_proposals: int | None
+    maximum_transitions: int | None
+    retain_history: bool
 
 class RegionSamplingRecord(TypedDict):
     """Describe checked native fields for RegionSamplingRecord."""
@@ -2398,8 +2409,8 @@ class ComponentSsoOptions(TypedDict, total=False):
     retain_regions: bool
     retain_trimming: bool
     save_geometry_change: bool
-    performance_scoring: DeficitScoringPolicy
-    physical_scoring: DeficitScoringPolicy
+    performance_scoring: DeficitScoringOptions
+    physical_scoring: DeficitScoringOptions
     performance_weights: ArrayLike | None
     physical_weights: ArrayLike | None
 
@@ -2416,13 +2427,10 @@ class ComponentCutRecord(TypedDict):
 
 class ComponentTrimResult(TypedDict):
     """Describe selected component geometry, completion evidence, and optional native timings.
-    unavailable_trials: int
 
     Native timings remain available without diagnostics. Opaque trimmer timings remain None.
-    Applied box indices identify completed full evidence updates in the winning pass.
-    These zero-based indices remain available without cut diagnostics.
-    Helper counters cover coordinator requests and completed masks, including when diagnostics are disabled.
     candidates_evaluated counts actual construction attempts.
+    unavailable_trials counts proposals dropped because their trial geometry was unavailable.
     """
     timings: TrimmingTimings | None
     candidate_regions: list[CandidateRegion]
@@ -2437,6 +2445,7 @@ class ComponentTrimResult(TypedDict):
     geometry_status: Literal['work-limit', 'degenerate', 'arithmetic-unavailable', 'hull-consistency', 'capability-unavailable', 'membership-tolerance'] | None
     diagnostics: list[ComponentCutRecord] | None
     viable_volume: float | None
+    unavailable_trials: int
 
 class ComponentTrimData(TypedDict):
     """Describe checked native fields for ComponentTrimData."""
@@ -2636,9 +2645,7 @@ class NearestNeighborParameters(TypedDict, total=False):
     maximum_starts: int
     normalize: bool
 
-class NearestNeighborPath(TypedDict):
-    """Describe checked native fields for NearestNeighborPath."""
-    nearest_neighbor: NearestNeighborParameters
+NearestNeighborPath = TypedDict('NearestNeighborPath', {'nearest-neighbor': NearestNeighborParameters})
 CompensationPathPolicy: TypeAlias = Literal['input-order'] | NearestNeighborPath
 
 class CompensationScoring(TypedDict, total=False):
@@ -2816,7 +2823,7 @@ class TrimmingProposal(TypedDict):
     """Describe checked native fields for TrimmingProposal."""
     removal: BooleanArray
     cut: PlanarCutTag | CornerCutTag
-FamilyTermination: TypeAlias = Literal['complete', 'assignment-limit', 'pattern-limit', 'common-design-limit', 'classification-limit', 'evaluation-limit', 'cancelled', 'search-miss', 'witness-found']
+FamilyTermination: TypeAlias = Literal['complete', 'assignment-limit', 'pattern-limit', 'common-design-limit', 'evaluation-limit', 'cancelled', 'witness-found']
 SearchOutcome: TypeAlias = Literal['feasible', 'certified-infeasible', 'search-miss']
 
 class GeneticAssignmentSearch(TypedDict):
@@ -4072,7 +4079,7 @@ class AcquisitionOptimizationResult(TypedDict):
     designs: FloatArray
     acquisition: FloatArray
     converged: bool
-    terminations: list[Literal['step-tolerance', 'iteration-limit', 'fixed_domain']]
+    terminations: list[Literal['step-tolerance', 'iteration-limit', 'fixed-domain']]
     predictor_rows: int
     optimizer_iterations: int
     objective_history: list[list[float]] | None

@@ -61,7 +61,7 @@ pub(super) fn scoring_result(policy: &DeficitScoringPolicy) -> BridgeResult<Reco
 pub(super) fn validation_status(value: UncertaintyValidationStatus) -> &'static str {
     match value {
         UncertaintyValidationStatus::ObservedErrors => "observed-errors",
-        UncertaintyValidationStatus::NoErrorsObserved => "no_errors_observed",
+        UncertaintyValidationStatus::NoErrorsObserved => "no-errors-observed",
     }
 }
 /// Copy complete native finite-sample evidence, preserving unchecked NaN and unavailable labels.

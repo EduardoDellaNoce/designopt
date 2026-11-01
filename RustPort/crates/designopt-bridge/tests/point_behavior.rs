@@ -263,10 +263,11 @@ impl HostCallback for ConstantResidual {
 }
 
 /// Protect the host default: omitted tolerances accept a residual up to `DEFAULT_CONSTRAINT_TOLERANCE`.
+/// Protect against an uncounted row probe: the callback count equals the reported count, and a zero budget makes no call.
 #[test]
 fn omitted_tolerances_use_the_default_on_every_row() {
     let registry = Registry::standard();
-    let run = |excess: f64| {
+    let run = |excess: f64, keywords: Vec<(&str, Value)>| {
         let calls = Rc::new(Cell::new(0));
         let output = registry
             .call(
@@ -280,18 +281,25 @@ fn omitted_tolerances_use_the_default_on_every_row() {
                         vector(&[0.5]),
                         domain(&registry),
                     ],
-                    vec![],
+                    keywords,
                 ),
             )
             .unwrap()
             .value;
+        let reported = required(required(&output, "counts"), "constraints")
+            .as_usize()
+            .unwrap();
+        assert_eq!(calls.get(), reported);
         (required(&output, "feasible").clone(), calls.get())
     };
-    let (feasible, calls) = run(5e-7);
+    let (feasible, calls) = run(5e-7, vec![]);
     assert!(matches!(feasible, Value::Bool(true)));
-    assert!(calls >= 2, "one width probe precedes the solver calls");
-    let (feasible, _) = run(5e-6);
+    assert!(calls >= 1);
+    let (feasible, _) = run(5e-6, vec![]);
     assert!(!matches!(feasible, Value::Bool(true)));
+    let budget = Value::Record(vec![("max_evaluations".into(), Value::UInt(0))]);
+    let (_, calls) = run(5e-7, vec![("options", budget)]);
+    assert_eq!(calls, 0);
 }
 
 /// Protect the option rule: controls of an inner solver need a named solver.

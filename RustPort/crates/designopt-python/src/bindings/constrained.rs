@@ -8,9 +8,9 @@ use designopt_point::PatternSearchOptions;
 use designopt_point::constrained::{
     AugmentedLagrangianOptions, ConstrainedInnerResult, ConstrainedInnerSolver,
     ConstrainedIteration, ConstrainedOptimizationResult, ConstrainedOptions, ConstraintResiduals,
-    ConstraintTolerances, FeasibleStartOptions, InnerDifferentialEvolution,
-    MovingAsymptotesOptions, NonlinearConstraints, PenaltyFunction, PenaltyMode, PenaltyOptions,
-    SequentialOptions, SqpCurvaturePolicy, StationarityOptions,
+    FeasibleStartOptions, InnerDifferentialEvolution, MovingAsymptotesOptions,
+    NonlinearConstraints, PenaltyFunction, PenaltyMode, PenaltyOptions, SequentialOptions,
+    SqpCurvaturePolicy, StationarityOptions,
 };
 use ndarray::{Array1, ArrayView1};
 use numpy::{IntoPyArray, PyArray1};
@@ -170,48 +170,6 @@ fn inner_solver(
         });
     }
     Ok(solver)
-}
-
-/// Read physical tolerance vectors. A supplied family fixes both row counts: an omitted sibling family is empty.
-/// When a caller omits both families, every row takes `DEFAULT_CONSTRAINT_TOLERANCE`. Native tolerances need the
-/// row counts, so this case calls the residual callback once at `probe` before the solver starts.
-/// That one call is outside the solver's own callback counts.
-pub(super) fn tolerances_or_default(
-    inequality: Option<RealArray1>,
-    equality: Option<RealArray1>,
-    probe: ArrayView1<'_, f64>,
-    residual: &mut dyn FnMut(ArrayView1<'_, f64>) -> Result<ConstraintResiduals>,
-) -> Result<ConstraintTolerances> {
-    if inequality.is_none() && equality.is_none() {
-        let rows = residual(probe)?;
-        return Ok(ConstraintTolerances::default_for(
-            rows.inequality.len(),
-            rows.equality.len(),
-        ));
-    }
-    ConstraintTolerances::new(
-        inequality.map_or_else(|| Array1::zeros(0), |array| array.0),
-        equality.map_or_else(|| Array1::zeros(0), |array| array.0),
-    )
-}
-
-/// Return the midpoint of finite bounds, rounded on integer coordinates. A population method probes residual widths here.
-pub(super) fn width_probe(
-    domain: &designopt_core::DesignBox,
-    integers: &[usize],
-) -> PyResult<Array1<f64>> {
-    let mut point = (domain.lower() + domain.upper()) / 2.0;
-    if point.iter().any(|value| !value.is_finite()) {
-        return Err(PyValueError::new_err(
-            "omitted constraint tolerances need finite bounds",
-        ));
-    }
-    for &index in integers {
-        if let Some(value) = point.get_mut(index) {
-            *value = value.round();
-        }
-    }
-    Ok(point)
 }
 
 /// Read common controls while preserving the native default of each constrained method.
@@ -755,8 +713,8 @@ pub(super) fn result_to_python<'py>(
 /// Minimize a scalar with native penalty, barrier, multiplier, sequential, or reciprocal models.
 ///
 /// Constraint callback returns ConstraintResiduals. Tolerance vectors define the
-/// exact inequality/equality dimensions. Omitting both gives 1e-6 on every residual
-/// row, and calls the constraint callback once at initial_point to learn the rows.
+/// exact inequality/equality dimensions. Omitting both gives 1e-6 on every row that
+/// the first counted residual evaluation returns. No uncounted callback runs.
 /// Callbacks receive owned points. Positive-infinity objective/residual rejection
 /// remains physical rejection after finite solver views. Options contain common
 /// controls plus method-specific penalty parameters. Progress observes copied
@@ -942,18 +900,12 @@ fn optimize_constrained<'py>(
             }
         }
     };
-    let tolerances = tolerances_or_default(
-        inequality_tolerances,
-        equality_tolerances,
-        initial_point.as_array(),
+    let mut constraints = NonlinearConstraints::with_optional_tolerances(
         &mut residuals,
-    );
-    if let Some(error) = errors.borrow_mut().take() {
-        return Err(error);
-    }
-    let tolerances = tolerances.map_err(native_error)?;
-    let mut constraints =
-        NonlinearConstraints::new(&mut residuals, tolerances).map_err(native_error)?;
+        inequality_tolerances.map(|array| array.0),
+        equality_tolerances.map(|array| array.0),
+    )
+    .map_err(native_error)?;
     let progress = if progress.is_some() {
         Some(&mut observer as &mut designopt_point::constrained::ConstrainedProgressCallback<'_>)
     } else {
@@ -1099,18 +1051,12 @@ fn find_feasible_start<'py>(
             Err(error) => callback_failure(&errors, error),
         }
     };
-    let tolerances = tolerances_or_default(
-        inequality_tolerances,
-        equality_tolerances,
-        initial_point.as_array(),
+    let mut nonlinear = NonlinearConstraints::with_optional_tolerances(
         &mut residuals,
-    );
-    if let Some(error) = errors.borrow_mut().take() {
-        return Err(error);
-    }
-    let tolerances = tolerances.map_err(native_error)?;
-    let mut nonlinear =
-        NonlinearConstraints::new(&mut residuals, tolerances).map_err(native_error)?;
+        inequality_tolerances.map(|array| array.0),
+        equality_tolerances.map(|array| array.0),
+    )
+    .map_err(native_error)?;
     let result = super::constrained_callbacks::with_callbacks(
         py,
         callbacks,

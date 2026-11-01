@@ -54,16 +54,16 @@ class NonGaussianAlignment(unittest.TestCase):
         assert training is not None
         self.assertEqual(training["samples"].shape[0], 10)
         self.assertEqual(Surrogate("kernel-ridge").kind, "kernel-ridge")
-        factory = Surrogate("regression_factory", options={"family": "svm", "search": "none"})
+        factory = Surrogate("regression-factory", options={"family": "svm", "search": "none"})
         factory.fit([[0.0], [0.5], [1.0], [1.5]], [[0.0], [0.5], [1.0], [1.5]])
         self.assertEqual(factory.predict([[0.5]]).mean.shape, (1, 1))
 
     def test_factory_one_fit_and_stepwise_term_interfaces(self) -> None:
         """Explicit no-search settings run once; hierarchical terms replace removed feature-count controls."""
-        factory = Surrogate("regression_factory", options={"family": "regression-tree", "search": "none"})
+        factory = Surrogate("regression-factory", options={"family": "regression-tree", "search": "none"})
         factory.fit([[0.0], [1.0], [2.0]], [[0.0], [1.0], [4.0]])
         evidence = factory.diagnostics
-        assert evidence is not None and evidence["kind"] == "regression_factory"
+        assert evidence is not None and evidence["kind"] == "regression-factory"
         self.assertEqual(evidence["model_fits"], 1)
         self.assertIsNone(evidence["outputs"][0]["selected_mean_squared_error"])
         x = np.arange(10.0)[:, None]

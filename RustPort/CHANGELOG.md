@@ -11,12 +11,31 @@
 
 ## Unreleased
 
+### Rust audit remediation: review round 2
+
+- An omitted constraint tolerance no longer calls the residual callback before the solver starts.
+  `NonlinearConstraints::with_optional_tolerances` applies `1e-6` to every row of the first counted residual evaluation, in `designopt-point`, the bridge, and Python.
+  Before, this call stayed outside the solver counts and passed a zero budget. A population method no longer evaluates the midpoint of its bounds.
+  The callback count now equals the reported count, and a zero budget makes no call. Each solver run sees one less residual call.
+- Remove `ConstraintTolerances::default_for`. With an omitted tolerance, `tolerances` stays empty until the first residual evaluation, and `rows_known` reports this.
+- SQP checks an initial multiplier seed after the first residual evaluation when the tolerance is omitted, because the row counts are unknown before it.
+- `HitAndRunOptions` in `contracts.py` and `SSO_INTERFACES.md` declares `maximum_proposals`, `maximum_transitions`, and `retain_history`, and no longer declares `sampling`, which the parser rejects.
+- `FamilyTermination` declares only the tags that the runtime returns. It no longer lists `classification-limit` and `search-miss`, and `SSO_INTERFACES.md` uses the hyphenated tags.
+- `ComponentTrimResult` declares `unavailable_trials`. `SSO_INTERFACES.md` no longer promises `applied_box_components` or a construction cap.
+- `NearestNeighborPath` declares the key `nearest-neighbor`, which the parser reads and the defaults return. Before, the declared key `nearest_neighbor` raised `ValueError`.
+- Each of these values has one hyphenated spelling in `designopt-sso`, Python, C++, Julia, `contracts.py`, and the guides. Before, the contract declared the hyphenated form and the runtime rejected it or returned underscores. The old spellings no longer parse.
+  `apply_leanness="end-only"`, `growth_adaptation="volume-conservative"`, `Surrogate("gaussian-process")`, `Surrogate("regression-factory")`, and the lazy measure requests `viable-volume`, `component-measure`, `total-measure`, and `weighted-measure`.
+  Gaussian result tags `step-tolerance`, `numerical-failure`, `optimizer-converged`, `optimizer-nonconvergence`, `length-scale`, `rational-quadratic-shape`, `signal-standard-deviation`, and `noise-standard-deviation-offset`.
+- Continuous Gaussian parameter selectors accept exactly `length-scale`, `kernel-scale`, `signal`, `noise`, `sigma`, `shape`, `all`, `auto`, `none`, and `off`. Before, the parser folded case and separators.
+- Acquisition `terminations` report `step-tolerance` and `fixed-domain`, and uncertainty validation `status` reports `no-errors-observed`, in Python, C++, and Julia. Before, these values kept underscores.
+- `contracts.py` types constrained `inner_result` and `inner_results` as `ConstrainedInnerResult`, which covers the differential-evolution and quasi-newton results that the runtime returns. `ComponentSsoOptions` scoring fields name the defined `DeficitScoringOptions`.
+
 ### Rust audit remediation: review round 1
 
 - Component leanness decides proposal safety from final-update membership. A proposal without a mask or a helper applies with `trial=false`, and the first safe proposal reuses that update. Before, a proposal could pass on its trial geometry and then remove protected rows in its final update, while the run reported completion.
   A custom region now receives one `trial=false` call per such proposal instead of one `trial=true` call.
 - The support-vector default `gamma` uses the population variance of the design entries, as scikit-learn `gamma="scale"` does. Before, it used their mean square, which differs when `standardize=false`.
-- Python `optimize_constrained` applies the absolute tolerance `1e-6` to every residual row when both tolerance families are omitted. Before, this failed with "requires at least one residual". It calls the constraint callback once at the start point to learn the row counts, outside the solver counts, as the other Python methods and the bridge do.
+- Python `optimize_constrained` applies the absolute tolerance `1e-6` to every residual row when both tolerance families are omitted. Before, this failed with "requires at least one residual".
 - Corner growth moves the cuts of a region without evidence. Before, only the envelope grew. The grown region now holds its anchors as evidence.
 
 ### Rust audit remediation: point method names
@@ -41,7 +60,7 @@
 - Remove `maximum_candidates`, the strategy limits, `phase_policy`, `growth_policy`, `stop_on_pure_consolidation`, `search`, `certificate`, the family caps, `final_evaluation_source`, `initial_counts`, the coordinate compensation optimizer, and the removed selection entry points. `cross_validate` and `select_model` take `training_weights`, `diagnostic_weights`, and `plan` in their options.
 - Add `optimize_components_from_box`, `leanness_ordering`, component `geometry_change`, component scoring and weight options, `reject_positive_infinity`, and the elite and stall options of the genetic assignment search. `initialize_component_regions` no longer takes `options`.
 - The constrained inner solver takes `differential-evolution` and `quasi-newton` with a seed, and `None` selects the method default. Default penalty and barrier runs need finite bounds and give seed-dependent trajectories.
-- A caller that omits both tolerance families gets `DEFAULT_CONSTRAINT_TOLERANCE` on every row. This calls the residual callback once to learn the row counts, outside the solver counts. A population method probes the midpoint of its bounds.
+- A caller that omits both tolerance families gets `DEFAULT_CONSTRAINT_TOLERANCE` on every row of the first counted residual evaluation.
 - Convert `CommonDesignResult.reason`, `SubproblemEvidence.reason`, the family method names, and compensation `status` and `solver_status` to native enums.
 - Add the `svm` regression-factory family to both stacks, and `XRayDomain.from_stored_data` to Python.
 - Add truss analysis and parametric truss batches to the shared bridge, so C++ and Julia reach them by the generic call. A rejected design has category `Evaluation` and the detail `truss_rejection`.
@@ -129,7 +148,7 @@
 - Compute `DEFAULT_GRADIENT_STEP` as `cbrt(EPSILON)`. The old literal differed in the last digits.
 - Make least-squares `rank_tolerance` an `Option<f64>`. `None` uses `max(rows, columns) * EPSILON`, the NumPy `lstsq` rule.
   The old default of `1e-12` treated singular values between the new cutoff and `1e-12` as zero.
-- Add `DEFAULT_CONSTRAINT_TOLERANCE` (`1e-6`) and `ConstraintTolerances::default_for`. Hosts that omit tolerances use this one value.
+- Add `DEFAULT_CONSTRAINT_TOLERANCE` (`1e-6`). Hosts that omit tolerances use this one value.
 - Replace the mutex inside `EvaluationLedger` with `Rc<RefCell>`. The ledger is single-threaded, like the callbacks.
 - Sort with `total_cmp` in population and Nelder-Mead ranking, so a future change cannot panic.
 - Rename review and alignment test files after the behavior they protect.

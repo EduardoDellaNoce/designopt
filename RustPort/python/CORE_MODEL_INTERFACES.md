@@ -68,6 +68,10 @@ class ClassificationEvaluationArrays(TypedDict):
     recall: FloatArray
     specificity: FloatArray
     f1_score: FloatArray
+    balanced_accuracy: FloatArray
+    false_positive_rate: FloatArray
+    false_negative_rate: FloatArray
+    matthews_correlation: FloatArray
 
 def evaluate_samples(
     function: Callable[[FloatArray], ArrayLike], samples: ArrayLike, *,
@@ -369,6 +373,7 @@ class BoxRegionSamplingOptions(TypedDict, total=False):
     """Positive complete-batch cap and independent region proposal-history retention."""
     max_iterations: int
     retain_history: bool
+    max_proposals: int | None
 
 class BoxRegionSamplingResult(TypedDict):
     """Accepted rows and independent optional Latin candidate-search evidence."""
@@ -604,6 +609,8 @@ class SurrogateMappingMetadata(TypedDict, Generic[PerformanceT, FeasibilityT]):
     """Opaque model outputs; defaults leave their corresponding evidence None."""
     performance_prediction_metadata: PerformanceT | None
     physical_feasibility_prediction_metadata: FeasibilityT | None
+    performance_prediction_skipped: BoolArray | None
+    physical_feasibility_prediction_skipped: BoolArray | None
 
 class CallableMapping(Generic[SystemT, FeasibilityT]):
     """Native callable source precedence, repeated default feasibility, and original typed metadata."""

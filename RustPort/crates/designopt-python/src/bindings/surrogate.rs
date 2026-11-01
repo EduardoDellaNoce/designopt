@@ -201,7 +201,7 @@ pub(super) fn construct(
                 options,
             )))
         }
-        "gaussian_process" => super::gaussian_optimizer::construct_model(dictionary),
+        "gaussian-process" => super::gaussian_optimizer::construct_model(dictionary),
         "radial-basis" => {
             let mut options = RadialBasisOptions::default();
             if let Some(dictionary) = dictionary {
@@ -491,7 +491,7 @@ pub(super) fn construct(
         "random-feature-kernel" => Ok(NativeSurrogate::RandomFeature(Box::new(
             RandomFeatureKernelSurrogate::new(random_feature_options(dictionary)?),
         ))),
-        "regression_factory" => regression_factory(dictionary),
+        "regression-factory" => regression_factory(dictionary),
         "ensemble-tree" => {
             let mut settings = EnsembleTreeOptions::default();
             if let Some(dictionary) = dictionary {
@@ -614,7 +614,7 @@ fn regression_factory(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Native
                 "candidates" => candidate_options = Some(value),
                 _ => {
                     return Err(PyValueError::new_err(format!(
-                        "unknown regression_factory option: {name}"
+                        "unknown regression-factory option: {name}"
                     )));
                 }
             }
@@ -673,7 +673,7 @@ impl PySurrogate {
         if covariance.is_some() || trend.is_some() {
             let NativeSurrogate::Gaussian(model) = &mut inner else {
                 return Err(PyValueError::new_err(
-                    "covariance and trend require gaussian_process",
+                    "covariance and trend require gaussian-process",
                 ));
             };
             if let Some(callback) = covariance {
@@ -785,7 +785,7 @@ impl PySurrogate {
         match self.inner {
             NativeSurrogate::Linear(_) => "linear",
             NativeSurrogate::Polynomial(_) => "polynomial",
-            NativeSurrogate::Gaussian(_) => "gaussian_process",
+            NativeSurrogate::Gaussian(_) => "gaussian-process",
             NativeSurrogate::Radial(_) => "radial-basis",
             NativeSurrogate::Kernel(_) => "kernel-ridge",
             NativeSurrogate::SupportVector(_) => "support-vector-regression",
@@ -795,7 +795,7 @@ impl PySurrogate {
             NativeSurrogate::Stepwise(_) => "stepwise-linear",
             NativeSurrogate::Ensemble(_) => "ensemble-tree",
             NativeSurrogate::RandomFeature(_) => "random-feature-kernel",
-            NativeSurrogate::Factory(_) => "regression_factory",
+            NativeSurrogate::Factory(_) => "regression-factory",
         }
     }
 

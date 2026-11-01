@@ -55,7 +55,7 @@ fn optimization(
     options.optimize_noise = false;
     options.optimize_shape = false;
     for name in names {
-        match name.to_lowercase().replace(['_', '-'], "").as_str() {
+        match name.as_str() {
             "all" | "auto" => {
                 options.optimize_length_scales = true;
                 options.optimize_signal = true;
@@ -63,13 +63,13 @@ fn optimization(
                 options.optimize_shape = true;
             }
             "none" | "off" => {}
-            "lengthscale" | "kernelscale" => options.optimize_length_scales = true,
+            "length-scale" | "kernel-scale" => options.optimize_length_scales = true,
             "signal" => options.optimize_signal = true,
             "noise" | "sigma" => options.optimize_noise = true,
             "shape" => options.optimize_shape = true,
             _ => {
                 return Err(BridgeError::invalid(
-                    "continuous optimization accepts length_scale, signal, noise, shape; use candidates for family choices",
+                    "continuous optimization accepts length-scale, kernel-scale, signal, noise, shape; use candidates for family choices",
                 ));
             }
         }

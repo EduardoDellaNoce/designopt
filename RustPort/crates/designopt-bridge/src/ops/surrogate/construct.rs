@@ -106,7 +106,7 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
             }
             Ok(NativeFamily::Polynomial(PolynomialSurrogate::new(options)))
         }
-        "gaussian_process" => super::gaussian_optimizer::construct_model(dictionary),
+        "gaussian-process" => super::gaussian_optimizer::construct_model(dictionary),
         "radial-basis" => {
             let mut options = RadialBasisOptions::default();
             if let Some(dictionary) = dictionary {
@@ -385,7 +385,7 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
         "random-feature-kernel" => Ok(NativeFamily::RandomFeature(Box::new(
             RandomFeatureKernelSurrogate::new(random_feature_options(dictionary)?),
         ))),
-        "regression_factory" => regression_factory(dictionary),
+        "regression-factory" => regression_factory(dictionary),
         "ensemble-tree" => {
             let mut settings = EnsembleTreeOptions::default();
             if let Some(dictionary) = dictionary {
@@ -501,7 +501,7 @@ fn regression_factory(dictionary: Option<&Value>) -> BridgeResult<NativeFamily> 
                 "candidates" => candidate_options = Some(value),
                 _ => {
                     return Err(BridgeError::invalid(format!(
-                        "unknown regression_factory option: {name}"
+                        "unknown regression-factory option: {name}"
                     )));
                 }
             }

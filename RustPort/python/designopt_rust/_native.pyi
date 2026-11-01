@@ -2867,8 +2867,6 @@ def with_gaussian_covariance_optimizer(model: Surrogate, optimizer: GaussianCova
     """Use checked native inputs and return copied evidence for with_gaussian_covariance_optimizer."""
     ...
 
-    ...
-
 def classify_designs(measures: ArrayLike, limits: ResponseLimits) -> BoolArray:
     """Use checked native inputs and return copied evidence for classify_designs."""
     ...
@@ -3063,10 +3061,6 @@ def read_xray_workbook(path: str | PathLike[str], evaluator_id: str, evaluator_v
 
 def read_xray_diagnostic_archive(path: str | PathLike[str], *, limits: ArchiveLimits | None=None) -> RunArchive:
     """Use checked native inputs and return copied evidence for read_xray_diagnostic_archive."""
-    ...
-
-    ...
-
     ...
 
 def finite_difference_gradient_and_hessian(objective: Callable[[FloatArray], float], point: ArrayLike, bounds: PointBounds | DesignBox | None=None, *, relative_step: CoordinateControl | None=None, typical_x: CoordinateControl | None=None, value_at_point: float | None=None) -> tuple[FloatArray, FloatArray]:

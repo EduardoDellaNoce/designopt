@@ -118,7 +118,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
                                           options={"maximum_line_search_iterations": 2, "retain_history": True})),
             ("optimal", ScheduledSelector("optimal", options={"trial_count": 2, "retain_candidates": True}, optimizer=optimizer)),
         )
-        model = Surrogate("gaussian_process", options={"basis": "zero", "standardize": False,
+        model = Surrogate("gaussian-process", options={"basis": "zero", "standardize": False,
                                                        "optimize_hyperparameters": False, "kernel_candidates": None, "basis_candidates": None})
         model.fit([[-1.0], [0.0], [1.0]], [[-1.0], [0.0], [1.0]])
 
@@ -156,7 +156,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
             """Raise the original sampler error through the counted native request."""
             raise failure
 
-        model = Surrogate("gaussian_process", options={"optimize_hyperparameters": False, "kernel_candidates": None, "basis_candidates": None})
+        model = Surrogate("gaussian-process", options={"optimize_hyperparameters": False, "kernel_candidates": None, "basis_candidates": None})
         model.fit([[0.0], [1.0]], [[0.0], [1.0]])
         before = model.predict([[0.5]]).mean
 
@@ -324,7 +324,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
         from designopt_rust.contracts import BayesianOptimizationReport
 
         failure = LookupError("original Bayesian batch optimizer failure")
-        model = Surrogate("gaussian_process", options={"optimize_hyperparameters": False, "kernel_candidates": None, "basis_candidates": None})
+        model = Surrogate("gaussian-process", options={"optimize_hyperparameters": False, "kernel_candidates": None, "basis_candidates": None})
         model.fit([[0.0], [1.0]], [[0.0], [1.0]])
         before = model.predict([[0.5]]).mean
 
@@ -624,7 +624,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
         validation = validate_uncertainty_threshold(model, [[0.25], [0.75]], [[0.25], [0.75]],
                                                     conversion={"upper_limit": 0.5})
         self.assertIsNone(validation["threshold"])
-        self.assertEqual(validation["status"], "no_errors_observed")
+        self.assertEqual(validation["status"], "no-errors-observed")
 
         def evaluate(samples: FloatArray) -> FloatArray:
             """Return the exact scalar response for selected physical validation designs."""
@@ -672,7 +672,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
 
     def test_custom_optimal_sampler_queries_native_functions_without_fabricated_convergence(self) -> None:
         """A safely scoped optimizer generator requests native gains and constraints while leaving unavailable reported metadata as None."""
-        model = Surrogate("gaussian_process", options={"optimize_hyperparameters": False, "kernel_candidates": None, "basis_candidates": None})
+        model = Surrogate("gaussian-process", options={"optimize_hyperparameters": False, "kernel_candidates": None, "basis_candidates": None})
         model.fit([[0.0], [1.0]], [[0.0], [1.0]])
 
         def sampler(bounds: DesignBox, count: int) -> FloatArray:

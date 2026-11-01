@@ -211,7 +211,7 @@ Regularization defaults to `1/active_rows`; epsilon uses active Hazen interquart
 Defaults use 1,000 iterations, tolerance `1e-4`, seed zero, and no retained history.
 A finite iteration-limited model remains available with explicit nonconvergence.
 
-`regression_factory` selects tree, ensemble, random-feature kernel, or neural-network settings independently per output.
+`regression-factory` selects tree, ensemble, random-feature kernel, or neural-network settings independently per output.
 Automatic defaults use 50 trials and five balanced contiguous folds, then one final refit.
 The first lowest equal-fold original-unit unweighted MSE wins.
 Default work is `outputs*(50*5+1)` internal estimator fits.
@@ -227,7 +227,7 @@ Custom nonlinear responses require initial parameters at construction.
 Cascade-forward omission uses zero L2; explicit penalties and feed-forward defaults stay authoritative.
 
 ```python
-GaussianOptimizationParameter: TypeAlias = Literal['all', 'auto', 'none', 'off', 'length_scale', 'kernel_scale', 'signal', 'noise', 'sigma', 'shape']
+GaussianOptimizationParameter: TypeAlias = Literal['all', 'auto', 'none', 'off', 'length-scale', 'kernel-scale', 'signal', 'noise', 'sigma', 'shape']
 
 GaussianOptimizationControl: TypeAlias = bool | GaussianOptimizationParameter | Sequence[GaussianOptimizationParameter]
 
@@ -337,7 +337,7 @@ class RegressionFactoryOutputDiagnostics(TypedDict):
     trials: list[RegressionFactoryTrial] | None
 
 class RegressionFactoryDiagnostics(TypedDict):
-    kind: Literal['regression_factory']
+    kind: Literal['regression-factory']
     accepted_rows: int
     discarded_rows: int
     model_fits: int
@@ -954,7 +954,7 @@ class GaussianCovarianceOptimizerDiagnostics(TypedDict):
 class GaussianCallbackOptimizerProvenance(TypedDict):
     NativeCallback: GaussianNativeCallbackName
 
-GaussianCovarianceOptimizerProvenance: TypeAlias = Literal['Fixed', 'NativeBfgs'] | GaussianCallbackOptimizerProvenance
+GaussianCovarianceOptimizerProvenance: TypeAlias = Literal['fixed', 'native-bfgs'] | GaussianCallbackOptimizerProvenance
 
 GaussianCovarianceOptimizer: TypeAlias = Callable[[GaussianCovarianceProblem], GaussianCovarianceSolution | Generator[ArrayLike | GaussianCovarianceGradientQuery, float | GaussianCovarianceGradientEvaluation, GaussianCovarianceSolution]]
 
@@ -1028,7 +1028,7 @@ Interactions require their main effects. Positive-weight rows and numerical rank
 Selected terms, names, coefficients, fit counts, and optional p-value history replace removed feature-count/CV interfaces.
 
 ```python
-SurrogateKind: TypeAlias = Literal['linear', 'polynomial', 'gaussian_process', 'radial-basis', 'kernel-ridge', 'support-vector-regression', 'regression-tree', 'ensemble-tree', 'neural-network', 'nonlinear', 'stepwise-linear', 'random-feature-kernel', 'regression_factory']
+SurrogateKind: TypeAlias = Literal['linear', 'polynomial', 'gaussian-process', 'radial-basis', 'kernel-ridge', 'support-vector-regression', 'regression-tree', 'ensemble-tree', 'neural-network', 'nonlinear', 'stepwise-linear', 'random-feature-kernel', 'regression-factory']
 
 RegressionKernel: TypeAlias = Literal['linear', 'radial-basis', 'polynomial', 'sigmoid']
 
@@ -1176,7 +1176,6 @@ class StepwiseTrial(TypedDict):
 
 class StepwiseOutputDiagnostics(TypedDict):
     selected_terms: list[list[int]]
-    termination: Literal['NoSignificantChange']
     accepted_moves: int
     least_squares_fits: int
     rank: int
@@ -1206,10 +1205,10 @@ class GaussianProvenance(TypedDict):
     configured: GaussianProcessProvenance
     fitted: list[GaussianProcessProvenance] | None
 
-GaussianHyperparameterTermination: TypeAlias = Literal['fixed', 'step_tolerance', 'iteration-limit', 'numerical_failure', 'optimizer_converged', 'optimizer_nonconvergence']
+GaussianHyperparameterTermination: TypeAlias = Literal['fixed', 'step-tolerance', 'iteration-limit', 'numerical-failure', 'optimizer-converged', 'optimizer-nonconvergence']
 
 class GaussianProcessFitDiagnostics(TypedDict):
-    kind: Literal['gaussian_process']
+    kind: Literal['gaussian-process']
     accepted_rows: int
     discarded_rows: int
     outputs: list[GaussianOutputFitDiagnostics]
@@ -1340,7 +1339,7 @@ class AcquisitionOptimizationResult(TypedDict):
     designs: FloatArray
     acquisition: FloatArray
     converged: bool
-    terminations: list[Literal['step_tolerance', 'iteration-limit', 'fixed_domain']]
+    terminations: list[Literal['step-tolerance', 'iteration-limit', 'fixed-domain']]
     predictor_rows: int
     optimizer_iterations: int
     objective_history: list[list[float]] | None
@@ -1455,6 +1454,7 @@ class CrossValidationResult(TypedDict):
 class ModelSelectionOptions(TypedDict, total=False):
     validation: CrossValidationOptions
     output_weights: ArrayLike | None
+    plan: ValidationPlan | None
 
 class ModelSelectionScore(TypedDict):
     name: str
@@ -1514,7 +1514,7 @@ LearningAcquisition: TypeAlias = 'Callable[[Prediction, FloatArray], ArrayLike]'
 
 LearningStrategy: TypeAlias = Literal['uncertainty', 'distance', 'limit', 'top-down', 'bayesian-uncertainty', 'custom']
 
-LearningStopReason: TypeAlias = Literal['iterations_completed', 'evaluation_budget', 'no_novel_designs']
+LearningStopReason: TypeAlias = Literal['iterations-completed', 'evaluation-budget', 'no-novel-designs']
 
 class LearningRunOptions(TypedDict, total=False):
     iterations: int
@@ -1646,7 +1646,7 @@ Rank endpoints round half away from zero. Region-width validation precedes model
 Conversion and scoring options reuse the public native deficit policies.
 
 ```python
-UncertaintyValidationStatus: TypeAlias = Literal['observed-errors', 'no_errors_observed']
+UncertaintyValidationStatus: TypeAlias = Literal['observed-errors', 'no-errors-observed']
 
 class FrozenConversionPolicy(TypedDict):
     lower_limit: FloatArray | None

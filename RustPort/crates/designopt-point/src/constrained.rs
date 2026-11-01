@@ -118,7 +118,8 @@ impl ConstraintResiduals {
 /// Constraint tolerance that applies when the caller supplies none. Python uses the same value.
 ///
 /// Feasibility means an inequality residual is at most this value and an equality residual has
-/// absolute value at most this value. Hosts that omit tolerances use this one constant.
+/// absolute value at most this value. `NonlinearConstraints::with_optional_tolerances` applies this one
+/// value to however many rows the first residual evaluation returns.
 pub const DEFAULT_CONSTRAINT_TOLERANCE: f64 = 1e-6;
 
 /// Give every physical residual its own finite, nonnegative absolute tolerance.
@@ -139,16 +140,6 @@ impl ConstraintTolerances {
         };
         value.validate()?;
         Ok(value)
-    }
-
-    /// Construct `DEFAULT_CONSTRAINT_TOLERANCE` (1e-6) for the specified row counts.
-    ///
-    /// Inputs are the inequality and equality row counts. The output has one tolerance per row.
-    pub fn default_for(inequalities: usize, equalities: usize) -> Self {
-        Self {
-            inequality: Array1::from_elem(inequalities, DEFAULT_CONSTRAINT_TOLERANCE),
-            equality: Array1::from_elem(equalities, DEFAULT_CONSTRAINT_TOLERANCE),
-        }
     }
 
     /// Construct equal tolerances for the specified inequality and equality counts.
@@ -220,7 +211,10 @@ where
 pub struct NonlinearConstraints<'a> {
     callback: &'a mut dyn ConstraintCallback,
     /// Absolute physical tolerances, checked again at every public solver boundary.
+    /// With an omitted tolerance, these vectors stay empty until the first residual evaluation.
     pub tolerances: ConstraintTolerances,
+    /// True until the first residual evaluation sizes an omitted tolerance.
+    rows_pending: bool,
 }
 
 /// Store physical residual derivatives, with one row per residual and one column per design coordinate.
@@ -495,7 +489,49 @@ impl<'a> NonlinearConstraints<'a> {
         Ok(Self {
             callback,
             tolerances,
+            rows_pending: false,
         })
+    }
+
+    /// Bind a callback to tolerance vectors that a caller can omit.
+    ///
+    /// When `inequality` and `equality` are both `None`, `DEFAULT_CONSTRAINT_TOLERANCE` (1e-6) applies to
+    /// however many rows the first residual evaluation returns. That evaluation is an ordinary solver call,
+    /// so it stays inside the solver's budget and counts. No callback runs before the solver starts.
+    /// A first evaluation with no rows is an error, as `new` rejects no rows.
+    /// When a solver budget denies every residual evaluation, the rows stay unknown and `tolerances` stays empty.
+    ///
+    /// When at least one family is supplied, the behavior is that of `new`: a `None` family is empty.
+    /// Supplied tolerances must be finite and nonnegative.
+    pub fn with_optional_tolerances(
+        callback: &'a mut dyn ConstraintCallback,
+        inequality: Option<Array1<f64>>,
+        equality: Option<Array1<f64>>,
+    ) -> Result<Self> {
+        if inequality.is_none() && equality.is_none() {
+            return Ok(Self {
+                callback,
+                tolerances: ConstraintTolerances {
+                    inequality: Array1::zeros(0),
+                    equality: Array1::zeros(0),
+                },
+                rows_pending: true,
+            });
+        }
+        Self::new(
+            callback,
+            ConstraintTolerances::new(
+                inequality.unwrap_or_else(|| Array1::zeros(0)),
+                equality.unwrap_or_else(|| Array1::zeros(0)),
+            )?,
+        )
+    }
+
+    /// Return true when `tolerances` has its final row counts.
+    ///
+    /// The result is false only for an omitted tolerance before its first residual evaluation.
+    pub fn rows_known(&self) -> bool {
+        !self.rows_pending
     }
 
     /// Bind an empty nonlinear channel for a bound-only sequential quadratic programming problem.
@@ -510,11 +546,13 @@ impl<'a> NonlinearConstraints<'a> {
                 inequality: Array1::zeros(0),
                 equality: Array1::zeros(0),
             },
+            rows_pending: false,
         }
     }
 
     /// Evaluate one finite design and validate residual dimensions and NaN values.
     ///
+    /// The first evaluation also sizes an omitted tolerance. Later evaluations must return the same row counts.
     /// This standalone call has no budget. Solver-owned calls add exact callback accounting.
     pub fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
         if point.is_empty() || point.iter().any(|x| !x.is_finite()) {
@@ -523,6 +561,19 @@ impl<'a> NonlinearConstraints<'a> {
             ));
         }
         let residuals = self.callback.evaluate(point)?;
+        if self.rows_pending {
+            if residuals.inequality.is_empty() && residuals.equality.is_empty() {
+                return Err(DesignOptError::InvalidInput(
+                    "constrained optimization requires at least one residual".into(),
+                ));
+            }
+            self.tolerances = ConstraintTolerances::uniform(
+                residuals.inequality.len(),
+                residuals.equality.len(),
+                DEFAULT_CONSTRAINT_TOLERANCE,
+            )?;
+            self.rows_pending = false;
+        }
         self.tolerances.validate_residuals(&residuals)?;
         Ok(residuals)
     }
@@ -1933,6 +1984,7 @@ fn validate_problem_with_empty(
     options.validate()?;
     constraints.tolerances.validate()?;
     if !allow_empty
+        && constraints.rows_known()
         && constraints.tolerances.inequality.is_empty()
         && constraints.tolerances.equality.is_empty()
     {
@@ -2653,8 +2705,6 @@ fn augmented_lagrangian_impl(
         .inner_solver
         .clone()
         .unwrap_or_else(ConstrainedInnerSolver::augmented_lagrangian_default);
-    let mut lambda = Array1::zeros(constraints.tolerances.inequality.len());
-    let mut mu = Array1::zeros(constraints.tolerances.equality.len());
     let mut calls = ModelCalls {
         objective,
         constraints,
@@ -2670,6 +2720,8 @@ fn augmented_lagrangian_impl(
     let mut point = initial_point.to_owned();
     let mut current = calls.evaluate(&point)?.complete();
     let initial = current.clone();
+    let mut lambda = Array1::zeros(calls.constraints.tolerances.inequality.len());
+    let mut mu = Array1::zeros(calls.constraints.tolerances.equality.len());
     let mut status = OptimizationStatus::MaxIterations;
     let mut penalty = options.initial_penalty;
     let mut previous_progress = f64::INFINITY;
@@ -4256,6 +4308,25 @@ fn multiplier_seed(
     Ok(result)
 }
 
+/// Return the initial SQP multipliers for the known row counts of `tolerances`.
+fn sqp_multiplier_seeds(
+    options: &SequentialOptions,
+    tolerances: &ConstraintTolerances,
+) -> Result<(Array1<f64>, Array1<f64>)> {
+    Ok((
+        multiplier_seed(
+            options.initial_inequality_multipliers.as_ref(),
+            tolerances.inequality.len(),
+            true,
+        )?,
+        multiplier_seed(
+            options.initial_equality_multipliers.as_ref(),
+            tolerances.equality.len(),
+            false,
+        )?,
+    ))
+}
+
 /// Check custom program endpoints against the supplied model rather than trusting a provider success flag.
 fn program_endpoint_valid(
     result: &ProgramResult,
@@ -4343,16 +4414,10 @@ fn sqp_impl(
     // An empty nonlinear channel leaves the same SQP model constrained by its point bounds.
     validate_problem_with_empty(initial_point, bounds, constraints, controls, true)?;
     let start = Instant::now();
-    let mut lambda = multiplier_seed(
-        options.initial_inequality_multipliers.as_ref(),
-        constraints.tolerances.inequality.len(),
-        true,
-    )?;
-    let mut mu = multiplier_seed(
-        options.initial_equality_multipliers.as_ref(),
-        constraints.tolerances.equality.len(),
-        false,
-    )?;
+    // Tolerance vectors fix the row counts, so a bad multiplier seed fails before any model call.
+    if constraints.rows_known() {
+        sqp_multiplier_seeds(options, &constraints.tolerances)?;
+    }
     let mut calls = ModelCalls {
         objective,
         constraints,
@@ -4370,6 +4435,13 @@ fn sqp_impl(
     let initial_objective = endpoint.objective();
     let mut current = endpoint.complete();
     let initial = current.clone();
+    // An omitted tolerance learns its row counts from the first residual evaluation above.
+    // A budget denial leaves them unknown, and no later residual evaluation can run.
+    let (mut lambda, mut mu) = if calls.constraints.rows_known() {
+        sqp_multiplier_seeds(options, &calls.constraints.tolerances)?
+    } else {
+        (Array1::zeros(0), Array1::zeros(0))
+    };
     let mut initial_gradient = None;
     let mut hessian = Array2::eye(point.len());
     let mut previous: Option<(Array1<f64>, ModelDerivatives)> = None;

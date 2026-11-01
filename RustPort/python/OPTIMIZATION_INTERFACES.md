@@ -435,7 +435,7 @@ class FeasibleStartResult(TypedDict):
     solver_status: OptimizationStatus
     counts: EvaluationCounts
     elapsed_seconds: float
-    inner_results: list[PointOptimizationResult | PatternSearchResult | CustomInnerResult]
+    inner_results: list[ConstrainedInnerResult]
 
 class ConstrainedOptimizationResult(TypedDict):
     point: FloatArray
@@ -488,7 +488,7 @@ Quasi-Newton uses 300 iterations and objective tolerance `1e-12`. Its `inner_opt
 `inner_solver="limited-memory-bfgs"` uses 300 iterations, gradient tolerance `1e-8`, gradient step `1e-6`, and disabled inner history.
 `inner_solver="pattern-search"` selects `PatternSearchOptions`. `inner_options` needs a named solver and must match it.
 Feasible-start recovery defaults to limited-memory BFGS. Custom inner optimizers use the explicit callback hook.
-A caller that omits both tolerance families gets the absolute tolerance `1e-6` on every residual row. This calls the residual callback once at the start point to learn the row counts, outside the solver counts. A population method probes the midpoint of its finite bounds.
+A caller that omits both tolerance families gets the absolute tolerance `1e-6` on every row that the first counted residual evaluation returns. No uncounted callback runs, so a zero budget makes no call. A population method follows the same rule.
 Supplying one family keeps the other family empty.
 Inner results retain their own method and transformed-scalar counts. These counts do not add physical rows.
 An inner `max_evaluations` limits merit rows independently of the outer physical allowance.

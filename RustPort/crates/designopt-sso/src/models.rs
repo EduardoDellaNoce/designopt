@@ -154,17 +154,17 @@ impl LeannessPolicy {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Always => "always",
-            Self::EndOnly => "end_only",
+            Self::EndOnly => "end-only",
             Self::Never => "never",
         }
     }
 
     /// Parse an exact workflow name, or return None for an unsupported name.
-    /// Accept `always`, `end_only`, `never`. Do not fold case or add aliases.
+    /// Accept `always`, `end-only`, `never`. Do not fold case or add aliases.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "always" => Some(Self::Always),
-            "end_only" => Some(Self::EndOnly),
+            "end-only" => Some(Self::EndOnly),
             "never" => Some(Self::Never),
             _ => None,
         }
@@ -177,17 +177,17 @@ impl GrowthAdaptation {
         match self {
             Self::Linear => "linear",
             Self::Volume => "volume",
-            Self::VolumeConservative => "volume_conservative",
+            Self::VolumeConservative => "volume-conservative",
         }
     }
 
     /// Parse an exact workflow name, or return None for an unsupported name.
-    /// Accept `linear`, `volume`, `volume_conservative`. Do not fold case or add aliases.
+    /// Accept `linear`, `volume`, `volume-conservative`. Do not fold case or add aliases.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "linear" => Some(Self::Linear),
             "volume" => Some(Self::Volume),
-            "volume_conservative" => Some(Self::VolumeConservative),
+            "volume-conservative" => Some(Self::VolumeConservative),
             _ => None,
         }
     }

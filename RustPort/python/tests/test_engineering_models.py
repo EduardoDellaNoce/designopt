@@ -63,7 +63,7 @@ class NativeEngineeringBehavior(unittest.TestCase):
         radial = Surrogate("radial-basis", options={"standardize": False})
         radial.fit([[0.0], [1.0], [2.0]], [[0.0], [1.0], [4.0]])
         np.testing.assert_allclose(radial.predict([[0.0], [1.0], [2.0]]).mean, [[0.0], [1.0], [4.0]], atol=1e-9)
-        gaussian = Surrogate("gaussian_process", options={
+        gaussian = Surrogate("gaussian-process", options={
             "kernel_candidates": None, "basis_candidates": None,
             "optimize_hyperparameters": False, "standardize": False,
             "noise_standard_deviation": 0.01,
@@ -83,7 +83,7 @@ class NativeEngineeringBehavior(unittest.TestCase):
         self.assertIsNotNone(gaussian.fitted_length_scales)
         diagnostics = gaussian.diagnostics
         assert diagnostics is not None
-        self.assertEqual(diagnostics["kind"], "gaussian_process")
+        self.assertEqual(diagnostics["kind"], "gaussian-process")
 
 
 if __name__ == "__main__":

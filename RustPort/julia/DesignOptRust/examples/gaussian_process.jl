@@ -34,7 +34,7 @@ function gaussian_process_calibration()
         1.38 1.08
     ]
     queries = [0.2 0.5; 0.5 0.5; 0.8 0.5]
-    model = new_object("Surrogate", "gaussian_process")
+    model = new_object("Surrogate", "gaussian-process")
     prediction = nothing
     try
         println("Before fitting, diagnostics: ", model.diagnostics)

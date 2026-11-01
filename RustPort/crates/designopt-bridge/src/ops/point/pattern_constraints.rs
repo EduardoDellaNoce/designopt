@@ -2,7 +2,7 @@
 
 use super::support::*;
 use crate::{Args, BridgeResult, CallContext, ParamKind as K, Registry, Value};
-use designopt_point::constrained::{ConstraintResiduals, NonlinearConstraints};
+use designopt_point::constrained::ConstraintResiduals;
 use designopt_point::*;
 use ndarray::{Array1, ArrayView1};
 
@@ -70,8 +70,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let mut residual = |point: ArrayView1<'_, f64>| {
         callbacks.call::<ConstraintResiduals>(constraints, vec![point.value()], None)
     };
-    let tolerances = super::constrained::tolerances(args, initial.view(), &mut residual)?;
-    let mut nonlinear = NonlinearConstraints::new(&mut residual, tolerances)?;
+    let mut nonlinear = super::constrained::nonlinear_constraints(args, &mut residual)?;
     let mut observer = |record: &ConstrainedPatternSearchIteration| {
         callbacks.observe(progress.expect("supplied progress"), record.value())
     };

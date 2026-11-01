@@ -193,18 +193,12 @@ fn py_pattern_search_with_constraints<'py>(
             Err(error) => callback_failure(&errors, error),
         }
     };
-    let tolerances = super::constrained::tolerances_or_default(
-        inequality_tolerances,
-        equality_tolerances,
-        initial_point.as_array(),
+    let mut nonlinear = NonlinearConstraints::with_optional_tolerances(
         &mut residuals,
-    );
-    if let Some(error) = errors.borrow_mut().take() {
-        return Err(error);
-    }
-    let tolerances = tolerances.map_err(native_error)?;
-    let mut nonlinear =
-        NonlinearConstraints::new(&mut residuals, tolerances).map_err(native_error)?;
+        inequality_tolerances.map(|array| array.0),
+        equality_tolerances.map(|array| array.0),
+    )
+    .map_err(native_error)?;
     let mut observer = |record: &ConstrainedPatternSearchIteration| {
         let result = iteration_to_python(py, record)
             .and_then(|record| {

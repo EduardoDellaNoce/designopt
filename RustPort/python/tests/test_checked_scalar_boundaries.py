@@ -74,7 +74,7 @@ class CheckedScalarBoundaryBehavior(unittest.TestCase):
             with self.subTest(action=action), self.assertRaises(TypeError):
                 action()
         with self.assertRaises(TypeError):
-            Surrogate("gaussian_process", options={"noise_standard_deviation": bad_float})
+            Surrogate("gaussian-process", options={"noise_standard_deviation": bad_float})
         with self.assertRaises(TypeError):
             Ellipsoid([0.0], [1.0]).classify([[0.0]], tolerance=cast(float, True))
 
