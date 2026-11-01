@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Planar growth moves every cut before the deletion test, and an analytical region without a score function reports the box score, or NaN without a box.
 - Component leanness uses evaluated rows only, so padding and shape rows cannot change a cut. Seeded component runs can change.
 - `trial_membership` shortcuts are checked against the applied membership, and box-volume factors are validated before broadcasting.
 - Enum options accept the member or its exact value only, so `trimming_order` takes `"score-ascending"` but not `"SCORE_ASCENDING"`.

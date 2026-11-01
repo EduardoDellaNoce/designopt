@@ -208,7 +208,8 @@ class AnalyticalRegion(ImmutableArrayRecord):
 
         points = _points(samples, self.bounds.dimension)
         if self.score_function is None:
-            score = np.zeros(points.shape[0], dtype=float)
+            # No function means no score of its own. The box score replaces NaN below.
+            score = np.full(points.shape[0], np.nan)
             inside = np.ones(points.shape[0], dtype=bool)
         else:
             raw = np.asarray(self.score_function(points, *self.score_parameters))
@@ -224,7 +225,7 @@ class AnalyticalRegion(ImmutableArrayRecord):
         if self.consider_sampling_box:
             inside_box, score_box = self.sampling_box.classify(points)
             inside &= inside_box
-            score = np.maximum(score, score_box)
+            score = score_box if self.score_function is None else np.maximum(score, score_box)
         return RegionClassification(inside, score)
 
     def update_candidate_space(

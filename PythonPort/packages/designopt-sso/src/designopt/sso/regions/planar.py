@@ -1419,7 +1419,9 @@ class PlanarRegion(ImmutableArrayRecord):
             else np.full(self.bounds.dimension, 0.5)
         )
         center = self.bounds.interpolate(center_unit[None, :])[0]
-        retained = tuple(cut for cut in self.cuts if cut_restricts_box(cut, self.bounds))
+        # Every cut moves first. The deletion test below reads the moved cut, because an
+        # away-from-center move can bring a cut back inside the domain.
+        retained = self.cuts
         anchor_points = (
             np.vstack([cut.anchor for cut in retained])
             if retained
