@@ -213,7 +213,7 @@ pub(super) fn pass_rank(
             "viable-volume" => measure_reply(diagnostic.viable_volume()),
             "total-measure" => measure_reply(diagnostic.total_measure()),
             _ => Err(BridgeError::invalid(
-                "a pass supports only viable_volume or total_measure",
+                "a pass supports only viable-volume or total-measure",
             )),
         }
     });

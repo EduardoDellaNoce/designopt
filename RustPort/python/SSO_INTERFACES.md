@@ -1705,7 +1705,7 @@ class ComponentMeasureReply(TypedDict):
 
 ComponentCutMeasureQuery = Literal["viable-volume", "component-measure", "total-measure", "weighted-measure"]
 ComponentCutRanker = Callable[[ComponentCutDiagnostic], ArrayLike | Generator[ComponentCutMeasureQuery, ComponentMeasureReply, ArrayLike]]
-ComponentPassRanker = Callable[[ComponentPassDiagnostic], ArrayLike | Generator[Literal["viable_volume", "total_measure"], ComponentMeasureReply, ArrayLike]]
+ComponentPassRanker = Callable[[ComponentPassDiagnostic], ArrayLike | Generator[Literal["viable-volume", "total-measure"], ComponentMeasureReply, ArrayLike]]
 
 class ComponentTrimmerRequest(TypedDict):
     regions: list[CandidateRegion]

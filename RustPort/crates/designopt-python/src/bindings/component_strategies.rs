@@ -330,7 +330,7 @@ pub(super) fn pass_rank(
         "total-measure" => diagnostic.total_measure(),
         _ => step(
             Err(PyValueError::new_err(
-                "a pass supports only viable_volume or total_measure",
+                "a pass supports only viable-volume or total-measure",
             )),
             errors,
         )

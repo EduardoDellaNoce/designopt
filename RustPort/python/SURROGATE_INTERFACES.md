@@ -902,7 +902,7 @@ Public uncertainty prediction still checks variance and can fail when the condit
 
 ```python
 class GaussianLogCoordinate(TypedDict):
-    kind: Literal['length_scale', 'rational_quadratic_shape', 'signal_standard_deviation', 'noise_standard_deviation_offset']
+    kind: Literal['length-scale', 'rational-quadratic-shape', 'signal-standard-deviation', 'noise-standard-deviation-offset']
     coordinate: int | None
 
 class GaussianCovarianceProblem(TypedDict):
