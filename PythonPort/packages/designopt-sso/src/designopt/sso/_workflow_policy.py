@@ -346,6 +346,7 @@ def _classify_termination(
     total_cap_refused: bool,
     exploration_cap_refused: bool,
     consolidation_cap_refused: bool,
+    geometry_incomplete: bool = False,
 ) -> tuple[SsoTerminationReason, ...]:
     """Classify the stop of one run from its facts, in a fixed priority order.
 
@@ -371,6 +372,11 @@ def _classify_termination(
        exploration rows reached ``maximum_exploration_evaluations``, or that cap refused a
        scheduled batch.
     9. ``ITERATION_LIMIT``: no other reason applies.
+
+    An unavailable final convergence comparison adds ``GEOMETRY_INCOMPLETE`` after the other
+    reasons. When only ``ITERATION_LIMIT`` applies, ``GEOMETRY_INCOMPLETE`` precedes it. The
+    first entry therefore remains the primary status. An omitted comparison, or a comparison
+    requested only as a diagnostic under fixed iterations, does not set this reason.
 
     A primary status names the fact that ended the run, so each reason is valid only in
     the phase that it can stop. Only consolidation stops on an invalid sample; exploration
@@ -414,6 +420,9 @@ def _classify_termination(
     total_cap_refused, exploration_cap_refused, consolidation_cap_refused : bool
         True when ``maximum_function_evaluations``, ``maximum_exploration_evaluations``, or
         ``maximum_consolidation_evaluations`` refused a scheduled batch.
+    geometry_incomplete : bool, default=False
+        True when the last attempted exploration convergence comparison was unavailable.
+        Box runs have no such comparison and use False.
 
     Returns
     -------
@@ -454,4 +463,9 @@ def _classify_termination(
         reasons.append(SsoTerminationReason.EXPLORATION_EVALUATION_LIMIT)
     if not reasons:
         reasons.append(SsoTerminationReason.ITERATION_LIMIT)
+    if geometry_incomplete:
+        if reasons == [SsoTerminationReason.ITERATION_LIMIT]:
+            reasons.insert(0, SsoTerminationReason.GEOMETRY_INCOMPLETE)
+        else:
+            reasons.append(SsoTerminationReason.GEOMETRY_INCOMPLETE)
     return tuple(reasons)

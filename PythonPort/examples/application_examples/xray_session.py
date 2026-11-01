@@ -21,12 +21,15 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import shutil
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 
+from designopt.core.io import RunArchive
 from designopt.sso.xray import XRayDomain, XRaySession, parse_xray_workbook
 
 if TYPE_CHECKING or __package__:
@@ -102,6 +105,7 @@ def run(
     save_directory: str | Path | None = None,
     show: bool = False,
     rng: np.random.Generator | int | None = 7,
+    results_folder: str | Path | None = None,
 ) -> XRaySessionResult:
     """Evaluate car-crash projections and optionally optimize, display, or export them.
 
@@ -131,6 +135,11 @@ def run(
         fresh operating-system entropy. The fixed default seed keeps this example's
         documented output reproducible.
 
+    results_folder : str | pathlib.Path | None, default=None
+        Optional run root. A timestamped ``xray_session`` folder records console output.
+        It copies the input workbook and receives exports unless ``save_directory`` is set.
+        None creates no run folder. The console prints the folder when one is created.
+
     Returns
     -------
     XRaySessionResult
@@ -150,32 +159,45 @@ def run(
     A blocking application window keeps the call active until the window closes.
     """
 
-    generator = np.random.default_rng(rng)
-    domain, session = parse_xray_workbook(WORKBOOK, evaluator=_car_crash_5d_evaluator)
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive(folder_name="xray_session", results_folder=Path(results_folder))
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}")
+            assert archive.path is not None
+            shutil.copy2(WORKBOOK, archive.path / WORKBOOK.name)
+            if save_directory is None:
+                save_directory = archive.path
+        generator = np.random.default_rng(rng)
+        domain, session = parse_xray_workbook(WORKBOOK, evaluator=_car_crash_5d_evaluator)
 
-    if save_directory is None and not show:
-        if optimize:
-            session.optimize(rng=generator)
-        session.evaluate_projections(rng=generator)
-        return XRaySessionResult(domain, session)
+        if save_directory is None and not show:
+            if optimize:
+                session.optimize(rng=generator)
+            session.evaluate_projections(rng=generator)
+            return XRaySessionResult(domain, session)
 
-    from designopt.xray import create_xray_gui
+        from designopt.xray import create_xray_gui
 
-    controller = create_xray_gui(domain, session, show=False, rng=generator)
-    try:
-        # A controller keeps model errors for its window; a script must stop on them.
-        if controller.last_error is not None:
-            raise controller.last_error
-        if optimize:
-            controller.optimize()
+        controller = create_xray_gui(domain, session, show=False, rng=generator)
+        try:
+            # A controller keeps model errors for its window; a script must stop on them.
             if controller.last_error is not None:
                 raise controller.last_error
-        saved_directory = controller.save(save_directory) if save_directory is not None else None
-        if show:
-            controller.show()
-    finally:
-        controller.close()
-    return XRaySessionResult(domain, session, saved_directory)
+            if optimize:
+                controller.optimize()
+                if controller.last_error is not None:
+                    raise controller.last_error
+            saved_directory = (
+                controller.save(save_directory) if save_directory is not None else None
+            )
+            if show:
+                controller.show()
+        finally:
+            controller.close()
+        return XRaySessionResult(domain, session, saved_directory)
 
 
 if __name__ == "__main__":

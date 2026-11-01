@@ -1,7 +1,7 @@
 """Check design mappings, mapping-result coercion, and sample-wise function evaluation.
 
-A mapping converts design rows into performance and physical-feasibility measures. Each test
-controls the supplied function and checks the returned row-aligned output groups.
+A mapping converts design rows into performance and physical feasibility measures. Each test
+controls the supplied function and checks the returned row-aligned outputs.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -19,14 +19,14 @@ from numpy.testing import assert_allclose, assert_array_equal
 
 from designopt.core import (
     CallableMapping,
-    CallableMappingOutput,
+    CallableMappingMetadata,
     ContinuousVariableMapping,
     DesignEvaluation,
     FixedVariableMapping,
     FunctionalDesignBatch,
     MappingResult,
     SurrogateMapping,
-    SurrogateMappingOutput,
+    SurrogateMappingMetadata,
     coerce_mapping_result,
     evaluate_samples,
 )
@@ -86,8 +86,8 @@ def test_callable_mapping_preserves_signed_signals_and_absent_group() -> None:
     assert result.metadata is None
 
 
-def test_mapping_tuple_none_preserves_an_absent_performance_channel() -> None:
-    """Check mapping tuple none preserves an absent performance channel.
+def test_mapping_tuple_none_preserves_an_absent_performance_output() -> None:
+    """Check mapping tuple none preserves an absent performance output.
 
     No input arguments.
 
@@ -98,10 +98,10 @@ def test_mapping_tuple_none_preserves_an_absent_performance_channel() -> None:
 
     Notes
     -----
-    None differs from a numeric channel; the second tuple entry supplies two unit feasibility
+    None differs from a numeric output; the second tuple entry supplies two unit feasibility
     responses.
 
-    Regression: An absent performance channel must not erase the available feasibility rows.
+    Regression: An absent performance output must not erase the available feasibility rows.
     """
     mapping = CallableMapping(lambda points: (None, np.ones((len(points), 1))))
     result = mapping.response(np.zeros((2, 1)))
@@ -110,13 +110,13 @@ def test_mapping_tuple_none_preserves_an_absent_performance_channel() -> None:
 
 
 @pytest.mark.parametrize("shape", [(0, 2), (3, 0)])
-def test_mapping_tuple_preserves_known_empty_channel_axes(shape: tuple[int, int]) -> None:
-    """Check mapping tuple preserves known empty channel axes.
+def test_mapping_tuple_preserves_known_empty_output_axes(shape: tuple[int, int]) -> None:
+    """Check mapping tuple preserves known empty output axes.
 
     Parameters
     ----------
     shape : tuple[int, int]
-        Declared empty-channel shape: (0, 2) or (3, 0).
+        Declared empty-output shape: (0, 2) or (3, 0).
 
     Returns
     -------
@@ -127,7 +127,7 @@ def test_mapping_tuple_preserves_known_empty_channel_axes(shape: tuple[int, int]
     -----
     Shapes (0, 2) and (3, 0) carry different schema information and must remain unchanged.
 
-    Regression: Known empty mapping channels must keep their declared row and column axes.
+    Regression: Known empty mapping outputs must keep their declared row and column axes.
     """
     samples = np.zeros((shape[0], 1))
     mapping = CallableMapping(lambda points: (np.zeros((len(points), 1)), np.empty(shape)))
@@ -136,8 +136,8 @@ def test_mapping_tuple_preserves_known_empty_channel_axes(shape: tuple[int, int]
     assert result.physical_feasibility.shape == shape
 
 
-def test_mapping_rejects_wrong_rows_even_when_supplied_channel_has_no_columns() -> None:
-    """Check mapping rejects wrong rows even when supplied channel has no columns.
+def test_mapping_rejects_wrong_rows_even_when_supplied_output_has_no_columns() -> None:
+    """Check mapping rejects wrong rows even when supplied output has no columns.
 
     No input arguments.
 
@@ -148,9 +148,9 @@ def test_mapping_rejects_wrong_rows_even_when_supplied_channel_has_no_columns() 
 
     Notes
     -----
-    A (2, 0) channel cannot align with three requested designs, despite having no values.
+    A (2, 0) output cannot align with three requested designs, despite having no values.
 
-    Regression: Zero-column channels must still validate their row count.
+    Regression: Zero-column outputs must still validate their row count.
     """
     mapping = CallableMapping(lambda points: (np.zeros((len(points), 1)), np.empty((2, 0))))
     with pytest.raises(ValueError, match="row"):
@@ -206,9 +206,9 @@ def test_separate_feasibility_function_receives_its_parameters_and_keeps_outputs
     result = mapping.response(np.array([[1.0], [2.0]]))
     assert_allclose(result.performance, [[2.0], [4.0]])
     assert_allclose(result.physical_feasibility, [[4.0], [5.0]])
-    output = cast(CallableMappingOutput, result.metadata)
-    assert output.system_output == "performance output"
-    assert output.physical_feasibility_output == "feasibility output"
+    output = cast(CallableMappingMetadata, result.metadata)
+    assert output.system_function_metadata == "performance output"
+    assert output.physical_feasibility_function_metadata == "feasibility output"
 
 
 def test_system_feasibility_output_takes_precedence_over_feasibility_function() -> None:
@@ -846,7 +846,7 @@ def test_design_outside_trusted_range_never_reaches_the_predictor_and_gets_inf()
     result = SurrogateMapping(
         performance_model=model, performance_trusted_range=np.array([[0.0], [1.0]])
     ).response(np.array([[0.5], [5.0]]))
-    output = cast(SurrogateMappingOutput, result.metadata)
+    output = cast(SurrogateMappingMetadata, result.metadata)
     assert_array_equal(result.performance, [[1.0], [np.inf]])
     assert_array_equal(queries[0], [[0.5]])
     assert_array_equal(output.performance_prediction_skipped, [False, True])
@@ -856,7 +856,7 @@ def test_design_outside_trusted_range_never_reaches_the_predictor_and_gets_inf()
     ).response(np.array([[0.5]]))
     assert queries[1].shape == (0, 1)
     assert_array_equal(empty.performance, [[np.inf]])
-    assert cast(SurrogateMappingOutput, empty.metadata).performance_output is None
+    assert cast(SurrogateMappingMetadata, empty.metadata).performance_prediction_metadata is None
     with pytest.raises(ValueError, match="without NaN"):
         SurrogateMapping(
             performance_model=model, performance_trusted_range=np.array([[np.nan], [1.0]])
@@ -879,7 +879,7 @@ def test_empty_mapping_group_has_no_columns(n_sample: int) -> None:
 
     Notes
     -----
-    An empty list denotes zero columns. The separate performance channel still has one column for
+    An empty list denotes zero columns. The separate performance output still has one column for
     every requested design.
 
     Regression: Empty mapping groups must preserve the requested row count.
@@ -1017,7 +1017,7 @@ def test_finite_mapping_result_rejects_infinity(
 
     Notes
     -----
-    The finite keyword tightens the default signal-permitting contract for the performance channel.
+    The finite keyword tightens the default signal-permitting contract for the performance output.
 
     Regression: Finite-only coercion must reject infinite measures in both record and tuple forms.
     """

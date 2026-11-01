@@ -14,7 +14,9 @@ qualification.
 The run records the duration of each test file in ``--timing-file`` and prints the slowest
 files. Strict runs also write a JUnit report, an Extensible Markup Language (XML) file of
 test outcomes. By default both files go to a new ``.artifacts/YYYY-MM-DD-HH-MM-SS_tests``
-folder, so each run keeps its own evidence. Optional coverage reports measure the
+folder, so each run keeps its own evidence. The runner prints report paths before the tests.
+Folder discovery skips generated RESULTS, reports, and artifacts folders in any letter case.
+Optional coverage reports measure the
 exercised source without a pass or fail threshold. ``--sample-profile`` samples the Python
 stack of the test process and writes where the time goes (see ``tooling.sampling_profile``);
 while it samples, the requested interpreter switch interval is 0.1 ms instead of 5 ms.
@@ -339,6 +341,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except FileExistsError as error:
         print(f"Run folder {error.filename} already exists; start the run again.", flush=True)
         return 2
+    print(f"Timing report: {options.timing_file}", flush=True)
+    if options.junit_file is not None:
+        print(f"JUnit report: {options.junit_file.resolve()}", flush=True)
     with tempfile.TemporaryDirectory(prefix="designopt-pytest-") as storage:
         base_temp = Path(storage)
         command = _pytest_command(options, base_temp)

@@ -11,6 +11,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -79,6 +80,62 @@ def _outputs(folder: Path) -> list[str]:
         "--junit-file",
         str(folder / "junit.xml"),
     ]
+
+
+def test_selected_folder_skips_generated_run_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Collect authored tests while ignoring generated output below a selected folder.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary suite root and pytest cache. The test leaves workspace files unchanged.
+    monkeypatch : pytest.MonkeyPatch
+        Fixture that restores the ambient pytest options after the controlled collection.
+
+    Returns
+    -------
+    None
+        Assertions report whether collection selected only the authored test.
+
+    Notes
+    -----
+    Generated folders contain invalid Python. Collection fails if it imports any of them.
+    Regression: explicit folder selections discovering old generated run files as tests.
+    """
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    suite = tmp_path / "selected"
+    suite.mkdir()
+    (suite / "test_authored.py").write_text("def test_authored():\n    pass\n", encoding="utf-8")
+    for index, name in enumerate(("RESULTS", "results", "Reports", "artifacts", ".artifacts")):
+        generated = suite / f"nested-{index}" / name
+        generated.mkdir(parents=True)
+        (generated / "test_generated.py").write_text(
+            "invalid generated source!\n", encoding="utf-8"
+        )
+    result = subprocess.run(
+        (
+            sys.executable,
+            "-m",
+            "pytest",
+            "--noconftest",
+            "-c",
+            str(run_all_tests.PYTHON_ROOT / "pyproject.toml"),
+            "--rootdir",
+            str(tmp_path),
+            "--collect-only",
+            "-q",
+            str(suite),
+        ),
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "test_authored.py::test_authored" in result.stdout
+    assert "test_generated" not in result.stdout
 
 
 @pytest.mark.parametrize(("source", "expected"), [("assert True", 0), ("assert False", 1)])

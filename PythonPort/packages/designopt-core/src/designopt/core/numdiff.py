@@ -1525,13 +1525,13 @@ def _step_sizes(
 
 
 def _function_outputs(value: object, n_sample: int) -> tuple[FloatArray, ...]:
-    """Convert each supplied function output group to a finite matrix with one row per point.
+    """Convert each supplied function output to a finite matrix with one row per point.
 
     Parameters
     ----------
     value : array_like or tuple of array_like
         A vector or response matrix with one sample per row, or independently differentiated
-        output groups. Empty groups declare their width using two-dimensional arrays.
+        outputs. Empty groups declare their width using two-dimensional arrays.
     n_sample : int
         Required supplied function row count.
 
@@ -1543,12 +1543,12 @@ def _function_outputs(value: object, n_sample: int) -> tuple[FloatArray, ...]:
     Raises
     ------
     ValueError
-        If the tuple is empty or an output group is nonreal, NaN, infinite, incorrectly
+        If the tuple is empty or an output is nonreal, NaN, infinite, incorrectly
         shaped, or has a mismatched row count.
     """
     values = value if isinstance(value, tuple) else (value,)
     if len(values) == 0:
-        raise ValueError("function output tuple must contain at least one channel")
+        raise ValueError("function output tuple must contain at least one output")
     result: list[FloatArray] = []
     for output in values:
         array = as_float_array(output, name="function output")
@@ -1562,7 +1562,7 @@ def _function_outputs(value: object, n_sample: int) -> tuple[FloatArray, ...]:
 
 
 def _validate_controls(use_relative: bool, retain_trace: bool) -> None:
-    """Validate derivative options even when the sample batch or output channels are empty.
+    """Validate derivative options even when the sample batch or function outputs are empty.
 
     Parameters
     ----------

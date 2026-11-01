@@ -1,4 +1,4 @@
-"""Check that solution-space records and configuration keep independent copies of caller data.
+"""Check that solution space records and configuration keep independent copies of caller data.
 
 A record stores an owning, read-only snapshot of each array it receives, so later caller edits
 cannot change a stored result. A documented optimizer payload stays the caller's object.

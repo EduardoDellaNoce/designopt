@@ -11,12 +11,15 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+from pathlib import Path
 from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
 
 from designopt.core.arrays import as_samples
+from designopt.core.io import RunArchive
 from designopt.point.adapters import ScipyMinimizeOptions
 from designopt.point.benchmarks import rosenbrock
 from designopt.point.methods.genetic_algorithm import GeneticAlgorithmOptions
@@ -221,13 +224,21 @@ def make_problem(family: ProblemFamily) -> OptimizationProblem:
     )
 
 
-def run() -> OptimizationResult:
+def run(
+    *, options: LocalOptions | None = None, results_folder: str | Path | None = None
+) -> OptimizationResult:
     """Minimize bounded Rosenbrock and print the final local-search outcome.
-
-    No inputs.
 
     A quasi-Newton method approximates curvature from successive gradient changes.
     Return its final design, termination information, evaluation counts, and retained iterations.
+
+    Parameters
+    ----------
+    results_folder : str or pathlib.Path, optional
+        Parent of a new timestamped run folder with a console log. No files are
+        written by this option when omitted. Source files are never copied.
+    options : LocalOptions, optional
+        Local-search settings. Omitted allows 100 iterations with the solver's other defaults.
 
     Returns
     -------
@@ -239,21 +250,34 @@ def run() -> OptimizationResult:
     The function prints the termination status, solution, objective, and
     objective-evaluation count so the file is useful as an executable script.
     """
-    problem = OptimizationProblem(
-        objective=rosenbrock,
-        bounds=Bounds(np.array([-3.0, -3.0]), np.array([3.0, 3.0])),
-        initial_design=np.array([[-1.5, 1.5]]),
-        name="Rosenbrock",
-    )
-    result = quasi_newton(problem, options=LocalOptions(max_iterations=100))
-    print(result.status.value, result.point, result.objective_value, result.counts.objective)
-    return result
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("point_optimization", results_folder=Path(results_folder))
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}", flush=True)
+        problem = OptimizationProblem(
+            objective=rosenbrock,
+            bounds=Bounds(np.array([-3.0, -3.0]), np.array([3.0, 3.0])),
+            initial_design=np.array([[-1.5, 1.5]]),
+            name="Rosenbrock",
+        )
+        result = quasi_newton(
+            problem, options=LocalOptions(max_iterations=100) if options is None else options
+        )
+        print(result.status.value, result.point, result.objective_value, result.counts.objective)
+        return result
 
 
-def run_constrained_workflows() -> tuple[SequentialOptimizationResult, OptimizationResult]:
+def run_constrained_workflows(
+    *,
+    search_options: PatternSearchOptions | None = None,
+    refinement_options: ScipyMinimizeOptions | None = None,
+    population_options: GeneticAlgorithmOptions | None = None,
+    results_folder: str | Path | None = None,
+) -> tuple[SequentialOptimizationResult, OptimizationResult]:
     """Return a sequential constrained search and a mixed-integer genetic-algorithm result.
-
-    No inputs.
 
     Search a quadratic objective with pattern search, then refine the search result with SciPy
     Sequential Least Squares Programming (SLSQP) through the ``refinement`` option of ``solve``.
@@ -261,6 +285,19 @@ def run_constrained_workflows() -> tuple[SequentialOptimizationResult, Optimizat
     Solve a second quadratic objective with a genetic algorithm whose first variable is
     integral. Its random generator starts from a fixed seed, so the result repeats.
     Small iteration and population limits keep the demonstration bounded.
+
+    Parameters
+    ----------
+    results_folder : str or pathlib.Path, optional
+        Parent of a new timestamped run folder with a console log. No files are
+        written by this option when omitted. Source files are never copied.
+    search_options : PatternSearchOptions, optional
+        Initial pattern-search settings. Omitted permits five iterations.
+    refinement_options : ScipyMinimizeOptions, optional
+        Local-refinement settings. Omitted selects SLSQP with 30 iterations.
+    population_options : GeneticAlgorithmOptions, optional
+        Mixed-integer population-search settings. Omitted uses five iterations, eight
+        population members, and random seed 42. Larger budgets can improve solution quality.
 
     Returns
     -------
@@ -274,111 +311,126 @@ def run_constrained_workflows() -> tuple[SequentialOptimizationResult, Optimizat
     The small iteration and population limits keep this example quick. They
     are not recommendations for production optimization.
     """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive(
+            "point_optimization_run_constrained_workflows", results_folder=Path(results_folder)
+        )
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}", flush=True)
 
-    def constrained_bowl(points: FloatArray) -> FloatArray:
-        """Return squared distance to [0.25, 0.25] as an (n_samples,) objective vector.
+        def constrained_bowl(points: FloatArray) -> FloatArray:
+            """Return squared distance to [0.25, 0.25] as an (n_samples,) objective vector.
 
-        Parameters
-        ----------
-        points : FloatArray
-            Finite real design matrix of shape (n_samples, 2), one design per row.
+            Parameters
+            ----------
+            points : FloatArray
+                Finite real design matrix of shape (n_samples, 2), one design per row.
 
-        Returns
-        -------
-        FloatArray
-            squared distance to [0.25, 0.25] as an (n_samples,) objective vector.
-        """
-        return (points[:, 0] - 0.25) ** 2 + (points[:, 1] - 0.25) ** 2
+            Returns
+            -------
+            FloatArray
+                squared distance to [0.25, 0.25] as an (n_samples,) objective vector.
+            """
+            return (points[:, 0] - 0.25) ** 2 + (points[:, 1] - 0.25) ** 2
 
-    def bowl_inequality(points: FloatArray) -> FloatArray:
-        """Return x0 + x1 - 0.75 as an (n_samples, 1) inequality matrix.
+        def bowl_inequality(points: FloatArray) -> FloatArray:
+            """Return x0 + x1 - 0.75 as an (n_samples, 1) inequality matrix.
 
-        Parameters
-        ----------
-        points : FloatArray
-            Finite real design matrix of shape (n_samples, 2), one design per row.
+            Parameters
+            ----------
+            points : FloatArray
+                Finite real design matrix of shape (n_samples, 2), one design per row.
 
-        Returns
-        -------
-        FloatArray
-            x0 + x1 - 0.75 as an (n_samples, 1) inequality matrix.
+            Returns
+            -------
+            FloatArray
+                x0 + x1 - 0.75 as an (n_samples, 1) inequality matrix.
 
-        Notes
-        -----
-        Nonpositive residuals retain designs at or below the diagonal constraint line.
-        """
-        return points[:, [0]] + points[:, [1]] - 0.75
+            Notes
+            -----
+            Nonpositive residuals retain designs at or below the diagonal constraint line.
+            """
+            return points[:, [0]] + points[:, [1]] - 0.75
 
-    constrained = OptimizationProblem.from_bounds(
-        objective=constrained_bowl,
-        initial_design=np.array([0.9, 0.9]),
-        lower=np.zeros(2),
-        upper=np.ones(2),
-        constraints=NonlinearConstraints(inequality=bowl_inequality),
-        name="constrained_bowl",
-    )
-    hybrid = solve(
-        constrained,
-        "pattern-search",
-        options=PatternSearchOptions(max_iterations=5),
-        refinement="scipy-minimize",
-        refinement_options=ScipyMinimizeOptions(method="SLSQP", scipy_options={"maxiter": 30}),
-        log_evaluations=True,
-        feasible_start=FeasibleStartOptions(),
-        return_best_feasible=True,
-    )
-    if not isinstance(hybrid, SequentialOptimizationResult):
-        raise TypeError("a refinement phase must return SequentialOptimizationResult")
+        constrained = OptimizationProblem.from_bounds(
+            objective=constrained_bowl,
+            initial_design=np.array([0.9, 0.9]),
+            lower=np.zeros(2),
+            upper=np.ones(2),
+            constraints=NonlinearConstraints(inequality=bowl_inequality),
+            name="constrained_bowl",
+        )
+        hybrid = solve(
+            constrained,
+            "pattern-search",
+            options=PatternSearchOptions(max_iterations=5)
+            if search_options is None
+            else search_options,
+            refinement="scipy-minimize",
+            refinement_options=(
+                ScipyMinimizeOptions(method="SLSQP", scipy_options={"maxiter": 30})
+                if refinement_options is None
+                else refinement_options
+            ),
+            log_evaluations=True,
+            feasible_start=FeasibleStartOptions(),
+            return_best_feasible=True,
+        )
+        if not isinstance(hybrid, SequentialOptimizationResult):
+            raise TypeError("a refinement phase must return SequentialOptimizationResult")
 
-    def mixed_integer_bowl(points: FloatArray) -> FloatArray:
-        """Return squared distance to [2, 0.2] as an (n_samples,) objective vector.
+        def mixed_integer_bowl(points: FloatArray) -> FloatArray:
+            """Return squared distance to [2, 0.2] as an (n_samples,) objective vector.
 
-        Parameters
-        ----------
-        points : FloatArray
-            Finite real design matrix of shape (n_samples, 2), one design per row.
+            Parameters
+            ----------
+            points : FloatArray
+                Finite real design matrix of shape (n_samples, 2), one design per row.
 
-        Returns
-        -------
-        FloatArray
-            squared distance to [2, 0.2] as an (n_samples,) objective vector.
+            Returns
+            -------
+            FloatArray
+                squared distance to [2, 0.2] as an (n_samples,) objective vector.
 
-        Notes
-        -----
-        The solver separately enforces integrality of the first coordinate.
-        """
-        return (points[:, 0] - 2.0) ** 2 + (points[:, 1] - 0.2) ** 2
+            Notes
+            -----
+            The solver separately enforces integrality of the first coordinate.
+            """
+            return (points[:, 0] - 2.0) ** 2 + (points[:, 1] - 0.2) ** 2
 
-    mixed_integer = OptimizationProblem.from_bounds(
-        objective=mixed_integer_bowl,
-        initial_design=np.array([0.0, 0.8]),
-        lower=np.array([0.0, 0.0]),
-        upper=np.array([4.0, 1.0]),
-        integer_variables=np.array([0]),
-        name="mixed_integer_bowl",
-    )
-    population = solve(
-        mixed_integer,
-        "genetic-algorithm",
-        options=GeneticAlgorithmOptions(
-            max_iterations=5,
-            population_size=8,
-            rng=42,
-        ),
-        feasible_start=FeasibleStartOptions(),
-    )
-    if not isinstance(population, OptimizationResult):
-        raise TypeError("a scalar solver must return OptimizationResult")
-    print(
-        "hybrid",
-        hybrid.point,
-        hybrid.objective_value,
-        "phases",
-        hybrid.search_result.status.value,
-        hybrid.refinement_result.status.value,
-    )
-    print("mixed integer", population.point, population.objective_value)
-    return hybrid, population
+        mixed_integer = OptimizationProblem.from_bounds(
+            objective=mixed_integer_bowl,
+            initial_design=np.array([0.0, 0.8]),
+            lower=np.array([0.0, 0.0]),
+            upper=np.array([4.0, 1.0]),
+            integer_variables=np.array([0]),
+            name="mixed_integer_bowl",
+        )
+        population = solve(
+            mixed_integer,
+            "genetic-algorithm",
+            options=(
+                GeneticAlgorithmOptions(max_iterations=5, population_size=8, rng=42)
+                if population_options is None
+                else population_options
+            ),
+            feasible_start=FeasibleStartOptions(),
+        )
+        if not isinstance(population, OptimizationResult):
+            raise TypeError("a scalar solver must return OptimizationResult")
+        print(
+            "hybrid",
+            hybrid.point,
+            hybrid.objective_value,
+            "phases",
+            hybrid.search_result.status.value,
+            hybrid.refinement_result.status.value,
+        )
+        print("mixed integer", population.point, population.objective_value)
+        return hybrid, population
 
 
 if __name__ == "__main__":

@@ -2,14 +2,16 @@
 
 Return a MappedOptimizationResult: the reconstructed full design, the free-coordinate solver result,
 and the retained ResponseRecord evidence of the mapping calls. The Pareto entry point returns a
-MappedParetoResult with the reconstructed archive instead. Response output groups separate
-performance from physical-feasibility values. The mapping and evaluator interfaces are the core
+MappedParetoResult with the reconstructed archive instead. Separate matrices hold performance and
+physical feasibility measures. The mapping and evaluator interfaces are the core
 protocols ``designopt.core.BottomUpMapping`` and ``designopt.core.DesignEvaluator``. Restore fixed
 design coordinates before calling the mapping and reuse its latest response. The shared response
 cache avoids duplicate model work across objective and constraint requests. Only a request with
 exactly the latest free-coordinate matrix reuses that response. This reuse assumes a
 deterministic mapping. ``noisy_repeat_evaluations=True`` disables it and qualifies the returned
 design with one fresh final observation.
+
+Here, feasible means that the configured optimization constraints are satisfied.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -62,9 +64,9 @@ type _ResponseParts = tuple[FloatArray, FloatArray, object | None]
 class ResponseRecord(ImmutableArrayRecord):
     """One mapped design evaluation retained by a high-level workflow.
 
-    Retain full design rows, response output groups, and auxiliary metadata from one uncached
-    mapping call. Pairing inputs and outputs preserves the explanation for a derived objective or
-    residual.
+    Retain design rows, performance measures, physical feasibility measures, and response metadata.
+    Each record describes one uncached mapping call. Pairing inputs and outputs explains the
+    derived objective and residuals.
 
     Attributes
     ----------
@@ -75,7 +77,7 @@ class ResponseRecord(ImmutableArrayRecord):
     physical_feasibility : FloatArray
         Physical feasibility response columns aligned with the design rows.
     metadata : object | None
-        Optional auxiliary mapping output retained with the response.
+        Optional response metadata retained with the mapping response.
     """
 
     designs: FloatArray
@@ -325,7 +327,7 @@ def optimize_quantities_of_interest(
     ------
     ValueError
         The inputs are invalid, ``solver`` is ``"pareto-search"``, a mapper returns a value that
-        its channel does not allow, or ``constraint_tolerance`` is negative or not finite.
+        its callback kind does not allow, or ``constraint_tolerance`` is negative or not finite.
     TypeError
         ``noisy_repeat_evaluations`` is not a boolean or ``fixed_variables`` is not a boolean
         mask.
@@ -475,8 +477,8 @@ def optimize_quantities_of_interest_pareto(
     ------
     ValueError
         The inputs are invalid, the objective mapper returns fewer than two columns, a mapper
-        returns a value that its channel does not allow, or ``constraint_tolerance`` is negative
-        or not finite.
+        returns a value that its callback kind does not allow, or ``constraint_tolerance`` is
+        negative or not finite.
     TypeError
         ``noisy_repeat_evaluations`` is not a boolean.
 
@@ -647,8 +649,8 @@ def _optimize_mapped_quantities(
     Parameters
     ----------
     response : Callable[[FloatArray], _ResponseParts]
-        Full-design response callback returning performance, physical-feasibility, and auxiliary
-        response channels for the same sample rows.
+        Full-design response callback returning performance measures, physical feasibility
+        measures, and response metadata for the same design rows.
     initial_design : object
         One finite full-design vector or row with shape (1, n_variables), inside the bounds.
         An empty start has shape (0, n_variables); compatible solvers generate their own starts.
@@ -669,8 +671,8 @@ def _optimize_mapped_quantities(
     options : SolverOptions | None
         Selected optimizer's native controls, or None for its defaults.
     response_retention : {'none', 'metrics', 'all'}
-        Retain no response history, mapped metrics only, or all response channels. The default
-        retains metrics; deterministic latest-response reuse works under every policy.
+        Retain no response history, mapped metrics only, or all observed measures and metadata.
+        The default retains metrics. Deterministic latest-response reuse works under every policy.
     maximum_response_records : int | None
         Optional positive cap on retained response records. None retains every selected record.
     evaluation_budget : EvaluationBudget | None
@@ -718,8 +720,8 @@ def _optimize_mapped_quantities(
     def mapped_objective(free_points: FloatArray) -> FloatArray | float:
         """Evaluate the objective through the configured mapping.
 
-        Restore fixed coordinates through the response cache and pass both measure channels to
-        objective. The shared cache avoids reevaluating the mapping for repeated identical
+        Restore fixed coordinates through the response cache. Pass performance and physical
+        feasibility measures to objective. The cache avoids reevaluating repeated identical
         free-coordinate matrices, except in noisy mode.
 
         Parameters
@@ -736,7 +738,8 @@ def _optimize_mapped_quantities(
         response = cache.evaluate(free_points)
         return _solver_objective(_mapped_values(cache, response, objective, "objective"))
 
-    # Step 1: the free-coordinate problem shares one response cache across both channels.
+    # Step 1: the free-coordinate problem shares one response cache across the objective and
+    # constraint callbacks.
     constraints = _mapped_constraints(cache, inequality, equality)
     free_problem = OptimizationProblem(
         objective=mapped_objective,
@@ -1228,7 +1231,7 @@ def _constraint_values(
     Parameters
     ----------
     cache : _ResponseCache
-        Shared response cache; it records the output width of each channel.
+        Shared response cache; it records the output width of each mapped callback.
     response : ResponseRecord
         Mapping response whose rows the residuals describe.
     inequality, equality : Callable[[FloatArray, FloatArray], FloatArray | float] | None
@@ -1258,8 +1261,8 @@ def _constraint_values(
 def _rejected_rows(response: ResponseRecord) -> np.ndarray:
     """Identify explicit model rejection independently of derived mapper values.
 
-    Positive infinity in either raw channel rejects the design. Negative infinity remains
-    retained inactive requirement evidence and does not reject the row.
+    Positive infinity in performance or physical feasibility measures rejects the design.
+    Negative infinity remains inactive requirement evidence and does not reject the row.
 
     Parameters
     ----------
@@ -1280,7 +1283,7 @@ def _mapped_values(
     cache: _ResponseCache,
     response: ResponseRecord,
     mapper: Callable[[FloatArray, FloatArray], FloatArray | float],
-    channel: Literal["objective", "inequality", "equality"],
+    callback_kind: Literal["objective", "inequality", "equality"],
 ) -> FloatArray:
     """Derive finite solver values from nonrejected response rows.
 
@@ -1304,13 +1307,13 @@ def _mapped_values(
     Parameters
     ----------
     cache : _ResponseCache
-        Shared response cache; it records the output width of each channel.
+        Shared response cache; it records the output width of each mapped callback.
     response : ResponseRecord
         Mapping response of the requested design rows.
     mapper : Callable[[FloatArray, FloatArray], FloatArray | float]
         Mapper ``(performance, physical_feasibility) -> values`` for usable rows.
-    channel : {"objective", "inequality", "equality"}
-        Solver channel of the mapped values.
+    callback_kind : {"objective", "inequality", "equality"}
+        Solver callback kind of the mapped values.
 
     Returns
     -------
@@ -1321,39 +1324,43 @@ def _mapped_values(
     ------
     ValueError
         The mapper output does not have one row per usable design, changes its width, or holds
-        a value that the channel does not allow, including an inequality negative infinity
+        a value that the callback kind does not allow, including an inequality negative infinity
         without a raw negative infinity in the same row.
     """
     usable = ~_rejected_rows(response)
     count = int(np.count_nonzero(usable))
-    width = cache.mapper_widths.get(channel)
+    width = cache.mapper_widths.get(callback_kind)
     if count == 0 and width is not None:
         values = np.empty((0, width))
     else:
         values = as_float_array(
             mapper(response.performance[usable], response.physical_feasibility[usable]),
-            name=f"mapped {channel}",
+            name=f"mapped {callback_kind}",
         )
         if values.ndim == 0 and count in (0, 1):
             values = np.full((count, 1), float(values))
         elif values.ndim == 1:
             if count == 0 and values.size == 0:
-                values = values.reshape(0, 1) if channel == "objective" else values.reshape(0, 0)
+                values = (
+                    values.reshape(0, 1) if callback_kind == "objective" else values.reshape(0, 0)
+                )
             elif count == 1:
                 values = values.reshape(1, -1)
             elif values.size == count:
                 values = values.reshape(count, 1)
         if values.ndim != 2 or values.shape[0] != count:
-            raise ValueError(f"mapped {channel} must return one row per usable design.")
-        if channel == "objective" and values.shape[1] == 0:
+            raise ValueError(f"mapped {callback_kind} must return one row per usable design.")
+        if callback_kind == "objective" and values.shape[1] == 0:
             raise ValueError("mapped objective must contain at least one output column.")
         if (
             np.any(np.isnan(values))
             or np.any(np.isposinf(values))
-            or (channel != "inequality" and np.any(np.isneginf(values)))
+            or (callback_kind != "inequality" and np.any(np.isneginf(values)))
         ):
-            raise ValueError(f"mapped {channel} must return finite values for usable designs.")
-        if channel == "inequality":
+            raise ValueError(
+                f"mapped {callback_kind} must return finite values for usable designs."
+            )
+        if callback_kind == "inequality":
             # Row-level provenance: a mapped -inf needs a raw -inf response in the same row.
             raw_inactive = np.any(np.isneginf(response.performance[usable]), axis=1) | np.any(
                 np.isneginf(response.physical_feasibility[usable]), axis=1
@@ -1363,12 +1370,12 @@ def _mapped_values(
                     "mapped inequality -inf requires a raw -inf response in the same row"
                 )
         if width is not None and values.shape[1] != width:
-            raise ValueError(f"mapped {channel} must preserve its declared output width.")
-        cache.mapper_widths[channel] = values.shape[1]
-    if channel == "inequality":
+            raise ValueError(f"mapped {callback_kind} must preserve its declared output width.")
+        cache.mapper_widths[callback_kind] = values.shape[1]
+    if callback_kind == "inequality":
         values = finite_solver_residuals(values)
     # Rejected rows: objective placeholder 1 and residual placeholder 0.
-    result = np.full((len(usable), values.shape[1]), 1.0 if channel == "objective" else 0.0)
+    result = np.full((len(usable), values.shape[1]), 1.0 if callback_kind == "objective" else 0.0)
     result[usable] = values
     return result
 

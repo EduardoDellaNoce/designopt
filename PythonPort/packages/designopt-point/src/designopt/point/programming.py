@@ -5,6 +5,8 @@ The coefficient representation lets program solvers operate without repeatedly c
 model. After the solve, one constraint callback row qualifies the returned design, so a candidate
 that the true callbacks reject cannot report success.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -746,7 +748,7 @@ def _qualify_callback_candidate[T: LinearProgrammingResult | QuadraticProgrammin
 
 def _count_callback(
     callback: Callable[..., object],
-    channel: str,
+    callback_kind: str,
     rows: dict[str, int],
     batches: dict[str, int],
 ) -> Callable[..., object]:
@@ -760,7 +762,7 @@ def _count_callback(
     ----------
     callback : Callable[..., object]
         User callback ``callback(points, **kwargs)``.
-    channel : str
+    callback_kind : str
         Counter key, ``"objective"`` or ``"constraints"``.
     rows, batches : dict[str, int]
         Shared counters that the returned callback increases.
@@ -789,8 +791,8 @@ def _count_callback(
         object
             Callback output, unchanged.
         """
-        rows[channel] += points.shape[0]
-        batches[channel] += 1
+        rows[callback_kind] += points.shape[0]
+        batches[callback_kind] += 1
         return callback(points, **kwargs)
 
     return evaluate
@@ -811,7 +813,7 @@ def _add_callback_counts[T: LinearProgrammingResult | QuadraticProgrammingResult
     result : LinearProgrammingResult | QuadraticProgrammingResult
         Coefficient-solver result.
     rows, batches : dict[str, int]
-        Recovery and validation rows and batches per channel.
+        Recovery and validation rows and batches per callback kind.
 
     Returns
     -------

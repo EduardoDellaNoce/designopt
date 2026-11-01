@@ -7,6 +7,8 @@ Status values must distinguish a stationary result from stalled or rejected prog
 Each record shows when an uphill method direction was replaced by the negative gradient, and
 modified Newton records show the identity shift that repairs indefinite curvature.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """

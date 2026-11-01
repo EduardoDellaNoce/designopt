@@ -8,6 +8,8 @@ Callbacks and independent counters check sparse retention and actual evaluation 
 A narrow box and infinite bounds check the shared projected-gradient stationarity test and the
 outward infinite bounds of the local methods.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """

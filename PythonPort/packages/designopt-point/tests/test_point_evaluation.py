@@ -4,6 +4,8 @@ Literal objective and residual values give known scalar merits.
 An explicitly marked positive infinity rejects a barrier design. Raw nonfinite output fails.
 Stored scalarization settings must not change when callers modify their original arrays.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -747,7 +749,7 @@ def test_constraint_callback_normalizes_residual_channels() -> None:
     """A single callback keeps residual rows and represents the absent equality output group.
 
     Regression: Single constraint callbacks must preserve residual rows and the absent equality
-    channel.
+    callback kind.
 
     No explicit inputs.
 

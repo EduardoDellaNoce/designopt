@@ -308,7 +308,7 @@ def test_planar_controls_normalize_validate_and_prune() -> None:
     )
     assert not region.normalize_growth_direction
     assert region.check_redundant_trimming_growth
-    assert region.check_redundancy_cadence == 1
+    assert region.check_redundancy_cadence == 5
     samples = np.array([[0, 0], [0, 1], [0.5, 0], [0.5, 1], [1, 1]], dtype=float)
     weak = PlanarCut(np.array([0.8, 0.5]), np.array([-1.0, 0.0]), np.ones(2))
     strong = PlanarCut(np.array([0.6, 0.5]), np.array([-1.0, 0.0]), np.ones(2))
@@ -1520,12 +1520,12 @@ def test_corner_shape_flag_and_measure_do_not_touch_global_rng() -> None:
     cut = CornerCut(np.array([0.4, 0.4]), np.array([False, False]))
     included = CornerRemovalRegion(
         Box(np.zeros(2), np.ones(2)),
-        include_anchors_in_shape_definition=True,
+        shape_definition="extremes-and-anchors",
         measure_estimation_factor=2,
     ).generated(samples, (cut,))
     excluded = CornerRemovalRegion(
         Box(np.zeros(2), np.ones(2)),
-        include_anchors_in_shape_definition=False,
+        shape_definition="extremes",
     ).generated(samples, (cut,))
     assert included.definition is not None and excluded.definition is not None
     anchor_index = 4
@@ -1558,13 +1558,13 @@ def test_default_corner_cadence_preserves_empty_geometry() -> None:
     -----
     Regression: Prevents scheduled corner pruning from reopening an empty region.
 
-    Nine refreshes without cuts count nine pruning events. The tenth event, an update that
+    Nine updates with a repeated cut count nine pruning events. The tenth event, an update that
     adds a copy of x < 0.6, reaches the default cadence and runs the partition proof.
     """
     cuts = (CornerCut([0.6], [False]), CornerCut([0.4], [True]))
     region = CornerRemovalRegion(Box([0], [1])).generated([[0], [1]], cuts, envelope=Box([0], [1]))
     for _ in range(9):
-        region = region.updated(())
+        region = region.updated(cuts[:1])
     region = region.updated(cuts[:1])
     assert region.redundancy_check_count == 0
     assert len(region.cuts) == 2
@@ -1753,7 +1753,7 @@ def test_candidate_region_constructor_options_are_behavioral() -> None:
             measure_samples=64,
             sampling_bounds=Box(np.full(2, 0.1), np.full(2, 0.9)),
             detach_tolerance=1e-12,
-            include_anchors_in_shape_definition=True,
+            shape_definition="extremes-and-anchors",
             normalize_growth_direction=True,
             growth_direction_type=growth_type,
             check_redundant_trimming_growth=True,

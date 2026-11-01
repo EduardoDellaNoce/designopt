@@ -1272,7 +1272,7 @@ def _left_half_acceptable(samples: FloatArray) -> DesignEvaluation:
             1e9,
             GeometryWorkPolicy(maximum_cells=1, maximum_combinations=1),
             3,
-            SsoTerminationReason.ITERATION_LIMIT,
+            SsoTerminationReason.GEOMETRY_INCOMPLETE,
         ),
     ],
 )
@@ -1638,10 +1638,19 @@ def test_final_leanness_after_a_pure_consolidation_sample_keeps_only_the_useful_
     )
 
 
-def test_optimizer_retains_region_and_reports_unavailable_boundary_work() -> None:
+@pytest.mark.parametrize("evaluation_cap", [None, 3])
+@pytest.mark.parametrize("fixed_iterations", [False, True])
+def test_optimizer_retains_region_and_reports_unavailable_boundary_work(
+    evaluation_cap: int | None, fixed_iterations: bool
+) -> None:
     """An exploration work cap preserves useful designs and returns explicit incomplete evidence.
 
-    No inputs.
+    Parameters
+    ----------
+    evaluation_cap : int | None
+        Optional design-row cap reached by the single three-row batch.
+    fixed_iterations : bool
+        True requests the comparison only as a diagnostic. False also tests convergence.
 
     Returns
     -------
@@ -1651,7 +1660,8 @@ def test_optimizer_retains_region_and_reports_unavailable_boundary_work() -> Non
     Notes
     -----
     An unavailable boundary change cannot satisfy a convergence test, while accepted region
-    geometry remains usable.
+    geometry remains usable. An unavailable convergence comparison remains a secondary reason
+    after an evaluation limit. Diagnostic-only comparisons cannot change the stopping reason.
 
     Regression: Keep useful regions and report unavailable change without certifying convergence.
     """
@@ -1686,11 +1696,13 @@ def test_optimizer_retains_region_and_reports_unavailable_boundary_work() -> Non
         options=ComponentSsoOptions(
             maximum_exploration_iterations=1,
             maximum_consolidation_iterations=0,
+            maximum_function_evaluations=evaluation_cap,
             number_samples=3,
             growth_rate=0,
             adaptive_growth=False,
             exploration_purity=0.6,
-            fixed_exploration_iterations=False,
+            fixed_exploration_iterations=fixed_iterations,
+            save_geometry_change=True,
             geometry_work=GeometryWorkPolicy(1, maximum_combinations=1),
             apply_leanness=LeannessPolicy.NEVER,
             use_padding=False,
@@ -1700,7 +1712,22 @@ def test_optimizer_retains_region_and_reports_unavailable_boundary_work() -> Non
             ),
         ),
     )
-    assert result.termination_reason is SsoTerminationReason.ITERATION_LIMIT
+    primary_limit = (
+        SsoTerminationReason.ITERATION_LIMIT
+        if evaluation_cap is None
+        else SsoTerminationReason.EVALUATION_LIMIT
+    )
+    expected = (
+        (primary_limit,)
+        if fixed_iterations
+        else (
+            (SsoTerminationReason.GEOMETRY_INCOMPLETE, primary_limit)
+            if evaluation_cap is None
+            else (primary_limit, SsoTerminationReason.GEOMETRY_INCOMPLETE)
+        )
+    )
+    assert result.termination_reasons == expected
+    assert result.termination_reason is result.termination_reasons[0]
     assert result.candidate_regions[0].classify(points[:2]).is_inside.all()
     assert result.final_measure is not None and result.final_measure > 0
     assert any(not item.complete and item.change is None for item in result.final_geometry_evidence)
@@ -2118,7 +2145,6 @@ def test_sampler_exhaustion_ends_the_run_with_work_limit_and_keeps_completed_rec
     assert result.iterations[0].sampler_proposals == 1
     assert sum(len(rows) for rows in generated) == 4
     assert result.sampler_proposals == 4
-    assert result.model_work.total_rows == 1
 
 
 def _wrapped_individual_sampler(wrapping: str) -> ComponentSamplingStrategy:

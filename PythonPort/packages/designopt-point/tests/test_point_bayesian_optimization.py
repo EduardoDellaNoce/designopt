@@ -5,6 +5,8 @@ Literal two-point posteriors and Gaussian integrals give analytic prediction and
 The selected result keeps one complete observation: objective and residuals from the same row.
 Success requires a feasible threshold certificate. Budget completion alone is not convergence.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -349,7 +351,7 @@ def test_gaussian_process_rejects_data_outside_the_float64_range(
     values : list[float]
         One response per training row, with extreme finite values in the response-range case.
     message : str
-        Expected diagnostic expression naming the overflowing training-data channel. Cases:
+        Expected diagnostic expression naming the overflowing training-data array. Cases:
         ``'training_values.*numerical range'``, ``'training_points.*numerical range'``.
 
     Returns

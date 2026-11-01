@@ -11,7 +11,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import pickle
-from typing import Never, cast
+from typing import cast
 
 import numpy as np
 import pytest
@@ -28,14 +28,11 @@ from designopt.core import (
 from designopt.core.arrays import FloatArray
 from designopt.sso import (
     CompensationScoring,
-    FastForwardEvaluationOutput,
+    FastForwardEvaluationMetadata,
     FastForwardEvaluator,
-    MappingEvaluationOutput,
+    MappingEvaluationMetadata,
     MappingEvaluator,
     MeasureDeficitOptions,
-    ModelWorkLimitError,
-    ModelWorkPolicy,
-    evaluate,
     label_evaluation,
 )
 
@@ -175,43 +172,6 @@ def test_custom_score_sign_does_not_own_satisfaction_labels() -> None:
     np.testing.assert_allclose(labels.score, [10, -10], atol=1e-12, rtol=0)
 
 
-def test_plain_evaluation_model_work_cap_precedes_leaf_model_call() -> None:
-    """An underlying-model batch exceeding its model-row allowance is rejected without work.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents unfunded model batches from reaching the leaf evaluator.
-    """
-
-    def unexpected(samples: np.ndarray) -> Never:
-        """Fail if an inadmissible underlying-model batch reaches its model.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite real design matrix with one design per row. Unused by this callback.
-
-        Returns
-        -------
-        Never
-            No return value. This controlled callback always raises the stated exception.
-        """
-        raise AssertionError("unexpected leaf work")
-
-    with pytest.raises(ModelWorkLimitError) as caught:
-        evaluate(unexpected, np.array([[0.0], [1.0]]), model_work=ModelWorkPolicy(1))
-    assert caught.value.summary.total_rows == 0
-
-
 def test_mapping_object_preserves_separate_measures_and_metadata() -> None:
     """A BottomUpMapping object keeps performance, physical, and metadata separate.
 
@@ -236,10 +196,10 @@ def test_mapping_object_preserves_separate_measures_and_metadata() -> None:
     evaluation = MappingEvaluator(mapping).evaluate(np.array([[-1.0, 2.0], [1.0, -2.0]]))
     assert_allclose(evaluation.performance_deficit, [[-1.0], [1.0]])
     assert_allclose(evaluation.physical_feasibility_deficit, [[2.0], [-2.0]])
-    output = cast(MappingEvaluationOutput, evaluation.metadata)
+    output = cast(MappingEvaluationMetadata, evaluation.metadata)
     assert_allclose(output.performance_measure, [[-1.0], [1.0]])
     assert_allclose(output.physical_feasibility_measure, [[2.0], [-2.0]])
-    assert output.bottom_up_mapping_output is metadata
+    assert output.response_metadata is metadata
     assert_allclose(output.performance_normalization_factor, [1.0])
     assert_allclose(output.physical_feasibility_normalization_factor, [1.0])
 
@@ -283,7 +243,7 @@ def test_callable_preserves_response_tuple_and_applies_deficit_options() -> None
     evaluation = evaluator.evaluate(np.array([[2.0, -1.0]]))
     assert_allclose(evaluation.performance_deficit, [[1.5]])
     assert_allclose(evaluation.physical_feasibility_deficit, [[2.0]])
-    output = cast(MappingEvaluationOutput, evaluation.metadata)
+    output = cast(MappingEvaluationMetadata, evaluation.metadata)
     assert_allclose(output.performance_normalization_factor, [2.0])
     assert_allclose(output.physical_feasibility_normalization_factor, [1.0])
 
@@ -433,7 +393,7 @@ def test_unbounded_mapping_columns_retain_raw_rejection() -> None:
     assert np.isneginf(result.performance_deficit[[0, 2]]).all()
     assert np.isposinf(result.performance_deficit[1]).all()
     assert np.isposinf(result.metadata.performance_measure[1]).all()
-    assert result.metadata.bottom_up_mapping_output is None
+    assert result.metadata.response_metadata is None
     labels = label_evaluation(result)
     np.testing.assert_array_equal(labels.is_good_performance, [True, False, True])
     assert np.isposinf(labels.score[1])
@@ -678,7 +638,7 @@ def test_out_of_range_fast_forward_row_is_rejected_with_positive_infinity(physic
         performance_trusted_range=None if physical else _UNIT_RANGE,
     )
     result = evaluator.evaluate(np.array([[2.0]]))
-    metadata = cast(FastForwardEvaluationOutput, result.metadata)
+    metadata = cast(FastForwardEvaluationMetadata, result.metadata)
     deficit = result.physical_feasibility_deficit if physical else result.performance_deficit
     validity = (
         metadata.physical_prediction_range_valid
@@ -763,7 +723,7 @@ def test_fast_forward_range_masks_mark_the_predicted_rows() -> None:
         performance_deficit_options=MeasureDeficitOptions(normalization_factor=1.0),
         performance_trusted_range=_UNIT_RANGE,
     ).evaluate(np.array([[0.5], [2.0]]))
-    metadata = cast(FastForwardEvaluationOutput, result.metadata)
+    metadata = cast(FastForwardEvaluationMetadata, result.metadata)
     np.testing.assert_array_equal(metadata.performance_prediction_range_valid, [True, False])
     assert metadata.physical_prediction_range_valid is None
     np.testing.assert_allclose(result.performance_deficit, [[-4.0], [np.inf]], atol=1e-12)
@@ -793,7 +753,7 @@ def test_empty_trusted_range_rejects_every_design_and_invalid_ranges_raise() -> 
         performance_model=_RangeLimitedPredictor(),
         performance_trusted_range=np.array([[np.inf], [-np.inf]]),
     ).evaluate(np.array([[0.5]]))
-    metadata = cast(FastForwardEvaluationOutput, result.metadata)
+    metadata = cast(FastForwardEvaluationMetadata, result.metadata)
     np.testing.assert_array_equal(metadata.performance_prediction_range_valid, [False])
     assert np.isposinf(result.performance_deficit[0, 0])
     with pytest.raises(ValueError, match="without NaN"):

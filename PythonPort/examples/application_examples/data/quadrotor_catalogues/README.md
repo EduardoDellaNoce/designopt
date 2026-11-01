@@ -2,13 +2,13 @@
 
 These files let the Python example evaluate catalogue compatibility on its own.
 A snapshot is a saved copy of data at a specific time.
-They preserve the physical-feasibility scores of the quadrotor model.
+They preserve the physical feasibility scores of the quadrotor model.
 The example resolves this directory relative to its own module.
 Use `feasibility_data_folder` to supply another compatible directory.
 
 The snapshots contain facet points and normals for motor, frame, electronic speed controller (ESC), battery, and propeller catalogues.
 A convex hull encloses the available catalogue points.
-Facet normals define its boundary planes and support physical-feasibility scores for candidate component properties.
+Facet normals define its boundary planes and support physical feasibility scores for candidate component properties.
 Nonpositive scores mean that the properties lie inside or on the catalogue hull.
 Hull membership does not prove that a sold component has those properties.
 The convex region includes property combinations between observed catalogue points.

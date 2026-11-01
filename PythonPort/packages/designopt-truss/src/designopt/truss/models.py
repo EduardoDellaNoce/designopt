@@ -1,13 +1,13 @@
 """Evaluate truss designs with variable tube dimensions, materials, or node positions.
 
-Return displacement, mass, stress, buckling, and physical-feasibility measures as a
+Return displacement, mass, stress, buckling, and physical feasibility measures as a
 :class:`~designopt.core.mapping.MappingResult`, so an evaluator can serve directly as a
 mapping. Supply geometry as data to reusable models instead of duplicating solver scripts. Each
 design uses the direct-stiffness solver with its material or geometry values. The tube
 evaluators prepare the fixed geometry once per call; each design rebuilds material stiffness.
 
 A design that the model cannot evaluate keeps ``+inf`` in every performance column and in its
-structural-rejection physical-feasibility column. The other designs in the batch keep their
+structural-rejection physical feasibility column. The other designs in the batch keep their
 responses. This is a model rejection signal.
 
 Supported input domain: ordinary engineering magnitudes in double precision, the same domain as
@@ -354,14 +354,16 @@ def evaluate_movable_node_truss(
     -----
     Fill the NaN coordinates from each design row, prepare that geometry, and solve equilibrium.
     The Euler load is ``pi**2 * E * I / L**2``; the buckling ratio is compression force divided
-    by this load. The load uses its plain formula. A load that overflows or underflows would
+    by this load. Its numerator is constant across the batch and is computed once. Each row
+    uses the lengths already prepared for its equilibrium solve. The load uses its plain
+    formula. A load that overflows or underflows would
     give a false buckling demand, for example zero demand for a compressed bar, so it raises
     ValueError that names the Euler load.
 
     A node that collapses onto another node or a geometry that leaves a mechanism has no
     physical response. The ``+inf`` performance row alone is not a reliable signal: a
     lower-only performance limit, such as a minimum displacement, counts ``+inf`` as
-    satisfied unless the conversion rejects positive infinity. The physical-feasibility
+    satisfied unless the conversion rejects positive infinity. The physical feasibility
     column is a deficit (nonpositive satisfies), so ``+inf`` rejects the design for every
     performance-limit direction. Accepted rows use ``-inf``, the neutral value of a satisfied
     deficit: the check has no margin to report, and the value does not change the worst
@@ -391,6 +393,10 @@ def evaluate_movable_node_truss(
         if moments_of_inertia is None
         else _element_values(moments_of_inertia, number_elements, "moments_of_inertia")
     )
+    euler_numerator = None
+    if moments is not None:
+        with np.errstate(over="ignore", under="ignore"):
+            euler_numerator = np.pi**2 * moduli * moments
     # Keep the names of the measures that the supplied properties make available.
     all_names = truss_performance_names(definition)
     available = np.ones(len(all_names), dtype=np.bool_)
@@ -422,10 +428,10 @@ def evaluate_movable_node_truss(
         if element_density is not None:
             measures.append(np.array([np.sum(element_density * lengths * areas)]))
         measures.append(np.abs(result.stress))
-        if moments is not None:
+        if euler_numerator is not None:
             # The range check below is the signal for an out-of-range Euler load.
             with np.errstate(over="ignore", under="ignore"):
-                euler_load = np.pi**2 * moduli * moments / lengths**2
+                euler_load = euler_numerator / lengths**2
             _require_positive_finite(euler_load, "Euler load")
             compression = np.maximum(-result.axial_force, 0.0)
             measures.append(compression / euler_load)

@@ -533,7 +533,7 @@ def _class_prior_weights(target: BoolArray, weights: FloatArray | None) -> Float
     This is a uniform class prior, applied through the observation weights:
     every class receives the same total weight, whatever its row count. With unit
     weights, ``n`` times these weights equals scikit-learn ``class_weight='balanced'``,
-    ``n / (K * n_k)``. A rare feasible class then keeps the same influence on the
+    ``n / (K * n_k)``. A rare requirement-satisfying class keeps the same influence on the
     boundary as the common class.
     """
     base = np.ones(target.shape[0]) if weights is None else weights
@@ -810,7 +810,7 @@ def train_svm_classifier(
     constant as the center and the scale 1, so the rounding of the weighted mean cannot
     produce a tiny scale. Each cross-validation fold and the final fit apply these rules
     to their own training rows. The same weights set the per-observation
-    box constraints, so a rare feasible class is not absorbed by the common class. With
+    box constraints, so a rare requirement-satisfying class retains its influence. With
     unit weights these box constraints equal scikit-learn ``class_weight='balanced'``.
 
     Kernel. The radial basis function (RBF) kernel is ``exp(-gamma * ||u - v||**2)`` with
@@ -974,7 +974,7 @@ class SvmActiveLearningOptions:
     number_initial_evaluations : int, default=10
         Positive number of initial designs requested without an initial model.
     measure_choice : str or int, default="performance"
-        Response group that determines labels: ``"performance"`` (or ``1``) or
+        Measures that determine labels: ``"performance"`` (or ``1``) or
         ``"physical-feasibility"`` (or ``2``).
     initial_region_growth : float, default=0.1
         Nonnegative finite fraction used to grow a supplied initial region.
@@ -987,7 +987,8 @@ class SvmActiveLearningOptions:
     ------
     ValueError
         If an integer control has the wrong type or sign, ``initial_region_growth`` is
-        negative or not finite, or ``measure_choice`` names no response group.
+        negative or not finite, or ``measure_choice`` selects neither performance nor physical
+        feasibility measures.
 
     Notes
     -----
@@ -1009,7 +1010,8 @@ class SvmActiveLearningOptions:
         No call-time inputs.
 
         Read iteration, initial-evaluation, candidate, and new-sample counts, region
-        growth, and response-channel selection. Iterations may be zero; the other
+        growth, and selection of performance or physical feasibility measures. Iterations may be
+        zero; the other
         counts are positive non-Boolean integers. Growth is nonnegative finite. The
         checks establish a valid sampling configuration without training a classifier.
 
@@ -1057,12 +1059,13 @@ class SvmActiveLearningIteration(ImmutableArrayRecord):
         Designs evaluated in this round, after novelty filtering and budget
         truncation. Empty when the round found no eligible design.
     performance, physical_feasibility : ndarray or None
-        Bottom-up response groups of the evaluated designs. None when the mapping did
+        Bottom-up performance and physical feasibility measures of the evaluated designs. None when
+        the mapping did
         not return the group or the round evaluated nothing.
     labels : ndarray of bool, shape (n_evaluated,)
         Labels of the evaluated designs.
-    mapping_metadata : object or None
-        Bottom-up mapping metadata of the evaluation.
+    response_metadata : object or None
+        Response metadata of the evaluation.
     used_duplicate_retry : bool
         True when the first pool held no eligible design and the round drew the larger
         retry pool (see :func:`train_svm_active`).
@@ -1088,7 +1091,7 @@ class SvmActiveLearningIteration(ImmutableArrayRecord):
     performance: FloatArray | None
     physical_feasibility: FloatArray | None
     labels: BoolArray
-    mapping_metadata: object | None
+    response_metadata: object | None
     used_duplicate_retry: bool
     model_parameters_before_update: object | None = None
 
@@ -1098,13 +1101,13 @@ class ClassificationPredicate(ImmutableArrayRecord):
     """Record the feasibility rule that produced a set of classifier labels.
 
     A label is True when every selected response satisfies its inclusive limits. The
-    predicate names the response channel and the limits of that rule, so a resumed run
+    predicate names the selected measures and the limits of that rule, so a resumed run
     can prove that its new labels answer the same question as the earlier labels.
 
     Parameters
     ----------
     measure_choice : str or int
-        Response channel: ``"performance"`` (or ``1``) or ``"physical-feasibility"`` (or
+        Selected measures: ``"performance"`` (or ``1``) or ``"physical-feasibility"`` (or
         ``2``), as for :func:`train_svm_active`.
     lower_limits, upper_limits : scalar or array_like
         Inclusive limits, one value or one value per output. NaN marks an absent limit
@@ -1114,12 +1117,13 @@ class ClassificationPredicate(ImmutableArrayRecord):
     Raises
     ------
     ValueError
-        If ``measure_choice`` names no channel, a limit is not real, the limits cannot
+        If ``measure_choice`` names neither performance nor physical feasibility measures, a limit
+        is not real, the limits cannot
         broadcast to a common width, or a lower limit exceeds its upper limit.
 
     Notes
     -----
-    Two predicates agree when they select the same channel and their limits are equal
+    Two predicates agree when they select the same measures and their limits are equal
     after the NaN-to-infinity normalization and broadcasting to a common width. A scalar
     limit therefore agrees with a vector of equal values.
     """
@@ -1129,7 +1133,7 @@ class ClassificationPredicate(ImmutableArrayRecord):
     upper_limits: FloatArray
 
     def __post_init__(self) -> None:
-        """Validate the channel and store normalized one-dimensional limit vectors.
+        """Validate the selected measures and store normalized one-dimensional limit vectors.
 
         No call-time inputs.
 
@@ -1170,7 +1174,7 @@ class ClassificationPredicate(ImmutableArrayRecord):
         Returns
         -------
         bool
-            True when both select the same channel and their normalized limits are equal
+            True when both select the same measures and their normalized limits are equal
             after broadcasting to a common width. Limits that cannot broadcast differ.
         """
         if _use_performance(self.measure_choice) != _use_performance(other.measure_choice):
@@ -1211,7 +1215,8 @@ class SvmActiveLearningResult(ImmutableArrayRecord):
     labels : ndarray of bool, shape (n_samples,)
         Training labels paired with ``design_samples``.
     performance_measures, physical_feasibility_measures : ndarray or None
-        Accumulated response groups of every design evaluated in this run. None when
+        Accumulated performance and physical feasibility measures of every design evaluated in this
+        run. None when
         any evaluation lacked the group, or when the run resumed an ``initial_model``,
         whose responses are unknown.
     lower_limits, upper_limits : ndarray of shape (n_measures,)
@@ -1245,7 +1250,7 @@ class SvmActiveLearningResult(ImmutableArrayRecord):
     elapsed_seconds : float or None
         Wall-clock time of the whole call.
     predicate : ClassificationPredicate or None
-        Channel and normalized limits that labeled the evaluated designs. Pass it as
+        Selected measures and normalized limits that labeled the evaluated designs. Pass it as
         ``resume_predicate`` to resume from ``model``. None only in a record that a
         caller built directly.
 
@@ -1499,7 +1504,7 @@ def train_svm_active(
     lower_limits, upper_limits : scalar, array-like, or None
         Required inclusive selected-measure limits. None or NaN leaves that side
         limits. None or NaN leaves that side unrestricted. For example,
-        ``(None, 0.0)`` labels designs with responses ``<= 0`` as feasible.
+        ``(None, 0.0)`` labels designs with responses ``<= 0`` as meeting the selected requirements.
     iterations : int, default=30
         Nonnegative number of active-learning rounds.
     number_initial_evaluations : int, default=10
@@ -1517,7 +1522,7 @@ def train_svm_active(
     resume_predicate : ClassificationPredicate, optional
         Rule that labeled the training data of ``initial_model``, usually the
         ``predicate`` of the earlier result. Required with ``initial_model`` and rejected
-        without it. It must select the same channel as ``measure_choice`` and hold the
+        without it. It must select the same measures as ``measure_choice`` and hold the
         same limits after NaN-to-infinity normalization and broadcasting; otherwise
         the run raises before any sampling or evaluation.
     classifier_trainer : ClassificationTrainer

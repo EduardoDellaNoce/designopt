@@ -34,15 +34,15 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
-from .models import BoxSsoOptions, ProjectionEvaluation
+from .models import BoxOptimizationResult, BoxSsoOptions, ProjectionEvaluation
 
 if TYPE_CHECKING:
     from ._xray_runtime import XRaySession
 
 _SPREADSHEET_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
 
-# Archive member order of the evaluator metadata channels.
-_ARCHIVED_CHANNELS = (
+# Archive member order of the evaluator metadata arrays.
+_ARCHIVED_ARRAYS = (
     "performance_measure",
     "physical_feasibility_measure",
     "performance_normalization_factor",
@@ -82,6 +82,16 @@ def _session_record(session: XRaySession) -> dict[str, object]:
         "schema": "designopt.xray.session.v2",
         "domain_identity": domain.identity,
         "domain_revision": domain.revision,
+        "source_mode": "stored" if domain.sample_data is not None else "model",
+        "stored_sample_data": (
+            {"state": "unavailable"}
+            if domain.sample_data is None
+            else {
+                "number_rows": domain.sample_data.number_rows,
+                "variable_names": list(domain.sample_data.variable_names),
+                "quantity_names": list(domain.sample_data.quantity_names),
+            }
+        ),
         "variables": _portable_value([asdict(item) for item in domain.variables]),
         "quantities_of_interest": _portable_value(
             [asdict(item) for item in domain.quantities_of_interest]
@@ -103,7 +113,9 @@ def _session_record(session: XRaySession) -> dict[str, object]:
         ),
         "optimization_completion": _optimization_completion(session),
         "optimization_initial_rng_state": _portable_value(
-            None if session.optimization is None else session.optimization.initial_rng_state
+            session.optimization.initial_rng_state
+            if isinstance(session.optimization, BoxOptimizationResult)
+            else None
         ),
         "projection_initial_rng_state": _portable_value(
             None if projection is None else projection.initial_rng_state
@@ -154,8 +166,7 @@ def _session_record(session: XRaySession) -> dict[str, object]:
         ),
         "hard_deadline_enforced": False,
         "raw_measures_available": [
-            _metadata_channel(item, "performance_measure") is not None
-            for item in session.projections
+            _metadata_value(item, "performance_measure") is not None for item in session.projections
         ],
         "resource_limits": _portable_value(asdict(domain.resource_limits)),
         "marker_colors_criterion": domain.marker_colors_criterion,
@@ -173,20 +184,20 @@ def _mapping_auxiliary_output(projection: ProjectionEvaluation) -> object | None
     Returns
     -------
     object | None
-        The ``bottom_up_mapping_output`` entry of a one-batch projection, or ``None`` when it
+        The ``response_metadata`` entry of a one-batch projection, or ``None`` when it
         is absent. A projection evaluated in several batches stores the metadata of each
         batch in ``batch_metadata``; it returns a tuple with the entry of each batch, in
         batch order.
     """
-    batches = _metadata_channel(projection, "batch_metadata")
+    batches = _metadata_value(projection, "batch_metadata")
     if isinstance(batches, tuple):
         return tuple(
-            item.get("bottom_up_mapping_output")
+            item.get("response_metadata")
             if isinstance(item, Mapping)
-            else getattr(item, "bottom_up_mapping_output", None)
+            else getattr(item, "response_metadata", None)
             for item in batches
         )
-    return _metadata_channel(projection, "bottom_up_mapping_output")
+    return _metadata_value(projection, "response_metadata")
 
 
 def _portable_value(
@@ -333,6 +344,18 @@ def _export_npz(session: XRaySession, filename: str | Path) -> Path:
         "qoi_names": np.asarray(tuple(item.name for item in quantities)),
         "session_record_json": json.dumps(session.session_record(), allow_nan=False),
     }
+    if domain.sample_data is not None:
+        stored = domain.sample_data.aligned(
+            tuple(item.name for item in domain.variables),
+            tuple(item.name for item in quantities),
+        )
+        data["stored_design_samples"] = stored.design_samples
+        data["stored_performance_measures"] = stored.performance_measures
+        data["stored_physical_measures"] = (
+            np.empty((stored.number_rows, 0))
+            if stored.physical_measures is None
+            else stored.physical_measures
+        )
     for index, projection in enumerate(session.projections):
         data[f"projection_{index}_dimensions"] = np.asarray(projection.dimensions)
         data[f"projection_{index}_samples"] = projection.samples
@@ -344,10 +367,13 @@ def _export_npz(session: XRaySession, filename: str | Path) -> Path:
             value = getattr(projection, name)
             if value is not None:
                 data[f"projection_{index}_{name}"] = np.asarray(value)
-        for channel in _ARCHIVED_CHANNELS:
-            value = _metadata_channel(projection, channel)
+        for array_name in _ARCHIVED_ARRAYS:
+            value = _metadata_value(projection, array_name)
             if value is not None:
-                data[f"projection_{index}_{channel}"] = np.asarray(value)
+                data[f"projection_{index}_{array_name}"] = np.asarray(value)
+        row_indices = _metadata_value(projection, "source_row_indices")
+        if row_indices is not None:
+            data[f"projection_{index}_source_row_indices"] = np.asarray(row_indices)
     if session.optimization is not None:
         data.update(_optimization_arrays(session))
     for name, value in data.items():
@@ -388,6 +414,13 @@ def _optimization_arrays(session: XRaySession) -> dict[str, object]:
     optimization = session.optimization
     if optimization is None:
         return {}
+    if not isinstance(optimization, BoxOptimizationResult):
+        return {
+            "optimization_candidate_box": optimization.candidate_box.as_array(),
+            "optimization_completion_json": json.dumps(
+                _optimization_completion(session), allow_nan=False
+            ),
+        }
     iterations = optimization.iterations
     work_plan = (
         None if session.optimization_result is None else session.optimization_result.work_plan
@@ -608,7 +641,7 @@ def _validate_export_freshness(session: XRaySession, *, include_optimization: bo
 
 
 def _csv_header(session: XRaySession) -> list[str]:
-    """Return unique table headings aligned with the retained channel widths.
+    """Return unique table headings aligned with the retained array widths.
 
     Parameters
     ----------
@@ -648,7 +681,7 @@ def _csv_header(session: XRaySession) -> list[str]:
             *(f"performance_{index}" for index in range(len(quantity_names), width)),
         )
     raw_widths = {
-        _channel_matrix(item, "performance_measure").shape[1] for item in session.projections
+        _metadata_matrix(item, "performance_measure").shape[1] for item in session.projections
     }
     if len(raw_widths) > 1:
         raise ValueError("retained raw measure schema must remain consistent")
@@ -664,7 +697,7 @@ def _csv_header(session: XRaySession) -> list[str]:
         "classification",
         "is_good_performance",
         "is_physically_feasible",
-        "is_good_and_feasible",
+        "is_valid",
         "model_rejected",
     ]
     used: set[str] = set()
@@ -708,27 +741,40 @@ def _iter_csv_rows(session: XRaySession) -> Iterator[list[object]]:
         )
         if deficit.ndim != 2 or deficit.shape[0] != rows:
             raise ValueError("retained performance deficits do not align with projection rows")
-        raw_measures = _channel_matrix(projection, "performance_measure")
+        raw_measures = _metadata_matrix(projection, "performance_measure")
         for row in range(rows):
             good = bool(projection.is_good[row])
             feasible = bool(projection.is_feasible[row])
+            rejected = (
+                None if projection.model_rejected is None else bool(projection.model_rejected[row])
+            )
+            valid = good and feasible and not rejected
+            classification = (
+                "Rejected"
+                if rejected
+                else "PhysicallyInfeasible"
+                if not feasible
+                else "Valid"
+                if good
+                else "Bad"
+            )
             yield [
                 *projection.samples[row].tolist(),
                 *raw_measures[row].tolist(),
                 *deficit[row].tolist(),
-                "Good" if good else "Bad",
+                classification,
                 good,
                 feasible,
-                good and feasible,
-                None if projection.model_rejected is None else bool(projection.model_rejected[row]),
+                valid,
+                rejected,
             ]
 
 
-def _metadata_channel(projection: ProjectionEvaluation, name: str) -> object | None:
+def _metadata_value(projection: ProjectionEvaluation, name: str) -> object | None:
     """Return one named entry of the evaluator metadata, or None when it is absent.
 
     The metadata can be a mapping or an object with attributes. None keeps an absent
-    channel distinct from a numeric value such as zero.
+    value distinct from a numeric value such as zero.
 
     Parameters
     ----------
@@ -740,18 +786,18 @@ def _metadata_channel(projection: ProjectionEvaluation, name: str) -> object | N
     Returns
     -------
     object | None
-        The channel value, or ``None`` when it is absent.
+        The named value, or ``None`` when it is absent.
     """
-    metadata = projection.evaluator_output
+    metadata = projection.evaluation_metadata
     if isinstance(metadata, Mapping):
         return metadata.get(name)
     return getattr(metadata, name, None)
 
 
-def _channel_matrix(projection: ProjectionEvaluation, name: str) -> np.ndarray:
-    """Return a numeric metadata channel as a row-aligned float matrix.
+def _metadata_matrix(projection: ProjectionEvaluation, name: str) -> np.ndarray:
+    """Return a numeric metadata array as a row-aligned float matrix.
 
-    An absent channel gives shape ``(rows, 0)``: no columns, and no invented values.
+    An absent array gives shape ``(rows, 0)``: no columns, and no invented values.
 
     Parameters
     ----------
@@ -763,15 +809,15 @@ def _channel_matrix(projection: ProjectionEvaluation, name: str) -> np.ndarray:
     Returns
     -------
     numpy.ndarray, shape (rows, n_columns)
-        The channel as floats, or an empty-column matrix.
+        The array as floats, or an empty-column matrix.
 
     Raises
     ------
     ValueError
-        If the channel is not a matrix with one row per projection sample.
+        If the array is not a matrix with one row per projection sample.
     """
     rows = projection.samples.shape[0]
-    value = _metadata_channel(projection, name)
+    value = _metadata_value(projection, name)
     if value is None:
         return np.empty((rows, 0))
     array = np.asarray(value, dtype=float)

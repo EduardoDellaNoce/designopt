@@ -7,6 +7,8 @@ Complete polls rank qualified candidates. Incomplete polls cannot claim mesh con
 Evaluation budgets and retention limits must keep the actual work and termination cause.
 The final feasibility verdict uses the constraint values observed with the accepted objective value.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """

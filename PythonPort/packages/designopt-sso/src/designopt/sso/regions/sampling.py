@@ -379,8 +379,12 @@ def _sample_from_method(
     -----
     Proposal validation protects layout assembly before any membership classification.
     The sampler's distribution remains the caller's scientific choice.
+    The built-in uniform sampler without options constructs the required shape and bounds
+    directly, so it needs no repeated output scan. Custom samplers retain every check.
     """
 
+    if sampler is _sample_uniform and not options:
+        return _sample_uniform(box, number_samples, rng)
     points = as_float_array(sampler(box, number_samples, rng, **options), name="sampler samples")
     if points.shape != (number_samples, box.dimension) or not np.all(np.isfinite(points)):
         raise ValueError("sampler must return finite samples with the requested shape")

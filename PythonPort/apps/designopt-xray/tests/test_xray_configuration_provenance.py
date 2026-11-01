@@ -73,7 +73,7 @@ class _DeclaredModel:
         Returns
         -------
         DesignEvaluation
-            One performance column equal to offset and zero physical-feasibility columns.
+            One performance column equal to offset and zero physical feasibility columns.
 
         Notes
         -----

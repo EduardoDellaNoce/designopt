@@ -9,13 +9,21 @@ A **requirement** limits an acceptable response.
 Several scripts evaluate fixed designs before demonstrating optimization.
 Read each model's assumptions and units before applying it to another physical system.
 
+Each module has a callable `run()` entry point with inspectable return values.
+Pass `results_folder="RESULTS"` to keep a timestamped run folder and console log.
+The folder is `RESULTS/<module>/<timestamp>/`. No files are written by default.
+Run folders contain outputs and input data, including the X-Ray workbook, without source copies.
+The X-Ray run also writes its exports there unless `save_directory` selects another location.
+Set a debugger breakpoint in a run function to inspect each algorithm step.
+
 | Example | Physical problem | What to expect |
 | --- | --- | --- |
 | [truss_analysis.py](truss_analysis.py) | Calculate displacement and stress in a triangular three-bar structure under a downward load. | Prints nodal displacements, bar stresses, and bar forces beside hand statics, and counts the sampled tube designs that meet the strength limits. `run()` also returns reactions and strains. Start with this application. |
 | [continuous_area_stiffness.py](continuous_area_stiffness.py) | Calculate the axial stiffness of two parallel bars whose cross-sectional area varies along each bar. | Searches box, planar-trimming, and corner-removal solution spaces for a stiffness within 10 percent of the initial design, checks each region with 64 independent validation draws, and prints the normalized measure and the validation purity of each region. |
-| [engineering_applications.py](engineering_applications.py) | Calculate gravity-driven bead motion and crash-energy absorption by two deforming structures. | Solves the bead's fastest-descent curve and prints analytical and numerical travel times. Import `car_crash_2d` or `car_crash_5d` to evaluate crash energy, peak acceleration, and deformation order. Import `car_crash_feasible_geometry` for the analytic feasible force region and its largest box. |
+| [engineering_applications.py](engineering_applications.py) | Calculate gravity-driven bead motion and crash-energy absorption by two deforming structures. | Solves the bead's fastest-descent curve and prints analytical and numerical travel times. Import `car_crash_2d` or `car_crash_5d` to evaluate crash energy, peak acceleration, and deformation order. Import `car_crash_good_geometry` for the analytic region of good designs and its largest box. |
 | [xray_session.py](xray_session.py) | Classify crash designs by forces, vehicle mass, and deformation distances. | Evaluates two-variable projections of the five-variable design space. Direct execution saves images and data using the adjacent workbook. |
-| [quadrotor_uav.py](quadrotor_uav.py) | Calculate payload-carrying drone performance and catalogue compatibility. | Prints performance and physical-feasibility responses for a reference design using adjacent catalogue snapshots. |
+| [xray_stored_data.py](xray_stored_data.py) | Explore crash designs from an existing campaign of model results. | Evaluates the crash model once, then filters and relabels its stored rows without further model calls. |
+| [quadrotor_uav.py](quadrotor_uav.py) | Calculate payload-carrying drone performance and catalogue compatibility. | Prints performance and physical feasibility responses for a reference design using adjacent catalogue snapshots. |
 | [uav_seed_search.py](uav_seed_search.py) | Find a starting design (seed) that meets every requirement of a drone product. | Checks the stored starting design of five drone products, repairs the ones that fail, and prints whether each one qualifies. |
 
 From `PythonPort`, after [environment setup](../../README.md#installation-and-availability):
@@ -25,11 +33,18 @@ uv run python examples/application_examples/truss_analysis.py
 uv run python examples/application_examples/continuous_area_stiffness.py
 uv run python examples/application_examples/engineering_applications.py
 uv run python examples/application_examples/xray_session.py
+uv run python examples/application_examples/xray_stored_data.py
 uv run python examples/application_examples/quadrotor_uav.py
 uv run python examples/application_examples/uav_seed_search.py
 ```
 
 The truss, continuous-area, and bead-slide examples need no external data.
+`engineering_applications.run()` returns the cycloid reference and its sampled-polyline travel time.
+Its root tolerances and iteration budget control the reference solve.
+Its separate `endpoint_tolerance` checks the reconstructed endpoint coordinates.
+The bead-time grid uses quadratic horizontal spacing, with the shortest segments near release.
+The segment time `2*length/(v0+v1)` is exact on each straight segment under constant gravity.
+Only the smooth curve's polyline geometry is approximated.
 Read tutorial 01 for design-to-response mapping.
 Read tutorial 02 before searching for acceptable regions.
 Each model function documents its input units and output columns.
@@ -77,13 +92,32 @@ result = run()  # Evaluate without writing files or opening a window.
 Pass `save_directory="my-results"` to save the exported files.
 Pass `show=True` to open the interactive interface.
 The [X-Ray application README](../../apps/designopt-xray/README.md) explains the controller, readiness, and exports.
+
+The stored-data example draws 50,000 designs and evaluates the crash model in one batch.
+Its X-Ray session has no model. Each projection shows the stored rows whose other coordinates lie inside the solution box.
+Different projections can hold different counts, including zero.
+Requirement edits relabel the same direct responses. Optimize trims the box using stored evidence and evaluates no new designs.
+Untested designs between the rows have no result, so an empty plot area does not establish that its designs are good.
+
+```python
+from examples.application_examples.xray_stored_data import run
+
+stored = run(number_rows=2_000, rng=5)  # No display or files.
+print(stored.sample_data.design_samples.shape)
+stored.session.optimize(rng=5)
+stored.session.evaluate_projections(rng=5)
+```
+
+Pass `results_folder="RESULTS"` to retain all source designs and responses in `stored_samples.npz` beside the copied workbook and console log.
+The run folder also receives the figure and projection exports unless `save_directory` selects another parent.
+
 Blank initial solution bounds select the central half of each design range.
 Unavailable lower limits for energy and deformation order remove only those lower bounds.
 Both requirements remain active with upper limits of zero.
-The workbook's acceleration channel requires the peak acceleration `max(F1, F2) / mass` in `[0, 320] m/s²`.
+The workbook's acceleration requirement requires the peak acceleration `max(F1, F2) / mass` in `[0, 320] m/s²`.
 Under the intended collapse order `F1 <= F2`, the peak acceleration is `F2 / mass`.
-The energy channel is signed kinetic energy minus available absorption work.
-A negative value means absorption margin, while the order channel retains `F1 - F2`.
+The energy response is signed kinetic energy minus available absorption work.
+A negative value means absorption margin, while the deformation-order response retains `F1 - F2`.
 
 The crash models support ordinary engineering magnitudes in double precision, such as the workbook ranges.
 They use the plain formulas `0.5*m*v0**2 - F1*d1 - F2*d2`, `max(F1, F2) / m`, and `F1 - F2`.
@@ -92,9 +126,11 @@ Forces, critical displacements, and speed must be nonnegative, and mass must be 
 An input outside these ranges raises `ValueError` that names the parameter.
 A response that is not finite, for example after a product overflows, raises `ValueError` that names the response.
 
-`car_crash_feasible_geometry(system_parameters, maximum_acceleration)` is the analytic reference of the two-variable crash.
-It returns the feasible force polygon, its largest axis-aligned box, and the box center as a feasible seed.
-The feasible forces absorb the kinetic energy, keep `F1 <= F2`, and stay below `mass * maximum_acceleration`.
+`car_crash_good_geometry(system_parameters, maximum_acceleration)` is the analytic reference of the two-variable crash.
+It returns the force polygon of good designs and its largest axis-aligned box.
+A good design meets every performance requirement. The model has no physical feasibility requirement.
+A caller that needs an initial design states its choice, for example the box center.
+The good forces absorb the kinetic energy, keep `F1 <= F2`, and stay below `mass * maximum_acceleration`.
 Compare a computed box solution space with this exact box.
 An acceleration limit that cannot absorb the energy gives an empty region and raises `ValueError`.
 
@@ -135,5 +171,5 @@ Each evaluation checks the status of the catalogue files and reads a file only w
 The model keeps the facets of the files it read, keyed by path, file identity, size, and modification time.
 An edited or replaced file changes that key, so it takes effect at the next evaluation.
 Each catalogue stores a convex hull, the smallest convex region that encloses the catalogue's component-property points.
-Read the [catalogue-hull limitation](data/quadrotor_catalogues/README.md) when interpreting physical-feasibility scores.
+Read the [catalogue-hull limitation](data/quadrotor_catalogues/README.md) when interpreting physical feasibility scores.
 Hull membership does not establish commercial availability.

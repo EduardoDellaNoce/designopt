@@ -29,7 +29,7 @@ def _retained_fields(
     """Select retained arrays and metadata for a read-only iteration record.
 
     Each retention flag of ``options`` fills one record field. ``save_evaluation`` retains the
-    complete evaluation and also fills ``evaluation_output``. Disabled fields remain ``None``.
+    complete evaluation and also fills ``evaluation_metadata``. Disabled fields remain ``None``.
 
     The receiving record copies selected arrays so later caller edits cannot change saved data.
     These are defensive copies; the constructor creates them.
@@ -53,9 +53,9 @@ def _retained_fields(
     return dict(
         evaluated_samples=samples if options.save_evaluated_samples else None,
         evaluation=evaluation_data if options.save_evaluation else None,
-        evaluation_output=(
+        evaluation_metadata=(
             evaluation_data.metadata
-            if options.save_evaluation_output or options.save_evaluation
+            if options.save_evaluation_metadata or options.save_evaluation
             else None
         ),
         design_score=labels.score if options.save_design_score else None,

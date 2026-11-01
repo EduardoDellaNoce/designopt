@@ -5,6 +5,8 @@ Equivalent row and coordinate units must keep the same analytic optimum.
 These cases examine results without constraining internal bases or pivot order. One case checks
 the documented entering column of each pivot rule through its one-pivot partial result.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """

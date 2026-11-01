@@ -58,7 +58,6 @@ from .box import (
 )
 from .evaluation import evaluate, label_evaluation
 from .geometry_policy import GeometryEvidence, GeometryUnavailableError
-from .model_work import ModelWorkLimitError, _model_work_operation, _ModelWorkLedger
 from .models import (
     ComponentIterationRecord,
     ComponentOptimizationResult,
@@ -860,12 +859,12 @@ def optimize_components(
     Retained optional arrays are ``None`` when disabled, not empty sentinels.
 
     A work budget ends the run with ``work-limit`` and keeps the last accepted regions and
-    the records of the completed iterations: the run's ``model_work`` cap, the
-    candidate-sampler proposal cap before a sampler call, and a rejection sampler that
+    the records of the completed iterations: the candidate-sampler proposal cap before
+    a sampler call, and a rejection sampler that
     raises :class:`~designopt.sso.regions.SamplingLimitError` while it draws candidate
     rows or completes shape rows. An iteration that such a stop interrupts has no record.
-    Its model rows still count in ``model_work``, and its sampler proposals still count in
-    ``sampler_proposals``. The configured final leanness applies after every stop reason.
+    Its sampler proposals still count in ``sampler_proposals``. The configured final
+    leanness applies after every stop reason.
 
     The result keeps every triggered stopping reason in ``termination_reasons``, in the
     :class:`~designopt.sso.SsoTerminationReason` priority, and ``termination_reason`` is the
@@ -893,9 +892,6 @@ def optimize_components(
         OptimizationPhase.EXPLORATION: False,
         OptimizationPhase.CONSOLIDATION: False,
     }
-    # The run's ledger counts every model row of the run, also the rows of nested
-    # evaluator operations, and applies the run's own model_work cap.
-    model_ledger = _ModelWorkLedger(config.model_work)
     # Stopping facts of the run. The status is classified from them after the loops, in the
     # SsoTerminationReason priority (_classify_termination). work_stop_reason is set when a work
     # budget or unavailable grown geometry ends the run early, or when final leanness is
@@ -903,6 +899,9 @@ def optimize_components(
     work_stop_reason: SsoTerminationReason | None = None
     incomplete_trim_reason: SsoTerminationReason | None = None
     exploration_converged = False
+    # Keep the latest attempted convergence comparison. Diagnostic-only comparisons and
+    # fixed iteration runs do not supply a failed convergence certificate.
+    geometry_incomplete = False
     # Purity of the last evaluated consolidation batch met consolidation_purity.
     consolidation_purity_satisfied = False
     invalid_sample_stopped_run = False
@@ -1063,7 +1062,7 @@ def optimize_components(
             ):
                 raise ValueError("candidate_sampler samples must lie within design_space")
             sampling_box_before = _combined_sampling_box(before_regions, component_layout)
-            if any(
+            if candidate_sampler is not sample_individual_feasible and any(
                 not np.all(region.classify(samples[:, indices]).is_inside)
                 for region, indices in zip(before_regions, component_layout.indices, strict=True)
             ):
@@ -1083,12 +1082,7 @@ def optimize_components(
             )
             generate_time = perf_counter() - start
             start = perf_counter()
-            try:
-                with _model_work_operation(config.model_work, model_ledger):
-                    evaluation_data = evaluate(evaluator, samples)
-            except ModelWorkLimitError:
-                work_stop_reason = SsoTerminationReason.WORK_LIMIT
-                break
+            evaluation_data = evaluate(evaluator, samples)
             evaluate_time = perf_counter() - start
             total_evaluations += requested
             phase_evaluations[phase] += samples.shape[0]
@@ -1206,7 +1200,7 @@ def optimize_components(
                 except SamplingLimitError as error:
                     # Shape completion used its proposal or batch budget. This iteration
                     # cannot trim, so stop with the last accepted regions. Its evaluated
-                    # rows stay counted in model_work; charge its sampler work as well.
+                    # Charge the sampler proposals of the interrupted iteration as well.
                     sampler_counts.charge(error.attempted_count, error.batches)
                     work_stop_reason = SsoTerminationReason.WORK_LIMIT
                     if config.allows_logging(logging.WARNING):
@@ -1387,6 +1381,8 @@ def optimize_components(
                 and (can_converge or config.save_geometry_change)
                 else ()
             )
+            if can_converge and geometry_evidence:
+                geometry_incomplete = any(not item.complete for item in geometry_evidence)
             converged = _component_converged(
                 phase=phase,
                 performed_trim=performed_trim
@@ -1552,6 +1548,7 @@ def optimize_components(
         total_cap_refused=total_cap_refused,
         exploration_cap_refused=phase_cap_refused[OptimizationPhase.EXPLORATION],
         consolidation_cap_refused=phase_cap_refused[OptimizationPhase.CONSOLIDATION],
+        geometry_incomplete=geometry_incomplete,
     )
     termination_reason = termination_reasons[0]
     if (
@@ -1568,7 +1565,6 @@ def optimize_components(
         design_space=design_space,
         options=config,
         initial_rng_state=initial_state,
-        model_work=model_ledger.summary(),
         has_useful_retained_evidence=has_useful_retained_evidence,
         iterations=tuple(records),
         candidate_regions=tuple(regions),

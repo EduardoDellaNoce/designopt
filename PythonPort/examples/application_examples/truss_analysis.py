@@ -13,9 +13,13 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+from pathlib import Path
+
 import numpy as np
 
 from designopt.core.arrays import BoolArray, FloatArray
+from designopt.core.io import RunArchive
 from designopt.core.mapping import MappingResult
 from designopt.truss import (
     TrussModel,
@@ -26,10 +30,14 @@ from designopt.truss import (
 )
 
 
-def run() -> TrussResult:
+def run(*, results_folder: str | Path | None = None) -> TrussResult:
     """Solve a stable planar three-bar truss under a downward point load.
 
-    No inputs.
+    Parameters
+    ----------
+    results_folder : str | pathlib.Path | None, default=None
+        Optional run root. A timestamped ``truss_analysis`` folder records console output.
+        None creates no files. The console prints the run folder when one is created.
 
     The bottom bar joins the supports at (0, 0) m and (1, 0) m. Two inclined bars join the
     supports to the apex at (0.5, 0.75) m. Every bar has a ``1e-4 m²`` area and a 210
@@ -54,15 +62,27 @@ def run() -> TrussResult:
     assumes pin joints, axial bar action, linear elasticity, and small displacements.
     Bending and large changes in geometry require a different structural model.
     """
-    model = TrussModel(
-        node_positions=np.array([[0.0, 0.0], [1.0, 0.0], [0.5, 0.75]]),
-        connectivity=np.array([[0, 1], [0, 2], [1, 2]]),
-        cross_section_areas=np.full(3, 1.0e-4),
-        young_moduli=np.full(3, 210.0e9),
-        node_forces=np.array([[0.0, 0.0], [0.0, 0.0], [0.0, -10_000.0]]),
-        prescribed_displacements=np.array([[0.0, 0.0], [np.nan, 0.0], [np.nan, np.nan]]),
-    )
-    return analyze_truss(model)
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive(folder_name="truss_analysis", results_folder=Path(results_folder))
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}")
+        model = TrussModel(
+            node_positions=np.array([[0.0, 0.0], [1.0, 0.0], [0.5, 0.75]]),
+            connectivity=np.array([[0, 1], [0, 2], [1, 2]]),
+            cross_section_areas=np.full(3, 1.0e-4),
+            young_moduli=np.full(3, 210.0e9),
+            node_forces=np.array([[0.0, 0.0], [0.0, 0.0], [0.0, -10_000.0]]),
+            prescribed_displacements=np.array([[0.0, 0.0], [np.nan, 0.0], [np.nan, np.nan]]),
+        )
+        result = analyze_truss(model)
+        if archive is not None:
+            print("Nodal displacements (m):", result.displacements)
+            print("Bar axial forces (N), tension positive:", result.axial_force)
+            print("Bar stresses (MPa), tension positive:", result.stress / 1e6)
+        return result
 
 
 def three_bar_member_forces(
@@ -172,7 +192,7 @@ def meets_strength_limits(evaluation: MappingResult) -> BoolArray:
     -------
     ndarray of bool, shape (n_samples,)
         True when every ``stress_to_yield_ratio`` and ``buckling_ratio`` column is at most one
-        and every physical-feasibility deficit is nonpositive.
+        and every physical feasibility deficit is nonpositive.
 
     Raises
     ------

@@ -37,7 +37,7 @@ from designopt.surrogate.acquisition import (
     accepted_optimizer_designs,
 )
 from designopt.surrogate.active_learning import (
-    gaussian_misclassification_acquisition,
+    gaussian_straddle_acquisition,
     uniform_design_box_sampler,
 )
 from designopt.surrogate.cascade_models import CascadeForwardSurrogate
@@ -995,7 +995,7 @@ class LimitCandidateStrategy:
         Store the pool and its scores in each selection.
     nonconvergence : {"use_candidate", "error"}, default="use_candidate"
         Policy for reported optimizer nonconvergence.
-    acquisition_function : callable, default=gaussian_misclassification_acquisition
+    acquisition_function : callable, default=gaussian_straddle_acquisition
         Called as ``acquisition_function(prediction, lower, upper, exploration_factor)``.
     exploration_factor : float, default=0.0
         Nonnegative factor; positive infinity is valid.
@@ -1020,7 +1020,7 @@ class LimitCandidateStrategy:
     number_selected: int = 1
     save_candidates: bool = False
     nonconvergence: Literal["use_candidate", "error"] = "use_candidate"
-    acquisition_function: LimitAcquisitionFunction = gaussian_misclassification_acquisition
+    acquisition_function: LimitAcquisitionFunction = gaussian_straddle_acquisition
     exploration_factor: float = 0.0
 
     def __post_init__(self) -> None:
@@ -1363,9 +1363,10 @@ class TopDownIteration(ImmutableArrayRecord):
         Deep copy of the pre-update model when the snapshot policy keeps the update of
         this round. None in a round without an update.
     performance, physical_feasibility : ndarray or None
-        Bottom-up response groups of the evaluated designs, from the mapping facade.
-    mapping_metadata : object, optional
-        Bottom-up mapping metadata of the evaluation, from the mapping facade.
+        Bottom-up performance and physical feasibility measures of the evaluated designs, from the
+        mapping facade.
+    response_metadata : object, optional
+        Response metadata of the evaluation, from the mapping facade.
     model_parameters_before_update : object or None
         Pre-update parameter snapshot when the snapshot policy keeps the update of this
         round. None in a round without an update.
@@ -1391,7 +1392,7 @@ class TopDownIteration(ImmutableArrayRecord):
     model_before_update: SurrogateModel | None = None
     performance: FloatArray | None = None
     physical_feasibility: FloatArray | None = None
-    mapping_metadata: object = None
+    response_metadata: object = None
     model_parameters_before_update: object | None = None
     skipped_repeated_evaluations: int = 0
     repeated_evaluations: int = 0
@@ -1445,10 +1446,11 @@ class TopDownActiveLearningResult(ImmutableArrayRecord):
         rows or a resumed model's training designs; :func:`train_top_down_mapping`
         reports an empty matrix after a resumed model.
     initial_performance, initial_physical_feasibility : ndarray or None
-        Initial bottom-up response groups. Only :func:`train_top_down_mapping` sets them;
+        Initial bottom-up performance and physical feasibility measures. Only
+        :func:`train_top_down_mapping` sets them;
         None after a resumed model.
-    initial_mapping_metadata : object
-        Initial bottom-up mapping metadata, from :func:`train_top_down_mapping`.
+    initial_response_metadata : object
+        Initial response metadata, from :func:`train_top_down_mapping`.
     measure_choice, model_type, logging_level : str, int, or None
         Mapping-route settings. None in a :func:`train_top_down` result.
     snapshot_policy : ActiveLearningSnapshotPolicy
@@ -1483,7 +1485,7 @@ class TopDownActiveLearningResult(ImmutableArrayRecord):
     initial_designs: FloatArray | None = None
     initial_performance: FloatArray | None = None
     initial_physical_feasibility: FloatArray | None = None
-    initial_mapping_metadata: object = None
+    initial_response_metadata: object = None
     measure_choice: str | int | None = None
     model_type: str | None = None
     logging_level: int | str | None = None
@@ -1597,7 +1599,7 @@ def train_top_down(
     logger : logging.Logger, optional
         Destination logger; defaults to the module logger.
     _record_enricher : callable, optional
-        Internal mapping-facade hook that adds complete response channels before
+        Internal callback that adds performance and physical feasibility measures before
         retention and live streaming. Direct callers normally omit it.
 
     Returns
@@ -2171,7 +2173,7 @@ def train_top_down_mapping(
     iterations, number_initial_evaluations : int
         Active-learning iteration count and positive initial sample count.
     measure_choice : {"performance", "physical_feasibility"} or int
-        Response group: 1 selects performance/solution measures; 2 selects
+        Selected measures: 1 selects performance/solution measures; 2 selects
         physical-feasibility measures.
     individual_limit_cadence : int or float, optional
         Positive iteration interval for cycling individual finite limits;
@@ -2237,11 +2239,11 @@ def train_top_down_mapping(
         Limit new expensive evaluations, including initialization rows. Do not count
         resumed observations. Truncate the final batch to the remaining budget.
     retain_trace : bool, default=True
-        Store every TopDownIteration, with its bottom-up channels and metadata, in the
-        result. :func:`train_top_down` states the trace size.
+        Store every TopDownIteration with its performance measures, physical feasibility measures,
+        and response metadata. :func:`train_top_down` states the trace size.
     trace_sink : callable, optional
-        Receives TopDownIteration records with all available bottom-up channels and
-        metadata, including when retain_trace=False.
+        Receives TopDownIteration records with performance measures, physical feasibility
+        measures, and response metadata, including when retain_trace=False.
 
     Returns
     -------
@@ -2260,7 +2262,7 @@ def train_top_down_mapping(
 
     Notes
     -----
-    Select the requested bottom-up response group and configure its regional candidate
+    Select the requested bottom-up measures and configure its regional candidate
     routes. Merge common sampling options before route-specific overrides. Resume from
     retained observations when an initial model is supplied.
 
@@ -2308,8 +2310,8 @@ def train_top_down_mapping(
     models response variation.
     A snapshot is an independent saved state copy; checkpoints retain such copies at
     selected rounds.
-    The trace stores completed-round records, and each response channel is a response
-    group such as performance or physical feasibility.
+    The trace stores completed rounds with performance measures, physical feasibility measures,
+    and response metadata.
     """
 
     started = time.perf_counter()
@@ -2405,7 +2407,7 @@ def train_top_down_mapping(
     use_performance = _use_performance(measure_choice)
 
     def evaluate(designs: FloatArray) -> FloatArray:
-        """Evaluate and record the selected bottom-up response group.
+        """Evaluate and record the selected bottom-up measures.
 
         Parameters
         ----------
@@ -2438,7 +2440,7 @@ def train_top_down_mapping(
         return _chosen_measure(evaluation, use_performance)
 
     def enrich_record(record: TopDownIteration) -> TopDownIteration:
-        """Attach complete bottom-up channels before retention or streaming.
+        """Attach performance and physical feasibility measures before saving the record.
 
         Parameters
         ----------
@@ -2449,7 +2451,7 @@ def train_top_down_mapping(
         -------
         TopDownIteration
             Complete response evidence for the selected rows. Empty rounds keep
-            unavailable channels. Only the latest evaluation is needed, so this
+            unavailable measures. Only the latest evaluation is needed, so this
             enrichment does not accumulate a separate evaluation history.
         """
         if record.selected_designs.shape[0] and latest_evaluation is not None:
@@ -2457,7 +2459,7 @@ def train_top_down_mapping(
                 record,
                 performance=latest_evaluation.performance,
                 physical_feasibility=latest_evaluation.physical_feasibility,
-                mapping_metadata=latest_evaluation.metadata,
+                response_metadata=latest_evaluation.metadata,
             )
         return record
 
@@ -2550,7 +2552,7 @@ def train_top_down_mapping(
         initial_physical_feasibility=(
             None if initial_evaluation is None else initial_evaluation.physical_feasibility
         ),
-        initial_mapping_metadata=(
+        initial_response_metadata=(
             None if initial_evaluation is None else initial_evaluation.metadata
         ),
         measure_choice=measure_choice,

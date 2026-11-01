@@ -154,6 +154,20 @@ This lets separate wheels contribute `designopt.*` packages without sharing sour
 - Names follow Python conventions, including the solver names of `designopt.point.solve`.
 - Plotting functions return Matplotlib figures, axes, or artists and do not change global figure defaults.
 
+Mappings return responses. Evaluators compare those responses with requirements.
+Their result records keep contextual `metadata` fields. Nested payloads use descriptive
+names such as `response_metadata` and `evaluation_metadata`.
+A good design meets all performance requirements. A physically feasible design meets all
+physical feasibility requirements. A valid design meets both sets of requirements.
+A model rejection, represented by `+inf`, means that the model did not provide a usable response.
+Projection legends say "Good design" when no physical feasibility requirement exists.
+Otherwise, they say "Valid design" for the accepted category.
+
+SSO retains requested-design counts. Composite evaluation costs remain available through
+optional evaluation metadata, including compensation evaluation counts and multifidelity
+uncertainty flags. The model-work ledger and its total model-row cap are removed.
+Use `save_evaluation_metadata=True` when later inspection needs these per-design records.
+
 Each component README states its method, options, result signals, and supported numeric domain.
 The [core README](packages/designopt-core/README.md#evaluator-and-mapping-results) states the shared evaluator and mapping result contract.
 
@@ -171,7 +185,7 @@ Stochastic functions take an explicit `numpy.random.Generator` instead of global
 
 | Responsibility | Module |
 | --- | --- |
-| Design interfaces, bottom-up mappings, and design evaluation | `designopt.core.mapping`, `designopt.core.evaluation` |
+| Bottom-up mappings and design evaluation | `designopt.core.mapping`, `designopt.core.evaluation`, `designopt.sso.evaluation` |
 | Sampling, region distances, and validation | `designopt.core.sampling`, `designopt.core.regions`, `designopt.core.validation` |
 | Convex hulls and ellipses | `designopt.core.geometry` |
 | Numerical differentiation, numerical integration, and signal filtering | `designopt.core.numdiff`, `designopt.core.integrate`, `designopt.core.signal` |

@@ -19,7 +19,7 @@ Evaluators and mappings return the result forms of the [core result contract](..
 Importing `designopt.sso` imports every listed name directly. This is an eager import, and it does not import Matplotlib.
 Python imports a package before its submodules, so an import of any `designopt.sso` submodule, such as `designopt.sso.xray`, also runs this eager import.
 Import plots from `designopt.sso.plotting` and `designopt.sso.batch_plotting`, and the Box X-Ray engine from `designopt.sso.xray`.
-`ModelWorkPolicy` and its records are defined in `designopt.sso.model_work`, and `GeometryWorkPolicy` in `designopt.sso.geometry_policy`; the package root also lists them.
+`GeometryWorkPolicy` is defined in `designopt.sso.geometry_policy`; the package root also lists it.
 
 ## Method: grow and trim a box of acceptable designs
 
@@ -177,7 +177,7 @@ A row is selected when the decision selects it or when any of its low-fidelity d
 `+inf` is the rejection signal of an evaluator: the row has no usable estimate, for example outside the trusted range of a `FastForwardEvaluator`.
 Such a row gives no evidence about the system, so the high-fidelity model decides it.
 This rule can add high-fidelity model rows beyond the rows that the decision selects.
-`MultiFidelityOutput.is_uncertain` marks every row that high fidelity evaluated.
+`MultiFidelityEvaluationMetadata.is_uncertain` marks every row that high fidelity evaluated.
 An empty batch calls the low-fidelity model with zero rows and calls neither the decision nor the high-fidelity model.
 Unused high-fidelity metadata remains `None`.
 
@@ -228,25 +228,15 @@ A custom optimizer must accept these two keywords. `optimizer_options` cannot co
 The evaluator evaluates every returned design again through `evaluate_b_space`, so a returned deficit always comes from the base evaluator.
 A repeatable design that the optimizer already evaluated through `evaluate_b_space` reuses that evaluation without new model work.
 
-### Model work
+### Evaluation cost diagnostics
 
-Logical SSO budgets count requested designs. A composite evaluator can run several model rows for one requested design.
-`ModelWorkPolicy(maximum_rows=...)` caps the actual model rows of one operation.
-These rows include low- and high-fidelity rows and the initial, solver, and verification trials of compensation.
-An operation is an optimizer run, one `evaluate()` call of a composite evaluator, or one `evaluate(..., model_work=...)` call.
-Each operation counts its own rows, and every model row also counts in each enclosing operation.
-Each cap limits only its own operation:
-
-- `CommonSsoOptions.model_work` limits the whole run, including the rows of nested evaluator calls.
-- The `model_work` of a `MultiFidelityEvaluator` or `CompensationEvaluator` limits each of its `evaluate()` calls. Inside a run, every call starts its own count.
-- `evaluate(..., model_work=...)` limits that call.
-
-For example, `MultiFidelityEvaluator(..., model_work=ModelWorkPolicy(8))` in a run with 4-row batches uses at most 8 rows in each call, so its cap never stops the run; only `CommonSsoOptions.model_work` limits the whole run.
-An optimizer run inside an evaluator call keeps its own cap and reports its own rows, and the enclosing call counts them as well.
-`result.model_work` is a `ModelWorkSummary` with total, low, high, and base row counts. In the metadata of a composite evaluator, it counts the rows of that call.
-A rejected call raises `ModelWorkLimitError`, whose `summary` holds the completed work of the operation whose cap rejected the batch. An optimizer catches it and stops with `work-limit`.
-A composite evaluator implements `CompositeDesignEvaluator`: it sets `model_work_is_composite=True` and routes every model call through `evaluate`.
-The default `maximum_rows=None` sets no cap.
+Logical SSO budgets count requested designs. A composite evaluator can evaluate several model rows for one requested design.
+`CompensationEvaluationMetadata.number_of_evaluations` records the base-evaluator rows used for each A-space design.
+`MultiFidelityEvaluationMetadata.is_uncertain` identifies the rows evaluated by the high-fidelity model.
+`save_evaluation_metadata=True` retains this metadata in each SSO iteration's `evaluation_metadata` field.
+These records support later cost analysis without a shared ledger or an underlying-model row cap.
+The total and phase evaluated-design budgets still limit the rows requested by SSO.
+Nested evaluators retain their own cost evidence in their evaluation metadata.
 
 ## Candidate geometry
 
@@ -366,7 +356,9 @@ Corner pruning first removes same-direction cuts that another cut contains (exac
 The detailed corner proof then checks cell interiors and boundary faces in an anchor partition.
 Membership is constant within each partition piece, so one representative suffices for each piece, and the proof is exact.
 It removes, in input order, each cut whose removed representatives another retained cut also removes.
-If the partition has more than `redundancy_maximum_cells` representatives (default 100000), the proof retains every cut presented to it.
+If the partition exceeds `redundancy_maximum_cells` representatives (default 100000), a local proof uses overlapping retained cuts.
+`redundancy_neighbor_count`, default 24, bounds that subset; zero disables the local proof.
+Failure to prove coverage keeps the cut. A proof that removes a cut preserves the current region.
 The proof classifies the representatives in fixed internal batches of 16384, which changes only time and memory.
 Planar pruning first keeps the strictest of the cuts whose unit normals in unit-domain coordinates are bitwise equal; nearly parallel cuts are not grouped, because a narrow strip between them can be necessary.
 Detailed pruning then keeps a cut unless the other cuts imply it with at least `redundancy_margin`, default 1e-6 domain fractions: a non-redundancy witness is a point of the bounds that satisfies every other cut and projects below this cut's threshold plus the margin.
@@ -375,12 +367,23 @@ A bounded linear program finds such a witness or shows that none exists, so plan
 `prune_planar_cuts` returns the witnesses, and a planar region keeps them. A later check solves linear programs only for new cuts and for cuts whose witness a new cut excludes.
 Planar and corner regions run the detailed check only in an update that adds cuts, because only new cuts can make earlier cuts redundant there.
 An update without cuts, such as the evidence refresh before trimming, and a growth step with `check_redundant_trimming_growth` apply only the cheap rule: equal normals for planar cuts, anchor dominance for corner cuts.
-Each of these pruning events of a region with at least two cuts counts toward `check_redundancy_cadence` (default 1 for planar and 10 for corner regions).
+Each update that adds cuts to a region with at least two cuts counts toward `check_redundancy_cadence` (default 5 for planar and 10 for corner regions).
 Pruning never changes membership at that moment. A covered cut that stays until the next proof still moves at later growth and still adds its anchor to the evidence, so the cadence can change later iterations.
 Finite evidence alone cannot certify either kind of geometric redundancy.
 Corner `detach_tolerance` is a separate optional anchor-alignment operation.
 Positive values can change geometry; the default zero disables alignment.
 The tolerance scales the inside-evidence spans of the region that an update or growth starts from.
+
+Corner membership and growth use `membership_box`, the envelope before corner removal.
+`sampling_box` is a tighter box that contains the retained region. Sampling and measure estimates use it.
+An exact face search finds each bound when its slice fits `sampling_box_maximum_points`, default 100000.
+A stopped face keeps a wider safe bound. This changes seeded sample paths without changing membership.
+
+Planar and corner regions accept `shape_definition`: `"none"`, `"extremes"`, or `"extremes-and-anchors"`, ignoring letter case.
+It selects the boundary rows supplied as shape evidence without model evaluations.
+Planar regions default to `"none"`; corner regions default to `"extremes-and-anchors"`.
+Shape evidence can preserve a larger region and costs context-sampling work. Its benefit depends on the problem.
+Changing this option changes the search path and can change solution quality.
 
 ### Sampling inside regions
 
@@ -466,6 +469,9 @@ A planar mask uses the same plane test as membership. The applied region keeps t
 If the selected cut cannot be applied, the next-ranked component competes.
 Box and hull regions refit their geometry to the kept rows, so component trimming applies each of their proposals to a separate trial copy before it ranks the proposal.
 A built-in box region reports the exact trial membership with `trial_membership` instead, so its proposals are ranked without a trial copy.
+A fitted hull skips its restriction fit only when supplied labels override every prior inside coordinate.
+It then fits exactly the same inside coordinates as the final update. Other hull trials retain the full fit.
+This narrower shortcut needs no assumed bound on floating-point facet errors.
 A cut's region measures (`CutDiagnostics.component_measure` and `total_measure`) are computed only when a ranking reads them.
 The default rankings use only sample counts, so mask ranking builds no trial region and computes no Monte Carlo measure.
 A ranking that reads a measure builds the trial copy of that proposal.
@@ -473,9 +479,11 @@ Let a component have d variables and m cuts.
 A planar trial copy skips the detailed redundancy check, so it can keep cuts that the check would remove as redundant by at least its margin.
 Such cuts exclude no point, so the trial copy has the same membership and ranks the proposal like a fully checked copy.
 A box trial copy has the box of the full refit, so its membership and measure are exact.
-Each planar trial copy solves 2d bounded linear programs for its proposal box.
+Planar proposal bounds reuse stored optimal points. A new cut needs a new linear program only when it removes a bound's point.
 The selected cut is applied with the detailed check that `check_redundancy_cadence` schedules.
-The default `check_redundancy_cadence=1` runs that check at every update that adds cuts. A larger cadence saves linear programs, but stale redundant cuts then move during growth and can change later iterations.
+The default `check_redundancy_cadence=5` runs that check every fifth update that adds cuts.
+This cheaper policy can change later geometry and solution quality because retained redundant cuts still move during growth.
+Set `check_redundancy_cadence=1` for the earlier, more thorough policy.
 The check reuses the stored witnesses, so it usually solves linear programs only for the new cut and the cuts whose witness it excludes.
 Trimming time grows with the rejected rows, the proposals for each row, and the retained cuts.
 
@@ -496,6 +504,9 @@ If an iteration rolls back, it retains evidence from the accepted candidate.
 
 Component shape rows supply boundary evidence without new model evaluations.
 `ADVANCED` handles each component separately and fills its complement from designs inside the current component regions.
+The uncapped built-in sampler draws all contexts in one call, with an independent context row for every shape row.
+Rows do not share a context. Unused components need no draw. Custom or capped samplers retain per-component calls.
+Pooling preserves each row's distribution but changes random draws and seeded search paths.
 `SIMPLE` combines components' shape coordinates in shared rows.
 It separates inside and outside definitions and uses the largest component row count in each group.
 Missing local coordinates are sampled uniformly from the proposal box and need not lie inside their region.
@@ -510,6 +521,9 @@ An anchor group is the set of passes, one per order, that share one anchor choic
 `FULL` also tries each initially inside viable anchor.
 Box trimming does not rerun an anchored pass when the unanchored pass for the same order kept that anchor.
 Such a pass gives the same box, so it counts as completed and every result is unchanged (see `trim_box`).
+Component trimming replays the unchanged prefix under the built-in cost and component selectors.
+It resumes at the first step that removes the anchor, or reuses the completed pass when the anchor survives.
+Custom selectors run complete passes because they can depend on their call history.
 `REDUCED` uses one rule for boxes and components: after each anchor group, the anchors that the group's best pass retains become covered.
 The group's best pass uses the rule that selects the returned result: the box ranking, or the configured `optimal_choice` for components.
 The current anchor is also marked processed, and the search continues with the first uncovered anchor until every anchor is covered.
@@ -604,7 +618,7 @@ These controls do not limit every solver operation or total elapsed time.
 The optimizers have no memory or row caps beyond these budgets.
 Memory and run time follow the sample counts, iteration counts, and retention flags that you choose.
 Retention flags such as `save_evaluated_samples`, `save_candidate_regions_after_trim`, and `save_trimming_diagnostics` keep one entry per iteration or applied cut.
-Each flag retains one record field. `save_evaluation` retains the complete evaluation, the only record of the raw deficits, and also fills `evaluation_output`.
+Each flag retains one record field. `save_evaluation` retains the complete evaluation, the only record of the raw deficits, and also fills `evaluation_metadata`.
 Their memory grows with the iteration count and the sample size. They default to `False`.
 
 Zero growth and zero geometry tolerance are supported.
@@ -652,6 +666,10 @@ The reasons have this priority:
 6. `evaluation-limit`, `consolidation-evaluation-limit`, and `exploration-evaluation-limit`: the total cap and the phase caps (see [Convergence and stopping](#convergence-and-stopping)).
 7. `iteration-limit`: no other reason applies.
 
+If the final attempted convergence comparison is unavailable, component results also record `geometry-incomplete`.
+It replaces a lone `iteration-limit` as the first reason; stronger stop facts keep priority.
+Fixed-iteration runs do not claim an incomplete comparison merely because no convergence comparison was requested.
+
 A default run has no cap and fixed iterations, so it reports `consolidation-complete` when its last consolidation batch is pure and `iteration-limit` otherwise.
 `no-valid-sample` means that the returned region has no supporting evaluated evidence: a consolidation batch had no row that is both acceptable and useful, or, after final leanness, the returned region keeps no acceptable and useful evaluated row of the latest accepted evidence.
 Such a row is a witness. Box runs test the latest accepted batch inside the returned box; component runs test the latest trimming evidence, without padding and shape rows, inside every returned region.
@@ -671,7 +689,7 @@ A component run stops before sampling when it cannot construct or measure a grow
 It keeps the last accepted regions and reports `work-limit` for a budget status and `geometry-unavailable` otherwise.
 A component run also stops with `work-limit` when a rejection sampler raises `SamplingLimitError` while it draws candidate rows or completes shape rows.
 The run keeps the last accepted regions and the records of the completed iterations.
-The stopped iteration has no record; its model rows still count in `model_work`, and its proposals in `ComponentOptimizationResult.sampler_proposals`.
+The stopped iteration has no record. Its proposals still count in `ComponentOptimizationResult.sampler_proposals`.
 Configured final leanness (`ALWAYS` or `END_ONLY`) applies after every stop reason, in box and component SSO alike.
 Iteration records retain these values when available.
 Caller-supplied functions may omit search-work data as `None`.
@@ -983,10 +1001,10 @@ Partial results do not save enough internal search state to resume at the stoppi
 For each pair, it samples those two coordinates over the design space and the other coordinates inside the solution box.
 Each point is one sampled full design. Other completions of the same two coordinates can have different labels.
 Projection records keep raw measures, raw deficits, the performance active mask, evaluator metadata, and labels.
-With several evaluation batches, the metadata keeps `batch_metadata`, the complete evaluator metadata of each batch in batch order, beside the concatenated known numeric channels and `chunk_lengths`. The batch size therefore never removes an evaluator field, such as an uncertainty array.
+With several evaluation batches, the metadata keeps `batch_metadata`, the complete evaluator metadata of each batch in batch order, beside the concatenated known numeric arrays and `chunk_lengths`. The batch size therefore never removes an evaluator field, such as an uncertainty array.
 Their memory grows with `number_samples` times the number of pairs.
 `maximum_total_samples`, default 2,000,000, caps the pairs times `number_samples` and raises `ValueError` before any sample is drawn. `None` removes the cap.
-`retain_full_evidence=False` keeps only the projected coordinates, labels, and violation diagnostics; the raw channels are then unavailable.
+`retain_full_evidence=False` keeps only the projected coordinates, labels, and violation diagnostics; the raw measures and deficits are then unavailable.
 `plot_selective_projection` draws them and returns a `SelectiveProjectionPlotResult`: the figure, its axes, the records, the effective options, and the generator's initial state.
 
 Projection colors show performance, physical feasibility, and model rejection separately. They are not the Omega acceptance set.
@@ -998,7 +1016,7 @@ A projection row is model rejected when any of its deficits is positive infinity
 Projection results retain `model_rejected` flags even when full numeric evidence is omitted.
 `plot_projection` draws four categories: physically infeasible rows (gray circles), rows of each violated requirement (crosses in the requirement color), model-rejected rows (crosses in `rejected_color`, purple by default), and good rows (green dots).
 Rejected rows have no ordinary requirement violation category.
-A model rejection does not establish physical infeasibility; a row is gray only when its physical-feasibility label is false.
+A model rejection does not establish physical infeasibility; a row is gray only when its physical feasibility label is false.
 This keeps unavailable model results separate from finite requirement violations.
 `requirement_labels` names the requirement categories, and `plot_solution_box=False` omits the box outline for a caller that draws its own bound lines.
 
@@ -1027,11 +1045,51 @@ The per-run views of `plot_batch_box_metrics` and `plot_batch_component_metrics`
 
 ## Box X-Ray engine
 
-Box X-Ray evaluates two-variable projections against quantity-of-interest (QOI) limits.
-A quantity of interest is a model output that has acceptance limits.
+Box X-Ray displays two-variable projections against quantity-of-interest (QOI) limits.
+A quantity of interest is a direct measured or computed response with acceptance limits.
 `designopt.sso.xray` holds the engine. It runs without a display.
 The [designopt-xray application](../../apps/designopt-xray/README.md) adds the interactive window.
 Projections use the `evaluate_selective_projection` sampling and classification above, with 3,000 samples per plot by default.
+
+### Stored observations
+
+`XRaySampleData` replaces the model with aligned design rows and their direct responses:
+
+```python
+from designopt.sso.xray import XRayDomain, XRaySampleData, XRaySession
+
+data = XRaySampleData(
+    design_samples=[[0.0, 0.0, 0.2], [1.0, 0.5, 0.8]],
+    performance_measures=[[1.0], [3.0]],
+    variable_names=("width", "height", "depth"),
+    quantity_names=("mass",),
+)
+domain = XRayDomain.from_sample_data(data, quantity_upper=2.0)
+session = XRaySession(domain)
+projections = session.evaluate_projections()
+```
+
+The default design space spans the data range with 2% padding at each end.
+The initial solution box equals that space, every pair is selected, and quantity limits default to no restriction.
+`design_space`, `solution_box`, `desired_pairs`, `quantity_lower`, `quantity_upper`, and `quantity_colors` override these defaults.
+For existing records or a workbook, `configure(sample_data=data)` binds the named columns to those records.
+Reordering variable or quantity records preserves each column's identity. Plot pairs continue to refer to the same variables.
+
+Each panel retains rows whose plotted coordinates lie in the design space and whose other coordinates lie in the solution box.
+Panels can contain different row counts, including zero. The session neither samples nor evaluates a model.
+The current quantity limits, active flags, and deficit options classify the stored responses.
+Optional `physical_measures` use the domain's physical limits. NaN raises a data error; +Inf explicitly marks rejection.
+The domain accepts one source: an evaluator or stored observations. A window keeps its original source mode.
+
+`optimize()` starts from the smallest box that holds the valid stored rows in the design space.
+It trims against the other stored rows, without growth or new model evaluations.
+Its default search uses reduced passes and a 200-pass limit. Explicit optimization options can change that search.
+No valid row raises an error before the session changes. Remaining invalid rows and incomplete trimming stay visible in the result.
+`XRayStoredBoxResult` records the box, retained row counts, and trimming completion; it creates no SSO iteration trace.
+The box states sampled evidence only. Gaps between observations remain untested.
+
+The application keeps Update Plot manual in both modes. Stored mode displays the total data count and each panel's row count.
+The source example [xray_stored_data.py](../../examples/application_examples/xray_stored_data.py) evaluates the car-crash model once and then explores its stored responses.
 
 ### Domain configuration
 
@@ -1072,7 +1130,7 @@ X-Ray uses these declarations to detect stale results. It does not inspect other
 
 ### Workbook schema
 
-`parse_xray_workbook(path, evaluator=..., input_limits=...)` reads a five-sheet Excel workbook and returns `(XRayDomain, XRaySession)`.
+`parse_xray_workbook(path, evaluator=..., input_limits=...)` reads a configuration workbook and returns `(XRayDomain, XRaySession)`.
 It needs the `io` extra and no Excel installation. Put column headers in the first row of each sheet.
 `input_limits` is the `designopt.core.InputLimits` object that every DesignOpt reader uses; `None` selects its defaults.
 
@@ -1083,6 +1141,7 @@ It needs the `io` extra and no Excel installation. Put column headers in the fir
 | Quantities of Interest | Variable Name; Display Name; Description; Unit; Critical Lower Value; Critical Upper Value; Text when violated; Color of points where violated |
 | Desired Plots | Design Variable x-axis; Design Variable y-axis |
 | Other Options | Description; Value |
+| Stored Samples (optional) | Named design-variable and quantity columns; optional physical measure columns |
 
 Header matching ignores capitalization, spaces, and punctuation. Fully blank rows are skipped.
 At least one variable is required. The other sheets can contain only headers.
@@ -1092,6 +1151,9 @@ A blank solution lower or upper bound selects the one-quarter or three-quarter p
 A blank quantity limit removes that side of the inclusive requirement.
 Each desired plot row names the horizontal and then the vertical variable. Without rows, every pair is plotted.
 Option descriptions accept `XRayDomain` field names or public CamelCase option names. Values use bounded literal parsing, which executes nothing.
+The optional Stored Samples sheet opens a stored-data session. A `Physical Feasibility Columns` row in Other Options names its physical columns.
+A blank physical-column row means none; a malformed row raises a clear error.
+Passing `sample_data=` replaces the sheet and ignores the sheet's physical-column declaration. Supplying a model together with stored rows raises an error.
 
 Quantity colors use this precedence:
 
@@ -1108,11 +1170,11 @@ Installable package archives exclude it.
 `XRaySession` holds the runtime state of one domain. Sessions compare by identity.
 `evaluate_projections(rng=...)` computes the configured projections.
 It assigns each bad row the violated requirement that the domain's `marker_colors_criterion` selects, and the result records that criterion in `evaluation_options`.
-`optimize(rng=...)` runs box SSO on the active quantities and updates the solution box.
+`optimize(rng=...)` runs box SSO for a model source, or trims stored evidence for a stored source, and updates the solution box.
 `compute_projections` and `compute_optimization` return isolated results; `commit_result` validates their domain identity, revision, and declared inputs before it applies them.
 The session keeps the accepted records as `projection_result` and `optimization_result`; `projections` and `optimization` read them.
-Each `ProjectionEvaluation` carries its samples, labels, raw deficits, the quantity activation in `performance_active`, and the evaluator metadata in `evaluator_output`.
-That metadata holds the raw measures and the other named numeric channels; the `*_measure` fields stay `None`, so the measures are stored once.
+Each `ProjectionEvaluation` carries its samples, labels, raw deficits, the quantity activation in `performance_active`, and the evaluator metadata in `evaluation_metadata`.
+That metadata holds the raw measures and the other named numeric arrays; the `*_measure` fields stay `None`, so the measures are stored once.
 `reset_for_new_domain` and `bind_domain` clear results that belong to another domain and keep the save directory.
 
 Results also keep their declared producing inputs.
@@ -1125,13 +1187,15 @@ A changed model coefficient makes a result stale even if the revision did not ch
 `export_results_table` writes a CSV table and requires current projections.
 `export_npz` writes a compressed NumPy archive and rejects stale optimization evidence.
 Both preserve `model_rejected` flags. No row or byte limit applies to an export.
+Stored-data NPZ archives also retain the complete input observations and each panel's zero-based source row indices.
 An export never replaces an existing file: an existing destination raises `FileExistsError` before anything is written.
 They write a temporary file and then rename it to the destination.
 CSV headings that start with formula characters receive an apostrophe prefix, so spreadsheet programs do not run them.
 
 ### Resource limits and trust
 
-Projection work has one admission rule: a request admits at most 2,000,000 total samples, the pairs times the samples per pair.
+Model projection work admits at most 2,000,000 samples per request, the pairs times the samples per pair.
+Stored sessions sum the actual panel row counts and report zero evaluator rows. They have no projection-row cap.
 The projection request checks the rule before any sample is drawn or any evaluator row runs. Select fewer pairs or fewer samples per pair for a larger study.
 The configuration itself accepts any size, so its settings can change in any order: for example, raise the samples per plot first and select fewer pairs next.
 A configuration above the rule fails only when a projection request, such as `evaluate_projections` or an application job, plans its work.
@@ -1141,7 +1205,7 @@ These workbook and input limits are input-security validation of an untrusted fi
 
 | Scope | Owner | Default limits |
 | --- | --- | --- |
-| Projection work | fixed | 2,000,000 total samples per request |
+| Model projection work | fixed | 2,000,000 total samples per request |
 | Background job | `XRayResourceLimits` | 3,600 s deadline |
 | Workbook structure | `XRayResourceLimits` | 16 sheets, 1 MiB theme |
 | Workbook file and archive | `InputLimits` | 50 MiB file, 2,048 archive members, 200 MiB expanded, compression ratio 200 |
@@ -1149,8 +1213,9 @@ These workbook and input limits are input-security validation of an untrusted fi
 
 Every `XRayResourceLimits` value is a positive finite number. Pass a larger value directly, for example `XRayResourceLimits(maximum_wall_time_seconds=7_200.0)`.
 `None` and environment variables cannot disable a limit.
-`XRayDomain.plan_workload()` returns an `XRayWorkPlan` with the pairs, samples, evaluator rows, and figures of a request, and it rejects a request above the total-sample rule.
-The plan of a computed result also records the numeric channel layout of the evaluator output and the retained numeric bytes.
+`XRayDomain.plan_workload()` returns an `XRayWorkPlan` with the pairs, samples, evaluator rows, and figures of a request.
+It rejects a model request above the total-sample rule. Stored plans record each panel's actual count.
+The plan of a computed result also records the numeric array layout of the evaluator output and the retained numeric bytes.
 `XRaySession.plan_optimization()` returns an `XRayOptimizationWorkPlan` with the phase iteration limits, evaluator rows, and the largest batch.
 The plans are diagnostic records of exact counts; they hold no memory or output estimates, and the optimizer's own evaluation caps stop its work.
 Its `hard_deadline_enforced` is `False`: the in-process worker cannot stop a running evaluator.

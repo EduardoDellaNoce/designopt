@@ -13,6 +13,7 @@ folder. After each stage the run rewrites ``pre-release-report.json``. The archi
 leaves the tested wheels and source archives in ``distributions/``. Each run needs its own
 artifact folder: the default is a new ``.artifacts/YYYY-MM-DD-HH-MM-SS_pre-release`` folder,
 and a folder that already holds a report is refused.
+The runner prints the artifact folder before it starts the stages.
 
 The report field ``package_checks_passed`` is true only when every required stage passed in
 release mode and ``distributions/`` holds exactly one wheel and one source archive of each
@@ -1322,6 +1323,7 @@ def main(
     except FileExistsError:
         print(f"Run folder {artifact_root} already exists; start the run again.", file=sys.stderr)
         return 2
+    print(f"Artifacts: {artifact_root}", flush=True)
     run: GateRun | None = None
     try:
         with qualification_storage(options.environment_root) as environment_root:

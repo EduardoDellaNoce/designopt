@@ -9,6 +9,8 @@ Keep solver diagnostics separate so unavailable callback evidence remains explic
 History records use the observation (x, fun) that SciPy passes to its iteration callback.
 Retained history then costs no extra objective calls.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """

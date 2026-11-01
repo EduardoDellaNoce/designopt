@@ -140,7 +140,7 @@ def test_constraint_logger_bounds_calls_preserves_actual_rows_and_reset() -> Non
 
     Notes
     -----
-    The absent equality channel has zero columns; its row count still matches the submitted
+    Absent equality residuals have zero columns. Their row count matches the submitted
     design batch.
     """
     logger = ConstraintLogger(

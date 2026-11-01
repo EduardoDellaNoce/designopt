@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 from matplotlib import rcParams
 from matplotlib.animation import FFMpegWriter, FuncAnimation, writers
-from matplotlib.artist import Artist
+from matplotlib.artist import Artist, ArtistInspector
 from matplotlib.axes import Axes
 from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure, SubFigure
@@ -522,8 +522,10 @@ def save_print_figure(
     All formats render to temporary files before committing completed outputs. Handled
     rendering or commit failures preserve prior destination bytes and remove newly created
     outputs. Recovery failures retain backups as described by
-    :func:`designopt.core.io.outputs.staged_output_files`. A failed export restores figure
-    size, background color, and properties selected through ``figure_options``. The exporter
+    :func:`designopt.core.io.outputs.staged_output_files`. Before changing the figure, the
+    exporter stores every readable, settable figure property. A failed export restores changed
+    properties only. Resolution is restored before physical size because both affect pixel
+    dimensions. Layout aliases share the saved layout engine and its settings. The exporter
     does not store the window position of the graphical user interface (GUI), so a supported
     window movement can remain after an export failure.
     """
@@ -541,14 +543,14 @@ def save_print_figure(
     if normalized_bbox not in {"tight", "loose"}:
         raise ValueError("eps_bounding_box must be 'tight' or 'loose'")
 
-    aliases = {
+    format_aliases = {
         "jpeg": "jpg",
         "tiff": "tif",
         "tiff-compressed": "tif-compressed",
     }
     print_values = (print_format,) if isinstance(print_format, str) else tuple(print_format)
     normalized_formats = tuple(str(item).casefold().lstrip(".") for item in print_values)
-    requested = tuple(aliases.get(item, item) for item in normalized_formats)
+    requested = tuple(format_aliases.get(item, item) for item in normalized_formats)
     supported = {"jpg", "png", "tif", "tif-compressed", "pdf", "eps", "svg"}
     invalid = set(requested) - supported
     if invalid:
@@ -564,11 +566,24 @@ def save_print_figure(
     destination = Path(filename)
     destination.parent.mkdir(parents=True, exist_ok=True)
     dpi = round(figure.dpi) if resolution in {None, 0} else resolution
-    original_size = figure.get_size_inches().copy()
-    original_color = figure.get_facecolor()
-    original_properties = {
-        name: getattr(figure, f"get_{name}")() for name in (figure_options or {})
+    # These aliases change size or layout. Their canonical properties are saved instead.
+    property_aliases = {
+        "figwidth",
+        "figheight",
+        "constrained_layout",
+        "constrained_layout_pads",
+        "tight_layout",
     }
+    original_properties: dict[str, object] = {}
+    for name in ArtistInspector(figure).get_setters():
+        getter = getattr(figure, f"get_{name}", None)
+        if name not in property_aliases and getter is not None:
+            value = getter()
+            original_properties[name] = value.copy() if isinstance(value, np.ndarray) else value
+    original_layout_engine = figure.get_layout_engine()
+    original_layout_settings = (
+        None if original_layout_engine is None else original_layout_engine.get().copy()
+    )
     render_plans: list[tuple[Path, dict[str, object]]] = []
     for requested_format in requested:
         output_format = (
@@ -604,11 +619,67 @@ def save_print_figure(
             for temporary, (_, save_options) in zip(staged, render_plans, strict=True):
                 figure.savefig(temporary, **cast(dict[str, Any], save_options))
     except BaseException:
-        figure.set_size_inches((float(original_size[0]), float(original_size[1])))
-        figure.set_facecolor(original_color)
-        figure.set(**original_properties)
+        # Compare at each assignment: restoring one property can change another property.
+        property_order = ("dpi", "size_inches", *original_properties)
+        for name in dict.fromkeys(property_order):
+            if name == "layout_engine":
+                continue
+            value = original_properties[name]
+            if _figure_property_matches(getattr(figure, f"get_{name}")(), value):
+                continue
+            setter = getattr(figure, f"set_{name}")
+            if name == "sketch_params" and value is not None:
+                setter(*cast(tuple[float, float, float], value))
+            else:
+                setter(value)
+        # set_layout_engine(None) reads global defaults. Preserve the exact saved engine
+        # reference instead, including an explicitly disabled engine under other defaults.
+        if figure.get_layout_engine() is not original_layout_engine:
+            figure._layout_engine = original_layout_engine  # type: ignore[attr-defined]
+        if (
+            original_layout_engine is not None
+            and original_layout_settings is not None
+            and not _figure_property_matches(original_layout_engine.get(), original_layout_settings)
+        ):
+            original_layout_engine.set(**original_layout_settings)
         raise
     return created
+
+
+def _figure_property_matches(current: object, saved: object) -> bool:
+    """Compare a current figure property with its saved value, including numeric NaN.
+
+    Parameters
+    ----------
+    current, saved : object
+        Values returned by the same figure-property getter before and after export.
+
+    Returns
+    -------
+    bool
+        True for identical objects, equal ordinary values, or equal numeric arrays with
+        NaN at the same positions. An unsupported comparison returns false.
+
+    Notes
+    -----
+    Avoiding unchanged assignments prevents unnecessary property notifications. Numeric NaN
+    must compare equal to itself for that purpose, although ordinary numeric equality rejects it.
+    """
+    if current is saved:
+        return True
+    if (
+        isinstance(current, (float, np.floating))
+        and isinstance(saved, (float, np.floating))
+        and np.isnan(current)
+        and np.isnan(saved)
+    ):
+        return True
+    try:
+        if isinstance(current, np.ndarray) and isinstance(saved, np.ndarray):
+            return bool(np.array_equal(current, saved, equal_nan=True))
+        return bool(current == saved)
+    except (TypeError, ValueError):
+        return False
 
 
 def save_gif_video_3d_azimuth_rotation(
@@ -648,7 +719,8 @@ def save_gif_video_3d_azimuth_rotation(
     duration, frames_per_second : float
         Positive animation duration and frame rate.
     maximum_frame_count : int, default=10000
-        Safety limit applied after rounding ``duration * frames_per_second``.
+        Memory limit applied after rounding ``duration * frames_per_second``. GIF export
+        stores every captured frame in memory before Pillow writes the animation.
     save_gif, save_video : bool
         Select at least one output type.
     gif_writer_options, video_writer_options : mapping or name/value sequence

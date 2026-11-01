@@ -63,6 +63,38 @@ These scripts demonstrate the public APIs.
 For algorithm options, read the component guides listed in the
 [workspace README](../README.md#solve-and-check-a-design).
 
+The learning workflows accept `results_folder="RESULTS"` to record an optional run.
+They create a new `<results_folder>/<workflow>/<timestamp>` folder and print its path.
+`Console Output.txt` captures console output while the function runs.
+The archive restores the console streams when the function returns or raises an exception.
+It copies no source files.
+Lessons with optional figures save their default views in that folder when no figure destination is given.
+Their return values stay the same, so callers can inspect the numerical results directly.
+Individual model and plotting helpers remain free of run-recording side effects.
+
+For example, configure a short box lesson explicitly:
+
+```python
+from designopt.sso import BoxSsoOptions
+from examples.tutorials.tutorial_02_box_solution_space import run
+
+result = run(
+    options=BoxSsoOptions(
+        number_samples=40,
+        maximum_iterations=4,
+        maximum_exploration_iterations=2,
+        maximum_consolidation_iterations=2,
+    ),
+    rng=7,
+    results_folder="RESULTS",
+)
+print(result.candidate_box)
+```
+
+Smaller search limits reduce work and can change solution quality.
+The default problem constants stay fixed so each lesson's analytical reference remains applicable.
+Use breakpoints and the debugger to inspect individual steps, or import the function and inspect its result.
+
 ## If the first run fails
 
 - **Import or setup failure.** Run source examples from `PythonPort` after the

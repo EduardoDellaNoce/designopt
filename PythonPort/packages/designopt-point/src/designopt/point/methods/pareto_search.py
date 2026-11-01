@@ -44,6 +44,8 @@ Examples
 True
 >>> archive_after_first_generation = result.history[0].pareto_designs
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -269,7 +271,7 @@ def pareto_search(
             status=OptimizationStatus.MAX_EVALUATIONS,
             success=False,
             message=(
-                f"Evaluation budget denied a {error.channel} batch of {error.requested_rows} "
+                f"Evaluation budget denied a {error.callback_kind} batch of {error.requested_rows} "
                 "rows of the initial population; no design was evaluated."
             ),
             n_iterations=0,
@@ -394,7 +396,8 @@ def pareto_search(
         # A budget stop keeps the population and archive of the last completed generation.
         status = OptimizationStatus.MAX_EVALUATIONS
         message = (
-            f"Evaluation budget denied a {error.channel} batch of {error.requested_rows} rows; "
+            f"Evaluation budget denied a {error.callback_kind} batch of "
+            f"{error.requested_rows} rows; "
             "the result keeps the population and archive of the last completed generation."
         )
 

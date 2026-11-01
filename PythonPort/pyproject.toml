@@ -70,6 +70,11 @@ designopt-xray = { workspace = true }
 addopts = "--strict-config --strict-markers -m 'not slow'"
 pythonpath = [".", "examples"]
 testpaths = ["packages", "apps", "examples", "tests"]
+# Preserve pytest's default exclusions and skip generated run output when a folder is selected.
+norecursedirs = [
+    "*.egg", ".*", "_darcs", "build", "CVS", "dist", "node_modules", "venv", "{arch}",
+    "[Rr][Ee][Ss][Uu][Ll][Tt][Ss]", "[Rr][Ee][Pp][Oo][Rr][Tt][Ss]", "[Aa][Rr][Tt][Ii][Ff][Aa][Cc][Tt][Ss]",
+]
 markers = [
     "slow: exercises a full script end-to-end in a subprocess (deselect with -m 'not slow')",
 ]

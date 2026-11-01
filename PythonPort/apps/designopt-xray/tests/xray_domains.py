@@ -35,7 +35,7 @@ class RadialDeficits:
     """
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Return one radial deficit per design and an empty physical-feasibility channel.
+        """Return one radial deficit per design and zero physical feasibility deficit columns.
 
         Parameters
         ----------

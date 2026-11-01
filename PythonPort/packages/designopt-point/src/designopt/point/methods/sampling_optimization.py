@@ -63,6 +63,8 @@ True
 >>> np.allclose(result.point, [1.0], atol=1e-12)
 True
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -343,7 +345,7 @@ def sampling_optimization(
         except EvaluationBudgetExceededError as error:
             status = OptimizationStatus.MAX_EVALUATIONS
             budget_message = (
-                f"The evaluation budget denied the next {error.channel} batch of "
+                f"The evaluation budget denied the next {error.callback_kind} batch of "
                 f"{error.requested_rows} rows."
             )
             break

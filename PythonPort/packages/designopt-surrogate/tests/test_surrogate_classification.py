@@ -501,7 +501,7 @@ def test_svm_trainer_receives_options_and_iterations_trace_mapping_channels() ->
 
     Notes
     -----
-    Regression: Prevent classifier options or iteration mapping channels from being dropped.
+    Regression: Prevent classifier options or iteration mapping measures from being dropped.
     """
     observed_options: list[tuple[object, object]] = []
 
@@ -567,7 +567,7 @@ def test_svm_trainer_receives_options_and_iterations_trace_mapping_channels() ->
     # The score |x - 0.5| ranks the novel 0.49 nearest to the boundary.
     assert_allclose(result.iterations[0].evaluated_designs, [[0.49]], rtol=1e-12, atol=1e-12)
     assert result.design_samples.shape == (3, 1)
-    assert result.iterations[0].mapping_metadata == {"designs": [[0.49]]}
+    assert result.iterations[0].response_metadata == {"designs": [[0.49]]}
     assert_allclose(result.iterations[0].performance, [[0.49]], atol=1e-12)
     assert_allclose(result.iterations[0].physical_feasibility, [[0.51]], atol=1e-12)
 
@@ -839,7 +839,7 @@ def test_classifier_query_boundary_precedes_expensive_evaluation(retry: bool) ->
         ClassificationPredicate("performance", -np.inf, 0.1),
         ClassificationPredicate("performance", [-np.inf, -np.inf, -np.inf], 0.0),
     ],
-    ids=["missing", "other-channel", "other-limit", "other-width"],
+    ids=["missing", "other-measures", "other-limit", "other-width"],
 )
 def test_resume_requires_the_predicate_of_the_earlier_labels(
     predicate: ClassificationPredicate | None,
@@ -849,7 +849,8 @@ def test_resume_requires_the_predicate_of_the_earlier_labels(
     Parameters
     ----------
     predicate : ClassificationPredicate | None
-        Earlier labeling rule: missing, changed-channel, changed-limit, or incompatible-width cases.
+        Earlier labeling rule: missing, changed-measures, changed-limit, or incompatible-width
+        cases.
 
     Returns
     -------
@@ -858,7 +859,7 @@ def test_resume_requires_the_predicate_of_the_earlier_labels(
 
     Notes
     -----
-    The current rule is "performance <= 0" with one output. A missing predicate, another channel,
+    The current rule is "performance <= 0" with one output. A missing predicate, different measures,
     another limit, or limits that cannot broadcast to a common width fail.
 
     Regression: Prevent resumed classifiers from combining labels produced by different
@@ -1308,7 +1309,7 @@ def test_svm_physical_truth_preserves_requirement_signals_and_fits_boolean_label
     other = evaluation.physical_feasibility if choice == "performance" else evaluation.performance
     assert_array_equal(selected[order], [[-np.inf], [0.0], [np.inf]])
     assert_allclose(other[order], [[0.25], [0.5], [0.75]], atol=1e-12)
-    metadata = evaluation.metadata if initial else evaluation.mapping_metadata
+    metadata = evaluation.metadata if initial else evaluation.response_metadata
     assert metadata == {"source": "physical-truth"}
 
 
@@ -1328,7 +1329,7 @@ def test_unselected_positive_infinity_does_not_change_classifier_labels(choice: 
 
     Notes
     -----
-    Regression: Prevent unselected positive-infinity channels from changing the classifier's labels.
+    Regression: Prevent unselected positive-infinity measures from changing the classifier's labels.
     """
 
     def truth(designs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

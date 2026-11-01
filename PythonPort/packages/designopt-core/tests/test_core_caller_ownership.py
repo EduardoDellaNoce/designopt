@@ -198,7 +198,7 @@ def test_records_keep_independent_read_only_arrays_before_and_after_pickle(
             assert_array_equal(array, expected[name])
 
 
-def test_grid_evaluation_data_retains_the_callback_payload_identity() -> None:
+def test_grid_function_metadata_retains_the_callback_payload_identity() -> None:
     """Check grid evaluation data retains the callback payload identity.
 
     No input arguments.
@@ -215,8 +215,10 @@ def test_grid_evaluation_data_retains_the_callback_payload_identity() -> None:
     Regression: Grid records must retain borrowed callback metadata by identity.
     """
     callback_data = {"raw": np.array([1.0])}
-    grid = DesignSpaceGridData(np.array([[0.0]]), np.array([[0.0]]), evaluation_data=callback_data)
-    assert grid.evaluation_data is callback_data
+    grid = DesignSpaceGridData(
+        np.array([[0.0]]), np.array([[0.0]]), function_metadata=callback_data
+    )
+    assert grid.function_metadata is callback_data
 
 
 def test_automatic_normalization_does_not_mutate_readonly_template() -> None:

@@ -7,6 +7,8 @@ Count user callback work at its call boundary; coefficient arithmetic does not i
 model. A callback is a supplied callable that the solver invokes. A callable is a function or
 object that supports function-call syntax.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -229,7 +231,7 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                     feasible &= problem.linear_constraints.evaluate(points).feasible()
                 source = problem.constraints
                 if source is not None:
-                    channels = (
+                    callback_kinds = (
                         ("combined",)
                         if source.combined is not None
                         else tuple(
@@ -238,16 +240,16 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                             if getattr(source, name) is not None
                         )
                     )
-                    for channel in channels:
-                        evidence = last_constraints.get(channel)
+                    for callback_kind in callback_kinds:
+                        evidence = last_constraints.get(callback_kind)
                         if evidence is None or not np.array_equal(points, evidence[0]):
                             return
                         residuals: tuple[tuple[str, object], ...]
-                        if channel == "combined":
+                        if callback_kind == "combined":
                             inequality, equality = cast(tuple[object, object], evidence[1])
                             residuals = (("inequality", inequality), ("equality", equality))
                         else:
-                            residuals = ((channel, evidence[1]),)
+                            residuals = ((callback_kind, evidence[1]),)
                         for name, output in residuals:
                             residual = normalize_constraint_matrix(output, len(points), name=name)
                             feasible &= np.all(
@@ -273,12 +275,12 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 return
 
         def wrap[T](
-            callback: Callable[..., T], kind: str, channel: str = "objective"
+            callback: Callable[..., T], kind: str, callback_kind: str = "objective"
         ) -> Callable[..., T]:
             """Wrap one callback with row admission, accounting, and optional evidence capture.
 
             Keep the output unchanged. Share this invocation's counters and latest observations.
-            Separate constraint channels must match objective rows before they certify feasibility.
+            Separate constraint callbacks must match objective rows before they certify feasibility.
 
             Parameters
             ----------
@@ -287,7 +289,7 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
             kind : str
                 Counter: ``"objective"`` or ``"constraints"``. Both counters share the total
                 row limit.
-            channel : str
+            callback_kind : str
                 Evidence slot of a constraint callback: ``"combined"``, ``"inequality"``, or
                 ``"equality"``. Objective callbacks use the default ``"objective"``.
 
@@ -304,7 +306,8 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 Reject a batch before invocation when its rows exceed the remaining total limit,
                 the limit minus the rows of both callback kinds so far.
                 Record work at the callback boundary so rejected batches spend no model rows.
-                With an evaluation budget, keep the latest design rows and output of this channel,
+                With an evaluation budget, keep the latest design rows and output of this callback
+                kind,
                 so a budget stop can report the best feasible design seen so far (the incumbent)
                 and the final check can reuse the observed constraint rows of the returned design.
 
@@ -341,7 +344,7 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                     if kind == "objective":
                         last_objective = evidence
                     else:
-                        last_constraints[channel] = evidence
+                        last_constraints[callback_kind] = evidence
                     capture_incumbent()
                 return output
 
@@ -362,7 +365,8 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
             Returns
             -------
             NonlinearConstraints | None
-                Copy of ``source`` whose callbacks count into the ``constraints`` channel, or None.
+                Copy of ``source`` whose callbacks count into the ``constraints`` callback kind, or
+                None.
             """
             if source is None:
                 return None

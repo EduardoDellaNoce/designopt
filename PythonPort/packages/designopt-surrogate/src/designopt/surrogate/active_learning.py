@@ -465,7 +465,7 @@ def _gaussian_limits_and_deviation(
     return lower, upper, deviation
 
 
-def gaussian_misclassification_acquisition(
+def gaussian_straddle_acquisition(
     prediction: Prediction,
     lower_limits: FloatArray,
     upper_limits: FloatArray,
@@ -474,7 +474,7 @@ def gaussian_misclassification_acquisition(
     uncertainty_kind: object = None,
     **options: object,
 ) -> FloatArray:
-    """Return the largest signed Gaussian limit-crossing margin.
+    """Return the largest Gaussian straddle score near a response limit.
 
     Parameters
     ----------
@@ -523,14 +523,15 @@ def gaussian_misclassification_acquisition(
 
     Increasing k expands the uncertainty band around the mean.
     For a bounded output, a positive margin means this band reaches across the nearest
-    boundary. The margin sign does not indicate whether the mean satisfies the response
+    boundary. This is the straddle heuristic: the band straddles a response limit.
+    The margin sign does not indicate whether the mean satisfies the response
     limits.
     The Gaussian assumption models each uncertain response with a normal distribution.
     This acquisition ranks candidates; it is not a misclassification probability.
     """
     if options:
         names = ", ".join(sorted(options))
-        raise TypeError(f"gaussian_misclassification_acquisition got unsupported options: {names}")
+        raise TypeError(f"gaussian_straddle_acquisition got unsupported options: {names}")
     if uncertainty_kind is not None and (
         not isinstance(uncertainty_kind, str) or uncertainty_kind not in {"response", "latent"}
     ):
@@ -674,7 +675,7 @@ def train_active(
     rng: np.random.Generator | int | None = None,
     save_candidate_acquisition: bool = False,
     sampling_function: SamplingFunction = uniform_box_sampler,
-    acquisition_function: AcquisitionFunction = gaussian_misclassification_acquisition,
+    acquisition_function: AcquisitionFunction = gaussian_straddle_acquisition,
     exploration_factor: float = 0.0,
     allow_repeated_evaluations: bool = False,
     max_evaluations: int | None = None,
@@ -911,7 +912,7 @@ class BayesianUncertaintyOptions:
     number_initial_evaluations : int, default=10
         Positive initial batch size without an initial model.
     measure_choice : str or int, default="performance"
-        Response group that the model fits: ``"performance"`` (or ``1``) or
+        Selected measures that the model fits: ``"performance"`` (or ``1``) or
         ``"physical-feasibility"`` (or ``2``).
     initial_region_growth : float, default=0.1
         Nonnegative finite fraction used to grow a supplied initial region.
@@ -924,7 +925,8 @@ class BayesianUncertaintyOptions:
     ------
     ValueError
         If an integer control has the wrong type or sign, ``initial_region_growth`` is
-        negative or not finite, or ``measure_choice`` names no response group.
+        negative or not finite, or ``measure_choice`` selects neither performance nor physical
+        feasibility measures.
     TypeError
         If ``snapshot_policy`` is not an :class:`ActiveLearningSnapshotPolicy`.
 
@@ -952,7 +954,7 @@ class BayesianUncertaintyOptions:
         ``initial_region_growth``, ``snapshot_policy``, and ``measure_choice``. Iterations
         are nonnegative; initial and batch counts are positive non-Boolean integers.
         Growth is finite and nonnegative. Normalize snapshot retention and validate the
-        response channel. Configuration checks do not fit or evaluate a model.
+        selected measures. Configuration checks do not fit or evaluate a model.
 
         Returns
         -------
@@ -1024,12 +1026,13 @@ class BayesianUncertaintyIteration(ImmutableArrayRecord):
         Proposals evaluated in this round, after novelty filtering and budget
         truncation.
     performance, physical_feasibility : ndarray or None
-        Bottom-up response groups of the evaluated designs, as the mapping returned
+        Bottom-up performance and physical feasibility measures of the evaluated designs, as the
+        mapping returned
         them. A signed infinite value in the selected group marks a rejected design,
         which the model update left out. None when the mapping did not return the group
         or the round evaluated nothing.
-    mapping_metadata : object or None
-        Bottom-up mapping metadata of the evaluation.
+    response_metadata : object or None
+        Response metadata of the evaluation.
     model_parameters_before_update : object or None
         Pre-update parameter snapshot when the snapshot policy keeps the update of this
         round. None in a round without an update.
@@ -1052,7 +1055,7 @@ class BayesianUncertaintyIteration(ImmutableArrayRecord):
     evaluated_designs: FloatArray
     performance: FloatArray | None
     physical_feasibility: FloatArray | None
-    mapping_metadata: object | None
+    response_metadata: object | None
     model_parameters_before_update: object | None = None
     skipped_repeated_evaluations: int = 0
     repeated_evaluations: int = 0
@@ -1075,7 +1078,8 @@ class BayesianUncertaintyResult(ImmutableArrayRecord):
     initial_designs : ndarray of shape (n_initial, n_dimensions)
         Designs evaluated by initialization. Empty after a resumed model.
     initial_performance, initial_physical_feasibility : ndarray or None
-        Response groups of the initial designs. None after a resumed model or when the
+        Performance and physical feasibility measures of the initial designs. None after a resumed
+        model or when the
         mapping did not return the group.
     design_space : Box
         Proposal domain.
@@ -1278,7 +1282,7 @@ def train_bayesian_uncertainty(
     iteration. The callables and keyword mappings of this function configure each step.
 
     Optimize predictive standard deviation separately for each output, then choose
-    eligible bounded proposals. Evaluate the selected bottom-up response group and
+    eligible bounded proposals. Evaluate the selected bottom-up measures and
     update the model with actual observations. Retain round counts even when model
     snapshots or iteration records are omitted. The first round without a novel
     proposal stops the run with ``no_novel_designs``. An update is final

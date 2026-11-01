@@ -52,8 +52,33 @@ Projected variables span the design space. Other variables, when present, are sa
 Samples provide evidence; they do not prove that every unsampled design satisfies the requirements.
 Close the controller with `controller.close()` after programmatic use.
 
+## Inspect stored design rows
+
+Pass an `XRaySampleData` record through `XRayDomain.sample_data` to use existing measurements.
+The record holds design samples, performance measures, and optional physical feasibility measures.
+It replaces the evaluator. Column names bind the stored arrays to variable and quantity records.
+Changing their order therefore keeps each stored column attached to its name.
+
+The window shows **Data points: N** instead of a sample-count setting.
+Each panel shows the rows whose other coordinates lie inside the solution box.
+Its title states the number of shown rows, including **0 points** for an empty panel.
+Panels can contain different numbers of rows.
+**Update plot** selects and labels the stored rows again under the current limits.
+It draws no new samples and calls no model.
+Editor changes, requirement toggles, and moved bounds remain historical until that action in both modes.
+Selected rows use **Stored response** and the legend uses **rejected row**.
+A positive infinite measure marks an explicit rejection. NaN remains an input error.
+
+**Optimize** trims a box on stored evidence without growth or new model evaluations.
+The outcome states how many valid and other rows remain.
+Remaining nonvalid rows or a stopped trimming search produce a warning.
+Regions without rows remain untested; this box does not prove validity between rows.
+An optional **Stored Samples** workbook sheet opens the same mode without `--evaluator`.
+The engine README describes its columns and data-construction helpers.
+
 Installation provides the `designopt-xray` console command, equivalent to `python -m designopt.xray`.
-It reads a Box X-Ray workbook, loads the evaluator selected by `--evaluator`, and opens the window.
+It reads a Box X-Ray workbook, loads the optional evaluator selected by `--evaluator`, and opens the window.
+Omit `--evaluator` when the workbook contains stored samples.
 The evaluator reference has the form `MODULE:ATTRIBUTE` and must be importable in the running environment.
 `MODULE` identifies the Python module. `ATTRIBUTE` names its evaluator function or object.
 
@@ -105,6 +130,9 @@ The job evaluates a copy of the earlier inputs with the same model object, so a 
 
 Synchronous engine methods return their result or raise the model error.
 Controller `refresh()`, `optimize()`, and `save_safely()` store a recoverable failure in `last_error` instead.
+Every outcome appears in the status area. Errors have an `Error:` prefix and red text.
+Warnings have a `Warning:` prefix and dark orange text. Ordinary outcomes use black text.
+The application opens no outcome dialogs, including when the window is hidden.
 After a failed evaluation, the window keeps showing the earlier projections, which the session also keeps.
 `ready` ignores `last_error`: it reports whether the retained projections are current and drawn completely.
 A render stamp records which projection result the figure shows; every redraw invalidates it first and sets it only when every retained projection has its own axes and the canvas finished drawing.
@@ -138,6 +166,11 @@ Click a projection sample to inspect its full design and cached quantities.
 The status shows the clicked pair's display names and coordinates, with units, then up to two named quantities.
 Raw measures show their configured units. Normalized deficits are dimensionless, because their conversion removes physical units.
 The status also counts the omitted design values and quantities.
+It shows the selected design's **Model response** separately from its **Physical feasibility**.
+Model response is `available`, `rejected`, or `unavailable` when rejection evidence is absent.
+A positive infinite deficit means that the model rejected the design.
+Physical feasibility is `feasible` when every physical deficit is at or below zero, and `infeasible` otherwise.
+It is `not required` for zero physical deficit columns, and `unavailable` for a model rejection or missing evidence.
 Nearest-sample selection uses cached quantities and does not evaluate the model again.
 Selection divides coordinate differences by each variable's design-space length before measuring distance.
 This prevents a variable with larger units from dominating the nearest-sample choice.
@@ -148,23 +181,34 @@ Selection requires current projection evidence and no active model job.
 Replacing projections clears the previous selected design and its quantities.
 Before replacement, an input edit makes both the retained projections and selection historical.
 `runtime.result_configuration_status("projection")` reports their input freshness.
+A persistent notice states whether inputs changed since the last plot update.
+After a change, it directs the user to **Update plot**. Unchanged opaque models carry a warning that hidden model changes cannot be checked.
+The notice stays separate from the last operation's outcome.
 
-Numeric editor changes redraw cached geometry and submit model work to the worker.
-An edit of the samples per plot or of the pairs above the 2,000,000 total-sample rule is kept.
-The job submission then rejects the work before any sample is drawn, and the status area and `last_error` show the error.
+Numeric editor changes redraw cached geometry and leave the retained evidence historical.
+Press **Update plot** to compute projections from the edited inputs.
+In model mode, the window keeps an edit of the samples per plot, or of the pairs, that exceeds the 2,000,000 total-sample rule.
+Update plot then rejects the work before any sample is drawn, and the status area and `last_error` show the error.
 Reduce the pairs or the samples per plot and evaluate again.
-Moving a range slider redraws boundaries without evaluating the model.
+Moving a range slider or dragging a bound redraws boundaries without evaluating the model.
+Toggling a requirement also waits for Update plot.
 Use **Update plot** to replace its historical samples after moving the bounds.
 Changes to the output destination require no model evaluation.
-After optimization, editing, and refresh, use **Discard opt.** to remove obsolete optimization evidence.
+A window keeps the model or stored-data source mode that it opened with.
+Open a new controller to change source mode. A rejected mode change leaves input edits unapplied.
+After optimization, editing, and refresh, use **Discard optimization result** to remove obsolete optimization evidence.
 This preserves the edited box and current projections.
+Its pointer hint explains this before use. If no result exists, the status reports `Nothing discarded` as a warning.
 Projection table exports require current projections.
 Combined archives also require any retained optimization result to be current.
 
 ## Figures and exports
 
 The window draws each projection with `designopt.sso.plotting.plot_projection`, so it shows the sample categories of the library plots.
-The categories are physically infeasible samples, each violated requirement in its quantity color, model-rejected samples, and good samples.
+Axis labels use 12 points from the first draw, unless `axis_labels_options` overrides the size.
+The categories are physically infeasible samples, each violated requirement in its quantity color, model-rejected samples, and valid samples.
+A valid design is good and physically feasible. A good design meets every performance requirement.
+The valid category legend reads "Good design" when the problem has no physical feasibility requirement.
 The domain plot options style them; model-rejected samples use `plot_options_bad`.
 The requirement colors come from the violation indices that the session computed with `marker_colors_criterion`.
 A redraw therefore never recolors samples. With `marker_colors_criterion=None`, every bad sample has one common color.
@@ -173,7 +217,8 @@ A redraw therefore never recolors samples. With `marker_colors_criterion=None`, 
 
 - `projections.png`, the combined projection figure.
 - One Portable Network Graphics (PNG) image per projection axes, at 300 dots per inch (dpi) by default.
-- `results.csv`, a comma-separated values (CSV) table with one row per sample and a Good/Bad classification column.
+- `results.csv`, a comma-separated values (CSV) table with one row per sample.
+  Its classification is `Valid`, `Bad`, `PhysicallyInfeasible`, or `Rejected`.
   A heading that starts with a formula character, such as `=`, `+`, `-`, or `@`, receives an apostrophe prefix.
   Spreadsheet programs then show it as text and do not run it as a formula.
 - `data.npz`, a NumPy archive with bounds, projection samples, labels, deficits, and any retained box-optimization result.
@@ -192,7 +237,8 @@ It creates and closes these windows. This responsibility is resource ownership.
 Pass `XRayRenderPolicy` to `create_xray_gui` to set the panel sizes and the window and export resolutions in dots per inch (dpi).
 The policy validates each canvas size and resolution before drawing or saving; save checks every export image before it writes the first file.
 `last_render_plan` records the bytes of one raster buffer of the window canvas. A raster buffer stores image pixels before display or export.
-No panel, raster, memory, or byte limit applies: the projection request already applies the one X-Ray work rule, at most 2,000,000 total samples.
+No panel, raster, memory, or byte limit applies.
+Model projection requests admit at most 2,000,000 total samples; stored-data requests have no row cap.
 A canvas or export that does not fit in memory raises the Matplotlib error or `MemoryError`.
 
 ## Window design and exports
@@ -214,9 +260,8 @@ The controller computes results through the engine's `compute_projections` and `
 It applies them with `commit_result`, which rejects a result from another domain, revision, or declared model input.
 A direct domain edit during a job makes its result obsolete; the controller discards that result and reports it in the status.
 Changing the bound domain clears old samples so they cannot be used with a different domain.
-Before combining results, projection batches validate every raw-output and deficit channel.
-A channel is a named output array, such as raw performance measures or normalized deficits.
-Its column count and element type must agree across batches. Each row belongs to one design sample.
+Before combining results, projection batches validate every raw measure and deficit array.
+Each array's column count and element type must agree across batches. Each row belongs to one design sample.
 This required column-and-type layout is the output schema.
 
 Session NPZ exports preserve raw measures, deficits, normalization and range metadata, and a versioned JavaScript Object Notation (JSON) record.

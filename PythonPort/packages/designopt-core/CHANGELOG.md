@@ -11,6 +11,10 @@ This distribution is the shared foundation of the DesignOpt family. Import it th
   `coerce_evaluation`, and `coerce_mapping_result`.
 - Mapping adapters: `CallableMapping`, `FixedVariableMapping`, `ContinuousVariableMapping` for functional variables,
   and `SurrogateMapping` with optional trusted ranges.
+- Auxiliary mapping records are `CallableMappingMetadata` and `SurrogateMappingMetadata`.
+  Their fields identify system-function metadata, physical feasibility-function metadata,
+  performance-prediction metadata, and physical feasibility-prediction metadata.
+  `DesignSpaceGridData.function_metadata` retains auxiliary grid-function metadata.
 - Geometry (`designopt.core.geometry`): boxes, ellipsoids, and convex hulls with stated membership tolerances.
   Region search (`designopt.core.regions`): distance selection, boundary samples, nearest-neighbor paths, and ray line searches.
 - Numerics: finite-difference gradients and Hessians (`numdiff`), fixed-step Runge-Kutta integration (`integrate`),
@@ -19,11 +23,15 @@ This distribution is the shared foundation of the DesignOpt family. Import it th
   Each sampler takes an explicit `rng` and optional proposal or step budgets. `copy_generator` copies a generator with its seed sequence.
 - Records and files: immutable result records, staged file output that restores prior files after a handled failure,
   `RunArchive` result folders, workbook readers, a spreadsheet literal parser, and `InputLimits` for untrusted files.
+  `RunArchive.results_folder` selects a direct results parent without inserting a `RESULTS` directory.
 - Plotting (`designopt.core.plotting`): figure export, color palettes, and marching-tetrahedra level sets.
   The functions format only the supplied figure or axes.
+  A failed print export restores changed, readable, settable figure properties, including layout state.
+  Tol palette tables keep each qualitative name beside its hexadecimal color value.
 - Optional extras: `io` (OpenPyXL and defusedxml for Excel workbooks), `colors` (cmocean palettes), and `all`.
 - Requirements: Python 3.12 to 3.14, NumPy, SciPy 1.12 or later, Matplotlib 3.11 or later, and Pillow.
 - Limits: the supported numeric domain is ordinary engineering magnitudes in double precision.
   Runge-Kutta integration uses the supplied time intervals without adaptive error control.
+  `derivative_with_low_pass_filter` names its initial interpolation degree `startup_polynomial_degree`.
 
 The [README](README.md) states each contract, its theory, and its limits.

@@ -1,16 +1,14 @@
 """Validate learning inputs, normalize mapping outputs, and apply the shared round rules.
 
-Preserve absent channels as None and pair available response rows with design rows.
+Preserve absent measures as None and pair available measures with design rows.
 Shared checks apply the same dimensions and box-membership rules across learning workflows.
-The selected regression response must be finite; the unused channel can hold signed
+The selected regression response must be finite; the unselected measures can hold signed
 infinite requirement signals. Classification and calibration truth can retain signed
 infinite signals through an explicit scope option. NaN always raises an error.
 Every learning trainer uses the same evaluation-budget stop rule.
 The same rule decides which completed round is the final round.
 ``LearningStopReason`` names the rule that stopped a run.
 
-A response channel is one available response group, such as performance or physical
-feasibility.
 Finiteness means values contain neither NaN (not a number) nor infinity.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -120,15 +118,14 @@ class BottomUpEvaluation(ImmutableArrayRecord):
         Available real response matrices, shaped (n_samples, n_outputs), without NaN.
         Regression workflows also require finite values. Label and calibration
         workflows can retain signed infinite physical-response signals.
-        None preserves an unavailable channel; it does not mean a zero response.
+        None marks absent measures. It does not mean a zero response.
     metadata : object, optional
         Collaborator evidence. Ordinary array/container evidence is snapshotted;
         opaque collaborator objects retain identity under value equality.
 
     Notes
     -----
-    A channel is one response group. Metadata is additional data returned by the
-    evaluator.
+    Response metadata is additional data returned by the mapping.
     Ordinary containers include arrays, dictionaries, lists, and tuples. Custom objects
     retain their original identity when equality is checked.
     """
@@ -178,14 +175,14 @@ def _use_performance(measure_choice: str | int) -> bool:
     Parameters
     ----------
     measure_choice : str or int
-        ``1``, ``"performance"``, or ``"solution"`` selects the performance group.
-        ``2`` or ``"physical-feasibility"`` selects the physical-feasibility group.
+        ``1``, ``"performance"``, or ``"solution"`` selects performance measures.
+        ``2`` or ``"physical-feasibility"`` selects physical feasibility measures.
         Names ignore case, hyphens, and underscores. Booleans are rejected.
 
     Returns
     -------
     bool
-        True for the performance group, False for the physical-feasibility group.
+        True selects performance measures. False selects physical feasibility measures.
 
     Raises
     ------
@@ -223,15 +220,15 @@ def _evaluate_bottom_up(
     designs : ndarray of shape (n_samples, n_dimensions)
         Finite designs already validated by the workflow.
     allow_infinite : bool, default=False
-        Retain signed infinite responses in every channel. Classification labels,
-        calibration truth, and regression learning use it.
+        Retain signed infinite responses in both performance and physical feasibility measures.
+        Classification, calibration, and regression workflows use this option.
 
     Returns
     -------
     BottomUpEvaluation
-        Sample-major available channels with one row per design. Values are finite
-        unless allow_infinite is true; NaN always raises an error. None preserves an
-        unavailable channel.
+        Performance and physical feasibility measures with one row per design.
+        Values are finite unless allow_infinite is true. NaN always raises an error.
+        None marks absent performance or physical feasibility measures.
 
     Raises
     ------
@@ -244,14 +241,13 @@ def _evaluate_bottom_up(
     Notes
     -----
     A callable is a function or object that supports a function call.
-    Each response channel is a response group, such as performance or physical
-    feasibility. Signed infinity is an explicit requirement signal, so channels can keep
+    Signed infinity is an explicit requirement signal, so measures can keep
     it. A mapping returns it, for example, for a design that a failed analysis rejects.
-    A fitted regression model uses only the selected channel. The function passes a
+    A fitted regression model uses only the selected measures. The function passes a
     selected row with an infinite response to the model fit or update, whose complete-row
     filter leaves the row out, and keeps the raw value in the records. A fit or a batch
     without any finite selected row still raises. The function never inspects
-    the unused channel, which stays unchanged in the records.
+    the unselected measures, which stay unchanged in the records.
     """
 
     raw = mapping.response(designs) if hasattr(mapping, "response") else mapping(designs)
@@ -260,7 +256,7 @@ def _evaluate_bottom_up(
 
 
 def _chosen_measure(evaluation: BottomUpEvaluation, use_performance: bool) -> FloatArray:
-    """Select the requested response group from a bottom-up evaluation.
+    """Select the requested measures from a bottom-up evaluation.
 
     Parameters
     ----------
@@ -278,8 +274,8 @@ def _chosen_measure(evaluation: BottomUpEvaluation, use_performance: bool) -> Fl
     Raises
     ------
     ValueError
-        If the mapping did not return the selected group. An unavailable group is an
-        error, not an empty or zero response. The message names the group.
+        If the mapping did not return the selected measures. The error names the missing
+        performance or physical feasibility measures. Absence does not mean a zero response.
 
     Notes
     -----

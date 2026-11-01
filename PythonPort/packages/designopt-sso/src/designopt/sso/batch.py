@@ -894,7 +894,7 @@ _OPTION_NAME_ALIASES = {
     "use_padding_samples_in_trimming": "use_padding",
     "use_previous_evaluated_samples_consolidation": "reuse_previous_samples",
     "save_iteration_evaluated_design_samples_data": "save_evaluated_samples",
-    "save_iteration_evaluation_output_data": "save_evaluation_output",
+    "save_iteration_evaluation_metadata_data": "save_evaluation_metadata",
     "save_iteration_design_score_data": "save_design_score",
     "save_iteration_is_good_performance_data": "save_is_good_performance",
     "save_iteration_is_physically_feasible_data": "save_is_physically_feasible",
@@ -1025,8 +1025,8 @@ def _enum_value(name: str, value: object) -> object:
     """Coerce spreadsheet-style option values to the typed values of the option records.
 
     An infinite evaluation or pass limit becomes ``None``, which means "no limit" in the
-    option records. Known text values become their enumeration members; hyphens are read as
-    underscores, and ``"score"`` selects both trimming orders.
+    option records. Known text values become their enumeration members. Hyphens are read as
+    names select the corresponding Python trimming-order members. Other hyphens become underscores.
 
     Parameters
     ----------
@@ -1065,15 +1065,14 @@ def _enum_value(name: str, value: object) -> object:
     if name == "trimming_passes" and isinstance(value, str):
         return TrimmingPasses(value.casefold().replace("-", "_"))
     if name == "trimming_order" and isinstance(value, str):
-        aliases = {
-            "score-low-to-high": TrimmingOrderMode.LOW_TO_HIGH,
-            "score-high-to-low": TrimmingOrderMode.HIGH_TO_LOW,
-            "score-both": TrimmingOrderMode.BOTH,
-            "score": TrimmingOrderMode.BOTH,
+        score_order_modes = {
+            "score-ascending": TrimmingOrderMode.LOW_TO_HIGH,
+            "score-descending": TrimmingOrderMode.HIGH_TO_LOW,
+            "score-ascending-then-descending": TrimmingOrderMode.BOTH,
         }
         normalized = value.casefold()
-        if normalized in aliases:
-            return aliases[normalized]
+        if normalized in score_order_modes:
+            return score_order_modes[normalized]
         return TrimmingOrderMode(normalized.replace("-", "_"))
     return value
 
@@ -1210,7 +1209,7 @@ def _build_options[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
         # requests extra comparisons, so it stays separate.
         values.update(
             save_evaluated_samples=True,
-            save_evaluation_output=True,
+            save_evaluation_metadata=True,
             save_design_score=True,
             save_is_good_performance=True,
             save_is_physically_feasible=True,

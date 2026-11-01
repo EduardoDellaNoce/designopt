@@ -26,6 +26,7 @@ from matplotlib.collections import PathCollection
 from matplotlib.colors import is_color_like, to_rgba
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+from numpy.typing import ArrayLike
 
 from designopt.core import BottomUpMapping, DeficitScoringPolicy, DesignEvaluator, RequirementSpace
 from designopt.core.arrays import (
@@ -1145,6 +1146,7 @@ def evaluate_selective_projection(
     rng: np.random.Generator | int | None = None,
     sampling_method: Callable[..., object] | None = None,
     sampling_options: Mapping[str, object] | None = None,
+    design_samples: ArrayLike | None = None,
     marker_colors_criterion: Literal["worst", "random"] = "worst",
     performance_active: object | None = None,
     performance_scoring: DeficitScoringPolicy | None = None,
@@ -1160,8 +1162,8 @@ def evaluate_selective_projection(
     within the solution box. Keep performance, physical feasibility, and rejection diagnostics
     separate in the returned records.
 
-    A channel is a named numeric output array, such as raw measures or deficits.
-    Each channel must keep one result row per design sample. The returned deficits are the
+    Raw measures and deficits are numeric arrays.
+    Each array must keep one result row per design sample. The returned deficits are the
     raw evaluator deficits; the performance mask applies only to labels, scores, and
     violation indices.
 
@@ -1182,6 +1184,7 @@ def evaluate_selective_projection(
     maximum_total_samples : int | None, default=2_000_000
         Positive cap on the pair count times ``number_samples``. A larger request raises
         ``ValueError`` before any pair is formed or sampled. ``None`` removes the cap.
+        Supplied ``design_samples`` bypass this generated-sample cap.
     requirement_space : RequirementSpace
         Rule used for intermediate acceptance and usefulness labels. Projection
         records retain separate performance/feasibility masks and performance scores.
@@ -1197,6 +1200,12 @@ def evaluate_selective_projection(
         ``projection_box``. ``None`` selects uniform sampling.
     sampling_options : Mapping[str, object] | None
         Keyword options forwarded only to the configured sampler.
+    design_samples : array-like, shape (n_rows, n_variables), optional
+        Finite input designs to evaluate once instead of sampling each panel. Each panel
+        selects rows whose displayed coordinates lie inside the design space and whose other
+        coordinates lie inside the solution box. Panel sizes can differ and can be zero.
+        ``number_samples`` and the sampler do not select or generate rows in this mode.
+        Metadata ``source_row_indices`` identifies input rows, including in compact results.
     marker_colors_criterion : Literal['worst', 'random']
         Assign the worst active performance violation or a randomly selected
         active violation to each performance-bad row. Model-rejected rows receive
@@ -1205,7 +1214,7 @@ def evaluate_selective_projection(
         Boolean vector selecting performance-deficit columns for good-performance
         labels, scores, and violation indices; ``None`` selects every column.
         Explicit positive-infinity rejection remains active regardless of this mask.
-        Every physical-feasibility column always takes part in the feasibility label.
+        Every physical feasibility column always takes part in the feasibility label.
     performance_scoring, physical_scoring : DeficitScoringPolicy or None
         Independent ranking policies; disabled requirements are neutral negative infinity.
     performance_measure_lower_limit : float | FloatArray | None
@@ -1221,8 +1230,8 @@ def evaluate_selective_projection(
         Hard rows per evaluator call; configured functions must return one row per input design.
     retain_full_evidence : bool
         False keeps only projected coordinates, labels and violation diagnostics;
-        raw evaluation channels and unrelated coordinates are explicitly unavailable.
-        True retains complete designs and raw channels for every pair. Memory then
+        raw evaluation measures and deficits and unrelated coordinates are explicitly unavailable.
+        True retains complete designs and raw measures and deficits for every pair. Memory then
         grows with ``number_samples`` times the number of pairs.
 
     Returns
@@ -1259,7 +1268,13 @@ def evaluate_selective_projection(
     classification.
     """
 
-    from ._projection import evaluate_projection_pair
+    from ._projection import (
+        classify_projection_evaluation,
+        evaluate_projection_batches,
+        evaluate_projection_pair,
+        projection_row_indices,
+        select_projection_evidence,
+    )
 
     _projection_pair_count(
         solution_box,
@@ -1268,7 +1283,7 @@ def evaluate_selective_projection(
         number_samples,
         maximum_evaluation_batch_size,
         retain_full_evidence,
-        maximum_total_samples,
+        maximum_total_samples if design_samples is None else None,
     )
     for name, policy in (
         ("performance_scoring", performance_scoring),
@@ -1297,24 +1312,51 @@ def evaluate_selective_projection(
             physical_lower=physical_feasibility_lower_limit,
             physical_upper=physical_feasibility_upper_limit,
         )
-    output: list[ProjectionEvaluation] = []
-    for pair in pairs:
-        projection = evaluate_projection_pair(
-            effective_evaluator,
-            solution_box,
-            design_space,
-            pair,
-            number_samples,
+    source = None
+    source_indices: tuple[IntArray, ...] = ()
+    if design_samples is not None:
+        supplied = as_float_array(design_samples, name="design_samples", ndim=2)
+        if supplied.shape[1] != design_space.dimension or np.any(~np.isfinite(supplied)):
+            raise ValueError("design_samples must contain finite full-dimensional input rows")
+        source_indices = tuple(
+            projection_row_indices(supplied, solution_box, design_space, pair) for pair in pairs
+        )
+        if len(supplied) == 0:
+            raise ValueError("design_samples must contain at least one input row")
+        source_evaluation = evaluate_projection_batches(
+            effective_evaluator, supplied, batch_size=maximum_evaluation_batch_size
+        )
+        source = classify_projection_evaluation(
+            supplied,
+            source_evaluation,
             generator,
-            batch_size=maximum_evaluation_batch_size,
-            sampling_method=sampling_method,
-            sampling_options=sampling_options,
             requirement_space=requirement_space,
             performance_active=performance_active,
             performance_scoring=performance_scoring,
             physical_scoring=physical_scoring,
             marker_colors_criterion=marker_colors_criterion,
         )
+    output: list[ProjectionEvaluation] = []
+    for pair_index, pair in enumerate(pairs):
+        if source is None:
+            projection = evaluate_projection_pair(
+                effective_evaluator,
+                solution_box,
+                design_space,
+                pair,
+                number_samples,
+                generator,
+                batch_size=maximum_evaluation_batch_size,
+                sampling_method=sampling_method,
+                sampling_options=sampling_options,
+                requirement_space=requirement_space,
+                performance_active=performance_active,
+                performance_scoring=performance_scoring,
+                physical_scoring=physical_scoring,
+                marker_colors_criterion=marker_colors_criterion,
+            )
+        else:
+            projection = select_projection_evidence(source, source_indices[pair_index])
         evaluation = projection.evaluation
         metadata = evaluation.metadata
         measures = [
@@ -1335,10 +1377,15 @@ def evaluate_selective_projection(
                 measures[1] if retain_full_evidence else None,
                 evaluation.performance_deficit if retain_full_evidence else None,
                 evaluation.physical_feasibility_deficit if retain_full_evidence else None,
-                metadata if retain_full_evidence else None,
+                metadata
+                if retain_full_evidence
+                else {"source_row_indices": source_indices[pair_index]}
+                if source is not None
+                else None,
                 projection.performance_active,
                 not retain_full_evidence,
                 projection.model_rejected,
+                evaluation.physical_feasibility_deficit.shape[1] > 0,
             )
         )
     return tuple(output)
@@ -1384,7 +1431,7 @@ def plot_projection(
     rejected_color: object = "C4",
     plot_intervals: bool = True,
     plot_solution_box: bool = True,
-    good_options: Mapping[str, Any] | None = None,
+    valid_options: Mapping[str, Any] | None = None,
     bad_options: Mapping[str, Any] | None = None,
     infeasible_options: Mapping[str, Any] | None = None,
     interval_options: Mapping[str, Any] | None = None,
@@ -1392,10 +1439,10 @@ def plot_projection(
     axis_label_options: Mapping[str, Any] | None = None,
     fix_navigation: bool = True,
 ) -> tuple[PathCollection, ...]:
-    """Plot separate performance, physical-feasibility, and model-rejection diagnostics.
+    """Plot separate performance, physical feasibility, and model-rejection diagnostics.
 
     Draw the samples of one projection in four categories: physically infeasible, violated
-    requirement, model rejected, and good. Then draw the projected solution box.
+    requirement, model rejected, and valid. Then draw the projected solution box.
 
     Parameters
     ----------
@@ -1419,8 +1466,8 @@ def plot_projection(
     plot_solution_box : bool, default=True
         Draw the outline of the projected solution box. A caller that draws its own bound
         lines, such as the X-Ray application, sets False.
-    good_options : Mapping[str, Any] | None
-        Matplotlib options for rows with good performance, physical feasibility,
+    valid_options : Mapping[str, Any] | None
+        Matplotlib options for valid rows, with good performance, physical feasibility,
         and no model rejection.
     bad_options : Mapping[str, Any] | None
         Matplotlib options for rows with an assigned performance-violation index and for
@@ -1442,7 +1489,7 @@ def plot_projection(
     tuple[PathCollection, ...]
         Scatter collections in drawing order: physically infeasible, one per requirement
         index from 1 to the largest assigned index, model rejected (only when a row is
-        rejected), and good.
+        rejected), and valid.
 
     Raises
     ------
@@ -1453,7 +1500,7 @@ def plot_projection(
     -----
     The categories are separate diagnostics:
 
-    1. Gray circles are physically infeasible rows: their physical-feasibility label is
+    1. Gray circles are physically infeasible rows: their physical feasibility label is
        False.
     2. Requirement-colored crosses are rows whose ``requirement_violated`` index is k.
        A model-rejected row has index 0, so it never appears here.
@@ -1461,16 +1508,20 @@ def plot_projection(
        with a positive-infinity deficit when its model result is unavailable, for example
        outside the trusted range of a surrogate. A rejection is not a finite requirement
        violation and does not itself establish physical infeasibility.
-    4. Green dots are good rows: good performance, physical feasibility, and no rejection.
+    4. Green dots are valid rows: good performance, physical feasibility, and no rejection.
 
     A row can carry two markers: a physically infeasible row can also be violated or
     rejected. A row with a positive-infinity physical deficit is both rejected and
     physically infeasible by its label.
 
     These categories expose independent diagnostics rather than the selected Omega acceptance
-    set. Under default Omega2, a performance-good but infeasible row is acceptable and not
+    set. The legend reads "Valid design" when the problem has physical feasibility requirements,
+    and "Good design" when no physical feasibility requirements exist. Compact storage
+    retains this requirement layout even when it drops raw deficit arrays. An unknown
+    layout uses "Valid design" because the category always requires both labels.
+    Under default Omega2, a performance-good but infeasible row is acceptable and not
     useful; this renderer shows it with the gray points. Requirement-space rules combine
-    labels, while this plot preserves their separate performance and physical-feasibility
+    labels, while this plot preserves their separate performance and physical feasibility
     meanings.
 
     A color sequence such as ``(1, 0, 0)`` is ambiguous: it can be one red color or three
@@ -1488,7 +1539,14 @@ def plot_projection(
         else projection.model_rejected
     )
     infeasible = ~projection.is_feasible
-    good = projection.is_good & projection.is_feasible & ~rejected
+    valid = projection.is_good & projection.is_feasible & ~rejected
+    physical_required = projection.physical_feasibility_required
+    if physical_required is None:
+        physical_required = (
+            projection.physical_feasibility_deficit is None
+            or projection.physical_feasibility_deficit.shape[1] > 0
+        )
+    valid_label = "Valid design" if physical_required else "Good design"
     colors = (
         (requirement_colors,)
         if is_color_like(requirement_colors)
@@ -1554,8 +1612,10 @@ def plot_projection(
             ),
         )
     scatter(
-        good,
-        _scatter_category_style({"c": "C2", "s": 18, "marker": ".", "label": "good"}, good_options),
+        valid,
+        _scatter_category_style(
+            {"c": "C2", "s": 18, "marker": ".", "label": valid_label}, valid_options
+        ),
     )
     axes.set_xlim(projection.design_space.lower[x], projection.design_space.upper[x])
     axes.set_ylim(projection.design_space.lower[y], projection.design_space.upper[y])
@@ -1674,7 +1734,7 @@ def plot_selective_projection(
     performance_active : object | None
         Boolean vector selecting performance-deficit columns for good-performance
         labels, scores, and violation indices; ``None`` selects every column. Every
-        physical-feasibility column always takes part in the feasibility label.
+        physical feasibility column always takes part in the feasibility label.
     performance_scoring, physical_scoring : DeficitScoringPolicy or None
         Independent ranking policies; disabled requirements are neutral negative infinity.
     performance_measure_lower_limit : float | FloatArray | None

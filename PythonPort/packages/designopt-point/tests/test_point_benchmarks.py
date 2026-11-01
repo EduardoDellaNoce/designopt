@@ -364,6 +364,44 @@ def test_every_registry_entry_has_consistent_domains_and_limits(name: str) -> No
     assert np.all(lower_limit[finite_both] <= upper_limit[finite_both])
 
 
+def test_benchmark_metadata_states_exceptional_regimes_and_physical_units() -> None:
+    """Keep classification meaning and output units with their benchmark entries.
+
+    No inputs. Return None after checking the registered Levy and micro-actuator cases.
+    Regression: A finite all-good limit must not imply a useful classification case.
+    Physical response labels must not fall back to dimensionless output numbers.
+    """
+    assert get_benchmark("Levy-2").regime == "all-good-shape-only"
+    ordinary = get_benchmark("Booth")
+    assert ordinary.regime == "requirement-classification"
+    assert ordinary.output_names == ("Output 1",)
+    assert ordinary.output_units == ("dimensionless",)
+    for name in ("MicroActuator3D", "MicroActuator4D"):
+        entry = get_benchmark(name)
+        assert entry.output_names == ("Pull-in displacement", "Pull-in voltage")
+        assert entry.output_units == ("micrometer", "V")
+
+
+def test_unlimited_benchmark_derives_shape_only_metadata() -> None:
+    """Derive an all-good regime when every response limit is absent.
+
+    No inputs. Return None after constructing a one-output sphere definition.
+    Regression: A caller-defined unlimited benchmark must receive usable default metadata.
+    """
+    entry = BenchmarkDefinition(
+        display_name="Unlimited sphere",
+        function=functions.sphere,
+        design_space_lower_bound=np.array([-1.0]),
+        design_space_upper_bound=np.array([1.0]),
+        desired_output_lower_limit=np.array([-np.inf]),
+        desired_output_upper_limit=np.array([np.inf]),
+        compensation_is_a_space=(True,),
+    )
+    assert entry.regime == "all-good-shape-only"
+    assert entry.output_names == ("Output 1",)
+    assert entry.output_units == ("dimensionless",)
+
+
 @pytest.mark.parametrize("name", sorted(BENCHMARK_REGISTRY))
 def test_every_function_evaluates_at_the_design_space_midpoint(name: str) -> None:
     """Every registered function is callable with its own bounds.

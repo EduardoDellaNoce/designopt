@@ -27,9 +27,9 @@ from designopt.core.sampling import (
 
 
 @pytest.mark.parametrize("prediction", [42, [42], [[42]]])
-@pytest.mark.parametrize("channel", ["performance_model", "feasibility_model"])
+@pytest.mark.parametrize("output", ["performance_model", "feasibility_model"])
 def test_surrogate_mapping_rejects_missing_result_rows(
-    prediction: int | list[int] | list[list[int]], channel: str
+    prediction: int | list[int] | list[list[int]], output: str
 ) -> None:
     """Check surrogate mapping rejects missing result rows.
 
@@ -37,8 +37,8 @@ def test_surrogate_mapping_rejects_missing_result_rows(
     ----------
     prediction : int | list[int] | list[list[int]]
         Scalar or one-row prediction, deliberately too short for two requested designs.
-    channel : str
-        Surrogate prediction channel to which the undersized model is attached.
+    output : str
+        Surrogate prediction output to which the undersized model is attached.
 
     Returns
     -------
@@ -47,13 +47,13 @@ def test_surrogate_mapping_rejects_missing_result_rows(
 
     Notes
     -----
-    Verify that each predictive channel must return one row per requested design.
+    Verify that each predictive output must return one row per requested design.
 
     A scalar, vector of length one, or one-row matrix cannot supply two prediction rows.
 
-    Regression: Surrogate channels must not broadcast a single prediction across two design rows.
+    Regression: Surrogate outputs must not broadcast a single prediction across two design rows.
     """
-    mapping = SurrogateMapping(**{channel: lambda _: prediction})
+    mapping = SurrogateMapping(**{output: lambda _: prediction})
     with pytest.raises(ValueError, match="sample"):
         mapping.response(np.array([[0.0], [1.0]]))
 
@@ -120,7 +120,7 @@ def test_single_sample_adapter_accepts_vector_outputs(vectorized: bool) -> None:
 
     Notes
     -----
-    Verify that a vector input is one multidimensional sample with multiple output channels.
+    Verify that a vector input is one multidimensional sample with multiple function outputs.
 
     Doubling the design [1, 2] gives one response row [2, 4] in either evaluation mode.
 

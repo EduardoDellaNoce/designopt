@@ -8,6 +8,8 @@ recorded histories. Display limits never change the optimization bounds.
 A Matplotlib artist is a drawable object, such as a line, marker collection, or text label.
 Axes define a plot's coordinate system inside a figure.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -28,6 +30,7 @@ from matplotlib.container import StemContainer
 from matplotlib.contour import QuadContourSet
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.axes3d import Axes3D
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import ImmutableArrayRecord, as_float_array
 from designopt.core.io.outputs import staged_output_files
@@ -835,48 +838,115 @@ def _constraint_grids(
     return inequality, equality
 
 
-def _plot_constraint_boundaries(
-    axis: Axes,
-    x_grid: np.ndarray,
-    y_grid: np.ndarray,
-    residuals: tuple[np.ndarray, np.ndarray],
-    inequality_options: Mapping[str, object],
-    equality_options: Mapping[str, object],
-) -> None:
-    """Draw the zero contour of every inequality and equality residual column.
+def plot_constraint_boundaries_2d(
+    ax: Axes,
+    x_grid: ArrayLike,
+    y_grid: ArrayLike,
+    inequality_values: ArrayLike | None = None,
+    equality_values: ArrayLike | None = None,
+    *,
+    inequality_options: Mapping[str, object] | None = None,
+    equality_options: Mapping[str, object] | None = None,
+) -> tuple[tuple[QuadContourSet, ...], tuple[QuadContourSet, ...]]:
+    """Add sampled constraint boundaries to existing two-dimensional axes.
 
-    ``residuals`` holds the inequality and equality matrices from ``_constraint_grids``. Each has
-    one row per grid point. Inequality zero contours show nominal constraint boundaries.
-    Equality zero contours show nominal feasible points on this coordinate slice.
+    Return one zero-contour handle per constraint, with separate inequality and equality tuples.
+    Existing axes content remains. Default inequality boundaries are red; equality boundaries
+    are blue. Each boundary has a numbered label, starting at one.
 
     Parameters
     ----------
-    axis : Axes
-        Axes receiving residual zero contours.
-    x_grid, y_grid : np.ndarray
-        Matching two-dimensional coordinate grids.
-    residuals : tuple[np.ndarray, np.ndarray]
-        Inequality and equality matrices, each with one row per flattened grid point and one column
-        per constraint.
-    inequality_options, equality_options : Mapping[str, object]
-        Matplotlib contour styles for each residual family.
+    ax : matplotlib.axes.Axes
+        Caller-owned axes receiving the boundaries. This function creates no figure.
+    x_grid, y_grid : array_like, shape (n_rows, n_columns)
+        Matching finite real coordinate grids, each with at least two rows and columns.
+        A typical input comes from ``numpy.meshgrid``.
+    inequality_values, equality_values : array_like or None, optional
+        Finite real constraint residuals with shape ``(x_grid.size, n_constraints)``.
+        Row k corresponds to ``[x_grid.ravel()[k], y_grid.ravel()[k]]`` in NumPy row order.
+        A vector holds one constraint. A scalar applies at every grid point.
+        None or an empty array means that the corresponding constraint kind is absent.
+    inequality_options, equality_options : Mapping[str, object] or None, optional
+        Matplotlib contour styles, including colors, linewidths, gid, and label.
+        Defaults use width two and identifiers ``OptimizationInequalityConstraintBoundary``
+        and ``OptimizationEqualityConstraintBoundary``. Contour levels are fixed at zero.
 
     Returns
     -------
-    None
-        Add contour artists in place. These zero contours omit nonzero feasibility tolerances and
-        describe only the supplied coordinate slice.
+    inequality_handles, equality_handles : tuple of matplotlib.contour.QuadContourSet
+        Handles in constraint-column order. An absent constraint kind returns an empty tuple.
+        Default labels are ``Inequality Constraint <k>`` and ``Equality Constraint <k>``.
+        A handle can contain empty paths when the grid does not cross its zero level.
+        Each handle's ``legend_elements()`` method supplies Matplotlib legend symbols.
+
+    Raises
+    ------
+    ValueError
+        Grids are mismatched, too small, complex, or nonfinite; residuals do not align or are
+        nonfinite; or style options try to change the zero contour level.
+
+    Notes
+    -----
+    A residual is a constraint's signed value: ``c <= 0`` for inequalities and ``ceq = 0``
+    for equalities. A boundary is the set of points where that value is zero, its zero level set.
+    Matplotlib interpolates between sampled grid points. A coarse grid can miss a small region
+    or a crossing between points of the same sign. An equality that touches zero without a sign
+    change, such as ``(x - y)**2``, need not produce a drawn boundary.
+    These contours omit nonzero solver acceptance tolerances and describe only the supplied slice.
     """
-    for values, options in zip(residuals, (inequality_options, equality_options), strict=True):
+
+    x_values = as_float_array(x_grid, name="x_grid", ndim=2)
+    y_values = as_float_array(y_grid, name="y_grid", ndim=2)
+    if (
+        x_values.shape != y_values.shape
+        or min(x_values.shape) < 2
+        or not np.all(np.isfinite(x_values))
+        or not np.all(np.isfinite(y_values))
+    ):
+        raise ValueError("x_grid and y_grid must be matching finite grids of at least 2 by 2.")
+    residuals = (
+        normalize_constraint_matrix(
+            inequality_values, x_values.size, name="inequality constraints"
+        ),
+        normalize_constraint_matrix(equality_values, x_values.size, name="equality constraints"),
+    )
+    styles = (
+        _artist_options(
+            {
+                "colors": "tab:red",
+                "linewidths": 2.0,
+                "gid": "OptimizationInequalityConstraintBoundary",
+            },
+            inequality_options,
+        ),
+        _artist_options(
+            {
+                "colors": "tab:blue",
+                "linewidths": 2.0,
+                "gid": "OptimizationEqualityConstraintBoundary",
+            },
+            equality_options,
+        ),
+    )
+    if any("levels" in options for options in styles):
+        raise ValueError("constraint boundary levels are fixed at zero.")
+    groups: list[tuple[QuadContourSet, ...]] = []
+    for values, options, kind in zip(residuals, styles, ("Inequality", "Equality"), strict=True):
+        label = options.pop("label", None)
+        handles: list[QuadContourSet] = []
         for index in range(values.shape[1]):
-            _plot_contour(
-                axis,
-                x_grid,
-                y_grid,
-                values[:, index].reshape(x_grid.shape),
+            handle = _plot_contour(
+                ax,
+                x_values,
+                y_values,
+                values[:, index].reshape(x_values.shape),
                 levels=[0.0],
                 **options,
             )
+            handle.set_label(f"{kind} Constraint {index + 1}" if label is None else str(label))
+            handles.append(handle)
+        groups.append(tuple(handles))
+    return groups[0], groups[1]
 
 
 def _history_renderer(renderer: str) -> HistoryRenderer:
@@ -1066,11 +1136,16 @@ def _population_start(
 
 
 def _finalize_plot(
-    result: PlotResult, options: PlotOptions | None, default_filename: str
+    result: PlotResult,
+    options: PlotOptions | None,
+    default_filename: str,
+    *,
+    legend_handles: Mapping[Axes, Sequence[Artist]] | None = None,
 ) -> PlotResult:
     """Apply local Matplotlib options and optionally save and close a figure.
 
     Apply styles to this figure, its data axes, and existing line artists.
+    Use explicit legend symbols for selected axes when automatic discovery cannot represent them.
     Require a supplied save resolution to be ``"figure"`` or finite and positive.
     If a save path is supplied, create its directory and export the figure. The export replaces
     an existing file through a staged temporary file, so a failed export keeps the previous bytes.
@@ -1084,6 +1159,9 @@ def _finalize_plot(
         Styles and save settings, or None to return ``result`` unchanged.
     default_filename : str
         File name used when ``save_path`` has no suffix and therefore names a folder.
+    legend_handles : Mapping[Axes, Sequence[Artist]] | None, optional
+        Explicit legend symbols for selected axes. Other axes use automatic artist discovery.
+        References to plotted lines keep legend colors consistent with later line styling.
 
     Returns
     -------
@@ -1128,8 +1206,11 @@ def _finalize_plot(
         _set_grid(axis, options.show_grid)
         legend = axis.get_legend()
         if legend is not None and options.legend_options is not None:
+            legend_defaults: dict[str, object] = {}
+            if legend_handles is not None and axis in legend_handles:
+                legend_defaults["handles"] = legend_handles[axis]
             legend.remove()
-            axis.legend(**dict(options.legend_options))
+            axis.legend(**_artist_options(legend_defaults, options.legend_options))
     result.figure.tight_layout()
     if options.save_path is not None:
         target = Path(options.save_path)

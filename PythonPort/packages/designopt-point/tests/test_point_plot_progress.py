@@ -284,7 +284,7 @@ def test_scalar_contour_progress_gradient_and_line_search_surfaces() -> None:
 def test_constrained_population_and_multiobjective_surfaces() -> None:
     """Constraint, population, and Pareto views consume their typed histories.
 
-    Regression: Constraint, population, and Pareto views must not mix their typed history channels.
+    Regression: Constraint, population, and Pareto views must not mix their typed history records.
 
     No explicit inputs.
 
@@ -1602,10 +1602,10 @@ def test_line_search_progress_rejects_a_single_point_discretization() -> None:
 
 
 def test_constraint_progress_plots_boundaries_path_and_animation_state() -> None:
-    """Constraint boundaries, path prefixes, and history channels use the requested styles.
+    """Constraint boundaries, path prefixes, and recorded histories use the requested styles.
 
-    Regression: Constraint animation must retain boundary geometry, history channels, and requested
-    styles.
+    Regression: Constraint animation must retain boundary geometry, recorded histories,
+    and requested styles.
 
     No explicit inputs.
 
@@ -1633,6 +1633,7 @@ def test_constraint_progress_plots_boundaries_path_and_animation_state() -> None
         contour_resolution=8,
         show_contour=False,
         style_options=styles,
+        plot_options=PlotOptions(legend_options={"loc": "upper right"}),
     )
     assert not isinstance(static, AnimationController)
     assert not isinstance(static, AnimationController)
@@ -1644,6 +1645,18 @@ def test_constraint_progress_plots_boundaries_path_and_animation_state() -> None
     equality_vertices = contour_vertices(static.axes, "equality")
     assert_allclose(np.sum(inequality_vertices, axis=1), 0.75, atol=1e-12)
     assert_allclose(equality_vertices[:, 0] - equality_vertices[:, 1], 0.0, atol=1e-12)
+    boundary_labels = {
+        artist.get_label()
+        for axis in static.axes
+        for artist in axis.collections
+        if isinstance(artist, QuadContourSet)
+    }
+    assert {"Inequality Constraint 1", "Equality Constraint 1"} <= boundary_labels
+    legend = static.axes[0].get_legend()
+    assert legend is not None
+    assert {"Inequality Constraint 1", "Equality Constraint 1"} <= {
+        text.get_text() for text in legend.get_texts()
+    }
     for identifier, color, width in (
         ("inequality", "purple", 1.75),
         ("equality", "orange", 2.5),
@@ -1760,7 +1773,7 @@ def test_sparse_constraint_animation_aligns_mixed_record_channels() -> None:
     Notes
     -----
     A history can contain records without constraint evidence. Frame position controls
-    visibility; stored iteration identifiers preserve channel chronology.
+    visibility; stored iteration identifiers preserve history chronology.
     """
     base = sparse_gradient_result()
     history = (
@@ -1830,7 +1843,7 @@ def test_constraint_fallback_pairs_both_channels_with_sparse_records(dimension: 
     Notes
     -----
     Filtering complete constrained records preserves iteration identifiers five and nine for
-    both channels.
+    objective and violation histories.
     """
     plotted = plot_constraint_optimization_progress(_mixed_constraint_result(dimension))
     assert isinstance(plotted, PlotResult)

@@ -1031,6 +1031,7 @@ Each retained phase result keeps its original identifiers. Capped histories ther
 | --- | --- | --- |
 | Design and objective histories with a contour and path | `plot_results` (summary) or `plot_point_optimization_results` (dashboard with surface, constraint, normalized, and per-variable panels) | Point and objective histories |
 | Objective contour of a callback | `plot_point_optimization_contour_2d` | None; it evaluates the callback on the bounds |
+| Constraint boundaries in existing axes | `plot_constraint_boundaries_2d` | Precomputed inequality and equality values on a two-dimensional grid |
 | Pareto front and Pareto designs | `plot_point_multiobjective_optimization_results` | Pareto archive and final population |
 | Path projections for each variable pair beside the objective history | `plot_objective_value_progress_nd` | Point and objective histories |
 | Constrained path and largest constraint violation | `plot_constraint_optimization_progress` | `ConstrainedIteration` records |
@@ -1043,6 +1044,17 @@ Each retained phase result keeps its original identifiers. Capped histories ther
 The plot functions return `PlotResult` or `AnimationController` objects instead of changing global figure state.
 The single-view functions `plot_line_search`, `plot_point_line_search_progress`, `plot_bayesian`, and `plot_point_optimization_contour_2d` accept `ax=` to draw into an existing axes.
 The other views create their own figure.
+`plot_constraint_boundaries_2d(ax, x_grid, y_grid, inequality_values, equality_values)` adds
+zero-level constraint contours to existing axes and returns separate tuples of contour handles.
+Residual rows follow NumPy row order: `[x_grid.ravel()[k], y_grid.ravel()[k]]` for row `k`.
+An absent constraint kind accepts `None` or an empty array and returns an empty tuple.
+Default inequality boundaries are red and equality boundaries are blue, with numbered labels
+`Inequality Constraint <k>` and `Equality Constraint <k>`.
+The result dashboard and constraint-progress plot use the same boundary function.
+Its contours interpolate sampled values. A coarse grid can miss small features, and a zero
+without a sign change need not produce a boundary. Solver feasibility tolerances do not move these contours.
+`plot_point_optimization_results(..., constraint_function=callback)` overrides the plotted constraint callback.
+It keeps the constraints of the saved optimization problem unchanged.
 `plot_population_progress` shows the current and next populations by default.
 `stage="differential_evolution"`, `"genetic_algorithm"`, or `"particle_swarm"` shows the recorded decisions of that algorithm, and `stage="auto"` selects them from the record type.
 `PlotOptions` separates figure, line, axes, legend, grid, export, and close-after-save settings.
@@ -1097,6 +1109,13 @@ Connecting archive points does not certify a continuous frontier or feasible int
   `population.py` defines `PopulationState` and the built-in criteria `population_objective_range` and `best_objective_change`; `constrained.py` defines `StationarityOptions`.
   The private `methods/_gradient.py` module contains support shared between the gradient methods.
   Plotting uses its own package.
+
+`benchmarks.BenchmarkDefinition` keeps each experiment's regime, output labels, and units with its formula.
+An `all-good-shape-only` entry accepts every design in its domain and cannot test good-versus-bad classification.
+Levy-2 states this regime explicitly because its finite upper limit accepts every response in its domain.
+The micro-actuator entries label pull-in displacement in micrometers and pull-in voltage in volts.
+Other entries default to `Output 1`, `Output 2`, and so on, with dimensionless units.
+The A-space holds early-decision variables. The B-space holds late-decision variables used for compensation.
 
 ## Local verification
 

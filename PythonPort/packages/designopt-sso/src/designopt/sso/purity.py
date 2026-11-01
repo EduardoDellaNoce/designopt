@@ -123,7 +123,7 @@ def estimate_solution_space_purity(
     ----------
     evaluator : DesignEvaluator or callable
         Evaluates a design matrix with one design per row and returns performance and
-        physical-feasibility deficits, as :func:`designopt.sso.optimize_box` requires.
+        physical feasibility deficits, as :func:`designopt.sso.optimize_box` requires.
     region : Box or sequence of CandidateRegion
         Region to check: a full-design box, or one candidate region per component, for
         example ``ComponentOptimizationResult.candidate_regions``.

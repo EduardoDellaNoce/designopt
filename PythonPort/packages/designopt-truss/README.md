@@ -67,7 +67,9 @@ The solver solves equilibrium in four steps:
 
 1. It scales the stiffness equations by the square roots of their diagonal entries.
    This scaling is equilibration; it reduces differences in equation magnitudes.
-2. It factors the scaled matrix once with sparse LU (lower-upper) factorization with partial pivoting and solves.
+2. It factors the scaled matrix and solves.
+   Small free systems use dense Cholesky factorization.
+   Larger systems use sparse LU (lower-upper) factorization with symmetric ordering and positive pivots.
 3. It applies one step of iterative refinement with the same factor.
    It computes the residual of the solution and adds the solved correction.
 4. It checks two componentwise backward errors against a tolerance of `1e-8`.
@@ -82,15 +84,19 @@ Its scale per bar is the stiffness times the summed magnitudes of the displaceme
 The recovered force alone is not a suitable scale.
 In a bar that carries almost no force, those terms cancel, so the rounding error is large relative to the force.
 
-LU factorization with partial pivoting is backward stable in norm.
+Positive definite stiffness permits stable factorization without pivot exchanges.
 One equation can still keep a relative error well above rounding level, even for a well-conditioned rigid truss.
 One step of iterative refinement in working precision makes the solve componentwise backward stable when the matrix is not too ill-conditioned (Skeel, 1980).
 It costs one sparse matrix-vector product and one extra solve with the existing factors for each design.
 This cost is small next to the factorization.
 
 Strong sensitivity to small input changes is ill-conditioning.
-Stable systems with verified equilibrium can remain valid despite ill-conditioning.
-Condition estimates above `1e12` produce a warning and indicate sensitivity to perturbed input data.
+Stable systems with verified equilibrium can remain usable despite ill-conditioning.
+Condition numbers above `1e12` produce a warning and indicate sensitivity to perturbed input data.
+A scaled condition number above `1 / eps` raises `TrussDesignRejectedError`.
+Here, `eps` is the gap between one and the next larger double-precision number.
+Beyond this limit, rounding can decide the displacements even when force balance has a small residual.
+The test uses scaled stiffness, so a contrast between orthogonal bar moduli can still pass after equilibration.
 Results include `conditioning_estimate` and `equilibrium_backward_error`.
 Unresolved rigidity at floating-point precision raises `TrussDesignRejectedError`.
 
@@ -110,7 +116,7 @@ Compression gives nonnegative buckling demand; tension gives zero buckling deman
 Tube models return dimensionless `stress_to_yield_ratio[index]` columns.
 An upper acceptance limit of one represents the yield-strength condition.
 Their layout is `truss_performance_names(definition, normalized_stress=True)`.
-Their physical-feasibility group holds one geometry deficit per bar: `thickness - radius`, or `+inf` when a radius, thickness, or material value of that bar is not positive.
+Their physical feasibility group holds one geometry deficit per bar: `thickness - radius`, or `+inf` when a radius, thickness, or material value of that bar is not positive.
 A deficit is nonpositive when its condition is satisfied.
 A supplied `material_feasibility_estimator` appends one material score per bar.
 The group ends with one structural-rejection column (see the next section).
@@ -122,7 +128,7 @@ Empty batches retain the defined output widths.
 Movable-node models return physical `stress[index]` columns in force-per-area units.
 They return the mass column only with `density`, and the buckling columns only with `moments_of_inertia`.
 The default `truss_performance_names(definition)` gives their complete layout; the result metadata names the returned columns.
-Their physical-feasibility group has one structural-rejection column (see the next section).
+Their physical feasibility group has one structural-rejection column (see the next section).
 
 This example uses metres, newtons, kilograms, and pascals.
 Each design row holds `radius, thickness, modulus` for each of the two bars.
@@ -167,13 +173,13 @@ print(dict(zip(result.metadata, np.round(result.performance[0], 3))))
 
 Both bars use half their yield strength (`stress_to_yield_ratio` 0.499).
 The compressed bar uses 0.185 of its Euler buckling load; the bar in tension has zero buckling demand.
-The physical-feasibility group holds one wall-thickness deficit per bar, `thickness - radius`, here -0.027.
+The physical feasibility group holds one wall-thickness deficit per bar, `thickness - radius`, here -0.027.
 Its last column is the structural-rejection value `-inf` of an evaluated design.
 
 ## Response signals
 
 Every performance value of an evaluated design is finite: it cannot contain NaN or infinity.
-Every physical-feasibility value is finite too, except the structural-rejection column.
+Every physical feasibility value is finite too, except the structural-rejection column.
 An evaluated design holds the acceptance marker `-inf` in that column.
 A design that the model cannot evaluate has `+inf` in every performance column and in its structural-rejection column.
 This value is a model rejection signal. The other rows of the batch remain usable.
@@ -193,13 +199,13 @@ This value is a model rejection signal. The other rows of the batch remain usabl
   The structure is still well defined, so the row keeps true structural predictions, and the material column reports the violation.
 - A known geometry or equilibrium failure, identified by `TrussDesignRejectedError` in the analysis, rejects only its design.
   In movable-node models, a collapsed node or a mechanism is such a failure.
-- Every rejected design has `+inf` in the structural-rejection column, the last physical-feasibility column.
+- Every rejected design has `+inf` in the structural-rejection column, the last physical feasibility column.
   Evaluated designs have `-inf` in this column.
   This value is the neutral satisfied deficit: the check has no margin to report.
 
 A `+inf` performance value alone is not a reliable rejection signal.
 A lower-only performance limit, such as a minimum displacement, counts `+inf` as satisfied unless the deficit conversion rejects positive infinity.
-A physical-feasibility deficit of `+inf` rejects the design for every performance-limit direction.
+A physical feasibility deficit of `+inf` rejects the design for every performance-limit direction.
 
 Malformed inputs and numeric range failures remain `ValueError` diagnostics.
 A tube evaluator raises `TrussDesignRejectedError` for the whole call when its fixed geometry is a mechanism, because every design shares that geometry.
@@ -232,11 +238,18 @@ If supports change, the solver repeats their rigidity check.
 Every solve rebuilds material stiffness and factorization.
 The tube evaluators prepare their fixed geometry once per call and reuse it for every design of the batch.
 
-Condition estimation uses fixed vectors without random draws and preserves NumPy's global random state.
-The same operator gives the same result under these fixed rules, so the estimate is deterministic.
-For more than 32 free coordinates, it returns a lower bound from evaluated vector norm ratios.
-For smaller systems, all basis vectors give the inverse one-norm used by the estimate.
-A low large-system estimate does not certify low sensitivity; the true condition number can be larger.
+Free systems with at most 100 coordinates use dense Cholesky factorization.
+The limit is 250 in three dimensions.
+Larger systems use sparse LU with symmetric ordering and no pivot exchanges.
+Positive pivots certify positive definiteness.
+Global stiffness assembly remains sparse, even with many prescribed coordinates.
+These choices change arithmetic at rounding level and keep the same equilibrium checks.
+
+The solver computes exact one-norm condition numbers, up to rounding, before and after equilibration.
+It solves every unit column in blocks of at most 64 columns, using the existing factorization.
+This bounds inverse storage by `64 * n_free` entries and uses no random numbers.
+The calculation costs more than selected probes, but it cannot miss a locally singular joint.
+`conditioning_estimate` reports the unscaled condition number; the field name reflects finite-precision arithmetic.
 The separate equilibrium backward error checks force balance at the returned displacement.
 
 Definitions accept array-like source values.

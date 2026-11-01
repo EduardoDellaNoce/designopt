@@ -10,6 +10,8 @@ These copies preserve recorded results when callers later change their input arr
 fields and numerical copies are immutable snapshots. Supported nested containers are copied
 recursively; unsupported objects can remain shared.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -168,7 +170,7 @@ class EvaluationBudgetExceededError(RuntimeError):
 
     Attributes
     ----------
-    channel : str
+    callback_kind : str
         Callback kind, ``objective`` or ``constraints``, whose next batch did not fit the
         remaining total row limit.
     requested_rows : int
@@ -185,7 +187,7 @@ class EvaluationBudgetExceededError(RuntimeError):
 
     def __init__(
         self,
-        channel: str,
+        callback_kind: str,
         requested_rows: int,
         rows: dict[str, int],
         batches: dict[str, int],
@@ -195,12 +197,12 @@ class EvaluationBudgetExceededError(RuntimeError):
 
         Parameters
         ----------
-        channel : str
-            Callback channel whose next batch would exceed the row cap.
+        callback_kind : str
+            Callback type whose next batch would exceed the row cap.
         requested_rows : int
             Nonnegative number of rows in the denied batch.
         rows, batches : dict[str, int]
-            Completed row and batch counts by channel. Copy both dictionaries.
+            Completed row and batch counts by callback kind. Copy both dictionaries.
         incumbent : tuple[FloatArray, float] | None
             Best captured feasible scalar-objective design and value, or None when unavailable. The
             design has shape (n_variables,).
@@ -211,7 +213,7 @@ class EvaluationBudgetExceededError(RuntimeError):
             Store MAX_EVALUATIONS and success=False with copied counts and an optional copied
             incumbent design.
         """
-        self.channel = channel
+        self.callback_kind = callback_kind
         self.requested_rows = requested_rows
         self.rows = rows.copy()
         self.batches = batches.copy()
@@ -219,7 +221,7 @@ class EvaluationBudgetExceededError(RuntimeError):
         self.success = False
         self.incumbent_point = None if incumbent is None else incumbent[0].copy()
         self.incumbent_objective = None if incumbent is None else incumbent[1]
-        super().__init__(f"evaluation_budget exceeded for {channel}.")
+        super().__init__(f"evaluation_budget exceeded for {callback_kind}.")
 
 
 @dataclass(frozen=True, slots=True, eq=False)

@@ -49,7 +49,7 @@ def test_three_bar_truss_stresses_match_hand_statics() -> None:
 
 
 def test_bounded_radius_wall_fraction_lesson_produces_evaluable_tubes() -> None:
-    """The prescribed sampling domain returns finite channels and satisfied tube deficits.
+    """The sampling domain returns finite measures and satisfied tube geometry deficits.
 
     No inputs.
 

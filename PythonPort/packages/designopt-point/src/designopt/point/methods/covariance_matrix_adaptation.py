@@ -52,6 +52,8 @@ True
 >>> result.history[0].covariance.flags.writeable
 False
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -304,7 +306,9 @@ def _bounded_covariance_matrix_adaptation(
         try:
             initial_values, initial_witness = evaluator.values_and_constraints(initial_point)
         except EvaluationBudgetExceededError as error:
-            unevaluated_message = f"Evaluation budget denied the initial {error.channel} batch."
+            unevaluated_message = (
+                f"Evaluation budget denied the initial {error.callback_kind} batch."
+            )
     if initial_values is None:
         # No design has a value: the row cap admits none, or the problem budget denied it.
         unavailable = np.array([np.nan])
@@ -397,7 +401,7 @@ def _bounded_covariance_matrix_adaptation(
             except EvaluationBudgetExceededError as error:
                 # Keep the last evaluated population; the denied generation has no values.
                 status = OptimizationStatus.MAX_EVALUATIONS
-                message = f"Evaluation budget denied a {error.channel} batch."
+                message = f"Evaluation budget denied a {error.callback_kind} batch."
                 break
             population, values = offspring, offspring_values
             ordering = np.argsort(values, kind="stable")

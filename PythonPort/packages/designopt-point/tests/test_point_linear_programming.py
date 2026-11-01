@@ -4,6 +4,8 @@ Bounded linear programs give known optima, slacks, and infeasible or unbounded o
 Program models own read-only copies of their coefficient arrays.
 The adapter keeps the objective and affine feasibility of the coefficient model.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """

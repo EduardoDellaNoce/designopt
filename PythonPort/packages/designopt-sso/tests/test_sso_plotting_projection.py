@@ -32,6 +32,49 @@ from designopt.sso.plotting import (
 from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRaySession
 
 
+@pytest.mark.parametrize("physical_required", [False, True])
+@pytest.mark.parametrize("retain_full_evidence", [False, True])
+def test_projection_legend_names_the_complete_valid_design_rule(
+    physical_required: bool, retain_full_evidence: bool
+) -> None:
+    """Describe satisfied designs by the requirements present in the evaluated problem.
+
+    Parameters
+    ----------
+    physical_required : bool
+        True includes one physical feasibility requirement. False has none.
+    retain_full_evidence : bool
+        True retains all deficit arrays. False keeps compact projection diagnostics.
+
+    Returns
+    -------
+    None
+        Assertions protect the distinction between good performance and a valid design.
+
+    Notes
+    -----
+    Regression: A good label must not describe the full valid-design category when
+    physical feasibility requirements also exist. Rendering reuses evaluated evidence.
+    """
+    evaluator = ProjectionEvaluator() if physical_required else BatchEvaluator()
+    box = Box([-1.0, -1.0], [1.0, 1.0])
+    (projection,) = evaluate_selective_projection(
+        evaluator,
+        box,
+        box,
+        number_samples=2,
+        sampling_method=lambda box, count, rng: np.zeros((count, box.dimension)),
+        retain_full_evidence=retain_full_evidence,
+    )
+    figure, axes = plt.subplots()
+    try:
+        plot_projection(axes, projection)
+        labels = axes.get_legend_handles_labels()[1]
+        assert ("Valid design" if physical_required else "Good design") in labels
+    finally:
+        plt.close(figure)
+
+
 class ProjectionEvaluator:
     """Return two performance requirements and one physical requirement."""
 
@@ -631,7 +674,7 @@ def test_projection_masks_preserve_active_margins_and_raw_deficits(
     performance : list
         Controlled row of signed performance deficits, repeated for every sampled design.
     physical : list
-        Controlled row of physical-feasibility deficits, repeated for every sampled design.
+        Controlled row of physical feasibility deficits, repeated for every sampled design.
     mask : list
         Boolean active-performance mask with one entry per performance requirement.
     expected : float
@@ -1473,7 +1516,7 @@ def test_projection_batches_keep_every_evaluator_metadata_field() -> None:
         maximum_evaluation_batch_size=1,
         rng=np.random.default_rng(8),
     )
-    metadata = projection.evaluator_output
+    metadata = projection.evaluation_metadata
     assert isinstance(metadata, Mapping)
     assert metadata["chunk_lengths"] == (1, 1, 1)
     batches = metadata["batch_metadata"]
@@ -1569,7 +1612,7 @@ def test_reduced_evidence_is_honest_and_renders_nonfirst_pair() -> None:
         assert projection.samples_are_projected
         assert projection.performance_measure is None
         assert projection.performance_deficit is None
-        assert projection.evaluator_output is None
+        assert projection.evaluation_metadata is None
         assert np.all((projection.samples[:, 0] >= 10) & (projection.samples[:, 0] <= 20))
         assert np.all((projection.samples[:, 1] >= 100) & (projection.samples[:, 1] <= 200))
         figure.canvas.draw()
@@ -1691,7 +1734,7 @@ def test_owned_projection_failure_releases_created_figure(stage: str, tmp_path: 
 
     options: dict[str, Path | Callable[[Figure], None] | dict[str, str | dict[str, int]]] = {}
     if stage == "render":
-        options["projection_options"] = {"good_options": {"invalid_artist_option": 1}}
+        options["projection_options"] = {"valid_options": {"invalid_artist_option": 1}}
     elif stage == "formatter":
         options["figure_formatter"] = formatter
     elif stage == "save":

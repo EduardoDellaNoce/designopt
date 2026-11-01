@@ -130,7 +130,7 @@ The protocol return types name these forms. `BottomUpMapping.response` and `Func
 `coerce_mapping_result` rejects a deficit record, such as `DesignEvaluation`.
 `finite=True` also rejects infinite measures. Surrogate regression training and surrogate predictions use it.
 
-An output group, also called a channel, is the performance or the physical-feasibility part of a result.
+Performance and physical feasibility each have their own matrix in a result.
 Its columns are requirements for deficits and measured quantities for measures.
 Both functions apply one shape rule to each returned group, implemented by `designopt.core.arrays.as_output_group`.
 For `n` requested designs:
@@ -144,7 +144,7 @@ For `n` requested designs:
 | Scalar, for one design | `(1, 1)` |
 
 For example, `coerce_mapping_result(([1.0, 2.0, 3.0], []), 3)` returns a `(3, 1)` performance matrix.
-Its physical-feasibility matrix has shape `(3, 0)`.
+Its physical feasibility matrix has shape `(3, 0)`.
 
 Any other shape raises `ValueError`. NaN always raises `ValueError`.
 A deficit group returned as `None` becomes `(n, 0)`: that group has no requirements.
@@ -171,13 +171,13 @@ A response vector becomes one output column for multiple samples, or one output 
 
 ### Mapping adapters
 
-`CallableMapping` wraps a system function and an optional separate physical-feasibility function.
+`CallableMapping` wraps a system function and an optional separate physical feasibility function.
 Each function has its own parameter payload, and metadata from both calls is retained.
 `FixedVariableMapping.from_mask` accepts a Boolean mask of the fixed variables.
 `transform_design_data` converts full bounds, an initial design, and component indices to the free-variable representation.
 `SurrogateMapping` presents fitted surrogate models as a mapping and retains each model's prediction details.
 `performance_trusted_range` and `feasibility_trusted_range` restrict each model to a `(2, n)` design box `[lower; upper]`.
-A design outside the box never reaches that model; it gets `+inf` in every measure column, and `SurrogateMappingOutput` marks it in a skipped-prediction mask.
+A design outside the box never reaches that model; it gets `+inf` in every measure column, and `SurrogateMappingMetadata` marks it in a skipped-prediction mask.
 The class documentation gives the recipe for the box of the training rows that meet every requirement. The box screens prediction range; it does not certify accuracy.
 `CallableMapping` and `SurrogateMapping` are frozen: a field cannot be reassigned after construction, so the construction checks hold for every call.
 They do not copy supplied functions, models, or parameter objects. A change to such a mutable object changes later responses.
@@ -197,7 +197,7 @@ This keeps the function available while removing independent values that cannot 
 `ContinuousVariableMapping.from_design_spaces` accepts `FunctionalDesignMapping` or a callable receiving functional designs.
 A `FunctionalDesignBatch` is a sequence of design rows.
 Each row is a tuple with one real-valued interpolation function per functional variable, instead of numeric values.
-Each supplied output group must return one measure row per design.
+Each supplied output must return one measure row per design.
 
 ## Geometry and region search
 
@@ -425,12 +425,12 @@ One `role` selects the callback convention:
 
 | `role` | Accepted callback result |
 | --- | --- |
-| `"scalar"` (default) | One scalar channel |
+| `"scalar"` (default) | One scalar output |
 | `"objective"` | Values, or `(values, metadata)` |
 | `"constraint"` | Inequalities, or `(inequalities, equalities[, metadata])` |
 
 Constraint results always contain an inequality grid and an equality grid.
-An absent equality channel keeps its coordinates without inventing equality values.
+An absent equality-constraint output keeps its coordinates without inventing equality values.
 `callback_options` supplies keyword arguments in every role.
 
 `integrate_runge_kutta` integrates an ordinary differential equation (ODE) over the supplied time points.
@@ -439,7 +439,7 @@ Integration uses the supplied time intervals and an explicit Runge–Kutta coeff
 The Dormand-Prince method therefore uses fixed steps and has no adaptive step-size control.
 For a single-time state query, `integrate_runge_kutta` returns the initial state without calling the derivative.
 To request validated auxiliary data at that time, set `evaluate_auxiliary_outputs=True`.
-For multiple times, the default `None` collects available auxiliary output groups and requires consistent output-group presence and shape.
+For multiple times, the default `None` collects available auxiliary outputs and requires consistent output presence and shape.
 The value `False` returns states alone.
 Each stage state and the final update scale every tableau coefficient by the step `h` before it weights a stage derivative.
 Partial sums then stay near the size of the state change, so a large derivative over a short interval does not overflow.
@@ -500,14 +500,18 @@ If recovery also fails, an exception group lists the retained backups for manual
 The contract does not provide process-crash recovery, reader isolation, or locks.
 `save_figure`, `save_print_figure`, and `save_gif_video_3d_azimuth_rotation` use this contract for their output sets.
 Caller-supplied figures remain open.
-After a failed export, `save_print_figure` restores figure size, background color, and properties selected through `figure_options`.
+After a failed export, `save_print_figure` restores changed, readable, settable figure properties.
+Resolution is restored before physical size. Layout aliases restore the saved engine and its settings.
 It does not store a graphical window position, so supported window movement can remain.
 Rotation export restores the original camera view.
+Its GIF writer stores all frames before writing, so `maximum_frame_count` bounds memory use.
 Matplotlib's `savefig_options` override basic export defaults, including dots per inch (DPI).
 The export functions write no reopenable figure files and change no global graphics defaults. Export portable formats instead.
 These are renderer, content type, page layout, paper-position mode, EPS language level, EPS preview, EPS color space, and the `eps-b&w` format.
 
 `RunArchive` creates a unique results folder below `root/RESULTS`, copies selected input files, and can capture console output.
+Pass `results_folder=path` for a direct destination: `path/folder_name/timestamp`.
+An example can enable this option without copying source files by leaving `archive_files` empty.
 `RESULTS` and its category folder must be ordinary directories below the resolved root. A symbolic link or Windows junction at either level raises `ValueError` before anything is written through it.
 Archive requests are relative paths resolved inside the search roots; links that leave a root are rejected.
 An archive update also rejects destination collisions and any link or Windows reparse point inside the archived `Files` tree.

@@ -402,6 +402,21 @@ def test_cross_validation_keeps_zero_entries_when_each_fold_has_positive_mass() 
     assert_allclose(result.metrics.rmse, [0], atol=1e-12)
 
 
+def test_model_selection_forwards_score_options_to_the_custom_loss() -> None:
+    """Apply custom loss settings to aligned prediction rows.
+
+    No inputs. Return None after checking a scaled absolute-error loss.
+    Regression: A custom scorer must receive score_options unchanged.
+    """
+
+    def scaled_absolute_error(true: np.ndarray, predicted: np.ndarray, *, scale: float) -> float:
+        """Return scale times the mean absolute error of aligned real measure matrices."""
+        return float(scale * np.mean(np.abs(true - predicted)))
+
+    policy = ModelSelectionPolicy(scorer=scaled_absolute_error, score_options={"scale": 3.0})
+    assert policy.score(np.array([[1.0], [3.0]]), np.array([[2.0], [6.0]])) == 6.0
+
+
 def test_model_selection_groups_and_weighted_loss_have_independent_expectations() -> None:
     """Groups stay together, and the weighted squared error of one output is 7.
 

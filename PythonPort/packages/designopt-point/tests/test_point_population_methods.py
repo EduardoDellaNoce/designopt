@@ -5,6 +5,8 @@ Explicit random number generators reproduce runs without changing shared random 
 Every evaluated and retained population stays in the box and keeps declared integer coordinates.
 Callback arguments and zero variation rates must keep operator inputs and evaluated work.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """

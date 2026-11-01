@@ -273,7 +273,7 @@ def test_gradient_vector_outputs() -> None:
     """
 
     def function(points: np.ndarray) -> np.ndarray:
-        """Evaluate two polynomial response channels for each design row.
+        """Evaluate two polynomial response outputs for each design row.
 
         Parameters
         ----------
@@ -382,13 +382,13 @@ def test_gradient_evaluation_adapter_preserves_empty_constraint_output() -> None
     -----
     The objective x**2 + y**2 has gradient [2, 4] at (1, 2).
 
-    Regression: Derivative adapters must retain empty constraint channels.
+    Regression: Derivative adapters must retain empty constraint outputs.
     """
 
     def adapter(
         function: Callable[[np.ndarray], np.ndarray], points: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Evaluate an objective and attach an empty constraint channel.
+        """Evaluate an objective and attach an empty constraint output.
 
         Parameters
         ----------
@@ -465,8 +465,8 @@ def test_hessian_of_a_quadratic_form() -> None:
     assert_allclose(result.gradient_values[:, 0], expected_gradient, atol=1e-8)
 
 
-def test_hessian_returns_analytic_result_for_each_tuple_channel() -> None:
-    """Check hessian returns analytic result for each tuple channel.
+def test_hessian_returns_analytic_result_for_each_tuple_output() -> None:
+    """Check hessian returns analytic result for each tuple output.
 
     No input arguments.
 
@@ -479,7 +479,7 @@ def test_hessian_returns_analytic_result_for_each_tuple_channel() -> None:
     -----
     The Hessians of x**2 + y**2 and 3 * (x**2 + y**2) are 2I and 6I.
 
-    Regression: Tuple-valued functions must keep separate analytic Hessians for each channel.
+    Regression: Tuple-valued functions must keep separate analytic Hessians for each output.
     """
     result = hessian(
         lambda rows: (np.sum(rows**2, axis=1), 3.0 * np.sum(rows**2, axis=1)), [[0.0, 0.0]]
@@ -547,7 +547,7 @@ def test_hessian_keeps_the_polynomial_exactness_of_its_stencil(
 
     Notes
     -----
-    The channels 1, x**2, and 1 + x**2 have curvatures 0, 2, 2 and zero slope at x = 0.
+    The outputs 1, x**2, and 1 + x**2 have curvatures 0, 2, 2 and zero slope at x = 0.
 
     The scaled stencil (-1e8, 0, 1e8) with step 1e-8 evaluates the same points as the unit stencil
     with step 1. Its second-derivative weights are the unit weights times 1e-16, so a filter scaled
@@ -559,8 +559,8 @@ def test_hessian_keeps_the_polynomial_exactness_of_its_stencil(
     Regression: Scaled and far-offset Hessian stencils must retain polynomial exactness.
     """
 
-    def channels(rows: np.ndarray) -> np.ndarray:
-        """Evaluate constant, quadratic, and shifted-quadratic response channels.
+    def outputs(rows: np.ndarray) -> np.ndarray:
+        """Evaluate constant, quadratic, and shifted-quadratic response outputs.
 
         Parameters
         ----------
@@ -580,7 +580,7 @@ def test_hessian_keeps_the_polynomial_exactness_of_its_stencil(
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        result = hessian(channels, [[0.0]], step_size=step_size, relative_points=relative_points)
+        result = hessian(outputs, [[0.0]], step_size=step_size, relative_points=relative_points)
     assert any("ill-conditioned" in str(item.message) for item in caught) is warns
     assert not isinstance(result, tuple)
     assert_allclose(result.values[0, :, 0, 0], [0.0, 2.0, 2.0], atol=1e-10)
@@ -613,7 +613,7 @@ def test_large_finite_constant_has_zero_axial_and_mixed_derivatives(retain_trace
     """
 
     def constant(points: np.ndarray) -> np.ndarray:
-        """Return two opposite constant response channels for every probe row.
+        """Return two opposite constant response outputs for every probe row.
 
         Parameters
         ----------

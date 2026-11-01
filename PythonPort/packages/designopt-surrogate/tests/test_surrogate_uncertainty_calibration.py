@@ -473,7 +473,7 @@ def test_score_search_records_checked_multioutput_classifications() -> None:
 def test_score_search_retains_infinite_selected_truth_and_metadata(
     measure_choice: str, lower: float, upper: float
 ) -> None:
-    """Calibration labels selected infinite truth and retains mapping channels and evidence.
+    """Calibration labels selected infinite truth and retains mapping measures and evidence.
 
     Parameters
     ----------
@@ -493,7 +493,7 @@ def test_score_search_retains_infinite_selected_truth_and_metadata(
     -----
     Truth is negative infinity for nonpositive designs and positive infinity otherwise. A finite
     lower limit rejects negative infinity. Disabled limits still reject positive infinity. The
-    unselected two-column channel does not determine these labels.
+    unselected two-column measures does not determine these labels.
 
     Regression: Prevent selected infinite truth from losing engineering labels or unselected
     mapping evidence.
@@ -555,7 +555,7 @@ def test_score_search_retains_infinite_selected_truth_and_metadata(
     assert selected is not None and selected.shape == (3, 1)
     assert other is not None and other.shape == (3, 2)
     assert np.isinf(selected).all()
-    assert record.mapping_metadata["evaluated_rows"] == record.evaluated_samples.shape[0]
+    assert record.response_metadata["evaluated_rows"] == record.evaluated_samples.shape[0]
 
 
 def test_uncertainty_search_checks_box_before_expensive_work() -> None:

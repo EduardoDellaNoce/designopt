@@ -4,6 +4,8 @@ Represent design samples as matrix rows and design variables as columns.
 Use nonpositive inequality residuals and zero equality residuals, with explicit acceptance
 tolerances.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -1208,7 +1210,7 @@ def normalize_constraint_matrix(
     ----------
     values : object | None
         Scalar, vector, or matrix residual output. ``None`` and ``[]`` are absent
-        channels; a matrix keeps its declared width even when there are no rows.
+        callbacks; a matrix keeps its declared width even when there are no rows.
     sample_count : int
         Number of requested samples. Supplied matrices must have this row count.
     name : str

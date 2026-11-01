@@ -375,11 +375,12 @@ def print_benchmark_statistics_table(
     print(header)
     print("-" * len(header))
     for result in results:
+        entry = BENCHMARK_REGISTRY[result.benchmark_key]
         for index, stats in enumerate(result.per_output):
             label = (
                 result.display_name
                 if len(result.per_output) == 1
-                else f"{result.display_name} [{index + 1}]"
+                else f"{result.display_name} [{entry.output_names[index]}]"
             )
             print(
                 f"{label:<{name_width}} {stats.mean:>10.3g} {stats.median:>10.3g} "
@@ -442,7 +443,10 @@ def plot_benchmark_1d(statistics: BenchmarkStatistics, *, figure: Figure | None 
         )
     axes.set_xlim(entry.design_space_lower_bound[0], entry.design_space_upper_bound[0])
     axes.set_xlabel("x")
-    axes.set_ylabel("f(x)")
+    output_name, output_unit = entry.output_names[0], entry.output_units[0]
+    axes.set_ylabel(
+        output_name if output_unit == "dimensionless" else f"{output_name} [{output_unit}]"
+    )
     axes.set_title(statistics.display_name)
     axes.grid(True, alpha=0.25)
     if np.isfinite(lower_limit) or np.isfinite(upper_limit):
@@ -519,7 +523,10 @@ def plot_benchmark_2d_surface(
     axes.set_ylim(entry.design_space_lower_bound[1], entry.design_space_upper_bound[1])
     axes.set_xlabel("$x_1$")
     axes.set_ylabel("$x_2$")
-    axes.set_zlabel("$f(x_1, x_2)$")
+    output_name, output_unit = entry.output_names[0], entry.output_units[0]
+    axes.set_zlabel(
+        output_name if output_unit == "dimensionless" else f"{output_name} [{output_unit}]"
+    )
     axes.set_title(statistics.display_name)
     axes.view_init(30, 45)
     return figure

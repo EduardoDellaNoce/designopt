@@ -2009,7 +2009,7 @@ def test_trimming_order_options_translate_order_preference_key() -> None:
 
     options = sso_stochastic_options(
         "box",
-        {"TrimmingOrderOptions": ("OrderPreference", "score-low-to-high")},
+        {"TrimmingOrderOptions": ("OrderPreference", "score-ascending")},
     )
     assert isinstance(options, BoxSsoOptions)
     assert options.trimming_orderer is not None
@@ -2018,7 +2018,7 @@ def test_trimming_order_options_translate_order_preference_key() -> None:
 
     both_options = sso_stochastic_options(
         "box",
-        {"TrimmingOrderOptions": ("OrderPreference", "score")},
+        {"TrimmingOrderOptions": ("OrderPreference", "score-ascending-then-descending")},
     )
     assert isinstance(both_options, BoxSsoOptions)
     assert both_options.trimming_orderer is not None
@@ -2026,14 +2026,25 @@ def test_trimming_order_options_translate_order_preference_key() -> None:
     np.testing.assert_array_equal(both_order, np.array([[0, 1], [1, 0]]))
 
 
-@pytest.mark.parametrize("spelling", ["score", "score-both"])
-def test_score_spellings_translate_only_in_batch_options(spelling: str) -> None:
-    """Batch tables translate "score" and "score-both" to BOTH; typed options reject them.
+@pytest.mark.parametrize(
+    ("spelling", "expected"),
+    [
+        ("score-ascending", TrimmingOrderMode.LOW_TO_HIGH),
+        ("score-descending", TrimmingOrderMode.HIGH_TO_LOW),
+        ("score-ascending-then-descending", TrimmingOrderMode.BOTH),
+    ],
+)
+def test_batch_options_read_the_score_order_names(
+    spelling: str, expected: TrimmingOrderMode
+) -> None:
+    """The score-order names of a batch option select the corresponding trimming order.
 
     Parameters
     ----------
     spelling : str
-        Batch-table score spelling translated to the typed BOTH trimming-order mode.
+        Score-order name read from a batch option.
+    expected : TrimmingOrderMode
+        Corresponding typed Python trimming-order member.
 
     Returns
     -------
@@ -2042,10 +2053,10 @@ def test_score_spellings_translate_only_in_batch_options(spelling: str) -> None:
 
     Notes
     -----
-    Regression: Prevents score-order spellings from bypassing the typed option boundary.
+    Regression: Keeps batch score-order names usable without changing the typed enum names.
     """
     translated = sso_stochastic_options("box", {"TrimmingOrder": spelling})
-    assert translated.trimming_order is TrimmingOrderMode.BOTH
+    assert translated.trimming_order is expected
     with pytest.raises(TypeError, match="TrimmingOrderMode"):
         BoxSsoOptions(trimming_order=spelling)  # type: ignore[arg-type]
 
@@ -2102,7 +2113,7 @@ def test_box_iteration_retains_only_requested_trace_fields() -> None:
             "MaxIterExploration": 1,
             "MaxIterConsolidation": 0,
             "UseAdaptiveGrowthRate": False,
-            "SaveIterationEvaluationOutputData": True,
+            "SaveIterationEvaluationMetadataData": True,
             "SaveIterationDesignScoreData": True,
             "SaveIterationIsPhysicallyFeasibleData": True,
             "SaveIterationCandidateBoxBeforeTrimData": True,
@@ -2117,7 +2128,7 @@ def test_box_iteration_retains_only_requested_trace_fields() -> None:
         rng=np.random.default_rng(2),
     )
     record = result.iterations[0]
-    assert record.evaluation_output == {"marker": 7}
+    assert record.evaluation_metadata == {"marker": 7}
     assert record.design_score is not None
     assert record.is_physically_feasible is not None
     assert record.box_before_trim is not None
@@ -2332,7 +2343,7 @@ def test_component_save_all_and_common_sampler_are_consumed() -> None:
     assert options.candidate_sampler is not None
     assert options.save_padding_samples
     assert options.save_evaluated_samples
-    assert options.save_evaluation_output
+    assert options.save_evaluation_metadata
     assert options.save_design_score
     assert options.save_is_good_performance
     assert options.save_is_physically_feasible

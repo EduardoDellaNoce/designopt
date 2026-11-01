@@ -597,10 +597,10 @@ def as_samples(value: object, *, name: str = "samples", finite: bool = True) -> 
 
 
 def as_output_group(value: object, n_sample: int, *, name: str, finite: bool = False) -> FloatArray:
-    """Convert one returned output group to a real matrix with one row per design.
+    """Convert one returned output to a real matrix with one row per design.
 
-    An output group, also called a channel, is the performance or the physical-feasibility part
-    of an evaluator or mapping result. Its columns are requirements for deficits and measured
+    Performance and physical feasibility each have their own matrix in an evaluator or
+    mapping result. Its columns are requirements for deficits and measured
     quantities for measures. For ``n_sample`` requested designs:
 
     - a matrix keeps its shape and must have ``n_sample`` rows;

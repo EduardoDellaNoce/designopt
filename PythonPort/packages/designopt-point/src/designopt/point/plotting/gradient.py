@@ -6,6 +6,8 @@ The detailed view distinguishes saved trial phases, selected steps, and failed n
 Animations update saved evidence. Optional background curves evaluate the stored objective or merit
 callback.
 
+Here, feasible means that the configured optimization constraints are satisfied.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
