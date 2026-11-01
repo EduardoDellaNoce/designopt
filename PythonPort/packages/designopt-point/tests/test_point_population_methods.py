@@ -2137,9 +2137,9 @@ def test_one_member_population_converges_on_best_objective_change() -> None:
 
     Notes
     -----
-    A mutation that moves the member by -0.1 improves the objective in every generation, so
-    the run continues to its iteration limit instead of claiming convergence after one
-    generation.
+    A mutation that moves the member by -0.1 improves the objective in every generation.
+    The run therefore continues to its iteration limit. It does not claim convergence
+    after one generation.
     """
 
     problem = OptimizationProblem.from_bounds(lambda points: points[:, 0], [[0.9]], [0.0], [1.0])

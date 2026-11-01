@@ -45,9 +45,9 @@ type JacobianFunction = Callable[[FloatArray], FloatArray]
 class LeastSquaresProblem(ImmutableArrayRecord):
     """Bounded residual minimization with one finite starting design.
 
-    Store one finite starting design, residual callbacks, optional design bounds, and an optional
-    cap on the residual callback rows. The methods minimize half the squared residual norm rather
-    than treating residual columns as separate objectives.
+    The problem stores one finite starting design, residual callbacks, optional design bounds, and
+    an optional cap on the residual callback rows. The methods minimize half the squared residual
+    norm rather than treating residual columns as separate objectives.
 
     The evaluator invokes the supplied residual function or object through function-call syntax.
     Such an object is callable; the evaluator invokes it as a callback.
@@ -64,7 +64,7 @@ class LeastSquaresProblem(ImmutableArrayRecord):
         One design vector, or a matrix containing exactly one row, inside ``bounds``.
     jacobian : callable | None
         Optional analytic derivative, mapping ``(n_variables,)`` to a finite
-        ``(n_residuals, n_variables)`` matrix. Otherwise use finite differences.
+        ``(n_residuals, n_variables)`` matrix. Otherwise the solvers use finite differences.
     name : str | None
         Optional descriptive name, preserved by the scalar adapter.
     bounds : Bounds | None
@@ -73,9 +73,8 @@ class LeastSquaresProblem(ImmutableArrayRecord):
         including finite-difference probes and line-search trials, stays inside the box.
     evaluation_budget : EvaluationBudget | None
         Optional cap ``total`` on the residual callback rows. Each residual call costs one row;
-        Each residual call costs one row; analytic Jacobian calls cost none. A row that does not
-        fit ends the run with ``MAX_EVALUATIONS`` at the last accepted design. None, or a total
-        of None, sets no cap.
+        analytic Jacobian calls cost none. A row that does not fit ends the run with
+        ``MAX_EVALUATIONS`` at the last accepted design. None, or a total of None, sets no cap.
     """
 
     residual: ResidualFunction
@@ -88,16 +87,19 @@ class LeastSquaresProblem(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate residual callbacks, bounds, and the budget, and keep one starting vector.
 
-        Require exactly one nonempty design and callable residual and optional Jacobian providers.
-        Require bounds with one interval per design variable that contain the starting design.
-        Residual methods build one local linear model at this starting design.
+        The method requires exactly one nonempty design and callable residual and optional
+        Jacobian providers. It requires bounds with one interval per design variable that contain
+        the starting design. Residual methods build one local linear model at this starting
+        design.
 
-        No explicit inputs. Use the initialized fields documented on :class:`LeastSquaresProblem`.
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`LeastSquaresProblem`.
 
         Returns
         -------
         None
-            Validate and initialize this LeastSquaresProblem instance in place. Return no value.
+            The method validates and initializes this LeastSquaresProblem instance in place. It
+            returns no value.
         """
         _normalize_real_fields(self)
         if not callable(self.residual):
@@ -125,8 +127,8 @@ class LeastSquaresProblem(ImmutableArrayRecord):
     def design_bounds(self) -> Bounds:
         """Design box of the solvers: ``bounds``, or infinite limits when ``bounds`` is None.
 
-        No explicit inputs. Read ``bounds``, ``initial_design`` from this LeastSquaresProblem
-        instance.
+        The property has no explicit inputs. It reads ``bounds`` and ``initial_design`` from this
+        LeastSquaresProblem instance.
 
         Returns
         -------
@@ -141,9 +143,9 @@ class LeastSquaresProblem(ImmutableArrayRecord):
     def evaluate_residuals(self, points: ArrayLike) -> FloatArray:
         """Evaluate finite residuals with one sample per row, rejecting ambiguous shapes.
 
-        Normalize inputs to design rows and return finite residual rows with at least one residual
-        column. For one sample, accept a residual vector and convert it to one row. Row alignment
-        keeps each residual vector attached to its evaluated design.
+        The method normalizes inputs to design rows and returns finite residual rows with at least
+        one residual column. For one sample, it accepts a residual vector and converts it to one
+        row. Row alignment keeps each residual vector attached to its evaluated design.
 
         Parameters
         ----------
@@ -173,8 +175,8 @@ class LeastSquaresProblem(ImmutableArrayRecord):
     def objective(self, points: FloatArray) -> FloatArray:
         """Return ``0.5 * sum(residual**2)`` per design for scalar solvers.
 
-        Return half the sum of squared residuals for each design row.
-        Reject arithmetic overflow so the scalar adapter remains finite.
+        The method returns half the sum of squared residuals for each design row.
+        It rejects arithmetic overflow, so the scalar adapter remains finite.
         Squaring combines residual magnitudes without cancellation between their signs.
 
         Parameters
@@ -202,13 +204,13 @@ class LeastSquaresProblem(ImmutableArrayRecord):
     def to_optimization_problem(self) -> OptimizationProblem:
         """Adapt to the common scalar problem with the same bounds and budget.
 
-        Return the equivalent scalar objective problem. Coordinates without bounds get explicitly
-        infinite limits. This conversion between residual and scalar problem interfaces is an
-        adapter. It supports common result inspection while residual solvers retain the original
-        residual structure.
+        The method returns the equivalent scalar objective problem. Coordinates without bounds get
+        explicitly infinite limits. This conversion between residual and scalar problem interfaces
+        is an adapter. It supports common result inspection while residual solvers retain the
+        original residual structure.
 
-        No explicit inputs. Read ``design_bounds``, ``evaluation_budget``, ``initial_design``,
-        ``name``, ``objective`` from this LeastSquaresProblem instance.
+        The method has no explicit inputs. It reads ``design_bounds``, ``evaluation_budget``,
+        ``initial_design``, ``name``, and ``objective`` from this LeastSquaresProblem instance.
 
         Returns
         -------
@@ -229,34 +231,37 @@ class LeastSquaresProblem(ImmutableArrayRecord):
 class LeastSquaresOptions(ImmutableArrayRecord):
     """Shared controls for residual-based local methods.
 
-    Set work limits, derivative controls, stopping thresholds, and iteration retention.
-    A stationary least-squares objective requires a small projected J.T @ r, even when residuals
-    are nonzero.
+    The options set work limits, derivative controls, stopping thresholds, and iteration
+    retention. A stationary least-squares objective requires a small projected J.T @ r, even when
+    residuals are nonzero.
 
-    ``gradient_tolerance`` (default ``1e-8``) is relative to the gradient at the start: a run
+    ``gradient_tolerance`` (default ``1e-8``) is relative to the gradient at the start. A run
     converges when ``||pg||_inf <= gradient_tolerance * max(1, ||pg0||_inf)``. Here ``pg`` is the
     projected gradient, ``J.T @ r`` with each component set to zero whose descent an active bound
     blocks, and ``pg0`` is its value at the initial design. Without active bounds ``pg`` is
     ``J.T @ r``. This is the only success criterion, and the methods test it before every
     attempted step. Below an initial gradient norm of one the threshold is absolute.
-    ``step_tolerance`` (default ``1e-12``) is the stop rule: a step with
+
+    ``step_tolerance`` (default ``1e-12``) is the stop rule. A step with
     ``||step|| <= step_tolerance * (1 + ||x||)`` requests the stationarity test at the resulting
     design. A failed test reports ``STALLED``. ``jacobian_step`` (default ``cbrt(eps)``) controls
-    relative central finite differences. ``max_iterations`` counts attempted steps (including
-    rejected ones); after the last permitted step the run ends with ``MAX_ITERATIONS`` without a
-    new Jacobian, unless the stop rule requested the stationarity test. ``history_stride``
-    retains first, latest, and stride-aligned records; ``history_limit`` (None or positive) keeps
-    only the most recent retained records; ``stop_callback`` observes every attempt. Counts and
-    ``n_iterations`` include every attempt. ``LeastSquaresProblem.evaluation_budget`` limits the
-    residual callback rows separately; a denied row reports ``MAX_EVALUATIONS``.
+    relative central finite differences.
 
-    Here, J is the residual Jacobian and r is the residual vector.
-    The infinity norm is the largest absolute component.
+    ``max_iterations`` counts attempted steps (including rejected ones). After the last permitted
+    step the run ends with ``MAX_ITERATIONS`` without a new Jacobian, unless the stop rule
+    requested the stationarity test. ``history_stride`` retains first, latest, and stride-aligned
+    records; ``history_limit`` (None or positive) keeps only the most recent retained records;
+    ``stop_callback`` observes every attempt. Counts and ``n_iterations`` include every attempt.
+    ``LeastSquaresProblem.evaluation_budget`` limits the residual callback rows separately; a
+    denied row reports ``MAX_EVALUATIONS``.
+
+    Here, J is the residual Jacobian and r is the residual vector, and eps is the float64 machine
+    epsilon. The infinity norm is the largest absolute component.
     Stationarity means no first-order objective decrease remains, even when residuals are nonzero.
-    The threshold is relative: it scales with the initial gradient norm when that norm exceeds one.
-    It keeps the test reachable for large residual scales, where finite-difference noise exceeds
-    an absolute ``1e-8``. Tradeoff: for an initial gradient norm above one, the test is looser
-    than an absolute threshold of the same value. The default ``1e-8`` is stricter than the
+    The relative threshold keeps the test reachable for large residual scales, where
+    finite-difference noise exceeds an absolute ``1e-8``. Tradeoff: for an initial gradient norm
+    above one, the test is looser than an absolute threshold of the same value. The default
+    ``1e-8`` is stricter than the
     ``1e-6`` of the scalar gradient methods, because residual methods converge fast near a
     solution with small residuals.
     """
@@ -272,15 +277,18 @@ class LeastSquaresOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate work, derivative, stopping, and retained-history controls.
 
-        Require discrete counts, finite nonnegative thresholds, and a positive Jacobian step.
-        Gradient tolerance certifies stationarity; step tolerance only identifies stalled movement.
+        The method requires discrete counts, finite nonnegative thresholds, and a positive
+        Jacobian step. Gradient tolerance certifies stationarity; step tolerance only identifies
+        stalled movement.
 
-        No explicit inputs. Use the initialized fields documented on :class:`LeastSquaresOptions`.
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`LeastSquaresOptions`.
 
         Returns
         -------
         None
-            Validate and initialize this LeastSquaresOptions instance in place. Return no value.
+            The method validates and initializes this LeastSquaresOptions instance in place. It
+            returns no value.
         """
         _normalize_real_fields(self)
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
@@ -317,12 +325,12 @@ class LeastSquaresResult(OptimizationResult):
 class _LeastSquaresEvaluator:
     """Count residual probes, enforce the row cap, and validate a fixed residual dimension.
 
-    Count residual and Jacobian evaluations and keep the residual width fixed.
+    The class counts residual and Jacobian evaluations and keeps the residual width fixed.
     Stable dimensions make Jacobian rows correspond to the same residual output groups at every
-    step. Before each residual call, reserve one row of ``evaluation_budget.total``. A row that
-    does not fit raises ``EvaluationBudgetExceededError`` without a call, so a denied row spends
-    no model work. Analytic Jacobian calls use no
-    row, because the cap counts the rows sent to the residual callback.
+    step. Before each residual call, the class reserves one row of ``evaluation_budget.total``. A
+    row that does not fit raises ``EvaluationBudgetExceededError`` without a call, so a denied row
+    spends no model work. Analytic Jacobian calls use no row, because the cap counts the rows sent
+    to the residual callback.
     """
 
     def __init__(self, problem: LeastSquaresProblem, relative_step: float) -> None:
@@ -338,8 +346,8 @@ class _LeastSquaresEvaluator:
         Returns
         -------
         None
-            Initialize residual and Jacobian counters. Leave the residual dimension unknown until
-            the first evaluation.
+            The method initializes residual and Jacobian counters. It leaves the residual
+            dimension unknown until the first evaluation.
         """
         self.problem = problem
         self.relative_step = relative_step
@@ -352,8 +360,9 @@ class _LeastSquaresEvaluator:
     def residual(self, point: FloatArray) -> FloatArray:
         """Evaluate one residual vector, including numerical-derivative probes.
 
-        Reserve one budget row, return the residual vector, and increase the residual evaluation
-        count. Reject width changes because the solver linearizes a fixed residual system.
+        The method reserves one budget row, returns the residual vector, and increases the
+        residual evaluation count. It rejects width changes because the solver linearizes a fixed
+        residual system.
 
         Parameters
         ----------
@@ -385,11 +394,11 @@ class _LeastSquaresEvaluator:
     def jacobian(self, point: FloatArray, residuals: FloatArray) -> FloatArray:
         """Evaluate or approximate the residual derivative with outputs in rows.
 
-        Use the analytic callback when supplied; otherwise approximate residual derivatives with
-        bound-aware finite differences. The stencil reuses the known residual vector at ``point``
-        as its base value, so it makes no residual call there.
-        Require one Jacobian row per residual and one column per design coordinate. Each
-        call adds one to the Jacobian count; numerical probes also add to the residual count.
+        The method uses the analytic callback when supplied; otherwise it approximates residual
+        derivatives with bound-aware finite differences. The stencil reuses the known residual
+        vector at ``point`` as its base value, so it makes no residual call there. The method
+        requires one Jacobian row per residual and one column per design coordinate. Each call
+        adds one to the Jacobian count; numerical probes also add to the residual count.
 
         Parameters
         ----------
@@ -428,11 +437,12 @@ class _LeastSquaresEvaluator:
     def counts(self) -> EvaluationCounts:
         """Expose sample and batch counts under the common result convention.
 
-        Report residual design evaluations as objective rows and batches, with Jacobian calls as
-        gradient work. One-point residual probes make row and batch counts equal.
+        The property reports residual design evaluations as objective rows and batches, with
+        Jacobian calls as gradient work. One-point residual probes make row and batch counts
+        equal.
 
-        No explicit inputs. Read ``jacobian_evaluations``, ``residual_evaluations`` from this
-        _LeastSquaresEvaluator instance.
+        The property has no explicit inputs. It reads ``jacobian_evaluations`` and
+        ``residual_evaluations`` from this _LeastSquaresEvaluator instance.
 
         Returns
         -------
@@ -450,9 +460,9 @@ class _LeastSquaresEvaluator:
 def _residual_cost(residual: FloatArray) -> float:
     """Compute the half-squared residual norm, rejecting arithmetic overflow.
 
-    Return half the residual inner product when it is finite.
-    Reject overflow because an infinite squared norm cannot provide a valid finite least-squares
-    objective.
+    The function returns half the residual inner product when it is finite.
+    It rejects overflow, because an infinite squared norm cannot provide a valid finite
+    least-squares objective.
 
     Parameters
     ----------

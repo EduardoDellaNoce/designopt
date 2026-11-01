@@ -1,13 +1,13 @@
 """Search a bounded scalar objective with Gaussian-process Bayesian optimization.
 
-Accept continuous design bounds, initial observations, and optional sampling,
+The function accepts continuous design bounds, initial observations, and optional sampling,
 training, and acquisition callbacks.
-Return the best callback-feasible design, all observations, fitted surrogate,
+It returns the best callback-feasible design, all observations, fitted surrogate,
 counts, and retained acquisition records.
-If no feasible observation exists, return the unconstrained observation minimum
+If no feasible observation exists, it returns the unconstrained observation minimum
 with separate feasibility evidence.
-Generate trial starts, optimize acquisition from each start, evaluate selected
-candidates, and refit the surrogate.
+It generates trial starts, optimizes acquisition from each start, evaluates selected
+candidates, and refits the surrogate.
 Expected improvement (EI) is the default acquisition; probability of
 improvement (PI) is available through ``acquisition_function=probability_of_improvement``.
 Success and converged require a feasible objective-threshold result.
@@ -16,52 +16,57 @@ completed budget, or no-new-design stop.
 
 The algorithm has four steps:
 
-1. Evaluate the initial designs and select the incumbent (best candidate so far): the lowest
-   objective among the feasible observations.
-2. Fit a Gaussian process (GP) to the newest ``max_training_samples`` observations (all by
-   default). Fit only when an acquisition iteration needs the model or ``retain_surrogates``
+1. The function evaluates the initial designs and selects the incumbent (best candidate so far):
+   the lowest objective among the feasible observations.
+2. It fits a Gaussian process (GP) to the newest ``max_training_samples`` observations (all by
+   default). It fits only when an acquisition iteration needs the model or ``retain_surrogates``
    asks for it.
-3. Optimize the acquisition from each trial start and evaluate the highest-ranked new
-   candidates. Update the incumbent from all observations.
-4. Stop at a feasible objective threshold, the iteration limit, no new candidate, a requested
-   stop, or a denied callback batch. Optionally evaluate the selected design once more
-   (``reevaluate_final_candidate``) and return that fresh observation.
+3. It optimizes the acquisition from each trial start and evaluates the highest-ranked new
+   candidates. It then updates the incumbent from all observations.
+4. The run stops at a feasible objective threshold, the iteration limit, no new candidate, a
+   requested stop, or a denied callback batch. Optionally the function evaluates the selected
+   design once more (``reevaluate_final_candidate``) and returns that fresh observation.
 
 An iteration whose acquisition search returns only known designs did real work: trial sampling
 and acquisition optimization. It counts in ``n_iterations`` and keeps a record with its trial
-points, candidates, and scores and empty evaluated arrays, and the run stops with
+points, candidates, and scores and empty evaluated arrays. The run then stops with
 NO_FEASIBLE_STEP. The stop callback receives this record too, as it receives every completed
 iteration. A true result then gives STOPPED.
 
-The default GP is the Bayesian-optimization standard: one isotropic
-squared-exponential kernel with a constant prior mean, fitted by maximum marginal likelihood on
-standardized inputs and responses. The fit chooses the length scale, the signal variance, and the
-noise variance; the constant mean is the generalized least-squares (GLS) coefficient of each
-covariance trial (a profile likelihood). The noise standard deviation has the lower bound
-``max(1e-3, 0.01 * std(y))`` in response units. The length scale and
-the signal standard deviation are at least ``1e-6``, which keeps the
-squared-exponential kernel finite; no setting has an upper bound. The search starts at the
-data-based values: length scale 1 on standardized designs, and signal and noise
-standard deviations ``std(y) / sqrt(2)``. The likelihood can have several local maxima, so the
-start decides which one the local search finds. Tradeoff: this start gives half of the response
-variance to noise, so on small data sets the fit can stop at a smoother, noisier model than a
-near-interpolating start, and acquisition choices change. The inputs follow the
-standardization rule: each design coordinate is centered by its mean and
-divided by its sample standard deviation, but a coordinate whose deviation is below ``sqrt(eps)``
-(about 1.49e-8) stays in design units. Standardized inputs make the length scale independent of
-the units of each coordinate with a larger deviation, and fitted variances make the uncertainty
-scale follow the responses. Expected improvement (EI) and probability of improvement (PI) use the
-predictive variance, and the marginal likelihood calibrates that variance; a search that minimizes
-a cross-validation loss would tune only the mean. Tradeoff: the default fits one kernel family; it
-does not search basis and kernel families with a nested hyperparameter search, so it is
-cheaper and less thorough. Each fit costs about n**3/3 operations per likelihood evaluation and
-8*n**2 bytes for n training rows; ``max_training_samples`` limits n.
+The default GP is the Bayesian-optimization standard: one isotropic squared-exponential kernel
+with a constant prior mean, fitted by maximum marginal likelihood on standardized inputs and
+responses. The fit chooses the length scale, the
+signal variance, and the noise variance. The constant mean is the generalized least-squares (GLS)
+coefficient of each covariance trial (a profile likelihood).
+
+The noise standard deviation has the lower bound ``max(1e-3, 0.01 * std(y))`` in response units.
+Here std is the sample standard deviation. The bound keeps the covariance well conditioned for
+nearly duplicate designs. The length scale and the signal standard deviation are at least
+``1e-6``, which keeps the kernel finite; no setting has an upper bound. The search starts at
+data-based values: length scale 1 on standardized designs, and signal and noise standard deviations
+``std(y) / sqrt(2)``. The likelihood can have several local maxima, so the start decides which
+one the local search finds. Tradeoff: this start gives half of the response variance to noise.
+On small data sets the fit can therefore stop at a smoother, noisier model than a
+near-interpolating start, and acquisition choices change.
+
+The inputs are standardized. Each design coordinate is centered by
+its mean and divided by its sample standard deviation. A coordinate whose deviation is below
+``sqrt(eps)`` stays in design units. Here eps is the float64 machine epsilon, and ``sqrt(eps)`` is
+about 1.49e-8. Standardized inputs make the length scale independent of the units of each
+coordinate with a larger deviation. Fitted variances make the uncertainty scale follow the
+responses. EI and PI use the predictive variance, and the marginal likelihood calibrates that
+variance. A search that minimizes a cross-validation loss would tune only the mean.
+
+Tradeoff: the default fits one kernel family. It does not search basis and kernel families with a
+nested hyperparameter search, so it is cheaper and less thorough. Each fit costs about
+n**3/3 operations per likelihood evaluation and 8*n**2 bytes for n training rows;
+``max_training_samples`` limits n.
 
 Acquisition uses the surrogate estimates to balance predicted improvement and uncertain regions.
 The exploration offset subtracts from the improvement target and halves after the first iteration
 by default. SciPy sequential least squares programming (SLSQP) is the default acquisition
 optimizer. Direct constraint checks or surrogate constraint means restrict acquisition; actual
-residuals qualify the incumbent. Retain the selected observation index and its original
+residuals qualify the incumbent. The result retains the selected observation index and its original
 constraint residuals. Repeated coordinates remain distinct observations; final qualification does
 not combine a recorded objective with a fresh constraint-only measurement. Surrogate mean
 constraints do not provide a probabilistic feasibility guarantee. BayesianIteration uses the
@@ -148,12 +153,13 @@ _START_FLOOR = 1e-3
 class BayesianOptions(ImmutableArrayRecord):
     """Configure Gaussian-process Bayesian sampling, acquisition, and retained evidence.
 
-    Default to ten initial rows, 30 acquisition iterations, 100 trial starts, and one newly
+    The defaults are ten initial rows, 30 acquisition iterations, 100 trial starts, and one newly
     evaluated candidate per iteration. Expected improvement uses initial_exploration=0.2 as an
     improvement-target offset. objective_threshold defaults to negative infinity; source constraints
-    retain their own tolerances unless constraint_tolerance overrides them. Deduplicate observations
-    by default, retain trial designs and surrogates, and keep every acquisition record.
-    use_surrogate_constraints=False evaluates constraints directly during acquisition optimization.
+    retain their own tolerances unless constraint_tolerance overrides them. By default the options
+    deduplicate observations, retain trial designs and surrogates, and keep every acquisition
+    record. use_surrogate_constraints=False evaluates constraints directly during acquisition
+    optimization.
     Each acquisition and hyperparameter solve has a 100-iteration default solver budget. These
     budgets control surrogate-guided exploration rather than an optimality certificate.
 
@@ -166,7 +172,7 @@ class BayesianOptions(ImmutableArrayRecord):
     of each one selects the data-based value of the training data (see
     :meth:`GaussianProcess.fit`). The same policy fits the objective GP and each surrogate
     constraint GP. Standardization makes predictions independent of the design and response
-    units: rescaling the coordinates or the responses rescales the predictions and changes
+    units. Rescaling the coordinates or the responses rescales the predictions and changes
     nothing else, provided every coordinate deviation stays at least ``sqrt(eps)``.
 
     Attributes
@@ -177,18 +183,19 @@ class BayesianOptions(ImmutableArrayRecord):
         False deduplicates initial designs and excludes known acquisition
         candidates. True enables explicit noisy repeated evaluations.
     history_stride : int
-        Retain the first and latest acquisition iterations, and every history_stride iterations.
-        A positive integer.
+        The history retains the first and latest acquisition iterations, and every history_stride
+        iterations. A positive integer.
     history_limit : int | None
         Optional nonnegative cap on retained acquisition records; zero stores no
         acquisition history while iteration counts and callbacks remain complete.
     retain_surrogates : bool
-        Retain the fitted models: the initial model, a refitted model per recorded acquisition
-        iteration, and the final model in the result. Default True. False stores no model and
+        True retains the fitted models: the initial model, a refitted model per recorded
+        acquisition iteration, and the final model in the result. Default True. False stores no
+        model and
         lets the solver skip every fit that no later acquisition needs, for example the fit
         after the last batch.
     retain_trial_points : bool
-        Retain trial and optimized candidate designs for acquisition plots.
+        Whether to retain trial and optimized candidate designs for acquisition plots.
     initial_evaluations : int
         Target initial observation count, including supplied designs;
         exact deduplication can reduce the evaluated count.
@@ -223,24 +230,24 @@ class BayesianOptions(ImmutableArrayRecord):
     noise : float | None
         Starting (or fixed) observation-noise variance in standardized response units. Finite
         and nonnegative when supplied; a fit raises a smaller start to the noise lower bound.
-        None (default) uses the data-based noise standard deviation ``max(1e-3, std(y) /
-        sqrt(2))``, raised to the noise lower bound plus ``1e-3`` for a fitted noise and to the
-        lower bound for a fixed noise. The noise is added to the kernel diagonal and to the
-        response predictive variance. Tradeoff: the data-based start gives half of the response
-        variance to noise, so on small data sets a fit can stop at a smoother, noisier model
-        than a near-interpolating start, and acquisition choices change.
+        None (default) uses the data-based noise standard deviation
+        ``max(1e-3, std(y) / sqrt(2))``. A fitted noise is raised to the noise lower bound plus
+        ``1e-3``, and a fixed noise to the lower bound. The noise is added to the kernel diagonal
+        and to the response predictive variance. Tradeoff: the data-based start gives half of the
+        response variance to noise. On small data sets a fit can therefore stop at a smoother,
+        noisier model than a near-interpolating start, and acquisition choices change.
     use_surrogate_constraints : bool
-        If true, constrain acquisition with predicted constraint means.
-        Otherwise, evaluate constraints directly. Actual residuals determine final
+        If true, acquisition uses predicted constraint means as constraints.
+        Otherwise, it evaluates constraints directly. Actual residuals determine final
         feasibility. Predicted means do not establish a feasibility probability.
     fit_hyperparameters : bool
         Whether the length scale, signal variance, and noise variance are refit by maximizing
         the marginal likelihood after each batch of evaluations. Default True. In the fit,
         the length scale (standardized design
         units) and the signal standard deviation (response units) are at least ``1e-6``, the
-        value that keeps the kernel finite, and the noise
-        standard deviation is at least ``noise_standard_deviation_lower_bound``. No setting has
-        an upper bound. The starting values do not limit the fitted settings.
+        value that keeps the kernel finite. The noise standard
+        deviation is at least ``noise_standard_deviation_lower_bound``. No setting has an upper
+        bound. The starting values do not limit the fitted settings.
     noise_standard_deviation_lower_bound : float | None
         Lower bound of the fitted noise standard deviation in response units. None (default)
         uses ``max(1e-3, 0.01 * std(y))`` of the training responses y.
@@ -265,15 +272,15 @@ class BayesianOptions(ImmutableArrayRecord):
         evaluates the objective and all constraints once more at the selected design after the
         loop, appends this fresh observation, and returns it. A fresh infeasible observation
         withdraws an earlier threshold success with status FINAL_FEASIBILITY_FAILED. A fresh
-        ``FinalFeasibilityFailed``); a fresh objective above the threshold withdraws it with
-        status FINAL_OBJECTIVE_THRESHOLD_FAILED. If the budget
+        objective above the threshold withdraws it with status
+        FINAL_OBJECTIVE_THRESHOLD_FAILED. If the budget
         denies the fresh observation, the result keeps the selected observation, ``feasible`` is
         None, and the status is MAX_EVALUATIONS. The fresh rows count toward the evaluation
         counts. This evidence matters for noisy or stateful objectives.
     stop_callback : StopCallback | None
         Optional callback called after each completed acquisition iteration, also after the
-        iteration that finds no unevaluated candidate. Return true to request termination. The
-        status is then STOPPED with ``success=False``, also when the incumbent or a fresh final
+        iteration that finds no unevaluated candidate. A true return value requests termination.
+        The status is then STOPPED with ``success=False``, also when the incumbent or a fresh
         final observation reaches ``objective_threshold``.
     """
 
@@ -305,18 +312,20 @@ class BayesianOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate acquisition budgets, kernel starting values, callbacks, and retention controls.
 
-        Require positive kernel starting values because fitting uses logarithmic coordinates.
-        Permit infinite objective thresholds and a zero history limit.
+        The method requires positive kernel starting values because fitting uses logarithmic
+        coordinates. It permits infinite objective thresholds and a zero history limit.
         Negative infinity disables threshold stopping.
         A zero history limit keeps callbacks and completed work without retained records.
-        Freeze the validated arrays and configuration.
+        The method freezes the validated arrays and configuration.
 
-        No explicit inputs. Use the initialized fields documented on :class:`BayesianOptions`.
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`BayesianOptions`.
 
         Returns
         -------
         None
-            Validate and initialize this BayesianOptions instance in place. Return no value.
+            The method validates and initializes this BayesianOptions instance in place. It
+            returns no value.
 
         Raises
         ------
@@ -384,7 +393,7 @@ class BayesianOptions(ImmutableArrayRecord):
 class BayesianIteration(IterationRecord):
     """Record one acquisition search, selected evaluation batch, and surrogate refit.
 
-    Use previous_surrogate and previous_best_value for the stored acquisition scores. surrogate
+    The stored acquisition scores come from previous_surrogate and previous_best_value. surrogate
     contains the model refitted after evaluated_points and evaluated_objectives are added.
     evaluation_offset counts all earlier observations independently of history retention.
     acquisition_uncertainty_kind identifies latent uncertainty for built-in improvement functions.
@@ -505,16 +514,17 @@ def bayesian_optimization(
 ) -> BayesianOptimizationResult:
     """Minimize a bounded scalar objective with a Gaussian process (GP) surrogate.
 
-    Use the supplied BayesianOptions or their defaults with continuous finite design bounds.
-    Preserve valid seeds, sample missing initial rows, and exclude exact repeats unless repeated
-    evaluations are enabled. Optimize expected or probability of improvement from trial starts and
-    evaluate the highest-ranked new candidates. Use SciPy sequential least squares programming
-    (SLSQP) for acquisition optimization unless a callback replaces it. Return observations, the
-    best callback-feasible candidate, fitted models, and acquisition history. If no observation is
-    feasible, use the unconstrained observation minimum with separate failure evidence. Actual
-    constraint residuals qualify feasible threshold success; surrogate predictions alone cannot
-    certify it. Final feasibility uses the selected observation's original residuals. A repeated
-    coordinate cannot replace that observation's objective or constraints.
+    The function uses the supplied BayesianOptions or their defaults with continuous finite design
+    bounds. It preserves valid seeds, samples missing initial rows, and excludes exact repeats
+    unless repeated evaluations are enabled. It optimizes expected or probability of improvement
+    from trial starts and evaluates the highest-ranked new candidates. It uses SciPy sequential
+    least squares programming (SLSQP) for acquisition optimization unless a callback replaces it.
+    The function returns observations, the best callback-feasible candidate, fitted models, and
+    acquisition history. If no observation is feasible, it uses the unconstrained observation
+    minimum with separate failure evidence. Actual constraint residuals qualify feasible
+    threshold success; surrogate predictions alone cannot certify it. Final feasibility uses the
+    selected observation's original residuals. A repeated coordinate cannot replace that
+    observation's objective or constraints.
 
     A surrogate is a predictive model fitted to objective observations. An acquisition function
     scores where to evaluate next using predicted improvement and uncertainty. Expected improvement
@@ -530,22 +540,22 @@ def bayesian_optimization(
         controls; :class:`BayesianOptions` defaults are used when omitted.
     sampling_function : BayesianSampler | None
         Optional ``(bounds, count, rng, phase) -> samples`` callback.
-        phase is 'initial' or 'trial'. Return finite real in-box designs with
+        phase is 'initial' or 'trial'. The callback returns finite real in-box designs with
         shape ``(count, n_variables)``. A zero count does not call the sampler.
-        If omitted, sample uniformly within bounds.
+        If omitted, the function samples uniformly within bounds.
     acquisition_function : AcquisitionFunction | None
         Optional ``(points, model, current_best, exploration) -> scores`` callback.
-        Accept one design vector or sample-major design rows. Return one finite
+        The callback accepts one design vector or sample-major design rows. It returns one finite
         nonnegative score per design. Larger scores receive higher selection priority.
-        If omitted, use :func:`expected_improvement`. Pass
+        If omitted, the function uses :func:`expected_improvement`. Pass
         ``acquisition_function=probability_of_improvement`` to use probability of improvement.
     acquisition_optimizer : AcquisitionOptimizer | None
         Optional ``(negative_acquisition, start, bounds, constraints) -> design``
-        callback. start is a copy. Minimize the supplied scalar and return a finite
+        callback. start is a copy. The callback minimizes the supplied scalar and returns a finite
         real vector with shape ``(n_variables,)``. The method clips the design
         to bounds before scoring it. constraints is a tuple of SciPy dictionaries:
         inequalities require nonnegative values, and equalities require zero values.
-        If omitted, use sequential least squares programming (SLSQP).
+        If omitted, the function uses sequential least squares programming (SLSQP).
     exploration_update : ExplorationUpdate | None
         Optional callback returning the next nonnegative exploration offset from
         its initial value, current value, and one-based (first index is 1) iteration. By default the
@@ -556,14 +566,15 @@ def bayesian_optimization(
         they are the newest ``options.max_training_samples`` observations. options is the
         BayesianOptions record. The model must satisfy :class:`SurrogateModel`: it needs a
         callable ``predict(points, *, uncertainty_kind)`` that returns a
-        :class:`GaussianProcessPrediction`. If omitted, use :meth:`GaussianProcess.fit`.
+        :class:`GaussianProcessPrediction`. If omitted, the function uses
+        :meth:`GaussianProcess.fit`.
 
     Returns
     -------
     BayesianOptimizationResult
         Best callback-feasible design, or the observation minimum when none is feasible.
-        Include observations, constraints, the fitted surrogate, status, and history. A fresh
-        final observation (``reevaluate_final_candidate``) is the last observation row. A
+        The result includes observations, constraints, the fitted surrogate, status, and history.
+        A fresh final observation (``reevaluate_final_candidate``) is the last observation row. A
         denied initial batch returns the first planned design with a NaN objective, no
         observation (``selected_observation_index=None``), and status MAX_EVALUATIONS.
 
@@ -775,8 +786,8 @@ def bayesian_optimization(
                 break
         if not selected_points:
             # The acquisition search ran, but every candidate is already evaluated. Count and
-            # record this iteration: its trial points,
-            # candidates, and scores explain the stop. The incumbent and the model stay.
+            # record this iteration: its trial points, candidates, and scores explain the
+            # stop. The incumbent and the model stay.
             completed_iterations = iteration
             current_record = BayesianIteration(
                 iteration=iteration,
@@ -984,9 +995,10 @@ def bayesian_optimization(
 class GaussianProcessPrediction(ImmutableArrayRecord):
     """Store aligned predictive means, standard deviations, and the uncertainty kind.
 
-    Require finite one-dimensional arrays with equal shape and nonnegative deviations. Response
-    uncertainty includes observation noise; latent uncertainty describes the underlying process. The
-    named quantity prevents acquisition and plots from silently mixing these two variances.
+    The record requires finite one-dimensional arrays with equal shape and nonnegative deviations.
+    Response uncertainty includes observation noise; latent uncertainty describes the underlying
+    process. The named quantity prevents acquisition and plots from silently mixing these two
+    variances.
 
     Attributes
     ----------
@@ -1005,17 +1017,18 @@ class GaussianProcessPrediction(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate and freeze aligned scalar prediction vectors.
 
-        Require finite means, nonnegative finite deviations, and a response or latent uncertainty
-        label. Reject inconsistent shapes before the predictions reach acquisition or plotting code.
+        The method requires finite means, nonnegative finite deviations, and a response or latent
+        uncertainty label. It rejects inconsistent shapes before the predictions reach acquisition
+        or plotting code.
 
-        No explicit inputs. Use the initialized fields documented on
+        The method has no explicit inputs. It reads the initialized fields documented on
         :class:`GaussianProcessPrediction`.
 
         Returns
         -------
         None
-            Validate and initialize this GaussianProcessPrediction instance in place. Return no
-            value.
+            The method validates and initializes this GaussianProcessPrediction instance in
+            place. It returns no value.
         """
         mean = as_float_array(self.mean, name="mean")
         deviation = as_float_array(self.standard_deviation, name="standard_deviation")
@@ -1038,14 +1051,16 @@ class GaussianProcessPrediction(ImmutableArrayRecord):
 class GaussianProcess(ImmutableArrayRecord):
     """Fit a read-only Gaussian process (GP) with a constant mean on standardized data.
 
-    Behavior. Store finite design rows and one finite scalar response per row. Standardize each
-    design coordinate, ``u = (x - center_x) / scale_x``: the
-    center is the mean and the scale is the sample standard deviation, but a coordinate whose
-    deviation is below ``sqrt(eps)`` (about 1.49e-8, for example with one training row) keeps
-    center 0 and scale 1. Standardize the responses, ``t = (y - mean_y) / std_y``; a zero
-    response standard deviation becomes one. The same input transformation serves the
-    likelihood fit, the model construction, and the predictions. Model ``t`` as a constant mean
-    ``beta`` plus a zero-mean GP with the isotropic squared-exponential covariance
+    Behavior. The model stores finite design rows and one finite scalar response per row. It
+    standardizes each design coordinate,
+    ``u = (x - center_x) / scale_x``. The center is the mean and the scale is the sample standard
+    deviation. A coordinate whose deviation is below ``sqrt(eps)`` (about 1.49e-8, for example
+    with one training row) keeps center 0 and scale 1. The model standardizes the responses,
+    ``t = (y - mean_y) / std_y``; a zero response standard deviation becomes one. The same input
+    transformation serves the likelihood fit, the model construction, and the predictions.
+
+    The model treats ``t`` as a constant mean ``beta`` plus a zero-mean GP with the isotropic
+    squared-exponential covariance
     ``k(u, u') = signal_variance * exp(-0.5 * ||u - u'||**2 / length_scale**2)`` and independent
     observation noise of variance ``noise``. For the given covariance, ``beta`` is the generalized
     least-squares (GLS) coefficient ``(1' K^-1 t) / (1' K^-1 1)`` with ``K = k(U, U) + noise * I``.
@@ -1057,7 +1072,7 @@ class GaussianProcess(ImmutableArrayRecord):
     covariance. Isotropic means one distance scale is shared by all standardized coordinates.
     Standardized inputs make that length scale independent of the design units. The ``sqrt(eps)``
     threshold keeps the rounding noise of a constant coordinate from becoming a
-    unit spread; the center has no effect on predictions, because the kernel depends only on
+    unit spread. The center has no effect on predictions, because the kernel depends only on
     coordinate differences. Standardized responses make ``signal_variance`` and ``noise``
     multiples of the response variance, so the uncertainty scale follows the data. Response
     standardization adds no hidden intercept: the GLS coefficient absorbs any constant shift
@@ -1122,17 +1137,19 @@ class GaussianProcess(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Standardize the data, profile the constant mean, and freeze the fitted model.
 
-        Steps: validate the data and the covariance settings; standardize the inputs
-        and the responses by their means and deviations; factor the covariance;
-        compute the GLS constant ``beta`` and the prediction weights ``K^-1 (t - beta)``; record
-        the profile log marginal likelihood.
+        Steps: the method validates the data and the covariance settings. It standardizes the
+        inputs and the responses by their means and deviations. It factors
+        the covariance and computes the GLS constant ``beta`` and the prediction weights
+        ``K^-1 (t - beta)``. It records the profile log marginal likelihood.
 
-        No explicit inputs. Use the initialized fields documented on :class:`GaussianProcess`.
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`GaussianProcess`.
 
         Returns
         -------
         None
-            Validate and initialize this GaussianProcess instance in place. Return no value.
+            The method validates and initializes this GaussianProcess instance in place. It
+            returns no value.
 
         Raises
         ------
@@ -1182,8 +1199,8 @@ class GaussianProcess(ImmutableArrayRecord):
     def signal_standard_deviation(self) -> float:
         """Prior signal standard deviation in response units, ``std_y * sqrt(signal_variance)``.
 
-        No explicit inputs. Read ``_response_scale``, ``signal_variance`` from this GaussianProcess
-        instance.
+        The property has no explicit inputs. It reads ``_response_scale`` and ``signal_variance``
+        from this GaussianProcess instance.
 
         Returns
         -------
@@ -1196,7 +1213,8 @@ class GaussianProcess(ImmutableArrayRecord):
     def noise_standard_deviation(self) -> float:
         """Observation-noise standard deviation in response units, ``std_y * sqrt(noise)``.
 
-        No explicit inputs. Read ``_response_scale``, ``noise`` from this GaussianProcess instance.
+        The property has no explicit inputs. It reads ``_response_scale`` and ``noise`` from this
+        GaussianProcess instance.
 
         Returns
         -------
@@ -1209,8 +1227,8 @@ class GaussianProcess(ImmutableArrayRecord):
     def constant_mean(self) -> float:
         """GLS constant mean in response units, ``mean_y + std_y * beta``.
 
-        No explicit inputs. Read ``_beta``, ``_response_mean``, ``_response_scale`` from this
-        GaussianProcess instance.
+        The property has no explicit inputs. It reads ``_beta``, ``_response_mean``, and
+        ``_response_scale`` from this GaussianProcess instance.
 
         Returns
         -------
@@ -1224,14 +1242,14 @@ class GaussianProcess(ImmutableArrayRecord):
     ) -> GaussianProcessPrediction:
         """Return posterior means and deviations for finite query design rows.
 
-        Normalize a single vector to one query row and require the training variable width.
-        Standardize the queries with the training center and scale (the input rule of
-        the training designs), predict in standardized units, and convert the mean and the
-        standard deviation back to response units. Default uncertainty_kind='response' adds
-        observation noise to latent posterior variance. For 'latent', report the variance of the
-        underlying process instead. Clip small negative
-        calculated latent variances to zero before taking square roots. Cross-covariance and the
-        fitted Cholesky solve condition predictions on the stored observations.
+        The method normalizes a single vector to one query row and requires the training variable
+        width. It standardizes the queries with the training center and scale (the
+        input rule of the training designs). It predicts in standardized units and converts the mean
+        and the standard deviation back to response units. The default uncertainty_kind='response'
+        adds observation noise to latent posterior variance. For 'latent', the method reports the
+        variance of the underlying process instead. It clips small negative calculated latent
+        variances to zero before taking square roots. Cross-covariance and the fitted Cholesky
+        solve condition predictions on the stored observations.
 
         Posterior predictions condition the model on the stored observations.
         Cross-covariance measures dependence between query and training designs.
@@ -1284,15 +1302,15 @@ class GaussianProcess(ImmutableArrayRecord):
 
         The marginal likelihood is the probability density of the observed responses under the
         GP, after integrating over the unknown function values. Its logarithm combines the data
-        fit ``-0.5 * r' K^-1 r`` (residual ``r = t - beta``), the covariance size
-        ``-0.5 * log(det(K))``, and the Gaussian normalization ``-0.5 * n * log(2 * pi)``.
+        fit ``-0.5 * r' K^-1 r`` (residual ``r = t - beta``). It also contains the covariance size
+        ``-0.5 * log(det(K))`` and the Gaussian normalization ``-0.5 * n * log(2 * pi)``.
         Profile means that the constant ``beta`` is the GLS coefficient of the same covariance.
         The value is reported in response units: the standardized value minus
         ``n * log(std_y)``, the change-of-variables term of the response scaling. This term does
         not depend on the covariance settings, so both forms rank models the same way.
 
-        No explicit inputs. Read ``_log_likelihood``, ``_response_scale``, ``training_values`` from
-        this GaussianProcess instance.
+        The property has no explicit inputs. It reads ``_log_likelihood``, ``_response_scale``,
+        and ``training_values`` from this GaussianProcess instance.
 
         Returns
         -------
@@ -1320,30 +1338,32 @@ class GaussianProcess(ImmutableArrayRecord):
         """Construct a Gaussian process (GP) and optionally fit its covariance settings.
 
         Behavior. A setting left at None starts at the data-based value of
-        the training data (step 2). If optimize_hyperparameters is False, return the model with
-        these settings. Otherwise maximize the profile log marginal likelihood over the length
-        scale, the signal variance, and the noise variance (type-II maximum likelihood):
+        the training data (step 2). If optimize_hyperparameters is False, the method returns the
+        model with these settings. Otherwise it maximizes the profile log marginal likelihood over
+        the length scale, the signal variance, and the noise variance (type-II maximum
+        likelihood):
 
-        1. Standardize the responses and find the noise lower bound in response units.
-        2. Choose the start of each setting that is None, with the data-based rule:
-           length scale ``max(1e-3, mean column standard deviation of the standardized
-           designs)``, which is 1 unless a coordinate is near-constant; signal standard
-           deviation ``max(1e-3, std(y) / sqrt(2))``; noise standard deviation
-           ``max(1e-3, std(y) / sqrt(2))``, raised to the noise lower bound plus ``1e-3`` for a
-           fitted noise and to the lower bound for a fixed noise. Convert both deviations to
-           standardized variances, ``(deviation / std_y)**2``.
-        3. Convert the lower limits from response units to standardized variances: the noise
-           lower bound to ``(bound / std_y)**2`` and the signal standard deviation floor
-           ``1e-6`` to ``(1e-6 / std_y)**2``. The length-scale floor is ``1e-6`` in
+        1. The method standardizes the responses and finds the noise lower bound in response
+           units.
+        2. It chooses the start of each setting that is None, with the data-based
+           rule. The length scale is ``max(1e-3, mean column standard deviation of the
+           standardized designs)``, which is 1 unless a coordinate is near-constant. The signal
+           standard deviation is ``max(1e-3, std(y) / sqrt(2))``. The noise standard deviation
+           is ``max(1e-3, std(y) / sqrt(2))``, raised to the noise lower bound plus ``1e-3`` for
+           a fitted noise and to the lower bound for a fixed noise. It converts both deviations
+           to standardized variances, ``(deviation / std_y)**2``.
+        3. It converts the lower limits from response units to standardized variances. The noise
+           lower bound becomes ``(bound / std_y)**2`` and the signal standard deviation floor
+           ``1e-6`` becomes ``(1e-6 / std_y)**2``. The length-scale floor is ``1e-6`` in
            standardized design units.
-        4. Raise starting values below these floors to the floors and construct the starting
+        4. It raises starting values below these floors to the floors and constructs the starting
            model.
-        5. Minimize the negative profile log marginal likelihood over the logarithms of the
+        5. It minimizes the negative profile log marginal likelihood over the logarithms of the
            three settings with bounded limited-memory Broyden-Fletcher-Goldfarb-Shanno
            (L-BFGS-B), a quasi-Newton method that approximates curvature from gradient changes.
            The search has the floors as lower bounds and no upper bounds.
-        6. Return the fitted model only when its likelihood is not worse than the starting
-           model; otherwise return the starting model.
+        6. It returns the fitted model only when its likelihood is not worse than the starting
+           model; otherwise it returns the starting model.
 
         Theory. The marginal likelihood calibrates the predictive variance that expected and
         probability of improvement use. Logarithmic coordinates keep every setting positive.
@@ -1352,17 +1372,20 @@ class GaussianProcess(ImmutableArrayRecord):
         lower bound ``max(1e-3, 0.01 * std(y))`` keeps the covariance well conditioned for
         nearly duplicate
         designs. ``std(y)`` uses the n - 1 denominator and is zero for one row. The fitted noise
-        has no upper bound. The starting values only set where the search
-        begins; they do not constrain the fitted settings. The marginal likelihood can have
-        several local maxima, for example a noise-dominated smooth fit and a near-interpolating
-        fit, and a local search finds the one near its start. The data-based start gives half
-        of the response variance to the signal and half to the noise. Without a fit, these
-        start values are the fixed default. The ``1e-3`` offset of a fitted noise start keeps
-        the search from beginning on its lower bound. The
-        acceptance rule guards against an optimizer that stops at a worse point. Without upper
-        bounds, a likelihood that keeps rising toward a very long length scale or a very large
-        signal variance can move the search far; a setting whose covariance cannot be factored
-        scores the largest float64 value, so the search retreats from it.
+        has no upper bound.
+
+        The starting values only set where the search begins; they do not constrain the fitted
+        settings. The marginal likelihood can have several local maxima, for example a
+        noise-dominated smooth fit and a near-interpolating fit. A local search finds the one near
+        its start. The data-based start gives half of the response variance to the signal and
+        half to the noise, a neutral start between a smooth noisy model and an interpolating
+        one. Without a fit, these start values are the fixed default. The ``1e-3`` offset of a
+        fitted noise start keeps the search from beginning on its lower bound.
+        The acceptance rule guards against an optimizer that stops at a worse point.
+
+        Without upper bounds, a likelihood that keeps rising toward a very long length scale or a
+        very large signal variance can move the search far. A setting whose covariance cannot be
+        factored scores the largest float64 value, so the search retreats from it.
 
         Parameters
         ----------
@@ -1382,7 +1405,7 @@ class GaussianProcess(ImmutableArrayRecord):
             bound.
         optimize_hyperparameters : bool
             Whether to fit the three settings by maximum marginal likelihood. If False, the
-            supplied values are used unchanged, without the floors or the noise lower bound; a
+            supplied values are used unchanged, without the floors or the noise lower bound. A
             None setting uses its data-based start.
         noise_standard_deviation_lower_bound : float | None
             Finite nonnegative lower bound of the fitted noise standard deviation in response
@@ -1581,8 +1604,8 @@ def _input_standardization(points: FloatArray) -> tuple[FloatArray, FloatArray]:
 def _response_standardization(values: FloatArray) -> tuple[float, float, float]:
     """Return the mean and scale statistics that standardize the GP responses.
 
-    Use the sample mean and the sample standard deviation with the n - 1 denominator.
-    One row has no spread, so its standard deviation is zero. Only a zero
+    The function uses the sample mean and the sample standard deviation with the n - 1
+    denominator. One row has no spread, so its standard deviation is zero. Only a zero
     standard deviation gives the scale one, which leaves the responses unscaled. The response
     scale also converts the noise and signal settings between standardized and response units.
 
@@ -1626,7 +1649,7 @@ def _hyperparameter_start_values(
     """Return the data-based start of the three covariance settings.
 
     Behavior. The length scale is ``max(1e-3, mean(std(u_j)))`` over the columns ``u_j`` of the
-    standardized designs: 1 when every coordinate is rescaled, smaller when a near-constant
+    standardized designs. It is 1 when every coordinate is rescaled, smaller when a near-constant
     coordinate stays in design units, and ``1e-3`` for one row. The signal and noise standard
     deviations are ``max(1e-3, std(y) / sqrt(2))`` in response units. A fitted noise starts at
     least ``noise_floor + 1e-3``, a fixed noise at least ``noise_floor``. The two deviations are
@@ -1682,8 +1705,9 @@ def _hyperparameter_start_values(
 def _squared_exponential(left: FloatArray, right: FloatArray, length_scale: float) -> FloatArray:
     """Return the unit-amplitude squared-exponential correlation matrix of two row sets.
 
-    Evaluate ``exp(-0.5 * ||left_i - right_j||**2 / length_scale**2)`` with one coordinate at a
-    time, so no three-dimensional difference array is stored. Nearby designs have a correlation
+    The function evaluates ``exp(-0.5 * ||left_i - right_j||**2 / length_scale**2)`` with one
+    coordinate at a time, so no three-dimensional difference array is stored. Nearby designs have
+    a correlation
     near one; distant designs have a correlation near zero. A query far outside the data can
     overflow the squared distance to infinity, whose correlation zero is the correct limit.
 
@@ -1716,10 +1740,10 @@ def _constant_mean_fit(
 ) -> tuple[tuple[FloatArray, bool], float, FloatArray, float]:
     """Factor one GP covariance and profile its constant mean by generalized least squares.
 
-    Steps: build ``K = signal_variance * R + noise * I`` with the squared-exponential
-    correlation R; factor ``K = L L'``; compute the GLS constant
-    ``beta = (1' K^-1 t) / (1' K^-1 1)`` and the weights ``alpha = K^-1 (t - beta)``; evaluate
-    the profile log marginal likelihood
+    Steps: the function builds ``K = signal_variance * R + noise * I`` with the
+    squared-exponential correlation R and factors ``K = L L'``. It computes the GLS constant
+    ``beta = (1' K^-1 t) / (1' K^-1 1)`` and the weights ``alpha = K^-1 (t - beta)``. Then it
+    evaluates the profile log marginal likelihood
     ``-0.5 * (t - beta)' alpha - sum(log(diag(L))) - 0.5 * n * log(2 * pi)``. The middle term
     equals ``-0.5 * log(det(K))``. GLS weights each residual by the inverse covariance, so
     correlated observations count less than independent ones.
@@ -1787,10 +1811,11 @@ def _negative_profile_log_likelihood(
 ) -> float:
     """Return the minimization score of logarithmic Gaussian-process (GP) settings.
 
-    Exponentiate log_parameters to obtain the positive length scale, signal variance, and noise
-    variance. Negate the profile log marginal likelihood of :func:`_constant_mean_fit`. A
-    singular covariance or a result outside the float64 range returns the largest finite float64
-    value, so the bounded optimizer rejects that setting without an exception.
+    The function exponentiates log_parameters to obtain the positive length scale, signal
+    variance, and noise variance. It negates the profile log marginal likelihood of
+    :func:`_constant_mean_fit`. A singular covariance or a result outside the float64 range
+    returns the largest finite float64 value, so the bounded optimizer rejects that setting
+    without an exception.
 
     Parameters
     ----------
@@ -1876,19 +1901,19 @@ def expected_improvement(
 ) -> FloatArray:
     """Return expected improvement (EI) for minimization at each query design.
 
-    Request latent Gaussian-process uncertainty, which excludes observation noise. Define
-    improvement as current_best minus predicted mean minus exploration. When the deviation is
-    positive, use Gaussian cumulative-probability and density terms. For exactly zero deviation,
-    return the positive part of the improvement. For finite valid inputs, EI is nonnegative and
-    uses objective-value units. The outer optimizer validates its nonnegative exploration policy;
-    this helper converts real scalar inputs without that policy check.
+    The function requests latent Gaussian-process uncertainty, which excludes observation noise.
+    It defines improvement as current_best minus predicted mean minus exploration. When the
+    deviation is positive, it uses Gaussian cumulative-probability and density terms. For exactly
+    zero deviation, it returns the positive part of the improvement. For finite valid inputs, EI
+    is nonnegative and uses objective-value units. The outer optimizer validates its nonnegative
+    exploration policy; this helper converts real scalar inputs without that policy check.
 
     Expected improvement averages the positive improvement over the Gaussian predicted-value
     distribution. A zero-uncertainty prediction instead has one fixed possible value. The Gaussian
     formula is exact for every positive deviation, so no absolute cutoff in objective units is
     used: such a cutoff would depend on the objective scale. A tiny deviation gives a standardized
-    improvement ``z = +/-inf``; ``Phi(+/-inf)`` is one or zero and ``phi(+/-inf)`` is zero, so the
-    formula reaches the deterministic limit without NaN.
+    improvement ``z = +/-inf``. Then ``Phi(+/-inf)`` is one or zero and ``phi(+/-inf)`` is zero.
+    The formula therefore reaches the deterministic limit without NaN.
 
     Parameters
     ----------
@@ -1936,16 +1961,16 @@ def probability_of_improvement(
 ) -> FloatArray:
     """Return minimization probability of improvement (PI) for each query design.
 
-    Request latent Gaussian-process uncertainty and subtract exploration from the improvement
-    target. For positive deviation, use the Gaussian probability of beating that target. For
-    exactly zero deviation, return one for strictly positive improvement and zero for no
-    improvement. For finite valid inputs, results lie in [0, 1]. The outer optimizer validates its
-    exploration policy; this helper only converts its scalar inputs.
+    The function requests latent Gaussian-process uncertainty and subtracts exploration from the
+    improvement target. For positive deviation, it uses the Gaussian probability of beating that
+    target. For exactly zero deviation, it returns one for strictly positive improvement and zero
+    for no improvement. For finite valid inputs, results lie in [0, 1]. The outer optimizer
+    validates its exploration policy; this helper only converts its scalar inputs.
 
     The probability integrates predicted values below the improvement target.
     With zero uncertainty, the prediction either beats that target or does not. The Gaussian
-    formula is exact for every positive deviation; a tiny deviation gives ``z = +/-inf`` and
-    ``Phi(z)`` in {0, 1}, the deterministic limit, while zero improvement gives one half.
+    formula is exact for every positive deviation. A tiny deviation gives ``z = +/-inf`` and
+    ``Phi(z)`` in {0, 1}, the deterministic limit. Zero improvement gives one half.
 
     Parameters
     ----------
@@ -1986,8 +2011,9 @@ def probability_of_improvement(
 def _objective_values(problem: OptimizationProblem, points: FloatArray) -> FloatArray:
     """Return one finite scalar objective per design row.
 
-    Evaluate problem.objective, flatten its real result, and require the supplied row count. This
-    Bayesian model uses scalar responses rather than automatic multiobjective aggregation.
+    The function evaluates problem.objective, flattens its real result, and requires the supplied
+    row count. This Bayesian model uses scalar responses rather than automatic multiobjective
+    aggregation.
 
     Parameters
     ----------
@@ -2015,8 +2041,8 @@ def _objective_values(problem: OptimizationProblem, points: FloatArray) -> Float
 def _constraint_values(problem: OptimizationProblem, points: FloatArray) -> ConstraintValues:
     """Return evaluated residual rows or empty constraint families for the sample count.
 
-    Evaluate the linear rows and the nonlinear callbacks of the problem; without constraint
-    sources, return empty families with ``points.shape[0]`` rows.
+    The function evaluates the linear rows and the nonlinear callbacks of the problem. Without
+    constraint sources, it returns empty families with ``points.shape[0]`` rows.
     Each residual column keeps the feasibility tolerance of its source.
 
     Parameters
@@ -2039,8 +2065,8 @@ def _best_index(
 ) -> tuple[int, bool]:
     """Return the lowest objective index and whether any feasible observation exists.
 
-    If at least one row is feasible, compare only feasible rows.
-    Otherwise, compare all objective values without ranking constraint violation.
+    If at least one row is feasible, the function compares only feasible rows.
+    Otherwise, it compares all objective values without ranking constraint violation.
     This fallback identifies a candidate while retaining the absence of feasible
     evidence. Ties select the first row.
 
@@ -2077,9 +2103,9 @@ def _constraint_models(
 ) -> tuple[tuple[SurrogateModel, ...], tuple[SurrogateModel, ...]]:
     """Return one fitted Gaussian-process model per constraint column when enabled.
 
-    If use_surrogate_constraints is false, return two empty tuples. Otherwise, fit inequality and
-    equality columns separately using the shared training policy, including the
-    ``max_training_samples`` window. Their predicted means restrict acquisition but do not
+    If use_surrogate_constraints is false, the function returns two empty tuples. Otherwise, it
+    fits inequality and equality columns separately using the shared training policy, including
+    the ``max_training_samples`` window. Their predicted means restrict acquisition but do not
     guarantee actual feasibility.
 
     Parameters
@@ -2114,9 +2140,9 @@ def _constraint_models(
 def _fit_model(points: FloatArray, values: FloatArray, options: BayesianOptions) -> GaussianProcess:
     """Fit one Gaussian-process model under the shared Bayesian settings.
 
-    Pass the starting values, the fitting switch, the noise lower bound, and the solver budget
-    to :meth:`GaussianProcess.fit`. The same policy applies to objective and surrogate-constraint
-    columns.
+    The function passes the starting values, the fitting switch, the noise lower bound, and the
+    solver budget to :meth:`GaussianProcess.fit`. The same policy applies to objective and
+    surrogate-constraint columns.
 
     Parameters
     ----------
@@ -2153,11 +2179,12 @@ def _train_model(
 ) -> tuple[SurrogateModel, int]:
     """Fit a built-in or caller-supplied model to the newest observations.
 
-    Keep the newest ``options.max_training_samples`` rows (all rows when None), the training
-    window. If model_trainer is supplied, pass copies of these rows with BayesianOptions;
-    otherwise call the built-in fitting policy. Require a callable ``predict``, the structural
-    :class:`SurrogateModel` contract, so acquisition can use the prediction interface. The window
-    bounds the cubic fitting cost; incumbent selection and repeat exclusion still use all rows.
+    The function keeps the newest ``options.max_training_samples`` rows (all rows when None), the
+    training window. If model_trainer is supplied, it passes copies of these rows with
+    BayesianOptions; otherwise it calls the built-in fitting policy. It requires a callable
+    ``predict``, the structural :class:`SurrogateModel` contract, so acquisition can use the
+    prediction interface. The window bounds the cubic fitting cost; incumbent selection and
+    repeat exclusion still use all rows.
 
     Parameters
     ----------
@@ -2208,10 +2235,10 @@ def _bayesian_samples(
 ) -> FloatArray:
     """Return the requested finite bounded initial or trial design rows.
 
-    For count=0, return a zero-row matrix without invoking a sampler.
-    Otherwise, use bounded uniform sampling or the supplied callback with bounds,
+    For count=0, the function returns a zero-row matrix without invoking a sampler.
+    Otherwise, it uses bounded uniform sampling or the supplied callback with bounds,
     count, generator, and phase.
-    Validate exact shape and in-box coordinates before any model callback evaluates
+    It validates exact shape and in-box coordinates before any model callback evaluates
     those designs.
 
     Parameters
@@ -2264,7 +2291,7 @@ def _direct_constraint(
 ) -> FloatArray:
     """Adapt one design's residuals to SciPy dictionary-constraint signs.
 
-    Return equality residuals unchanged and negate inequalities.
+    The function returns equality residuals unchanged and negates inequalities.
     The toolbox uses c<=0, while SciPy expects nonnegative inequality values.
     ``constraints`` evaluates every constraint source of the problem.
 
@@ -2298,8 +2325,9 @@ def _negative_custom_acquisition(
 ) -> float:
     """Return the negative scalar acquisition at one design.
 
-    Pass point, model, current_best, and exploration to the selected acquisition callback. The sign
-    change converts acquisition maximization to the solver's minimization convention.
+    The function passes point, model, current_best, and exploration to the selected acquisition
+    callback. The sign change converts acquisition maximization to the solver's minimization
+    convention.
 
     Parameters
     ----------
@@ -2340,10 +2368,11 @@ def _denied_initial_bayesian_result(
 ) -> BayesianOptimizationResult:
     """Return the budget-stop result of a run whose initial observation batch was denied.
 
-    No observation exists, so no incumbent, model, or feasibility evidence exists either. Return
-    the first planned design with a NaN objective (the unavailable value), empty observation
-    arrays, ``selected_observation_index=None``, and status MAX_EVALUATIONS. The accounting
-    boundary then reports ``feasible=None``.
+    No observation exists, so no incumbent, model, or feasibility evidence exists either. The
+    function returns the first planned design with a NaN objective (the unavailable value), empty
+    observation arrays, ``selected_observation_index=None``, and status MAX_EVALUATIONS. The NaN
+    objective states that no design has a value after
+    a denied initial batch. The accounting boundary then reports ``feasible=None``.
 
     Parameters
     ----------

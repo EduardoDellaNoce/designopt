@@ -95,7 +95,7 @@ def plot_objective_value_progress_nd(
     contour_resolution : int
         Number of grid samples per plotted design dimension, at least two.
     contour_use_design_space_limits : bool
-        Evaluate contours over problem bounds instead of history limits.
+        Whether to evaluate contours over problem bounds instead of history limits.
     include_legend : bool
         Whether to add a legend for labeled artists.
     include_arrow : bool
@@ -105,7 +105,7 @@ def plot_objective_value_progress_nd(
     line_type : HistoryRenderer
         Requested Matplotlib line or trajectory representation.
     use_design_space_as_axis_limits : bool
-        Use problem bounds instead of observed data to set axis limits.
+        Whether to use problem bounds instead of observed data to set axis limits.
     show_grid : bool | str
         Whether to display axes grid lines.
     variable_names : tuple[str, ...] | None
@@ -134,10 +134,11 @@ def plot_objective_value_progress_nd(
 
     Notes
     -----
-    Use unordered coordinate pairs unless explicit pairs select other projections. Hold coordinates
-    outside each contour pair at their initial values. Each background is a fixed coordinate slice;
-    the path projects full recorded designs onto that pair. When omitted coordinates change,
-    recorded scalar values generally differ from the background at the same projected coordinates.
+    The function uses unordered coordinate pairs unless explicit pairs select other projections.
+    It holds coordinates outside each contour pair at their initial values. Each background is a
+    fixed coordinate slice; the path projects full recorded designs onto that pair. When omitted
+    coordinates change, recorded scalar values generally differ from the background at the same
+    projected coordinates.
     Point colors and the objective-history panel show scalar values for the full recorded designs.
     Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
     objective. A merit value combines objectives into one scalar and applies the saved constraint
@@ -210,12 +211,12 @@ def plot_objective_value_progress_nd(
         first, second : int
             Zero-based path-coordinate indices for the displayed x and y directions.
         end : int
-            Path-row index with 1 <= end < len(path). Draw from row end - 1 to row end.
+            Path-row index with 1 <= end < len(path). The arrow runs from row end - 1 to row end.
 
         Returns
         -------
         Artist
-            Arrow in path-coordinate units. Scale its head width from the current display span.
+            Arrow in path-coordinate units. Its head width scales with the current display span.
         """
         delta = path[end, [first, second]] - path[end - 1, [first, second]]
         return axis.arrow(
@@ -327,10 +328,11 @@ def plot_objective_value_progress_nd(
 
         Notes
         -----
-        Reveal the recorded path and objective values through the selected frame.
-        Use stored iteration identifiers for the objective axis and aligned population frames.
-        Reuse shared projection artists and replace only the current displacement arrows.
-        Keep this callback nested because it shares artist lists, path data, and coordinate pairs.
+        The callback reveals the recorded path and objective values through the selected frame.
+        It uses stored iteration identifiers for the objective axis and aligned population
+        frames. It reuses shared projection artists and replaces only the current displacement
+        arrows. This callback stays nested because it shares artist lists, path data, and
+        coordinate pairs.
         """
         stop = frame + 1
         updated: list[Artist] = []
@@ -414,7 +416,7 @@ def plot_constraint_optimization_progress(
     show_contour : bool
         Whether to draw the objective contour background.
     show_constraint_boundaries : bool
-        Draw zero contours for every inequality and equality residual through
+        Whether to draw zero contours for every inequality and equality residual through
         ``plot_constraint_boundaries_2d``. Boundaries receive numbered labels by constraint kind.
     contour_levels : int | Sequence[float]
         Positive number of contour levels, or the level values in increasing order, as
@@ -422,13 +424,13 @@ def plot_constraint_optimization_progress(
     contour_resolution : int
         Number of grid samples per plotted design dimension, at least two.
     contour_use_design_space_limits : bool
-        Evaluate contours over problem bounds instead of history limits.
+        Whether to evaluate contours over problem bounds instead of history limits.
     use_design_space_as_axis_limits : bool
-        Use problem bounds instead of observed data to set axis limits.
+        Whether to use problem bounds instead of observed data to set axis limits.
     arrow_scale : float
         Scale for the static schematic reference arrow, relative to each coordinate display span.
-        Normalize the lower-corner-to-second-retained-point direction, then stretch its components
-        by these spans.
+        The function normalizes the lower-corner-to-second-retained-point direction, then
+        stretches its components by these spans.
     include_legend : bool
         Whether to add a legend for labeled artists, including each constraint boundary.
     style_options : ProgressStyleOptions | None
@@ -448,9 +450,9 @@ def plot_constraint_optimization_progress(
 
     Notes
     -----
-    Use retained constraint records to calculate the raw largest constraint violation: the
-    largest positive inequality residual or absolute equality residual, with zero tolerance
-    allowance (``ConstraintValues.violation``). A positive raw violation can coexist with
+    The function uses retained constraint records to calculate the raw largest constraint
+    violation: the largest positive inequality residual or absolute equality residual, with zero
+    tolerance allowance (``ConstraintValues.violation``). A positive raw violation can coexist with
     feasibility accepted under nonzero source tolerances. Residual units and scaling affect this
     value; it need not equal the solver merit or recovery objective. Recovery instead sums
     positive inequalities and squared equality residuals. The displayed measure preserves the
@@ -629,10 +631,11 @@ def plot_constraint_optimization_progress(
 
         Notes
         -----
-        Reveal the path and objective prefix, then include only constraint records already reached.
-        Constraint frame positions preserve alignment when the history mixes record types.
-        Stored iteration identifiers preserve completed-work coordinates when retention is sparse.
-        Keep this callback nested because it shares paths, histories, frame maps, and artists.
+        The callback reveals the path and objective prefix, then includes only constraint records
+        already reached. Constraint frame positions preserve alignment when the history mixes
+        record types. Stored iteration identifiers preserve completed-work coordinates when
+        retention is sparse. This callback stays nested because it shares paths, histories, frame
+        maps, and artists.
         """
         stop = frame + 1
         path_line.set_data(path[:stop, 0], path[:stop, 1])
@@ -663,10 +666,10 @@ def _constraint_history_plot(
 ) -> PlotResult:
     """Plot recorded objective values and largest constraint violations.
 
-    Draw objective values associated with retained constraint records beside their largest
-    constraint violations (``ConstraintValues.violation``). Use each record's stored iteration
-    identifier for objective and violation histories. Complete records keep their evidence
-    attached to the same design.
+    The function draws objective values associated with retained constraint records beside their
+    largest constraint violations (``ConstraintValues.violation``). It uses each record's stored
+    iteration identifier for objective and violation histories. Complete records keep their
+    evidence attached to the same design.
 
     Parameters
     ----------

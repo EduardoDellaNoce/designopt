@@ -1,23 +1,25 @@
 """Solve smooth constrained problems with the Method of Moving Asymptotes (MMA).
 
-Accept one continuous initial design, finite bounds, configured residuals, and optional
-derivative/subproblem callbacks. Return accepted endpoints, evaluator objectives, actual residuals,
-counts, and iteration records. Each iteration solves Svanberg's convex subproblem with artificial
-variables, by default with the native primal-dual interior-point method of this module. The public
-mma_subproblem solves one subproblem from its approximation coefficients with the same solver path.
-Final feasibility and default stationarity verification qualify convergence after objective
-stagnation.
+The method accepts one continuous initial design, finite bounds, configured residuals, and
+optional derivative and subproblem callbacks. It returns accepted endpoints, evaluator objectives,
+actual residuals, counts, and iteration records. Each iteration solves Svanberg's convex
+subproblem with artificial variables, by default with the native primal-dual interior-point method
+of this module. The public mma_subproblem solves one subproblem from its approximation
+coefficients with the same solver path. Final feasibility and default stationarity verification
+qualify convergence after objective stagnation.
 
 Algorithm
 ---------
-1. Estimate the objective gradient and the constraint Jacobians inside the bounds.
-2. Place the asymptotes L and U. An asymptote is a coordinate value where a reciprocal term becomes
-   singular. The first two iterations place them ``initial_asymptote_fraction`` design widths from
-   the design. Later iterations contract them by ``asymptote_update`` for alternating coordinate
-   motion and relax them by ``(1 / asymptote_update)**asymptote_relaxation_exponent`` for motion
-   with unchanged sign. Then clip each distance to ``asymptote_distance_bounds`` design widths.
-3. Approximate the objective and each inequality by ``r + sum(p / (U - x) + q / (x - L))`` with
-   the coefficients of Svanberg (2007), for each coordinate j::
+1. The method estimates the objective gradient and the constraint Jacobians inside the bounds.
+2. The method places the asymptotes L and U. An asymptote is a coordinate value where a reciprocal
+   term becomes singular. The first two iterations place them ``initial_asymptote_fraction``
+   design widths from the design. Later iterations contract them by ``asymptote_update`` for
+   alternating coordinate motion and relax them by
+   ``(1 / asymptote_update)**asymptote_relaxation_exponent`` for motion with unchanged sign.
+   Then the method clips each distance to ``asymptote_distance_bounds`` design widths.
+3. The method approximates the objective and each inequality by
+   ``r + sum(p / (U - x) + q / (x - L))`` with the coefficients of Svanberg (2007), for each
+   coordinate j::
 
        p_j = (U_j - x_j)**2 * (1.001 * df_plus + 0.001 * df_minus + raa0 / w_j)
        q_j = (x_j - L_j)**2 * (0.001 * df_plus + 1.001 * df_minus + raa0 / w_j)
@@ -25,12 +27,13 @@ Algorithm
 
    Here df is the derivative at the current design x, ``df_plus = max(df, 0)``,
    ``df_minus = max(-df, 0)``, and w_j is the design width. Each approximation matches the value
-   and gradient at the current design, and it is separable (each term uses one coordinate) and
+   and gradient at the current design. It is separable (each term uses one coordinate) and
    strictly convex between the asymptotes for ``raa0 > 0``.
-4. Linearize each equality h at the current design and write ``h_lin(x) = 0`` as the two
-   inequalities ``h_lin(x) <= 0`` and ``-h_lin(x) <= 0``.
-5. Solve the subproblem with artificial variables ``y >= 0`` (Svanberg's form with ``a0 = 1``,
-   ``a_i = 0``, ``c_i = artificial_linear_cost``, ``d_i = artificial_quadratic_cost``)::
+4. The method linearizes each equality h at the current design and writes ``h_lin(x) = 0`` as the
+   two inequalities ``h_lin(x) <= 0`` and ``-h_lin(x) <= 0``.
+5. The method solves the subproblem with artificial variables ``y >= 0`` (Svanberg's form with
+   ``a0 = 1``, ``a_i = 0``, ``c_i = artificial_linear_cost``,
+   ``d_i = artificial_quadratic_cost``)::
 
        minimize    f0_approx(x) + sum(c * y + d * y**2 / 2)
        subject to  fi_approx(x) - y_i <= 0,  alpha <= x <= beta,  y >= 0.
@@ -38,94 +41,106 @@ Algorithm
    The move bounds alpha and beta lie ``move_limit_fraction`` of the way from each asymptote to
    the design, inside the design bounds. A large y_i makes every approximated constraint
    satisfiable, so the subproblem is always feasible, also from an infeasible design.
-6. If the subproblem solver reports failure, stop with NUMERICAL_ERROR at the last accepted design
-   (step 7 does not run).
-7. Evaluate the original model at the subproblem design and apply the stopping rule. Convergence
-   also requires feasibility.
+6. If the subproblem solver reports failure, the run stops with NUMERICAL_ERROR at the last
+   accepted design.
+7. The method evaluates the original model at the subproblem design and applies the stopping rule.
+   Convergence also requires feasibility.
 
 A fixed coordinate (equal bounds) keeps its value. It does not enter the asymptote placement or the
 subproblem: its reciprocal terms cancel against the row constants, and its linearized equality
 terms are zero. Asymptotes need a positive design width, so this reduction keeps every reciprocal
-denominator defined. When every coordinate is fixed, no step exists: one iteration applies the
-stopping rule at the unchanged design without derivatives or a subproblem. The run then stops with
-CONVERGED at a feasible design, INFEASIBLE when the rule passed at an infeasible design,
-or NO_FEASIBLE_STEP when the rule does not pass.
+denominator defined. When every coordinate is fixed, no step exists. One iteration applies the
+stopping rule at the unchanged design without derivatives or a subproblem. The run then stops
+with CONVERGED at a feasible design. It stops with INFEASIBLE when the rule passed at an
+infeasible design, and with NO_FEASIBLE_STEP when the rule does not pass.
 
 When the evaluation budget denies a callback batch, the run stops with MAX_EVALUATIONS at the last
 accepted design. A denied initial objective batch returns the initial design with a NaN objective
-and no residuals; a denied initial constraint batch keeps the observed start objective with no
+and no residuals. A denied initial constraint batch keeps the observed start objective with no
 residuals and ``feasible=None`` (the budget-stop contract in
 :mod:`designopt.point.methods.constrained`).
 
 Interior-point subproblem solver
 --------------------------------
 The default solver applies Newton's method to the perturbed Karush-Kuhn-Tucker (KKT) conditions of
-the subproblem: stationarity of the Lagrangian, primal feasibility, and complementarity in which
-each multiplier times its slack equals the barrier parameter epsilon instead of zero. It starts at
-``epsilon = 1`` from an interior point. For each epsilon, it takes Newton steps until the largest
-residual is at most ``0.9 * epsilon`` or ``subproblem_max_iterations`` steps are done, then divides
-epsilon by ten. It stops after the first epsilon at most ``subproblem_tolerance``. Each Newton step
-keeps every positive variable positive (at most 99 percent of the distance to zero) and is halved,
-at most 50 times, until the residual norm decreases. The reduced Newton system has one row per
-design variable and one per constraint. This is Svanberg's primal-dual subsolver ``subsolv``,
-extended by the linear terms of the linearized equalities. The intermediate barrier parameters only
-guide the path, so convergence tests the last one.
+the subproblem. These conditions are stationarity of the Lagrangian, primal feasibility, and
+complementarity. In complementarity, each multiplier times its slack equals the barrier parameter
+epsilon instead of zero. The solver starts at ``epsilon = 1`` from an interior point. For each
+epsilon, it takes Newton steps until the largest residual is at most ``0.9 * epsilon`` or
+``subproblem_max_iterations`` steps are done, then divides epsilon by ten. It stops after the first
+epsilon at most ``subproblem_tolerance``.
+
+Each Newton step keeps every positive variable positive:
+it moves at most 99 percent of the distance to zero. The solver halves the step, at most 50 times,
+until the residual norm decreases. The reduced Newton system has one row per design variable and
+one per constraint. This is Svanberg's primal-dual subsolver ``subsolv``, extended by the linear
+terms of the linearized equalities. The intermediate barrier parameters only guide the path, so
+convergence tests the last one.
 
 Theory and limitations
 ----------------------
 The reciprocal approximations are conservative: the asymptotes control their curvature, and move
 limits keep trials away from singular denominators. They do not guarantee that the original
 nonlinear constraints remain feasible. Repeated contraction can bring an asymptote very close to the
-design, which gives extreme curvature and a badly conditioned subproblem; repeated relaxation can
+design. This gives extreme curvature and a badly conditioned subproblem. Repeated relaxation can
 move it far away, which makes the approximation nearly linear. ``asymptote_distance_bounds`` limits
-both effects; the tradeoff is less adaptation of the curvature. The artificial variables make the
+both effects; the tradeoff is less adaptation of the curvature.
+
+The artificial variables make the
 subproblem an exact penalty problem. When c is larger than the subproblem multipliers, ``y = 0`` at
-the solution and the subproblem equals the approximated problem. A smaller c gives positive y: the
-subproblem then trades constraint violation against objective decrease, and the run can end at an
+the solution and the subproblem equals the approximated problem. A smaller c gives positive y. The
+subproblem then trades constraint violation against objective decrease. The run can end at an
 infeasible design, which the final feasibility signal reports. The default ``c = 1000`` assumes
 objective and constraint values of order 1 to 100; scale the problem, or raise c, when multipliers
 are larger. The interior-point solver uses absolute residual tolerances with the same scaling
-assumption. The interior-point subproblem keeps its design a small distance inside a move bound
-(about ``subproblem_tolerance`` divided by the bound multiplier), so the check counts a bound as
-active within ``active_set_tolerance`` times the design width (see :class:`StationarityOptions`).
-The approximations describe local behavior and do not certify global optimality (Svanberg, 1987
-and 2007).
+assumption. The interior-point subproblem keeps its design a small distance inside a move bound,
+about ``subproblem_tolerance`` divided by the bound multiplier. The check therefore counts a bound
+as active within ``active_set_tolerance`` times the design width (see
+:class:`StationarityOptions`). The approximations describe local behavior and do not certify
+global optimality (Svanberg, 1987 and 2007).
 
 Coefficients of step 3 (Svanberg, 2007). The derivative of ``p / (U - x) + q / (x - L)`` at the
 current design is ``p / (U - x)**2 - q / (x - L)**2``. With ``rho = raa0 / w``, the coefficients of
-step 3 make it ``(1.001 df_plus + 0.001 df_minus + rho) - (0.001 df_plus + 1.001 df_minus + rho)``,
-which is ``df_plus - df_minus = df``. So the gradient matches for every raa0, and r matches the
+step 3 make it ``(1.001 df_plus + 0.001 df_minus + rho) - (0.001 df_plus + 1.001 df_minus + rho)``.
+This equals ``df_plus - df_minus = df``. So the gradient matches for every raa0, and r matches the
 value. The common part ``0.001 * abs(df) + rho`` is in both p and q. It cancels in the gradient and
-only adds curvature: the second derivative ``2 p / (U - x)**3 + 2 q / (x - L)**3`` is positive for
+only adds curvature. The second derivative ``2 p / (U - x)**3 + 2 q / (x - L)**3`` is positive for
 ``raa0 > 0``, also where ``df = 0``. The approximation of each coordinate thus has its minimizer
 strictly between the asymptotes, and a step can stop inside its move bounds. The 1987 form
-(Svanberg, 1987) has ``p = 0`` or ``q = 0``, so it is monotone in each coordinate, and a coordinate
+(Svanberg, 1987) has ``p = 0`` or ``q = 0``, so it is monotone in each coordinate. A coordinate
 that no active constraint holds always steps to a move bound. The added terms change every iterate
 slightly compared with the 1987 form.
 
 Interior optima. Near a design where ``df = 0``, the approximation curvature of a coordinate tends
 to ``2 * rho * (1 / (U - x) + 1 / (x - L))``, about ``4 * rho / d`` for asymptotes at distance d.
-The step is then about df divided by this curvature. With objective (or Lagrangian) curvature H, the
-distance to the optimum shrinks only when ``4 * rho / d > H / 2``, that is, when
-``d < 8 * raa0 / (H * w)``. The asymptote distance can contract to
-``asymptote_distance_bounds[0] * w``, so convergence to an interior optimum needs approximately
-``raa0 > asymptote_distance_bounds[0] * H * w**2 / 8``. Otherwise the coordinate keeps
-oscillating around the interior optimum with a step of about the smallest asymptote distance. The
-final stationarity check then reports STALLED, or the run reaches MAX_ITERATIONS. With the default
-bound 0.01, the default ``raa0 = 1e-2`` meets this condition for ``H * w**2`` up to about 8. That
-range covers normally scaled problems. Example: ``(x - 0.3)**2`` on ``[0, 1]`` has
+The step is then about df divided by this curvature.
+
+With objective (or Lagrangian) curvature H, the distance to the optimum shrinks only when
+``4 * rho / d > H / 2``, that is, when ``d < 8 * raa0 / (H * w)``. The asymptote distance can
+contract to ``asymptote_distance_bounds[0] * w``. Convergence to an interior optimum therefore
+needs approximately ``raa0 > asymptote_distance_bounds[0] * H * w**2 / 8``. Otherwise the
+coordinate keeps oscillating around the interior optimum with a step of about the smallest
+asymptote distance. The final stationarity check then reports STALLED, or the run reaches
+MAX_ITERATIONS.
+
+With the default bound 0.01, the default ``raa0 = 1e-2`` meets this condition for ``H * w**2`` up
+to about 8. That range covers normally scaled problems. Example: ``(x - 0.3)**2`` on ``[0, 1]`` has
 ``H * w**2 = 2`` and converges with the default. Svanberg's value ``raa0 = 1e-5`` meets the
 condition only for ``H * w**2 < 8e-3``, and this example then does not converge. This default is a
 deliberate departure from Svanberg's value. Its tradeoff: steps are slightly more conservative. A
-larger raa0 adds curvature only where ``abs(df)`` is comparable to rho, so steps far from a
-stationary point stay almost unchanged; near one they become shorter. For a problem with larger
-``H * w**2``, raise raa0, or multiply the objective values by a positive factor ``c < 1``, which
-turns ``H * w**2`` into ``c * H * w**2``. Tolerances in objective units then act on the scaled
-values. When constraint curvature dominates the Lagrangian, scale those constraint values too; a
-scaled constraint is then compared with its tolerance in its new units. A linear change of design
-units does not help. Under ``x = a * z + b``, the curvature becomes ``a**2 * H`` and the bound
-width becomes ``w / abs(a)``, so ``H * w**2`` does not change. ``rho = raa0 / w`` and the
-asymptote distances also scale with w, so the condition above does not change.
+larger raa0 adds curvature only where ``abs(df)`` is comparable to rho. Steps far from a
+stationary point stay almost unchanged; near one they become shorter.
+
+For a problem with larger ``H * w**2``, raise raa0. Alternatively, multiply the objective values
+by a positive factor ``c < 1``. This turns ``H * w**2`` into ``c * H * w**2``. Tolerances in
+objective units then act on the scaled values. When constraint curvature dominates the
+Lagrangian, scale those constraint values too. A scaled constraint is then compared with its
+tolerance in its new units.
+
+A linear change of design units does not help. Under ``x = a * z + b``, the curvature becomes
+``a**2 * H``, and the bound width becomes ``w / abs(a)``. So ``H * w**2`` does not change.
+``rho = raa0 / w`` and the asymptote distances also scale with w, so the condition above does not
+change.
 
 Examples
 --------
@@ -199,17 +214,17 @@ from designopt.point.results import (
 class MmaOptions(ImmutableArrayRecord):
     """Configure Method of Moving Asymptotes (MMA) local approximations and subproblem solves.
 
-    Default to 1000 iterations, tolerance=1e-6, and initial_asymptote_fraction=1. Use
-    asymptote_update=0.7 to shrink changing-sign motion and its inverse power for relaxation.
-    Default asymptote_relaxation_exponent=0.5 controls that relaxation. move_limit_fraction=0.1
-    keeps move bounds strictly inside asymptotes, and asymptote_distance_bounds=(0.01, 10) keeps
-    each asymptote between these multiples of the design width from the design. raa0=1e-2 adds
-    the curvature of Svanberg (2007) to every reciprocal approximation. The artificial
-    variables cost artificial_linear_cost=1000 and artificial_quadratic_cost=1. The native
-    interior-point subproblem solver stops at the barrier parameter subproblem_tolerance=1e-7 with
-    at most subproblem_max_iterations=200 Newton steps per barrier parameter.
-    StationarityOptions verifies feasible local descent before
-    accepting a stagnation-based convergence claim.
+    The defaults are 1000 iterations, tolerance=1e-6, and initial_asymptote_fraction=1. The value
+    asymptote_update=0.7 shrinks the asymptote distances for changing-sign motion. Its inverse
+    power relaxes them for unchanged-sign motion, and asymptote_relaxation_exponent=0.5 sets
+    that power. move_limit_fraction=0.1 keeps move bounds strictly inside asymptotes, and
+    asymptote_distance_bounds=(0.01, 10) keeps each asymptote between these multiples of the
+    design width from the design. raa0=1e-2 adds the curvature of Svanberg (2007) to every
+    reciprocal approximation. The artificial variables cost artificial_linear_cost=1000 and
+    artificial_quadratic_cost=1. The native interior-point subproblem solver stops at the barrier
+    parameter subproblem_tolerance=1e-7 with at most subproblem_max_iterations=200 Newton steps
+    per barrier parameter. StationarityOptions verifies feasible local descent before accepting
+    a stagnation-based convergence claim.
 
     An asymptote is a coordinate where a reciprocal model term would diverge.
     Bounds inside these limits keep denominators nonzero.
@@ -219,16 +234,16 @@ class MmaOptions(ImmutableArrayRecord):
     ----------
     derivative_policy : DerivativePolicy
         Relative steps for numerical gradients, Jacobians, and Hessians inside bounds.
-        Use supplied analytic providers during final verification too.
+        Supplied analytic providers also serve final verification.
     stationarity : StationarityOptions
         Controls for final verification, active inequalities, and feasible-descent
-        linear programs. Enable verification by default.
+        linear programs. Verification is enabled by default.
     history_stride : int
-        Retain the first and latest completed iterations, and every history_stride iterations.
-        A positive integer.
+        The history retains the first and latest completed iterations, and every history_stride
+        iterations. A positive integer.
     history_limit : int | None
-        Positive optional limit on retained records. Keep the latest selected records.
-        Retention does not change counts or completed iterations.
+        Positive optional limit on retained records. The history keeps the latest selected
+        records. Retention does not change counts or completed iterations.
     max_iterations : int
         Maximum number of algorithm iterations. A nonnegative integer.
     tolerance : float
@@ -276,7 +291,7 @@ class MmaOptions(ImmutableArrayRecord):
         Maximum number of Newton steps per barrier parameter of the interior-point subproblem
         solver, default 200. A positive integer.
     stop_callback : StopCallback | None
-        Optional callback called after each iteration. Return true to request termination.
+        Optional callback called after each iteration. A true return value requests termination.
     """
 
     derivative_policy: DerivativePolicy = field(default_factory=DerivativePolicy)
@@ -300,20 +315,23 @@ class MmaOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate asymptote motion, subproblem controls, and final-verification policies.
 
-        Require a positive initial span, a nonnegative finite relaxation exponent, a shrink
-        factor in (0, 1], a move fraction in (0, 1), ascending positive asymptote distance
-        bounds, a nonnegative finite raa0, and positive artificial costs and subproblem controls.
-        These limits control reciprocal curvature, keep every reciprocal coefficient nonnegative,
-        keep steps away from the model's poles, and keep the subproblem an exact penalty problem.
-        The update is defined at both ends of its domains: a shrink factor of 1 keeps the
-        asymptote distances fixed, and an exponent of 0 disables relaxation.
+        The method requires a positive initial span, a nonnegative finite relaxation exponent,
+        a shrink factor in (0, 1], and a move fraction in (0, 1). It also requires ascending
+        positive asymptote distance bounds, a nonnegative finite raa0, and positive artificial
+        costs and subproblem controls. These limits control reciprocal curvature, keep every
+        reciprocal coefficient nonnegative, keep steps away from the model's poles, and keep the
+        subproblem an exact penalty problem. The update is defined at both ends of its domains.
+        A shrink factor of 1 keeps the asymptote distances fixed, and an exponent of 0 disables
+        relaxation.
 
-        No explicit inputs. Use the initialized fields documented on :class:`MmaOptions`.
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`MmaOptions`.
 
         Returns
         -------
         None
-            Validate and initialize this MmaOptions instance in place. Return no value.
+            The method validates and initializes this MmaOptions instance in place. It returns no
+            value.
 
         Raises
         ------
@@ -438,8 +456,8 @@ class MmaIteration(ConstrainedIteration):
     """Record one Method of Moving Asymptotes (MMA) iteration.
 
     ``point``, ``objective_value``, and ``constraints`` describe the subproblem design after its
-    evaluation with the original model. The record also keeps the asymptotes,
-    move bounds, artificial variables, and subproblem output.
+    evaluation with the original model. The record also keeps the asymptotes, move bounds,
+    artificial variables, and subproblem output.
 
     Attributes
     ----------
@@ -472,15 +490,15 @@ def method_of_moving_asymptotes(
 ) -> ConstrainedOptimizationResult:
     """Solve a smooth constrained objective with Method of Moving Asymptotes (MMA) approximations.
 
-    Use one continuous initial point, finite bounds, and analytic or bounded numerical
-    gradients/Jacobians. Construct reciprocal objective and inequality rows with linearized
-    equalities and solve Svanberg's subproblem with artificial variables, by default with the
-    native interior-point method, unless subproblem_solver replaces it. The subproblem is always
-    feasible, so an inconsistent linearization does not end the run; the final feasibility signal
-    reports an infeasible result. Return accepted endpoints, actual residuals, counts, and retained
-    :class:`MmaIteration` records. Adaptive, clamped asymptotes control reciprocal curvature and
-    the region of each local approximation. Fixed coordinates keep their value and do not enter
-    the subproblem.
+    The method needs one continuous initial point, finite bounds, and analytic or bounded
+    numerical gradients and Jacobians. It constructs reciprocal objective and inequality rows with
+    linearized equalities. It solves Svanberg's subproblem with artificial variables, by default
+    with the native interior-point method, unless subproblem_solver replaces it. The subproblem is
+    always feasible, so an inconsistent linearization does not end the run; the final feasibility
+    signal reports an infeasible result. The method returns accepted endpoints, actual residuals,
+    counts, and retained :class:`MmaIteration` records. Adaptive, clamped asymptotes control
+    reciprocal curvature and the region of each local approximation. Fixed coordinates keep their
+    value and do not enter the subproblem.
 
     An asymptote is a coordinate where a reciprocal model term would diverge.
     Moving these limits changes local curvature while keeping each trial safely away from a zero
@@ -492,24 +510,25 @@ def method_of_moving_asymptotes(
         Problem containing the objective, constraints, bounds, and initial design.
     options : MmaOptions | None
         Asymptote initialization and updates, move bounds, subproblem budgets,
-        convergence, and outer iteration controls. If omitted, use
+        convergence, and outer iteration controls. If omitted, the method uses
         :class:`MmaOptions` defaults.
     gradient_function : GradientFunction | None
         Optional ``(scalar, copied_point) -> gradient`` callback for the
-        supplied scalar objective. Return one finite real component per variable;
-        the result is flattened to shape ``(n_variables,)``.
-        If omitted, use bound-aware finite differences under derivative_policy.
+        supplied scalar objective. The callback returns one finite real component per variable;
+        the method flattens the result to shape ``(n_variables,)``.
+        If omitted, the method uses bound-aware finite differences under derivative_policy.
     jacobian_function : JacobianFunction | None
         Optional ``(problem, copied_point) -> (inequality, equality)`` callback.
-        Return finite real Jacobian matrices with one residual per row and
+        The callback returns finite real Jacobian matrices with one residual per row and
         one variable per column. An absent family has shape ``(0, n_variables)``.
-        If omitted, use bound-aware finite differences under derivative_policy.
+        If omitted, the method uses bound-aware finite differences under derivative_policy.
     subproblem_solver : MmaSubproblemSolver | None
         Optional ``(objective, start, bounds, constraint) -> (w, success)`` callback in the
         variables ``w = [x, y]`` of the free design coordinates and the artificial variables
-        (see :data:`MmaSubproblemSolver`). Return one finite w inside the bounds; otherwise
-        ValueError. A reported failure (``success`` False) stops the run with NUMERICAL_ERROR.
-        If omitted, use the native primal-dual interior-point method.
+        (see :data:`MmaSubproblemSolver`). The callback returns one finite w inside the bounds;
+        otherwise the method raises ValueError. A reported failure (``success`` False) stops the
+        run with NUMERICAL_ERROR. If omitted, the method uses the native primal-dual
+        interior-point method.
     convergence_function : ConstraintConvergence | None
         Optional ``(previous, next, constraints, iteration, tolerance) -> bool``
         callback. previous and next are consecutive scalar objective values;
@@ -521,13 +540,14 @@ def method_of_moving_asymptotes(
     -------
     ConstrainedOptimizationResult
         Final design, objective, constraint residuals, status, evaluation counts, and the
-        retained :class:`MmaIteration` records. Status: CONVERGED (stopping rule and
-        feasibility, then the final stationarity check; STALLED when that check fails),
-        NUMERICAL_ERROR (a failed subproblem), INFEASIBLE or NO_FEASIBLE_STEP (every coordinate
-        fixed; see the module docstring), STOPPED, MAX_ITERATIONS, or MAX_EVALUATIONS (the
-        evaluation budget denied a batch, also one of the stationarity check). The subproblem is
-        always feasible, so an inconsistent linearization does not stop the run. A budget stop
-        keeps the last accepted design. A denied initial objective batch gives the initial
+        retained :class:`MmaIteration` records. The status is CONVERGED when the stopping rule
+        and feasibility hold and the final stationarity check passes. It is STALLED when that
+        check fails, and NUMERICAL_ERROR after a failed subproblem. It is INFEASIBLE or
+        NO_FEASIBLE_STEP when every coordinate is fixed (see the module docstring). The other
+        statuses are STOPPED and MAX_ITERATIONS. MAX_EVALUATIONS means that the evaluation budget
+        denied a batch, also one of the stationarity check. The subproblem is always feasible,
+        so an inconsistent linearization does not stop the run. A budget stop keeps the last
+        accepted design. A denied initial objective batch gives the initial
         design, a NaN objective, and ``final_constraints=None``; a denied initial constraint
         batch keeps the observed start objective with ``final_constraints=None`` and
         ``feasible=None``.
@@ -815,8 +835,8 @@ def _assemble_model(
     """Combine reciprocal rows and linearized equalities into one subproblem model.
 
     Row zero of ``positive``, ``negative``, and ``constant`` is the objective; later rows are
-    inequalities. The linearized equality ``h + J @ (x - center)`` becomes the two linear rows
-    ``(h - J @ center) + J @ x <= 0`` and ``-(h - J @ center) - J @ x <= 0``.
+    inequalities. The linearized equality ``h + J @ (x - center)`` becomes two linear rows. They
+    are ``(h - J @ center) + J @ x <= 0`` and ``-(h - J @ center) - J @ x <= 0``.
 
     Parameters
     ----------
@@ -877,9 +897,9 @@ def _mma_model(
     """Build the MMA approximations at the current design in the free coordinates.
 
     Each objective and inequality row gets the coefficients of Svanberg (2007) from its
-    derivative df: ``p = (U - x)**2 * (max(df, 0) + common)`` and
-    ``q = (x - L)**2 * (max(-df, 0) + common)`` with the common weight
-    ``common = 0.001 * abs(df) + raa0 / width``, and the constant
+    derivative df. The coefficients are ``p = (U - x)**2 * (max(df, 0) + common)`` and
+    ``q = (x - L)**2 * (max(-df, 0) + common)``. The common weight is
+    ``common = 0.001 * abs(df) + raa0 / width``, and the constant is
     ``r = f - sum(p / (U - x) + q / (x - L))``. The common weight cancels in the gradient, so the
     approximation matches the value and the gradient at x. It adds curvature, so the
     approximation is strictly convex between the asymptotes for ``raa0 > 0`` (see the module
@@ -987,8 +1007,8 @@ def _kkt_residual(
 ) -> FloatArray:
     """Return the perturbed Karush-Kuhn-Tucker (KKT) residual of the MMA subproblem.
 
-    Stack the stationarity residuals in x and y, the constraint residual ``g(x) - y + s``, and
-    the four complementarity residuals minus epsilon into one vector (see
+    The function stacks the stationarity residuals in x and y, the constraint residual
+    ``g(x) - y + s``, and the four complementarity residuals minus epsilon into one vector (see
     :func:`_interior_point_subproblem`).
 
     Parameters
@@ -1038,11 +1058,11 @@ def _interior_point_subproblem(
 ) -> MmaSubproblemResult:
     """Solve the MMA subproblem with a primal-dual interior-point method.
 
-    Minimize ``f0_approx(x) + sum(c * y + d * y**2 / 2)`` subject to ``fi_approx(x) - y <= 0``,
-    ``alpha <= x <= beta``, and ``y >= 0``. Follow the barrier parameters 1, 0.1, ... down to the
-    first one at most ``tolerance``. At each, take Newton steps on the perturbed KKT conditions
-    until the largest residual is at most ``0.9 * epsilon`` or ``max_iterations`` steps are
-    done. The method follows Svanberg's
+    The function minimizes ``f0_approx(x) + sum(c * y + d * y**2 / 2)`` subject to
+    ``fi_approx(x) - y <= 0``, ``alpha <= x <= beta``, and ``y >= 0``. It follows the barrier
+    parameters 1, 0.1, ... down to the first one at most ``tolerance``. At each parameter, it takes
+    Newton steps on the perturbed KKT conditions until the largest residual is at most
+    ``0.9 * epsilon`` or ``max_iterations`` steps are done. The method follows Svanberg's
     ``subsolv``.
 
     Parameters
@@ -1075,11 +1095,11 @@ def _interior_point_subproblem(
         xi * (x - alpha) = eta * (beta - x) = mu * y = lam * s = epsilon.
 
     Eliminating xi, eta, mu, s, and y from the Newton equations leaves
-    ``[[diag(Dx), J.T], [J, -diag(Dlam)]] @ [dx; dlam] = right side``, with the Jacobian J of g,
-    ``Dx = 2 (p0 + P.T lam) / (U - x)**3 + 2 (q0 + Q.T lam) / (x - L)**3 + xi / (x - alpha) +
-    eta / (beta - x)``, ``Dy = d + mu / y``, and ``Dlam = s / lam + 1 / Dy``. All diagonal
-    entries are positive, so the matrix is symmetric quasi-definite and the system has a unique
-    solution. The subproblem is convex, so its KKT point is its global minimizer.
+    ``[[diag(Dx), J.T], [J, -diag(Dlam)]] @ [dx; dlam] = right side``. Here J is the Jacobian of g.
+    The diagonal terms are ``Dx = 2 (p0 + P.T lam) / (U - x)**3 + 2 (q0 + Q.T lam) / (x - L)**3 +
+    xi / (x - alpha) + eta / (beta - x)``, ``Dy = d + mu / y``, and ``Dlam = s / lam + 1 / Dy``.
+    All diagonal entries are positive, so the matrix is symmetric quasi-definite and the system
+    has a unique solution. The subproblem is convex, so its KKT point is its global minimizer.
     """
     dimension = alpha.size
     rows = model.constant.size
@@ -1222,9 +1242,9 @@ def _callback_subproblem(
 ) -> MmaSubproblemResult:
     """Solve the MMA subproblem with a caller-supplied bounded solver in ``w = [x, y]``.
 
-    Pass the subproblem objective and constraint callbacks, a feasible start, and the bounds to
-    ``solver`` (see :data:`MmaSubproblemSolver`). Check that it returns one finite w inside the
-    bounds.
+    The function passes the subproblem objective and constraint callbacks, a feasible start, and
+    the bounds to ``solver`` (see :data:`MmaSubproblemSolver`). It checks that the solver returns
+    one finite w inside the bounds.
 
     Parameters
     ----------
@@ -1378,12 +1398,12 @@ def mma_subproblem(
 ) -> MmaSubproblemResult:
     """Solve one coefficient-based Method of Moving Asymptotes (MMA) subproblem.
 
-    Minimize the reciprocal objective ``sum(p/(U-x) + q/(x-L)) + r`` of row zero plus the
-    artificial-variable cost ``sum(c * y + d * y**2 / 2)``, subject to the reciprocal inequality
-    rows that follow, each relaxed to ``fi_approx(x) - y_i <= 0``, and ``y >= 0``. Linearize
-    equalities about ``initial_design`` from ``equality_initial_values`` and
-    ``equality_gradients`` and write each as two relaxed linear rows. Require each bound strictly
-    inside its asymptotes and ``lower_bound < upper_bound``.
+    The function minimizes the reciprocal objective ``sum(p/(U-x) + q/(x-L)) + r`` of row zero
+    plus the artificial-variable cost ``sum(c * y + d * y**2 / 2)``. The constraints are the
+    reciprocal inequality rows that follow, each relaxed to ``fi_approx(x) - y_i <= 0``, and
+    ``y >= 0``. The function linearizes equalities about ``initial_design`` from
+    ``equality_initial_values`` and ``equality_gradients`` and writes each as two relaxed linear
+    rows. It requires each bound strictly inside its asymptotes and ``lower_bound < upper_bound``.
     :func:`method_of_moving_asymptotes` solves every outer iteration with this same solver
     path: the native primal-dual interior-point method with ``options.subproblem_tolerance`` and
     ``options.subproblem_max_iterations``, unless ``subproblem_solver`` replaces it.
@@ -1436,10 +1456,10 @@ def mma_subproblem(
         If ``options`` is not ``MmaOptions`` or ``None``, or a custom solver reports a success
         flag that is not a boolean or None.
     ValueError
-        If shapes are incompatible, coefficients are not finite, a positive or negative
-        coefficient is below zero, a bound interval is empty, the bounds do not lie strictly
-        inside the asymptotes, or a ``subproblem_solver`` returns a design that is not finite,
-        has another length, or lies outside its bounds.
+        If shapes are incompatible, coefficients are not finite, or a positive or negative
+        coefficient is below zero. Also if a bound interval is empty, the bounds do not lie
+        strictly inside the asymptotes, or a ``subproblem_solver`` returns a design that is not
+        finite, has another length, or lies outside its bounds.
 
     Examples
     --------

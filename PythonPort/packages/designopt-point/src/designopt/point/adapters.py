@@ -1,11 +1,12 @@
 """Call SciPy solvers and return common DesignOpt result records.
 
-Translate bounds, constraints, termination codes, and derivative counts at the solver
-interface. Converting inputs and results between these interfaces makes each wrapper an adapter.
-Each adapter takes one typed options record, like every other point solver. Thus ``solve`` can
-select the SciPy minimization method and seed SciPy differential evolution.
+The module translates bounds, constraints, termination codes, and derivative counts at the
+solver interface. Converting inputs and results between these interfaces makes each wrapper an
+adapter. Each adapter takes one typed options record, like every other point solver. Thus
+``solve`` can select the SciPy minimization method and seed SciPy differential evolution.
 
-Keep solver diagnostics separate so unavailable callback evidence remains explicit.
+The module keeps solver diagnostics separate, so unavailable callback evidence remains
+explicit.
 History records use the observation (x, fun) that SciPy passes to its iteration callback.
 Retained history then costs no extra objective calls.
 
@@ -52,8 +53,9 @@ _ADAPTER_DE_KEYWORDS = frozenset(
 class ScipyMinimizeOptions(ImmutableArrayRecord):
     """Controls of :func:`scipy_minimize`.
 
-    Select the SciPy local method, its method-specific controls, optional analytic derivatives,
-    and the retained history. ``solve(problem, "scipy-minimize", options=...)`` takes this record.
+    The options select the SciPy local method, its method-specific controls, optional analytic
+    derivatives, and the retained history. ``solve(problem, "scipy-minimize", options=...)``
+    takes this record.
 
     Attributes
     ----------
@@ -78,7 +80,7 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
         Nonnegative cap on the retained callback iterations. None keeps every record; zero keeps
         none and makes no history work. Counters and ``n_iterations`` include all completed work.
     retain_backend_result : bool
-        Keep the SciPy ``OptimizeResult`` in ``backend_result``. Default True.
+        Whether to keep the SciPy ``OptimizeResult`` in ``backend_result``. Default True.
     """
 
     method: str = "SLSQP"
@@ -91,14 +93,17 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate the method name, SciPy controls, derivatives, and retention settings.
 
-        Reject invalid controls before any model evaluation, then freeze the record fields.
+        The method rejects invalid controls before any model evaluation, then freezes the record
+        fields.
 
-        No explicit inputs. Use the initialized fields documented on :class:`ScipyMinimizeOptions`.
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`ScipyMinimizeOptions`.
 
         Returns
         -------
         None
-            Validate and initialize this ScipyMinimizeOptions instance in place. Return no value.
+            The method validates and initializes this ScipyMinimizeOptions instance in place. It
+            returns no value.
         """
         if not isinstance(self.method, str):
             raise TypeError("method must be a SciPy minimize method name.")
@@ -121,8 +126,8 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
 class ScipyDifferentialEvolutionOptions(ImmutableArrayRecord):
     """Controls of :func:`scipy_differential_evolution`.
 
-    Set the random generator, the SciPy keyword controls, and the retained generation history.
-    ``solve(problem, "scipy-differential-evolution", options=...)`` takes this record.
+    The options set the random generator, the SciPy keyword controls, and the retained generation
+    history. ``solve(problem, "scipy-differential-evolution", options=...)`` takes this record.
 
     A NumPy Generator stores and advances the state of reproducible random draws. A seed is an
     integer that sets the initial state of a new generator.
@@ -147,7 +152,7 @@ class ScipyDifferentialEvolutionOptions(ImmutableArrayRecord):
         Nonnegative cap on the retained generation records. None keeps every record; zero keeps
         none. Counters and ``n_iterations`` include all completed generations.
     retain_backend_result : bool
-        Keep the SciPy ``OptimizeResult`` in ``backend_result``. Default True.
+        Whether to keep the SciPy ``OptimizeResult`` in ``backend_result``. Default True.
     """
 
     rng: Generator | int | None = None
@@ -158,17 +163,18 @@ class ScipyDifferentialEvolutionOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate the random generator, serial-callback controls, and retention settings.
 
-        Reject parallel or vectorized callback modes here, before any model evaluation, because
-        the adapter counts rows at a serial interface with one sample per row.
+        The method rejects parallel or vectorized callback modes here, before any model
+        evaluation, because the adapter counts rows at a serial interface with one sample per
+        row.
 
-        No explicit inputs. Use the initialized fields documented on
+        The method has no explicit inputs. It reads the initialized fields documented on
         :class:`ScipyDifferentialEvolutionOptions`.
 
         Returns
         -------
         None
-            Validate and initialize this ScipyDifferentialEvolutionOptions instance in place. Return
-            no value.
+            The method validates and initializes this ScipyDifferentialEvolutionOptions instance
+            in place. It returns no value.
         """
         _validate_rng(self.rng)
         _validate_scipy_options(self.scipy_options, _ADAPTER_DE_KEYWORDS)
@@ -194,9 +200,9 @@ def scipy_minimize(
 ) -> OptimizationResult:
     """Run ``scipy.optimize.minimize`` through the common result rules.
 
-    Require one continuous starting design and a method that supports the supplied bounds and
-    constraints. Convert the DesignOpt residual groups to SciPy constraints, run SciPy, and
-    translate its result to the common result fields.
+    The function requires one continuous starting design and a method that supports the supplied
+    bounds and constraints. It converts the DesignOpt residual groups to SciPy constraints, runs
+    SciPy, and translates its result to the common result fields.
 
     The adapter evaluates the objective once at the starting design for
     ``initial_objective_value``. SciPy makes every other objective call and counts it in
@@ -275,9 +281,9 @@ def scipy_minimize(
     ) -> DerivativeFunction | None:
         """Count actual analytic calls while preserving derivative validation.
 
-        If the analytic callback is absent, return None so the solver can select its derivative
-        policy. Otherwise count each actual callback invocation and validate the returned
-        derivative. This separates analytic work evidence from solver estimates.
+        If the analytic callback is absent, the function returns None so the solver can select its
+        derivative policy. Otherwise it counts each actual callback invocation and validates the
+        returned derivative. This separates analytic work evidence from solver estimates.
 
         Parameters
         ----------
@@ -297,9 +303,10 @@ def scipy_minimize(
         def evaluate(point: FloatArray) -> FloatArray:
             """Validate one derivative with dimensions fixed by the problem.
 
-            Increment the analytic derivative counter before calling the supplied function.
-            Require a gradient vector or Hessian matrix with the problem dimension. Matching these
-            shapes makes the derivative compatible with SciPy coordinate operations.
+            The function increments the analytic derivative counter before calling the supplied
+            function. It requires a gradient vector or Hessian matrix with the problem dimension.
+            Matching these shapes makes the derivative compatible with SciPy coordinate
+            operations.
 
             Parameters
             ----------
@@ -336,8 +343,8 @@ def scipy_minimize(
         SciPy passes the current iterate in one of two forms. It selects the rich form because
         this parameter is named ``intermediate_result``: an ``OptimizeResult`` with the design
         ``x`` and its objective value ``fun``. The array form is the design alone. With
-        ``history_limit=0``, count the iteration and record nothing, so retention costs no
-        objective call.
+        ``history_limit=0``, the function counts the iteration and records nothing, so retention
+        costs no objective call.
 
         Parameters
         ----------
@@ -347,8 +354,8 @@ def scipy_minimize(
         Returns
         -------
         None
-            Count the completed iteration and retain its record when configured. Do not request
-            SciPy termination.
+            The function counts the completed iteration and retains its record when configured. It
+            does not request SciPy termination.
         """
         nonlocal iterations
         iterations += 1
@@ -401,7 +408,7 @@ def scipy_differential_evolution(
 
     Differential evolution (DE) is a population method. Each generation mixes the differences
     of population members into trial designs and keeps a trial when it improves its member.
-    Run serial sample-row callbacks and retain optional generation records.
+    The adapter runs serial sample-row callbacks and retains optional generation records.
 
     The adapter projects the initial design into the bounds and integer domain, evaluates the
     objective there once for ``initial_objective_value``, and passes it to SciPy as ``x0``.
@@ -462,8 +469,8 @@ def scipy_differential_evolution(
 
         SciPy passes an ``OptimizeResult`` with the best design ``x`` and its objective value
         ``fun``, because this parameter is named ``intermediate_result``. With
-        ``history_limit=0``, count the generation and record nothing. Returning None lets SciPy
-        continue the run.
+        ``history_limit=0``, the function counts the generation and records nothing. Returning
+        None lets SciPy continue the run.
 
         Parameters
         ----------
@@ -473,8 +480,8 @@ def scipy_differential_evolution(
         Returns
         -------
         None
-            Count the completed generation and retain its record when configured. Do not request
-            SciPy termination.
+            The function counts the completed generation and retains its record when configured. It
+            does not request SciPy termination.
         """
         nonlocal generations
         generations += 1
@@ -539,7 +546,8 @@ def _validate_scipy_options(values: object, reserved: frozenset[str]) -> None:
     Returns
     -------
     None
-        Return normally for valid controls; raise for a malformed mapping or a reserved key.
+        The function returns normally for valid controls and raises for a malformed mapping or a
+        reserved key.
 
     Raises
     ------
@@ -560,10 +568,11 @@ def _scipy_constraints(
 ) -> dict[Literal["inequality", "equality"], NonlinearConstraint]:
     """Convert the residual groups of a problem into SciPy nonlinear constraints.
 
-    Evaluate both groups once at the initial design to learn their widths. Then build one SciPy
-    constraint for each nonempty group: inequality residuals in ``(-inf, 0]`` and equality
-    residuals equal to zero. Each group holds the linear rows of the problem first, then the
-    nonlinear residuals. SciPy requests each group separately, so each SciPy constraint runs
+    The function evaluates both groups once at the initial design to learn their widths. Then it
+    builds one SciPy constraint for each nonempty group: inequality residuals in ``(-inf, 0]``
+    and equality residuals equal to zero. Each group holds the linear rows of the problem first,
+    then the nonlinear residuals. SciPy requests each group separately, so each SciPy constraint
+    runs
     only the callbacks of its own group. A combined callback returns both groups, so it runs
     once for each group request.
 
@@ -605,9 +614,9 @@ def _backend_observation(
     """Return the design and objective value of one SciPy callback iterate.
 
     A rich ``OptimizeResult`` carries the design ``x`` and its objective value ``fun`` that SciPy
-    already observed; return them without an objective call. The value can be positive infinity
-    for a differential-evolution member that violates the constraints. An array iterate carries
-    the design alone; evaluate the objective at it once.
+    already observed; the function returns them without an objective call. The value can be
+    positive infinity for a differential-evolution member that violates the constraints. An array
+    iterate carries the design alone; the function evaluates the objective at it once.
 
     Parameters
     ----------
@@ -632,9 +641,10 @@ def _backend_observation(
 def _real_derivative(callback: DerivativeFunction, point: FloatArray, *, name: str) -> FloatArray:
     """Validate an analytic derivative before a solver can cast its raw output.
 
-    Reject complex, nonnumeric, and NaN or infinite derivative outputs before the solver
-    implementation converts them. Early validation prevents a solver cast from discarding invalid
-    imaginary components. Converting raw values to the required numeric type is coercion; validation
+    The function rejects complex, nonnumeric, and NaN or infinite derivative outputs before the
+    solver implementation converts them. Early validation prevents a solver cast from discarding
+    invalid imaginary components. Converting raw values to the required numeric type is coercion;
+    validation
     must precede it.
 
     Parameters
@@ -660,8 +670,8 @@ def _real_derivative(callback: DerivativeFunction, point: FloatArray, *, name: s
 def _backend_count(result: object, name: str) -> int | None:
     """Keep solver-reported derivative work distinct from unavailable evidence.
 
-    Return an available solver derivative count as an integer, or None when it is unavailable.
-    An unavailable count must not be reported as zero work.
+    The function returns an available solver derivative count as an integer, or None when it is
+    unavailable. An unavailable count must not be reported as zero work.
 
     Parameters
     ----------
@@ -682,8 +692,9 @@ def _backend_count(result: object, name: str) -> int | None:
 def _single_objective(problem: OptimizationProblem, point: FloatArray) -> float:
     """Return the sole scalar objective value and reject vector objectives.
 
-    Evaluate one design through the objective callback and require one finite objective value.
-    This adapter represents scalar optimization and cannot minimize a vector objective directly.
+    The function evaluates one design through the objective callback and requires one finite
+    objective value. This adapter represents scalar optimization and cannot minimize a vector
+    objective directly.
 
     Parameters
     ----------
@@ -736,8 +747,8 @@ def _scipy_status(
 ) -> OptimizationStatus:
     """Translate a SciPy minimize termination without matching message text.
 
-    If SciPy reports success, return CONVERGED. Otherwise translate the numeric status code of
-    the method. Work limits become MAX_ITERATIONS or MAX_EVALUATIONS:
+    If SciPy reports success, the function returns CONVERGED. Otherwise it translates the numeric
+    status code of the method. Work limits become MAX_ITERATIONS or MAX_EVALUATIONS:
 
     - Nelder-Mead and Powell: code 1 is the function-evaluation limit ``maxfev`` and code 2 is
       the iteration limit ``maxiter``. Powell code 3 is a NaN result.
@@ -834,8 +845,8 @@ def _scipy_status(
 def _limit_history(history: list[IterationRecord], limit: int | None) -> None:
     """Retain the latest capped iterations without resetting their actual IDs.
 
-    Discard the oldest records when history exceeds its cap.
-    Keep iteration identifiers unchanged so sparse history still refers to actual work.
+    The function discards the oldest records when history exceeds its cap.
+    It keeps iteration identifiers unchanged, so sparse history still refers to actual work.
 
     Parameters
     ----------
@@ -847,7 +858,7 @@ def _limit_history(history: list[IterationRecord], limit: int | None) -> None:
     Returns
     -------
     None
-        Discard oldest records in place when the cap is exceeded.
+        The function discards the oldest records in place when the cap is exceeded.
     """
     if limit is not None and len(history) > limit:
         del history[: len(history) - limit]

@@ -1556,8 +1556,9 @@ def test_hidden_pareto_population_keeps_sorted_archive_front() -> None:
 def test_public_constraint_boundaries_return_labeled_geometry_in_given_axes() -> None:
     """Return the two inequality lines and one equality diagonal without replacing axes content.
 
-    No inputs. Return None. This test protects the public helper's geometry, labels, styles,
-    returned handles, and caller-owned axes. A nonsquare grid detects incorrect row ordering.
+    The test takes no inputs and returns None. It protects the public helper's geometry, labels,
+    styles, returned handles, and caller-owned axes. A nonsquare grid detects incorrect row
+    ordering.
     """
     _, axis = plt.subplots()
     existing_line = axis.plot([-2.0, 2.0], [1.5, 1.5])[0]
@@ -1597,8 +1598,8 @@ def test_public_constraint_boundaries_return_labeled_geometry_in_given_axes() ->
 def test_public_constraint_boundaries_accept_absent_constraint_kinds() -> None:
     """Return empty handle tuples for absent constraints, including an equality-only plot.
 
-    No inputs. Return None. This test protects the empty-input convention and prevents
-    requiring an inequality merely to draw an equality boundary.
+    The test takes no inputs and returns None. It protects the empty-input convention and
+    prevents requiring an inequality merely to draw an equality boundary.
     """
     _, axis = plt.subplots()
     x_grid, y_grid = np.meshgrid([-1.0, 0.0, 1.0], [-1.0, 1.0])
@@ -1614,8 +1615,8 @@ def test_public_constraint_boundaries_accept_absent_constraint_kinds() -> None:
 def test_public_constraint_boundaries_reject_misaligned_values_before_drawing() -> None:
     """Reject residual rows that cannot be assigned to the supplied coordinate grid.
 
-    No inputs. Return None. This test prevents a malformed constraint array from drawing
-    a boundary at unrelated coordinates or partially changing the caller's axes.
+    The test takes no inputs and returns None. It prevents a malformed constraint array from
+    drawing a boundary at unrelated coordinates or partially changing the caller's axes.
     """
     _, axis = plt.subplots()
     x_grid, y_grid = np.meshgrid([-1.0, 0.0, 1.0], [-1.0, 1.0])
@@ -1627,8 +1628,8 @@ def test_public_constraint_boundaries_reject_misaligned_values_before_drawing() 
 def test_legend_style_keeps_explicit_custom_symbol_labels() -> None:
     """Keep legend colors aligned with line styles and respect explicit custom symbols.
 
-    No inputs. Return None. This test prevents preserving contour legend symbols from
-    replacing the labels of explicit caller-supplied symbols or retaining obsolete line colors.
+    The test takes no inputs and returns None. It prevents preserving contour legend symbols
+    from replacing the labels of explicit caller-supplied symbols or retaining obsolete line colors.
     """
     styled = plot_point_optimization_results(
         single_step_result(),

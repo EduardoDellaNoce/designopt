@@ -338,8 +338,8 @@ def test_local_methods_handle_active_and_fixed_coordinates(
         Returns
         -------
         FloatArray
-            Callback values ``(points[:, 0] - 3) ** 2 + (points[:, 1] - 1) ** 2 +
-            points[:, 2] ** 2``, with one output row per input design.
+            One output row per input design. The values are ``(points[:, 0] - 3) ** 2 +
+            (points[:, 1] - 1) ** 2 + points[:, 2] ** 2``.
 
         Notes
         -----

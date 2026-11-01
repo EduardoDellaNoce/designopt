@@ -35,12 +35,13 @@ def assert_xy_data(axes: Iterable[Axes], identifier: str, expected: ArrayLike) -
     Returns
     -------
     None
-        No return value. Raise AssertionError if no tagged series matches the coordinates.
+        No return value. The helper raises AssertionError if no tagged series matches the
+        coordinates.
 
     Notes
     -----
-    Compare lines in chronological order. Compare scatter rows as a multiset, independent of
-    grouping.
+    The helper compares lines in chronological order. It compares scatter rows as a multiset,
+    independent of grouping.
 
     A multiset retains duplicate coordinate rows but ignores their order. This permits
     equivalent scatter grouping while detecting missing or repeated points.
@@ -98,7 +99,8 @@ def contour_vertices(axes: Iterable[Axes], identifier: str | None = None) -> Flo
 
     Notes
     -----
-    Combine the vertices of each matching contour path. Require at least one nonempty path.
+    The helper combines the vertices of each matching contour path. It requires at least one
+    nonempty path.
     """
     paths = [
         path.vertices
@@ -133,12 +135,13 @@ def assert_projected_vector(
     Returns
     -------
     None
-        No return value. Raise AssertionError if the tagged vector shaft does not match.
+        No return value. The helper raises AssertionError if the tagged vector shaft does not
+        match.
 
     Notes
     -----
-    Project known spatial endpoints with the axes projection and compare either shaft
-    orientation.
+    The helper projects the known spatial endpoints with the axes projection. It accepts either
+    shaft orientation.
     """
     start = np.asarray(start, dtype=float)
     end = start + np.asarray(delta, dtype=float)

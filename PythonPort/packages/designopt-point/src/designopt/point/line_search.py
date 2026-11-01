@@ -73,15 +73,18 @@ class GoldenSectionOptions:
     def __post_init__(self) -> None:
         """Validate bracketing, sectioning, first-trial, and iteration controls.
 
-        Require positive finite step scales and an expansion factor greater than one.
-        These controls bracket and refine a line interval without changing its admissible endpoint.
+        The method requires positive finite step scales and an expansion factor greater than one.
+        These controls bracket and refine a line interval without changing its admissible
+        endpoint.
 
-        No explicit inputs. Use the initialized fields documented on :class:`GoldenSectionOptions`.
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`GoldenSectionOptions`.
 
         Returns
         -------
         None
-            Validate and initialize this GoldenSectionOptions instance in place. Return no value.
+            The method validates and initializes this GoldenSectionOptions instance in place. It
+            returns no value.
         """
         _normalize_real_fields(self)
         if isinstance(self.max_iterations, bool) or not isinstance(
@@ -140,15 +143,18 @@ class BacktrackingOptions:
     def __post_init__(self) -> None:
         """Validate decrease fractions, step contraction, the first trial, and the trial limit.
 
-        Require both fractions strictly between zero and one and a positive finite first trial.
-        Contraction shortens rejected steps, while the decrease fraction sets Armijo acceptance.
+        The method requires both fractions strictly between zero and one and a positive finite
+        first trial. Contraction shortens rejected steps, while the decrease fraction sets Armijo
+        acceptance.
 
-        No explicit inputs. Use the initialized fields documented on :class:`BacktrackingOptions`.
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`BacktrackingOptions`.
 
         Returns
         -------
         None
-            Validate and initialize this BacktrackingOptions instance in place. Return no value.
+            The method validates and initializes this BacktrackingOptions instance in place. It
+            returns no value.
         """
         _normalize_real_fields(self)
         if not 0.0 < self.sufficient_decrease_fraction < 1.0:
@@ -177,22 +183,25 @@ def golden_section_search(
 ) -> LineSearchResult:
     """Minimize a scalar objective along a bounded nonnegative line.
 
-    Return a nonnegative line step and its evaluation trace.
-    Start at the first trial ``initial_step``, or at ``initial_step_relative_factor *
-    maximum_step`` when ``initial_step`` exceeds a finite ``maximum_step``. Expand or shorten the
-    trial to find a sampled bracket or reach the admissible upper endpoint. Refine that interval
-    with golden-section comparisons. Then try guarded quadratic interpolation.
-    Bracketing and sectioning have separate max_iterations caps.
-    Refinement still runs if bracketing exhausts its cap.
-    Finally evaluate the selected step. Accept it only when its value is strictly lower than the
-    value at the start; otherwise return step zero with ``converged=False``.
+    The function returns a nonnegative line step and its evaluation trace.
+
+    The search starts at the first trial ``initial_step``, or at
+    ``initial_step_relative_factor * maximum_step`` when ``initial_step`` exceeds a finite
+    ``maximum_step``. It expands or shortens the trial to find a sampled bracket or reach the
+    admissible upper endpoint. It refines that interval with golden-section comparisons. Then it
+    tries guarded quadratic interpolation. Bracketing and sectioning have separate max_iterations
+    caps. Refinement still runs if bracketing exhausts its cap. Finally the search evaluates the
+    selected step. It accepts the step only when its value is strictly lower than the value at the
+    start; otherwise it returns step zero with ``converged=False``.
+
     The trace retains every objective value that the search uses and labels all three phases.
     The first record is the start of the line (step zero). With ``starting_value`` that record
     reuses the supplied value, so the search makes one objective call fewer. The last record is
     the evaluated selected step, also when the search rejects it.
+
     With ``bounds``, the search limits ``maximum_step`` by the box and clips each trial design to
     it. The rounded product and sum of ``x + t * d`` at the step limit can land one unit in the
-    last place outside a bound; clipping keeps every evaluated design inside the callback domain.
+    last place outside a bound. Clipping keeps every evaluated design inside the callback domain.
 
     A sampled bracket has a middle value no higher than its endpoint values.
     If values keep decreasing at maximum_step, the interval can contain an endpoint minimum instead.
@@ -201,8 +210,8 @@ def golden_section_search(
     Noisy or multimodal values can violate this assumption and discard a better region.
     Quadratic interpolation fits a parabola through three values and proposes its minimum.
     The fitted proposal is guarded and clipped to the retained interval. The fit can propose a
-    point with a higher value than the start, for example on a flat or rounding-dominated line;
-    the final decrease test then rejects it, so a caller never moves uphill.
+    point with a higher value than the start, for example on a flat or rounding-dominated line.
+    The final decrease test then rejects it, so a caller never moves uphill.
 
     Parameters
     ----------
@@ -239,8 +248,8 @@ def golden_section_search(
         returns step zero with ``converged=False`` and one ``"zero_length"`` start record. The
         start is the only admissible point, so its record is the ``last_rejected_trial`` at step
         zero: a caller reports that no evaluated step lowers the objective. The search evaluates
-        the start only when ``starting_value`` is None,
-        because further evaluations at the start add no evidence and spend budget rows.
+        the start only when ``starting_value`` is None, because further evaluations at the start
+        add no evidence and spend budget rows.
         Acceptance is evidence of decrease, not an optimality certificate.
 
     Raises
@@ -494,7 +503,7 @@ def _line_search_record(
 ) -> LineSearchIteration:
     """Build one line-search trace record with independent data copies.
 
-    Copy one evaluated design and its search interval into a trace record.
+    The function copies one evaluated design and its search interval into a trace record.
     Independent storage prevents later changes from altering previous search evidence.
     ``point`` is the evaluated design at ``step``, clipped to the bounds when the search has
     them.
@@ -538,16 +547,15 @@ def _quadratic_interpolation_step(
 ) -> float:
     """Return a guarded three-point quadratic minimizer.
 
-    Fit a quadratic to three objective samples and return a guarded minimizer.
-    Use safeguards when curvature or the fitted step cannot provide an admissible improvement.
-    Center and scale the step coordinates before fitting. This preserves the parabola's minimum
-    while avoiding overflow from squaring very large line multipliers.
+    The function fits a quadratic to three objective samples and returns a guarded minimizer.
+    It uses safeguards when curvature or the fitted step cannot provide an admissible improvement.
+    It centers and scales the step coordinates before fitting. This preserves the parabola's
+    minimum while avoiding overflow from squaring very large line multipliers.
 
     The safeguards return the sampled step with the lowest objective when the steps coincide,
     an objective is not finite, the fit matrix is ill-conditioned, the fitted curvature is not
     resolved as positive, or the mapped vertex overflows. Ill-conditioned means a 1-norm
-    condition number of at least 1e12, that is, a reciprocal condition number below ``1e-12``.
-    Every safeguard keeps the best sample.
+    condition number of at least 1e12. Every safeguard keeps the best sample.
     The caller clips the returned step to its search interval.
 
     The centered coordinate ``c = (t - origin) / width`` lies in ``[-1, 1]`` at every bracket
@@ -605,11 +613,11 @@ def backtracking_search(
 ) -> LineSearchResult:
     """Perform an Armijo sufficient-decrease line search.
 
-    Start at ``min(initial_step, maximum_step)`` and shorten the step after each rejected
-    objective value. Accept values at or below the Armijo sufficient decrease threshold.
-    If no step is accepted, return zero while retaining the last rejected trial separately.
-    With ``bounds``, the search keeps every line trial and every derivative probe inside the box:
-    it limits ``maximum_step`` by the box and clips each trial to it.
+    The search starts at ``min(initial_step, maximum_step)`` and shortens the step after each
+    rejected objective value. It accepts values at or below the Armijo sufficient decrease
+    threshold. If no step is accepted, it returns zero while retaining the last rejected trial
+    separately. With ``bounds``, the search keeps every line trial and every derivative probe
+    inside the box: it limits ``maximum_step`` by the box and clips each trial to it.
 
     The Armijo threshold is ``f(x) + c * t * g_d``, where c is ``sufficient_decrease_fraction``,
     t the trial step, and ``g_d`` the directional derivative ``gradient @ direction`` at the

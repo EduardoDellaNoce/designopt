@@ -164,10 +164,10 @@ def test_highs_and_simplex_accept_the_same_free_coordinates() -> None:
 
     Notes
     -----
-    Minimizing x - y with -x <= 3, x <= 2, and y <= 1 gives x = -3 at the row and y
-    = 1 at the upper bound. The simplex writes each coordinate as the difference of
-    two nonnegative parts. Its result uses the caller's coordinates, with the slack
-    entry x - lower = inf.
+    Minimizing x - y with -x <= 3, x <= 2, and y <= 1 gives x = -3 and y = 1. The
+    solution lies on the row for x and at the upper bound for y. The simplex writes each
+    coordinate as the difference of two nonnegative parts. Its result uses the caller's
+    coordinates, with the slack entry x - lower = inf.
 
     Regression: Prevent free-coordinate conversion from changing solutions or bound slacks.
     """

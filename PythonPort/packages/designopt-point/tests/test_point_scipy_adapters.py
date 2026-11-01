@@ -316,7 +316,7 @@ def test_scipy_constraint_groups_run_only_their_own_callback() -> None:
         -------
         tuple[FloatArray, FloatArray]
             Inequality column x + y - 0.6 and equality column x - 0.3, each shape
-            (n_rows, 1). Count one combined call per batch.
+            (n_rows, 1). The callback counts one combined call per batch.
 
         Notes
         -----

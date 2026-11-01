@@ -3,27 +3,26 @@
 These helpers retain supplied initial designs, sample missing rows, and project the resulting
 population to its domain. Default convergence uses the objective range within the current
 population. A one-member population instead uses the change of the best objective between two
-generations, with tolerance 1e-6: the range of one value is always zero, so the range rule would
+generations, with tolerance 1e-6. The range of one value is always zero, so the range rule would
 claim convergence during a large improving step (a false convergence signal).
-Without a custom criterion, ``convergence_options``
-configure the default criterion. Its only option,
-``tolerance``, replaces the range tolerance or the 1e-6 change tolerance. A custom convergence
-criterion receives one read-only PopulationState record per generation, so it cannot modify
-solver state. Result
-construction checks the best design's constraints before reporting successful convergence.
+
+Without a custom criterion, ``convergence_options`` configure the default criterion. Its only
+option, ``tolerance``, replaces the range tolerance or the 1e-6 change tolerance. A custom
+convergence criterion receives one read-only PopulationState record per generation, so it cannot
+modify solver state. Result construction checks the best design's constraints before reporting
+successful convergence.
 
 When the evaluation budget of the problem denies a callback batch, a population method stops and
 returns its best evaluated design with status MAX_EVALUATIONS. A denied initial population leaves
 no evaluated design; the result then holds the first planned population row with a NaN objective
-and ``feasible=None``. Every objective batch also evaluates the constraints, so under a finite
-budget the final check reuses the constraint rows observed with the returned design (its
+and ``feasible=None``. Every objective batch also evaluates the constraints. Under a finite budget
+the final check therefore reuses the constraint rows observed with the returned design (its
 constraint witness) and needs no new callback row. These methods keep no witness of their own, so
-the accounting boundary compares every verified observation of the returned design and uses
-their verdict only when they all agree. For a deterministic callback, every observation of one
-design is the same evidence.
-For a noisy or stateful callback, repeated members can have conflicting verdicts; then the
-boundary queries the constraints again, and a denied query gives MAX_EVALUATIONS with
-``feasible=None``.
+the accounting boundary compares every verified observation of the returned design and uses their
+verdict only when they all agree. For a deterministic callback, every observation of one design is
+the same evidence.
+For a noisy or stateful callback, repeated members can have conflicting verdicts; then the boundary
+queries the constraints again, and a denied query gives MAX_EVALUATIONS with ``feasible=None``.
 
 ``PopulationState`` and the built-in criteria ``population_objective_range`` and
 ``best_objective_change`` are public. Differential evolution, the genetic algorithm, and particle
@@ -77,9 +76,9 @@ class PopulationState(ImmutableArrayRecord):
     unavailable previous state. The built-in methods always supply the previous state; a direct
     caller can pass ``None``, for example before the first generation.
 
-    The eight design and objective fields are the eight state inputs of the population
-    convergence criteria. The generation index is the ninth field. One record with named fields
-    gives every criterion the same call, independent of how the criterion is wrapped.
+    The record bundles eight design and objective fields and the generation index. One record
+    with named fields gives every criterion the same call, independent of how the criterion is
+    wrapped.
 
     Attributes
     ----------
@@ -125,8 +124,8 @@ def population_objective_range(
 ) -> bool:
     """Return whether the current population objective range is within tolerance.
 
-    Compare the largest and smallest current scalar objectives. The difference is the objective
-    range of the population. It reads only ``state.objective_value_population``.
+    The function compares the largest and smallest current scalar objectives. The difference is
+    the objective range of the population. It reads only ``state.objective_value_population``.
     A small range shows agreement between the current candidates, not global optimality.
 
     Parameters
@@ -168,8 +167,8 @@ def best_objective_change(
 ) -> bool:
     """Return whether successive best objective values differ by at most tolerance.
 
-    If either preceding best design or preceding best objective is unavailable, return False.
-    Otherwise compare successive best scalar objective values. It reads
+    If either preceding best design or preceding best objective is unavailable, the function
+    returns False. Otherwise it compares successive best scalar objective values. It reads
     ``state.optimum_objective_value``, ``state.optimum_objective_value_previous``, and the
     presence of ``state.optimum_candidate_previous``.
 
@@ -219,8 +218,9 @@ def _initialize_population(
 ) -> FloatArray:
     """Build, project, and validate an initial population within problem bounds.
 
-    Keep supplied initial rows and sample only the missing rows, then project all designs to the
-    problem domain. Reject NaN or infinite bounds or malformed sampled arrays. Projection applies
+    The function keeps supplied initial rows and samples only the missing rows, then projects all
+    designs to the problem domain. It rejects NaN or infinite bounds or malformed sampled arrays.
+    Projection applies
     both box bounds and integer-coordinate restrictions. When rows are missing, a supplied
     sampling_function replaces default uniform sampling. Passing the sampler through an argument
     is dependency injection.
@@ -281,10 +281,10 @@ def _initialize_population(
 def _population_converged(values: FloatArray, tolerance: float) -> bool:
     """Check the current population objective range.
 
-    Return whether the current objective range is no greater than tolerance. This spread measures
-    agreement between current candidates rather than global optimality. A positive-infinity
-    value (a barrier-rejected member) makes the range infinite or undefined, so the rule then
-    returns False.
+    The function returns whether the current objective range is no greater than tolerance. This
+    spread measures agreement between current candidates rather than global optimality. A
+    positive-infinity value (a barrier-rejected member) makes the range infinite or undefined, so
+    the rule then returns False.
 
     Parameters
     ----------
@@ -321,18 +321,18 @@ def _population_has_converged(
 ) -> bool:
     """Apply default or custom population convergence.
 
-    Use the current objective range with tolerance when no criterion is supplied. A one-member
+    The function uses the current objective range with tolerance when no criterion is supplied.
+    A one-member
     population has a range of zero in every generation, so the default criterion then compares
     the successive best objectives with the tolerance 1e-6 of :func:`best_objective_change`.
     It returns False when the previous best objective is unavailable or either value is not
-    finite. Otherwise build one read-only PopulationState and call
-    ``convergence_function(state, **convergence_options)``. Build the state only for a supplied
-    criterion, so the default route copies no arrays.
+    finite. Otherwise it builds one read-only PopulationState and calls
+    ``convergence_function(state, **convergence_options)``. It builds the state only for a
+    supplied criterion, so the default route copies no arrays.
 
     The default criterion also receives ``convergence_options``. Both default rules accept only
-    ``tolerance``. It
-    replaces ``tolerance`` (the ``population_tolerance`` option) for two or more members and
-    1e-6 for one member. Another name raises TypeError instead of being ignored.
+    ``tolerance``. It replaces ``tolerance`` (the ``population_tolerance`` option) for two or more
+    members and 1e-6 for one member. Another name raises TypeError instead of being ignored.
 
     Parameters
     ----------
@@ -423,7 +423,8 @@ def _population_result(
 ) -> PopulationOptimizationResult:
     """Assemble a population result with best-point and generation histories.
 
-    Return the best design with initial and final population arrays and retained history.
+    The function returns the best design with initial and final population arrays and retained
+    history.
     The accounting decorator checks the feasibility of the best design.
     ``initial_rng_state`` is the bit-generator state of the method's generator before its
     first draw; the result keeps it so that a caller can replay the run.
@@ -506,10 +507,10 @@ def _denied_initial_population_result(
     """Return the budget-stop result of a population whose first evaluation was denied.
 
     The evaluation budget of the problem denied the initial population batch, so no design has
-    an objective value. Return the first planned population row with a NaN objective (not a
-    number, the unavailable value), status MAX_EVALUATIONS, and zero completed iterations.
-    The NaN objective tells the accounting boundary that no evaluated design exists, so it runs
-    no constraint query and reports ``feasible=None``.
+    an objective value. The function returns the first planned population row with a NaN
+    objective (not a number, the unavailable value), status MAX_EVALUATIONS, and zero completed
+    iterations. The NaN objective tells the accounting boundary that no evaluated design
+    exists, so it runs no constraint query and reports ``feasible=None``.
 
     Parameters
     ----------

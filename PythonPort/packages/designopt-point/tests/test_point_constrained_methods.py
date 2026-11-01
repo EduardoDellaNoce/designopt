@@ -306,9 +306,9 @@ def test_subproblems_use_the_shifted_multiplier_objective() -> None:
 
     Notes
     -----
-    With penalty r, inequality multiplier m, and equality multiplier e, the inner
-    objective adds (max(0, m + r*g)**2 - m**2) / (2*r) + e*h + r*h**2/2 to the base
-    objective. The first inner result x = 0.25 updates m and e to 0 + 2 * 0.25 = 0.5
+    Let r be the penalty, m the inequality multiplier, and e the equality multiplier.
+    The inner objective adds (max(0, m + r*g)**2 - m**2) / (2*r) + e*h + r*h**2/2 to
+    the base objective. The first inner result x = 0.25 updates m and e to 0 + 2 * 0.25 = 0.5
     at penalty r = 2. At x = -2, m + r*g = -3.5 is negative, so the inactive
     inequality adds the constant -m**2/(2*r).
 
@@ -920,8 +920,7 @@ def test_penalty_stop_request_takes_priority_over_a_failed_inner_solve() -> None
     -----
     The inner solve reports NUMERICAL_ERROR, and the outer stop callback returns
     True for the same outer record. The run stops with STOPPED, as the augmented
-    Lagrangian method and its stop rule (STOPPED before the
-    failure rule) do.
+    Lagrangian method does. The stop rule applies before the failure rule.
 
     Regression: Prevent an inner numerical failure from overriding an explicit outer stop request.
     """
@@ -1111,15 +1110,16 @@ def test_stationarity_check_keeps_the_stricter_tolerance_of_combined_sources() -
 
     Notes
     -----
-    Minimize x on [-1, 1] subject to the linear row -x <= 0 (tolerance 1e-8) and the
-    inactive nonlinear row x - 0.5 <= 0 (tolerance 1e-2). The minimum is x = 0. The
-    base optimizer keeps the start x = 1e-4, so the penalty method claims
-    convergence at the second, unchanged subproblem result (the first comparison is
-    with an infinite previous objective). The linear row is 1e-4 inside its bound,
-    which is far outside its own tolerance 1e-8, so it is not active, and the
-    direction toward x = 0 still decreases the objective. The final first-order
-    check must therefore reject the claim with STALLED: the stop rule fired, but the
-    design is not stationary.
+    The problem minimizes x on [-1, 1] subject to the linear row -x <= 0 (tolerance
+    1e-8) and the inactive nonlinear row x - 0.5 <= 0 (tolerance 1e-2). The minimum
+    is x = 0. The base optimizer keeps the start x = 1e-4. The penalty method then
+    claims convergence at the second, unchanged subproblem result. The first
+    comparison uses an infinite previous objective.
+
+    The linear row is 1e-4 inside its bound. This distance is far larger than its own
+    tolerance 1e-8, so the row is not active. The direction toward x = 0 still
+    decreases the objective. The final first-order check must therefore reject the
+    claim with STALLED: the stop rule fired, but the design is not stationary.
 
     Regression: Prevent loose nonlinear tolerances from activating stricter linear rows early.
     """
@@ -1242,12 +1242,13 @@ def test_constrained_stationarity_measures_descent_over_the_unit_l1_ball(
     Notes
     -----
     Both cases use the gradient-method tolerance 1e-6. In the box [0, 1e-8], -x has
-    gradient -1 at the interior design 2.5e-9: a unit direction still descends,
-    although the box is narrower than the tolerance, so the claim is STALLED. The
-    gradient (6e-7, 6e-7) has the infinity norm 6e-7, below 1e-6 * max(1,
-    ||pg_0||_inf) = 1e-6, so the claim stands, as in the projected-gradient test of
-    the line-search methods. A per-coordinate unit box would give -1.2e-6 and reject
-    it. The constraint is inactive in both.
+    gradient -1 at the interior design 2.5e-9. A unit direction still descends,
+    although the box is narrower than the tolerance, so the claim is STALLED.
+
+    The gradient (6e-7, 6e-7) has the infinity norm 6e-7. This is below
+    1e-6 * max(1, ||pg_0||_inf) = 1e-6, so the claim stands. The projected-gradient
+    test of the line-search methods applies the same rule. A per-coordinate unit box
+    would give -1.2e-6 and reject the claim. The constraint is inactive in both.
 
     Regression: Prevent box width or coordinate-wise norms from changing L1 stationarity.
     """
@@ -1336,12 +1337,14 @@ def test_barrier_stationarity_keeps_a_nearby_inequality_active() -> None:
 
     Notes
     -----
-    Minimize 0.1 * (x - 2)**2 subject to x <= 1 on [0, 3] with a frozen inner solver
-    at x = 1 - 5e-6. The duality gap reaches 1e-6 at factor 2**-20, the 21st
-    subproblem. The residual -5e-6 lies outside the activity tolerance 1e-6, so
-    without a multiplier the gradient -0.2 would show as descent. The multiplier
-    estimate factor / 5e-6, about 0.19, times the row norm 1 exceeds the threshold
-    1e-3, so the inequality counts as active and the claim stands.
+    The problem minimizes 0.1 * (x - 2)**2 subject to x <= 1 on [0, 3] with a frozen
+    inner solver at x = 1 - 5e-6. The duality gap reaches 1e-6 at factor 2**-20, the
+    21st subproblem. The residual -5e-6 lies outside the activity tolerance 1e-6, so
+    without a multiplier the gradient -0.2 would show as descent.
+
+    The multiplier estimate is factor / 5e-6, about 0.19. Times the row norm 1, it
+    exceeds the threshold 1e-3. The inequality therefore counts as active, and the
+    claim stands.
 
     Regression: Prevent nearby inequalities from losing barrier multiplier activity evidence.
     """
@@ -1620,14 +1623,16 @@ def test_slp_reaches_the_projection_onto_a_linear_constraint() -> None:
     The optimum has one active constraint in two variables, so it is not a vertex of
     the linear subproblem. Every step along x + y = 1 has the same linearized merit,
     and the simplex returns a corner of the move box. Only the ratio test limits
-    that step. On the line, the objective is 2 + 2 * delta**2 at the design (-delta,
-    1 + delta), so a trial is accepted when 2 * delta**2 is at most 0.9 times the
-    predicted merit decrease. The step to (0, 1) uses a finite-difference Jacobian
-    and leaves a residual of about 8e-12, which predicts a decrease of about 7e-11.
-    The halved move limits therefore stop at delta = 2**-18, about 3.8e-6, with an
-    objective error of 2.9e-11. The design
-    error follows the accepted move limit, not the objective tolerance, so the
-    design check allows 1e-5. The objective and the feasibility keep 1e-8.
+    that step.
+
+    On the line, the objective is 2 + 2 * delta**2 at the design (-delta, 1 + delta).
+    A trial is accepted when 2 * delta**2 is at most 0.9 times the predicted merit
+    decrease. The step to (0, 1) uses a finite-difference Jacobian. It leaves a
+    residual of about 8e-12, which predicts a decrease of about 7e-11. The halved
+    move limits therefore stop at delta = 2**-18, about 3.8e-6, with an objective
+    error of 2.9e-11. The design error follows the accepted move limit, not the
+    objective tolerance, so the design check allows 1e-5. The objective and the
+    feasibility keep 1e-8.
 
     Regression: Prevent linearized merit steering from missing the constrained projection minimum.
     """
@@ -1721,8 +1726,7 @@ def test_absolute_move_limits_use_a_fraction_of_the_design_width() -> None:
     Notes
     -----
     For x = 5 in [2, 8] with parameter 0.1, the absolute distance is 0.1 * 6 = 0.6,
-    so the box is [4.4, 5.6]. The relative distance
-    is 0.1 * max(5, 1) = 0.5.
+    so the box is [4.4, 5.6]. The relative distance is 0.1 * max(5, 1) = 0.5.
 
     Regression: Prevent absolute width fractions from using relative-coordinate scaling.
     """
@@ -1791,9 +1795,9 @@ def test_constrained_methods_accept_outward_infinite_bounds(
 
     Notes
     -----
-    Each method needs a finite box only where its steps need one: the SLP relative
-    move box is finite, the SQP subproblem has free coordinates, and the quasi-
-    Newton inner solves accept rays without a bound.
+    Each method needs a finite box only where its steps need one. The SLP relative
+    move box is finite. The SQP subproblem has free coordinates. The quasi-Newton
+    inner solves accept rays without a bound.
 
     Regression: Prevent outward infinite bounds from breaking constrained step construction.
     """
@@ -2257,9 +2261,9 @@ def test_sqp_failed_subproblem_keeps_its_result_without_a_budget_signal(
     -----
     The fixture QP solver reports ``qp_status`` without success. An infeasible
     linearization gives NO_FEASIBLE_STEP. A QP iteration limit or an unbounded QP
-    model is not an SQP budget stop or an unbounded objective, so both give
+    model is not an SQP budget stop or an unbounded objective. Both therefore give
     NUMERICAL_ERROR, and ``budget_exhausted`` stays False. The result keeps the
-    False. The result keeps the failed QP result.
+    failed QP result.
 
     Regression: Prevent failed quadratic models from becoming outer budget stops.
     """
@@ -2410,7 +2414,7 @@ def test_sqp_bfgs_iterates_do_not_depend_on_callback_output_buffer_reuse() -> No
             Returns
             -------
             FloatArray
-                Gradient vector [x, 4*y], shape (2,). Return the reused buffer or a copy
+                Gradient vector [x, 4*y], shape (2,). It is the reused buffer or a copy,
                 according to the captured reuse flag.
 
             Notes
@@ -2712,10 +2716,9 @@ def test_mma_asymptote_controls_accept_both_endpoints_of_their_domains() -> None
 
     Notes
     -----
-    The update 1 keeps the asymptote distances fixed, and the exponent 0 disables
-    relaxation; both define valid method of moving asymptotes (MMA) variants.
-    Values outside the
-    domains raise ValueError.
+    The update 1 keeps the asymptote distances fixed. The exponent 0 disables
+    relaxation. Both define valid method of moving asymptotes (MMA) variants. Values
+    outside the domains raise ValueError.
 
     Regression: Prevent rejected valid asymptote endpoints or accepted out-of-domain controls.
     """
@@ -2748,9 +2751,9 @@ def test_mma_impossible_constraint_keeps_a_feasible_subproblem() -> None:
 
     The constraint g = 1 has zero gradient, so the Svanberg 2007 coefficients reduce
     to p = rho * (U - x_k)**2 and q = rho * (x_k - L)**2 with rho = raa0 / w. The
-    approximation equals 1 at the expansion point x_k and rises away from it by rho
-    * (x - x_k)**2 * (U - L) / ((U - x) * (x - L)). The cost 1000 * y makes y equal
-    this approximated value at the subproblem design, slightly above the true
+    approximation equals 1 at the expansion point x_k. Away from that point, it rises
+    by rho * (x - x_k)**2 * (U - L) / ((U - x) * (x - L)). The cost 1000 * y makes y
+    equal this approximated value at the subproblem design, slightly above the true
     violation 1.
 
     Regression: Prevent impossible constraints from defeating relaxed subproblem feasibility.
@@ -2870,7 +2873,6 @@ def test_mma_subproblem_rejects_malformed_inputs(
     A custom solver returns ``w = [x, y]``, here one design variable and one
     artificial variable. A w with another length, or a design outside the subproblem
     bounds [-1, 1], is not a solution and raises ValueError.
-    ``InvalidSubproblemDesign``).
 
     Regression: Prevent negative reciprocal coefficients or malformed custom-solver designs.
     """

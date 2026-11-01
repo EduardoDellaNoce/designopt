@@ -1,39 +1,50 @@
 """Solve convex quadratic programs and retain optional active-set iteration records.
 
-Accept quadratic coefficients, affine (linear terms plus a constant) constraints, bounds, and one
-initial design. Clip the start to the bounds. Repair a start that still violates a constraint with
-Phase I of the Python dense simplex, within its own feasibility_max_iterations budget. Return the
-candidate, objective, termination evidence, constraint multipliers, and active inequality mask.
-A failed repair also returns a result, with the repair status, pivot count, and simplex result,
-and ``feasible=False``. Every other result reports ``feasible=True``, because each accepted step
-passes a step feasibility guard, unless the final certificate finds a primal violation. Append
-upper-bound and lower-bound inequalities after the caller's inequality rows. If save_tableau is
-true, retain endpoint records rather than simplex tableaus.
+The solver accepts quadratic coefficients, affine (linear terms plus a constant) constraints,
+bounds, and one initial design. It clips the start to the bounds. It repairs a start that still
+violates a constraint with Phase I of the Python dense simplex, within its own
+``feasibility_max_iterations`` budget.
+
+The solver returns the candidate, objective, termination evidence, constraint multipliers, and
+active inequality mask. A failed repair also returns a result, with the repair status, pivot
+count, and simplex result, and ``feasible=False``. Every other result reports ``feasible=True``,
+because each accepted step passes a step feasibility guard, unless the final certificate finds a
+primal violation. The solver appends upper-bound and lower-bound inequalities after the caller's
+inequality rows. If ``save_tableau`` is true, it retains endpoint records rather than simplex
+tableaus.
 
 For f(x) = x.T*Q*x + c.T*x + constant, the Hessian is Q + Q.T. The working set contains equalities
-and currently active inequalities. Solve the quadratic model in its tangent space, which contains
-directions preserving these active constraints. Retain every positive tangent eigenvalue. Check flat
-components for a linear descent ray. When the working-set point is stationary, apply the
-Karush-Kuhn-Tucker (KKT) multiplier-sign test. Otherwise, move toward the model minimum until an
-inactive inequality blocks the step. KKT conditions combine feasibility, stationarity,
-complementary slackness, and nonnegative inequality multipliers. Stationarity balances the
-objective gradient with constraint gradients weighted by multipliers. Complementary slackness
-requires each inequality multiplier times its unused allowance to vanish.
+and currently active inequalities. Each iteration has these steps:
 
-Scale each coordinate by its finite positive bound width, without translation, and scale each
-constraint row and its right-hand side by max(|row|, |rhs|). These scalings keep activity and
-feasibility unchanged when a caller rescales a row or a coordinate unit. Stationarity holds when
-the gradient-balance residual and the Newton correction are small relative to their own
-arithmetic terms; the stationary point then takes its final small Newton correction. An inactive
-row blocks the step when its ratio is finite and at most the step, also at the full step. The
-multiplier-sign test compares each negative multiplier's contribution with
-lagrange_tolerance times the gradient-balance terms, and releases the row with the largest scaled
-violation. Every new point must be finite, and its scaled residuals must stay within
-``10 * tolerance * max(1, |b| + |A| @ |x|)`` (the step guard); otherwise the
-run stops with NUMERICAL_ERROR at the last checked point. Verify a claimed optimum with an
-independent convex primal/dual gap. ``n_iterations``
-counts completed steps: an unbounded ray or a failed direction does not count. Dense matrix
-calculations limit this implementation to small or moderate problems.
+1. The solver solves the quadratic model in its tangent space. The tangent space contains
+   directions that preserve the active constraints.
+2. It retains every positive tangent eigenvalue.
+3. It checks flat components for a linear descent ray.
+4. When the working-set point is stationary, it applies the Karush-Kuhn-Tucker (KKT)
+   multiplier-sign test.
+5. Otherwise, it moves toward the model minimum until an inactive inequality blocks the step.
+
+KKT conditions combine feasibility, stationarity, complementary slackness, and nonnegative
+inequality multipliers. Stationarity balances the objective gradient with constraint gradients
+weighted by multipliers. Complementary slackness requires each inequality multiplier times its
+unused allowance to vanish.
+
+The solver scales each coordinate by its finite positive bound width, without translation. It
+scales each constraint row and its right-hand side by max(|row|, |rhs|). These scalings keep
+activity and feasibility unchanged when a caller rescales a row or a coordinate unit.
+
+Stationarity holds when the gradient-balance residual and the Newton correction are small
+relative to their own arithmetic terms. The stationary point then takes its final small Newton
+correction. An inactive row blocks the step when its ratio is finite and at most the step, even at
+the full step. The multiplier-sign test compares each negative multiplier's contribution with
+lagrange_tolerance times the gradient-balance terms. It releases the row with the largest scaled
+violation.
+
+Every new point must be finite, and its scaled residuals must stay within
+``10 * tolerance * max(1, |b| + |A| @ |x|)``. Otherwise the run stops with NUMERICAL_ERROR at the
+last checked point. The solver verifies a claimed optimum with an independent convex primal/dual
+gap. ``n_iterations`` counts completed steps: an unbounded ray or a failed direction does not
+count. Dense matrix calculations limit this implementation to small or moderate problems.
 
 Examples
 --------
@@ -85,10 +96,10 @@ class ActiveSetOptions(ImmutableArrayRecord):
 
     Defaults allow 100 iterations and 100 start-repair pivots, with tolerance=1e-10 and
     lagrange_tolerance=1e-10. save_tableau=True retains endpoint records, while
-    print_tableau=False disables console diagnostics. Require at least one iteration; scaled
-    feasibility and primal/dual gap checks qualify reported optimality. At a stationary point,
-    release the active inequality whose negative multiplier makes the largest scaled contribution
-    above lagrange_tolerance.
+    print_tableau=False disables console diagnostics. The solver requires at least one
+    iteration. Scaled feasibility and primal/dual gap checks qualify reported optimality. At a
+    stationary point, it releases the active inequality whose negative multiplier makes the
+    largest scaled contribution above lagrange_tolerance.
 
     The primal value is the candidate objective.
     The dual value is a lower bound obtained from multipliers.
@@ -106,10 +117,10 @@ class ActiveSetOptions(ImmutableArrayRecord):
         integer, default 100. The result reports the pivots as ``preparation_iterations``,
         separately from ``n_iterations``.
     tolerance : float
-        Positive finite relative tolerance in scaled coordinates. It sets three accuracies: a
-        row with scaled residual at least ``-tolerance`` starts active, the stationarity
-        residual and Newton correction must be small relative to their arithmetic terms, and
-        the final primal/dual gap must be at most ``tolerance * max(1, |objective|)``.
+        Positive finite relative tolerance in scaled coordinates. It sets three accuracies. A
+        row with scaled residual at least ``-tolerance`` starts active. The stationarity
+        residual and Newton correction must be small relative to their arithmetic terms. The
+        final primal/dual gap must be at most ``tolerance * max(1, |objective|)``.
     lagrange_tolerance : float
         Positive finite multiplier-sign tolerance. An active inequality violates the sign test
         when its negative multiplier contribution ``-multiplier * |row_j|`` exceeds
@@ -133,16 +144,17 @@ class ActiveSetOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate iteration limits, scaled tolerances, and diagnostic switches.
 
-        Require at least one iteration, a nonnegative repair budget, and positive finite
-        tolerances. Separate tolerances distinguish infeasibility and stationarity from a
+        The method requires at least one iteration, a nonnegative repair budget, and positive
+        finite tolerances. Separate tolerances distinguish infeasibility and stationarity from a
         constraint that must leave the working set.
 
-        No explicit inputs. Use the initialized fields documented on :class:`ActiveSetOptions`.
+        No explicit inputs. The initialized fields are documented on :class:`ActiveSetOptions`.
 
         Returns
         -------
         None
-            Validate and initialize this ActiveSetOptions instance in place. Return no value.
+            The method validates and initializes this ActiveSetOptions instance in place. It returns
+            no value.
 
         Raises
         ------
@@ -165,12 +177,12 @@ class ActiveSetOptions(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class QuadraticProgrammingResult(OptimizationResult):
-    """Return a quadratic programming (QP) candidate and its active-set evidence.
+    """Quadratic programming (QP) candidate and its active-set evidence.
 
-    Store constraint multipliers in the caller's coefficient units. Inequality fields append upper
-    and lower bound rows after the supplied inequalities. These multipliers describe first-order
-    stationarity and active constraints at the returned design. Stationarity balances the objective
-    gradient with constraint gradients weighted by these multipliers.
+    The result stores constraint multipliers in the caller's coefficient units. Inequality fields
+    append upper and lower bound rows after the supplied inequalities. These multipliers describe
+    first-order stationarity and active constraints at the returned design. Stationarity balances
+    the objective gradient with constraint gradients weighted by these multipliers.
 
     Attributes
     ----------
@@ -186,8 +198,8 @@ class QuadraticProgrammingResult(OptimizationResult):
     preparation_result : LinearProgrammingResult | None
         The simplex result of the start repair, with its status and pivot history. None only
         when the clipped start was feasible. Its problem is the zero-objective displacement
-        problem in scaled units. The result keeps this repair evidence;
-        a failed repair keeps it too, also for a violated constant constraint.
+        problem in scaled units. A failed repair keeps it too, even for a violated constant
+        constraint.
     """
 
     inequality_multipliers: FloatArray
@@ -200,9 +212,9 @@ class QuadraticProgrammingResult(OptimizationResult):
 class _FeasibilityError(Exception):
     """Carry quadratic-program repair status, its diagnostic message, and its pivot count.
 
-    Distinguish infeasibility, an exhausted repair budget, and numerical repair failure so the
-    caller can return qualified failure evidence. Invalid input shapes remain separate validation
-    errors. ``result`` is the repair simplex result.
+    The exception distinguishes infeasibility, an exhausted repair budget, and numerical repair
+    failure so the caller can return qualified failure evidence. Invalid input shapes remain
+    separate validation errors. ``result`` is the repair simplex result.
     """
 
     def __init__(
@@ -228,7 +240,8 @@ class _FeasibilityError(Exception):
         Returns
         -------
         None
-            Store the repair evidence on this exception without performing additional solver work.
+            The constructor stores the repair evidence on this exception without performing
+            additional solver work.
         """
         self.status = status
         self.iterations = iterations
@@ -244,12 +257,12 @@ def solve_quadratic_program(
 ) -> QuadraticProgrammingResult:
     """Solve a convex quadratic programming (QP) model from one initial design.
 
-    Clip the initial point to the bounds and, if it still violates a constraint, repair it with
-    Phase I of the Python dense simplex. Use the supplied ActiveSetOptions or its defaults. Return
-    a candidate and explicit status even when repair fails. Working-set tangent solves preserve
-    active affine (linear terms plus a constant) constraints and stop motion at the next inactive
-    blocker. After apparent optimality, verify scaled feasibility and a convex primal/dual
-    objective gap.
+    The solver clips the initial point to the bounds and, if it still violates a constraint,
+    repairs it with Phase I of the Python dense simplex. It uses the supplied ActiveSetOptions or
+    its defaults. It returns a candidate and explicit status even when repair fails. Working-set
+    tangent solves preserve active affine (linear terms plus a constant) constraints and stop motion
+    at the next inactive blocker. After apparent optimality, verify scaled feasibility and a convex
+    primal/dual objective gap.
 
     The working set contains constraints held at equality during a step. Its tangent directions
     preserve those equalities. The primal value is the candidate objective; the dual value is an
@@ -261,13 +274,13 @@ def solve_quadratic_program(
     right-hand side are divided by ``max(|row|, |rhs|)`` (finite right-hand sides only). The
     objective is not normalized, so the final gap tolerance uses caller objective units.
 
-    Every new point passes a step guard before the solver accepts it: it must be finite, each
-    scaled inequality residual ``r`` must satisfy ``r <= 10 * tolerance * max(1, |b| + |A| @ |x|)``,
-    and each scaled equality residual must satisfy ``|r|`` at most that allowance. The factor 10
-    leaves room for the rounding of a tangent step, which preserves active rows only up to
-    rounding. A failed guard is a numerical failure, not an error: the run returns the last
-    checked point with NUMERICAL_ERROR. The guard makes
-    ``feasible=True`` a checked fact for every returned iterate.
+    Every new point passes a step guard before the solver accepts it. The point must be finite.
+    Each scaled inequality residual ``r`` must satisfy
+    ``r <= 10 * tolerance * max(1, |b| + |A| @ |x|)``, and each scaled equality residual must
+    satisfy ``|r|`` at most that allowance. The factor 10 leaves room for the rounding of a
+    tangent step, which preserves active rows only up to rounding. A failed guard is a numerical
+    failure, not an error: the run returns the last checked point with NUMERICAL_ERROR. The guard
+    makes ``feasible=True`` a checked fact for every returned iterate.
 
     Parameters
     ----------
@@ -277,19 +290,20 @@ def solve_quadratic_program(
         One initial design vector or one-row design matrix.
     options : ActiveSetOptions | None
         Iteration and repair budgets, feasibility and multiplier tolerances, and record controls.
-        If omitted, use :class:`ActiveSetOptions` defaults.
+        If omitted, the solver uses :class:`ActiveSetOptions` defaults.
 
     Returns
     -------
     QuadraticProgrammingResult
         Returned design, objective, multipliers, active inequalities, and termination
-        evidence. Include retained endpoint records when requested. A failed start repair returns
-        the clipped start with status INFEASIBLE, MAX_ITERATIONS (repair budget), or
-        NUMERICAL_ERROR, ``n_iterations=0``, ``feasible=False``, the repair pivots in
-        ``preparation_iterations``, and the repair simplex result in ``preparation_result``.
-        Every other result has ``feasible=True`` (OPTIMAL, MAX_ITERATIONS, UNBOUNDED, and
-        NUMERICAL_ERROR from a failed step guard or tangent solve), except that a failed final
-        certificate reports its own primal check, which can be False.
+        evidence. The result includes retained endpoint records when requested. A failed start
+        repair returns the clipped start with status INFEASIBLE, MAX_ITERATIONS (repair budget),
+        or NUMERICAL_ERROR. It also has ``n_iterations=0``, ``feasible=False``, the repair
+        pivots in ``preparation_iterations``, and the repair simplex result in
+        ``preparation_result``. Every other result has ``feasible=True`` (OPTIMAL,
+        MAX_ITERATIONS, UNBOUNDED, and NUMERICAL_ERROR from a failed step guard or tangent
+        solve). The exception is a failed final certificate, which reports its own primal check.
+        That check can be False.
 
     Raises
     ------
@@ -590,21 +604,21 @@ def _quadratic_tangent_step(
 ) -> tuple[FloatArray, FloatArray, bool]:
     """Return a tangent-space quadratic step, active multipliers, and a flat-descent flag.
 
-    Use the null space of constraints to preserve working-set rows. Solve every positive
-    reduced-Hessian eigencomponent without a relative eigenvalue cutoff. If a flat component has
-    resolved slope, return a normalized linear descent ray instead. Discount only dot-product
-    roundoff in that flat projection. Reject a direction with NaN or infinite arithmetic, and
-    recover multipliers by least squares.
+    The function uses the null space of constraints to preserve working-set rows. It solves
+    every positive reduced-Hessian eigencomponent without a relative eigenvalue cutoff. If a flat
+    component has resolved slope, it returns a normalized linear descent ray instead. It
+    discounts only dot-product roundoff in that flat projection. It rejects a direction with NaN
+    or infinite arithmetic, and recovers multipliers by least squares.
 
     The constraint null space contains directions that leave active residuals unchanged.
     The reduced Hessian describes curvature along those directions.
     Zero curvature with nonzero slope permits linear descent rather than a finite quadratic minimum.
 
     A flat slope ``v.T @ T.T @ g`` counts as resolved when its magnitude exceeds the roundoff bound
-    ``|v|.T @ (|T|.T @ (8 * n * eps * |g|))``, where ``T`` is the tangent basis, ``v`` a flat
-    eigenvector, ``g`` the full gradient, and eps the float64 machine epsilon. The bound uses the
-    full gradient: a rotated tangent can cancel large gradient components normal to the active
-    rows, and the rounding left by that cancellation is not descent. The user tolerance does not
+    ``|v|.T @ (|T|.T @ (8 * n * eps * |g|))``. Here ``T`` is the tangent basis, ``v`` is a flat
+    eigenvector, ``g`` is the full gradient, and eps is the float64 machine epsilon. The bound
+    uses the full gradient: a rotated tangent can cancel large gradient components normal to the
+    active rows. The rounding left by that cancellation is not descent. The user tolerance does not
     enter: a resolved flat slope gives an unbounded or blocked ray, which cannot be optimal within
     any tolerance.
 
@@ -682,8 +696,9 @@ def _satisfies_stationarity(
 ) -> bool:
     """Return True when the working-set point is stationary within relative tolerances.
 
-    Require a small gradient-balance residual and a small Newton correction. A flat descent ray
-    is never stationary. Check inequality multiplier signs separately.
+    The function requires a small gradient-balance residual and a small Newton correction. A flat
+    descent ray is never stationary. The function checks inequality multiplier signs
+    separately.
 
     The Karush-Kuhn-Tucker (KKT) stationarity residual is ``hessian @ point + linear +
     constraints.T @ multipliers``. Each entry must be at most ``tolerance`` times its arithmetic
@@ -753,13 +768,13 @@ def _multiplier_sign_violation(
     """Return the active inequality with the largest scaled multiplier-sign violation, or None.
 
     Dual feasibility requires a nonnegative multiplier for each active ``a @ x <= b`` row;
-    equality multipliers can have either sign and are excluded. For active inequality k and
-    coordinate j, the negative-multiplier contribution ``max(0, -multiplier_k) * |row_kj|`` is a
-    violation when it exceeds ``tolerance`` times the gradient-balance terms ``|hessian| @ |point|
-    + |linear| + |constraints.T| @ |multipliers|`` of coordinate j. The severity of a row is its
-    largest contribution divided by those terms. Comparing contributions rather than raw
-    multipliers keeps the test unchanged under positive rescaling of the objective and of
-    individual rows.
+    equality multipliers can have either sign and are excluded. Consider active
+    inequality k and coordinate j. The negative-multiplier contribution
+    ``max(0, -multiplier_k) * |row_kj|`` is a violation when it exceeds ``tolerance`` times the
+    gradient-balance terms ``|hessian| @ |point| + |linear| + |constraints.T| @ |multipliers|`` of
+    coordinate j. The severity of a row is its largest contribution divided by those terms.
+    Comparing contributions rather than raw multipliers keeps the test unchanged under positive
+    rescaling of the objective and of individual rows.
 
     Parameters
     ----------
@@ -812,7 +827,6 @@ def _quadratic_feasibility_message(
     """Return a primal feasibility failure message of the final certificate, or None.
 
     This is the primal part of the final convex certificate. The solver reports its result as
-    QpActiveSetHelpers.verify_convex_optimality helper). The solver reports its result as
     ``feasible`` after an apparent optimum, so a failed gap alone keeps ``feasible=True``.
 
     The candidate must be finite. A bound passes within ``tolerance * (1 + abs(bound) + abs(x))``.
@@ -877,9 +891,10 @@ def _quadratic_optimality_message(
     """Return a final convex primal/dual gap failure message, or None when the gap passes.
 
     The caller runs :func:`_quadratic_feasibility_message` first, so current is primal feasible
-    within the scaled residual rule. Use nonnegative inequality multipliers to form a convex dual
-    lower bound. Combine box support with positive-curvature and null-space bounds for the
-    objective gap. A finite gap within tolerance supports the reported convex optimum.
+    within the scaled residual rule. The function uses nonnegative inequality multipliers to form a
+    convex dual lower bound. It combines box support with positive-curvature and null-space
+    bounds for the objective gap. A finite gap within tolerance supports the reported convex
+    optimum.
 
     A dual lower bound lies below every feasible objective.
     The gap compares that bound with the current candidate value.
@@ -890,31 +905,32 @@ def _quadratic_optimality_message(
     passes when it is finite and ``abs(gap)`` is at most ``tolerance * max(1, abs(q(x)))``.
 
     Derivation of the gap. Let ``r = A @ x - b`` and ``e = E @ x - e_rhs`` be the residuals at
-    the candidate x, ``lambda >= 0`` the inequality multipliers, and ``mu`` the equality
+    the candidate x. Let ``lambda >= 0`` be the inequality multipliers and ``mu`` the equality
     multipliers. The Lagrangian ``L(z) = q(z) + lambda @ (A @ z - b) + mu @ (E @ z - e_rhs)``
-    satisfies ``L(z) <= q(z)`` for every feasible z, because ``lambda @ (A @ z - b) <= 0`` and
-    ``E @ z = e_rhs``. With ``d = z - x``, ``A @ z - b = r + A @ d``, and
-    ``g = hessian @ x + linear + A.T @ lambda + E.T @ mu`` (the stationarity residual),
+    satisfies ``L(z) <= q(z)`` for every feasible z. This holds because
+    ``lambda @ (A @ z - b) <= 0`` and ``E @ z = e_rhs``. Define ``d = z - x``. Then ``A @ z - b = r
+    + A @ d``. Define ``g = hessian @ x + linear + A.T @ lambda + E.T @ mu``, the stationarity
+    residual. Then
 
         ``L(z) = q(x) + lambda @ r + mu @ e + g @ d + 0.5 * d @ hessian @ d``.
 
-    Let ``m`` be a lower bound of ``min(g @ d + 0.5 * d @ hessian @ d)`` over the box; ``m <= 0``
-    because ``d = 0`` is allowed. Then ``q(x) + lambda @ r + mu @ e + m`` is a lower bound of
-    every feasible objective, and the duality gap is
+    Let ``m`` be a lower bound of ``min(g @ d + 0.5 * d @ hessian @ d)`` over the box. Then
+    ``m <= 0`` because ``d = 0`` is allowed. Also ``q(x) + lambda @ r + mu @ e + m`` is a lower
+    bound of every feasible objective, and the duality gap is
 
         ``gap = q(x) - lower bound = -lambda @ r - mu @ e - m``.
 
     For a feasible x, ``-lambda @ r >= 0`` (complementarity) and ``-m >= 0``, so the two main
-    terms cannot cancel. A multiplier on an inactive row therefore always enlarges the gap: for
-    ``min -x`` on [0, 1] at x = 0 with a redundant row ``x <= 1`` and multiplier 0.5, the gap is
-    ``0.5 + 0.5 = 1``. The bound m is the larger of the box support of g and the sum of the
-    positive-curvature minimum ``-0.5 * sum(c_k**2 / eigenvalue_k)`` and the box support of the
-    zero-curvature part of g.
+    terms cannot cancel. A multiplier on an inactive row therefore always enlarges the gap.
+    An example is ``min -x`` on [0, 1] at x = 0 with a redundant row ``x <= 1`` and multiplier
+    0.5. The gap is ``0.5 + 0.5 = 1``. The bound m is the larger of two values. The first is the
+    box support of g. The second is the sum of the positive-curvature minimum
+    ``-0.5 * sum(c_k**2 / eigenvalue_k)`` and the box support of the zero-curvature part of g.
 
     Each entry of g within the Karush-Kuhn-Tucker (KKT) residual tolerance ``tolerance *
     (|hessian| @ |x| + |linear| + |A.T| @ lambda + |E.T| @ |mu|)`` is stationary and counts as
     zero. This is the accuracy that :func:`_satisfies_stationarity` accepts. Without it, the
-    rounding of large cancelling gradient terms would become a false gap, and on an unbounded
+    rounding of large cancelling gradient terms would become a false gap. On an unbounded
     coordinate it would make the box support minus infinity.
 
     Parameters
@@ -989,9 +1005,9 @@ def _quadratic_box_support(
 ) -> float:
     """Minimize a linear residual over movements from current within lower and upper.
 
-    For a positive coefficient, use its lower-bound movement; for a negative
-    coefficient, use its upper-bound movement.
-    If a required bound is infinite, return negative infinity.
+    For a positive coefficient, the function uses its lower-bound movement. For a negative
+    coefficient, it uses its upper-bound movement.
+    If a required bound is infinite, it returns negative infinity.
     This support calculation bounds the attainable linear objective change over the
     box.
 
@@ -1025,31 +1041,33 @@ def _repair_feasible_start(
 ) -> tuple[FloatArray, int, LinearProgrammingResult | None]:
     """Return a clipped feasible start or solve for a feasible bounded displacement.
 
-    Scale decision widths and constraint rows before checking the clipped point. If it remains
-    infeasible, solve a zero-objective linear program for the displacement with Phase I of the
-    Python dense simplex. Use
+    The function scales decision widths and constraint rows before it checks the clipped point.
+    If the point remains infeasible, the function solves a zero-objective linear program (LP) for
+    the displacement with Phase I of the Python dense simplex. It uses
     ``SimplexOptions(max_iterations=options.feasibility_max_iterations,
-    tolerance=options.tolerance)``. Return a repaired design, its pivot count, and the repair
-    simplex result, or raise _FeasibilityError with mathematical, budget, or numerical failure
+    tolerance=options.tolerance)``. It returns a repaired design, its pivot count, and the repair
+    simplex result, or raises _FeasibilityError with mathematical, budget, or numerical failure
     evidence.
 
-    Each coordinate is scaled by its finite positive bound width (else 1), and each constraint
-    row and its right-hand side by ``max(|scaled row|, |rhs|)``, the row scale of the active-set
-    iteration. The clipped start passes when every scaled
-    inequality residual is at most ``tolerance`` and every scaled equality residual is at most
-    ``tolerance`` in magnitude. Clipping first keeps the start unchanged when only bounds are
-    violated. The repair LP uses the displacement ``d = (x - c) / s`` from the clipped start c,
+    The function scales each coordinate by its finite positive bound width (else 1). It scales
+    each constraint row and its right-hand side by ``max(|scaled row|, |rhs|)``, the row scale of
+    the active-set iteration. The clipped start passes when every scaled inequality residual is
+    at most ``tolerance`` and every scaled equality residual is at most ``tolerance`` in
+    magnitude. Clipping first keeps the start unchanged when only bounds are violated.
+
+    The repair LP uses the displacement ``d = (x - c) / s`` from the clipped start c. It uses
     the supplied rows only (rhs ``b - A @ c``), and the bounds ``(lower - c) / s`` and
-    ``(upper - c) / s``; the box needs no extra rows. The zero objective finds a feasible vertex
-    of the displacement problem without minimizing its distance from the input. A displacement
-    coordinate without a finite lower bound is free; the simplex splits it into two nonnegative
-    parts, whose origin is the start value, so a free coordinate keeps its start value when the
-    repair does not need it. A coordinate with a finite lower bound starts Phase I at that bound
-    (the simplex shifts by it), so the repaired vertex can move it there. The mapped design is
-    clipped to the bounds once more, which removes only rounding, because the simplex verifies
-    primal feasibility before it reports success. A violated constant row (zero coefficients)
-    needs no separate test: its artificial variable stays positive, so Phase I reports
-    INFEASIBLE and the repair result keeps that evidence.
+    ``(upper - c) / s``. The box needs no extra rows. The zero objective finds a feasible vertex
+    of the displacement problem without minimizing its distance from the input.
+
+    A displacement coordinate without a finite lower bound is free. The simplex splits it into
+    two nonnegative parts, whose origin is the start value. A free coordinate therefore keeps its
+    start value when the repair does not need it. A coordinate with a finite lower bound starts
+    Phase I at that bound (the simplex shifts by it), so the repaired vertex can move it there.
+    The mapped design is clipped to the bounds once more. This removes only rounding, because the
+    simplex verifies primal feasibility before it reports success. A violated constant row (zero
+    coefficients) needs no separate test: its artificial variable stays positive, so Phase I
+    reports INFEASIBLE and the repair result keeps that evidence.
 
     Parameters
     ----------
@@ -1073,9 +1091,9 @@ def _repair_feasible_start(
     Raises
     ------
     _FeasibilityError
-        The simplex reports infeasibility (status INFEASIBLE), also for a violated constant
-        constraint; the repair reached feasibility_max_iterations (status MAX_ITERATIONS); or
-        the simplex fails for another reason (status NUMERICAL_ERROR).
+        The simplex reports infeasibility (status INFEASIBLE), even for a violated constant
+        constraint. Or the repair reached feasibility_max_iterations (status MAX_ITERATIONS).
+        Or the simplex fails for another reason (status NUMERICAL_ERROR).
     """
     inequality_matrix, inequality_rhs, equality_matrix, equality_rhs = _constraints(program)
     clipped = np.clip(initial, program.bounds.lower, program.bounds.upper)

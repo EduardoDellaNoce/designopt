@@ -95,8 +95,8 @@ def test_symbolic_route_recovers_the_hessian_and_affine_constraint_rows() -> Non
     Notes
     -----
     The objective x0**2 + x0*x1 + 3 has the Hessian [[2, 1], [1, 0]]. The residuals
-    x0 - 2 and -x1 - 1 give the rows of A @ x <= b with b = (2, 1); x0 + x1 - 4
-    gives one equality row.
+    x0 - 2 and -x1 - 1 give the rows of A @ x <= b with b = (2, 1). The residual
+    x0 + x1 - 4 gives one equality row.
 
     The sympy_installed fixture requires the optional SymPy dependency and fails
     with installation guidance when it is unavailable.

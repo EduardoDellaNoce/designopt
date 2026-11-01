@@ -263,10 +263,10 @@ def test_gauss_newton_non_descent_direction_falls_back_to_projected_gradient() -
     Notes
     -----
     The residual r = (x0, 1e-17 * x1 + 1e10) has the Jacobian diag(1, 1e-17). At x = 0 the
-    minimum-norm solve truncates the singular value 1e-17, so p = 0 and g @ p = 0, while the
+    minimum-norm solve truncates the singular value 1e-17, so p = 0 and g @ p = 0. The
     gradient g = (0, 1e-7) is nonzero. The solver uses -g instead of stopping. The cost
-    change along -g is below the cost resolution, so the Armijo inequality holds with an
-    equal cost.
+    change along -g is below the cost resolution. The Armijo inequality (the sufficient
+    decrease test of the backtracking line search) therefore holds with an equal cost.
     """
     problem = LeastSquaresProblem(
         lambda points: np.column_stack((points[:, 0], 1e-17 * points[:, 1] + 1e10)),
@@ -348,9 +348,9 @@ def test_evaluation_budget_stops_at_the_last_accepted_design(
     -----
     A zero budget denies the initial evaluation: the result keeps the start with objective
     NaN and no residuals. For r = x - 2 from x = 0 with a numerical Jacobian, four rows
-    admit the start, the two central-difference probes (the stencil reuses the known
-    residual at x), and the first trial, which is accepted. The next Jacobian then does not
-    fit.
+    admit the start, the two central-difference probes, and the first trial. The stencil
+    reuses the known residual at x, and the first trial is accepted. The next Jacobian then
+    does not fit.
     """
     observed_rows: list[int] = []
 

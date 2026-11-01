@@ -1,27 +1,36 @@
 """Solve linear programs with Python dense two-phase simplex and retain every completed pivot.
 
-Accept affine (linear terms plus a constant) coefficients, constraint rows, and design bounds.
-Empty lower bounds mean zero; empty upper bounds mean no upper limit. A lower bound of -inf makes
-its coordinate free below (see Free coordinates). Return the candidate in caller coordinates, its
-objective, slack, phase status, and pivot history. Slack uses the layout of the HiGHS adapter:
-inequality rows, then x - lower and upper - x for every variable. One max_iterations budget covers
-Phase I, artificial-basis cleanup, and Phase II.
+The solver accepts affine (linear terms plus a constant) coefficients, constraint rows, and
+design bounds. Empty lower bounds mean zero; empty upper bounds mean no upper limit. A lower
+bound of -inf makes its coordinate free below (see Free coordinates). The solver returns the
+candidate in caller coordinates, its objective, slack, phase status, and pivot history. Slack
+uses the layout of the HiGHS adapter: inequality rows, then x - lower and upper - x for every
+variable. One max_iterations budget covers Phase I, artificial-basis cleanup, and Phase II.
 
-Scale each coordinate by its finite positive bound width, then shift it by its scaled lower bound to
-create nonnegative transformed variables ``z = x / s - lower / s``. A coordinate without a finite
-positive width keeps the scale one; the attainable-gain rule below keeps small slopes over unbounded
-ranges material. Add slack, surplus, and artificial variables as the constraint signs require.
-Phase I minimizes artificial variables to construct a feasible basis. Cleanup removes artificial
-basic variables, and Phase II minimizes the original linear objective. A basis selects the variables
-determined by the constraint equations. Each Gauss--Jordan pivot replaces one basic variable while
-preserving those equations. A nonbasic column improves the objective only when its reduced cost is
-material: larger than tolerance times the largest reduced-cost magnitude, or able to change the
-objective by more than tolerance times max(1, |objective|) before a row blocks it. A positive
-reduced cost on an unblocked column is always material. The default Dantzig rule enters the
-largest material reduced cost. The Bland rule enters the lowest-index material column and breaks
-ratio ties by the lowest-index basic variable, which prevents repeated bases in exact arithmetic.
-Verify primal feasibility and an independent dual lower bound before reporting optimality.
-Every run that reaches Phase II reports its primal feasibility check in ``feasible``.
+The solver builds and solves the tableau in these steps:
+
+1. It scales each coordinate by its finite positive bound width. Then it shifts the coordinate by
+   its scaled lower bound to create nonnegative transformed variables ``z = x / s - lower / s``.
+   A coordinate without a finite positive width keeps the scale one. The attainable-gain rule
+   below keeps small slopes over unbounded ranges material.
+2. It adds slack, surplus, and artificial variables as the constraint signs require.
+3. Phase I minimizes artificial variables to construct a feasible basis. Cleanup removes
+   artificial basic variables. Phase II minimizes the original linear objective.
+
+A basis selects the variables determined by the constraint equations. Each Gauss--Jordan pivot
+replaces one basic variable while preserving those equations.
+
+A nonbasic column improves the objective only when its reduced cost is material. A reduced cost
+is material in either of two cases. It is larger than tolerance times the largest reduced-cost
+magnitude. Or it can change the objective by more than tolerance times max(1, |objective|) before
+a row blocks it. A positive reduced cost on an unblocked column is always material. The default
+Dantzig rule enters the largest material reduced cost. The Bland rule enters the lowest-index
+material column and breaks ratio ties by the lowest-index basic variable, which prevents repeated
+bases in exact arithmetic.
+
+The solver verifies primal feasibility and an independent dual lower bound before it reports
+optimality. Every run that reaches Phase II reports its primal feasibility check in
+``feasible``.
 
 Free coordinates
 ----------------
@@ -99,20 +108,20 @@ from designopt.point.results import (
 class SimplexOptions(ImmutableArrayRecord):
     """Configure the Python dense two-phase simplex method.
 
-    Default to 100 total pivots, tolerance=1e-10, and the Dantzig pivot rule. Allow zero pivots;
-    all phases and artificial-basis cleanup share the supplied budget. Apply relative scaled
-    feasibility and dual-certificate checks. Pivot only on material reduced costs.
+    The defaults are 100 total pivots, tolerance=1e-10, and the Dantzig pivot rule. The solver
+    allows zero pivots; all phases and artificial-basis cleanup share the supplied budget. It
+    applies relative scaled feasibility and dual-certificate checks. It pivots only on material
+    reduced costs.
 
-    A reduced cost is the objective-change coefficient after eliminating basic variables. A
-    positive reduced cost is material when it exceeds ``tolerance`` times the largest reduced-cost
-    magnitude of the phase, or when the largest step that the ratio test allows changes the
+    A reduced cost is the objective-change coefficient after eliminating basic variables. A positive
+    reduced cost is material in either of two cases. It exceeds ``tolerance`` times the largest
+    reduced-cost magnitude of the phase. Or the largest step that the ratio test allows changes the
     objective by more than ``tolerance * max(1, |objective|)``. Here the objective is in caller
     units and excludes the additive constant, so a constant offset cannot change a pivot. A positive
     reduced cost on a column that no row blocks is always material, because its gain has no limit.
     This materiality rule avoids pivots on rounding-level reduced costs and keeps small slopes over
-    wide ranges.
-    The primal candidate must satisfy the original constraints.
-    A dual certificate supplies an independent objective lower bound.
+    wide ranges. The primal candidate must satisfy the original constraints. A dual certificate
+    supplies an independent objective lower bound.
 
     The pivot rule is a tradeoff. The Dantzig rule usually needs fewer pivots, but in a degenerate
     problem it can repeat a basis (cycling). The Bland rule prevents repeated bases in exact
@@ -140,15 +149,16 @@ class SimplexOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate the shared pivot budget, the certificate tolerance, and the pivot rule.
 
-        Permit zero pivots and require a positive finite tolerance.
+        The method permits zero pivots and requires a positive finite tolerance.
         The budget covers both phases; the tolerance qualifies rounded primal and dual evidence.
 
-        No explicit inputs. Use the initialized fields documented on :class:`SimplexOptions`.
+        No explicit inputs. The initialized fields are documented on :class:`SimplexOptions`.
 
         Returns
         -------
         None
-            Validate and initialize this SimplexOptions instance in place. Return no value.
+            The method validates and initializes this SimplexOptions instance in place. It returns
+            no value.
 
         Raises
         ------
@@ -172,12 +182,12 @@ class SimplexOptions(ImmutableArrayRecord):
 class SimplexIteration(IterationRecord):
     """Record one completed Gauss--Jordan simplex pivot.
 
-    Store the transformed tableau and basis after the pivot, with zero-based (first index is 0)
-    entering and leaving indices. The public point and objective use original design coordinates.
-    tableau_objective belongs to the transformed feasibility or optimization phase. This distinction
-    preserves the meaning of the auxiliary Phase I objective. With free coordinates (lower bound
-    -inf), the tableau, basis, and indices belong to the split problem of the module Free
-    coordinates section, while the point uses the caller's coordinates.
+    The record stores the transformed tableau and basis after the pivot, with zero-based (first
+    index is 0) entering and leaving indices. The public point and objective use original design
+    coordinates. tableau_objective belongs to the transformed feasibility or optimization phase.
+    This distinction preserves the meaning of the auxiliary Phase I objective. With free coordinates
+    (lower bound -inf), the tableau, basis, and indices belong to the split problem of the module
+    Free coordinates section, while the point uses the caller's coordinates.
 
     A tableau is a coefficient table.
     Its basis lists variables currently determined by constraint rows.
@@ -212,7 +222,7 @@ class SimplexIteration(IterationRecord):
 class _TableauPivot:
     """Store one internal post-pivot tableau and basis snapshot.
 
-    Copy the transformed design, objective, entering column, and leaving row.
+    The record copies the transformed design, objective, entering column, and leaving row.
     The public history conversion later maps these coordinates to the caller's
     model.
     """
@@ -229,7 +239,8 @@ class _TableauPivot:
 class _TableauSolve:
     """Store the endpoint and completed pivots from one simplex phase.
 
-    Return the final tableau, explicit basis, status, and diagnostic message together. The outer
+    The record holds the final tableau, explicit basis, status, and diagnostic message together.
+    The outer
     solver uses completed-pivot counts to enforce the shared phase budget.
     """
 
@@ -254,13 +265,14 @@ def simplex(
 ) -> LinearProgrammingResult:
     """Solve a linear program (LP) and retain its Python dense tableau pivots.
 
-    Normalize affine (linear terms plus a constant) coefficients and optional constraints before the
-    two-phase solve. Empty lower bounds mean zero; empty upper bounds mean positive infinity. A
-    lower bound of -inf makes its coordinate free: the solver splits it into two nonnegative parts
-    (see the module Free coordinates section). Use the supplied SimplexOptions or its defaults.
-    Return original-coordinate designs and objectives with separate phase and termination
-    evidence. Artificial variables construct feasibility before optimization of the original
-    objective. Every completed Gauss--Jordan pivot is retained as a SimplexIteration.
+    The function normalizes affine (linear terms plus a constant) coefficients and optional
+    constraints before the two-phase solve. Empty lower bounds mean zero; empty upper bounds mean
+    positive infinity. A lower bound of -inf makes its coordinate free: the solver splits it into
+    two nonnegative parts (see the module Free coordinates section). The function uses the
+    supplied SimplexOptions or its defaults. It returns original-coordinate designs and
+    objectives with separate phase and termination evidence. Artificial variables construct
+    feasibility before optimization of the original objective. Every completed Gauss--Jordan pivot
+    is retained as a SimplexIteration.
 
     A tableau is the constraint and objective coefficient table.
     A basis selects variables determined by the constraint equations.
@@ -356,10 +368,10 @@ def simplex(
 def _simplex_lower_bound(value: ArrayLike | None, dimension: int) -> FloatArray:
     """Return one lower bound per objective coordinate: a finite value or -inf.
 
-    If value is None or empty, return zeros of length dimension. Otherwise, flatten its real values
-    and reject an incorrect length, NaN, or positive infinity. A finite lower-bound shift defines a
-    nonnegative simplex decision coordinate; a -inf bound marks a free coordinate, which the solver
-    splits into two nonnegative parts.
+    If value is None or empty, the function returns zeros of length dimension. Otherwise, it
+    flattens its real values and rejects an incorrect length, NaN, or positive infinity. A finite
+    lower-bound shift defines a nonnegative simplex decision coordinate; a -inf bound marks a free
+    coordinate, which the solver splits into two nonnegative parts.
 
     Parameters
     ----------
@@ -392,8 +404,9 @@ def _simplex_lower_bound(value: ArrayLike | None, dimension: int) -> FloatArray:
 def _simplex_upper_bound(value: ArrayLike | None, dimension: int) -> FloatArray:
     """Return one upper bound per objective coordinate.
 
-    If value is None or empty, return positive infinity for each coordinate. Otherwise, flatten its
-    real values and reject an incorrect length, NaN, or negative infinity. Infinite upper bounds
+    If value is None or empty, the function returns positive infinity for each coordinate.
+    Otherwise, it flattens its real values and rejects an incorrect length, NaN, or negative
+    infinity. Infinite upper bounds
     leave the corresponding simplex coordinate unrestricted above.
 
     Parameters
@@ -435,12 +448,13 @@ def _solve_split_problem(
 ) -> LinearProgrammingResult:
     """Solve a linear program after splitting each free coordinate into two nonnegative parts.
 
-    Write each coordinate with lower bound -inf as x = x_plus - x_minus, with x_plus >= 0 and
-    x_minus >= 0. Turn its finite upper bound u into the row x_plus - x_minus <= u. Solve this
-    split problem with the dense two-phase simplex. Then map the candidate, the initial point, and
-    every pivot point back with ``x = split_map @ z``. The initial point is the split tableau
-    origin, clipped to the supplied bounds. Report slack in the caller layout; a free coordinate
-    has the slack entry ``x - lower = +inf``.
+    The function writes each coordinate with lower bound -inf as x = x_plus - x_minus, with
+    x_plus >= 0 and x_minus >= 0. It turns its finite upper bound u into the row
+    x_plus - x_minus <= u. It solves this split problem with the dense two-phase simplex. Then it
+    maps the candidate, the initial point, and every pivot point back with
+    ``x = split_map @ z``. The initial point is the split tableau origin, clipped to the supplied
+    bounds. The function reports slack in the caller layout; a free coordinate has the slack
+    entry ``x - lower = +inf``.
 
     The split keeps the feasible set and the objective values: every split point maps to one
     supplied point, and every supplied point has split points. The two columns of one free
@@ -548,11 +562,12 @@ def _dense_two_phase_simplex(
 ) -> LinearProgrammingResult:
     """Solve the normalized linear model and return the original-coordinate result.
 
-    Scale each coordinate by its bound width (:func:`_simplex_coordinate_scale`), shift it by its
-    scaled lower bound, scale the rows, add slack/artificial variables, and construct an explicit
-    constraint-row basis. Scaling before the shift keeps finite bounds with an overflowing width
-    finite in the tableau. Share the pivot budget across Phase I, cleanup, and Phase II. Return
-    every completed pivot and phase status, including failure or an exhausted budget. Independent
+    The function scales each coordinate by its bound width (:func:`_simplex_coordinate_scale`),
+    shifts it by its scaled lower bound, scales the rows, adds slack/artificial variables, and
+    constructs an explicit constraint-row basis. Scaling before the shift keeps finite bounds with
+    an overflowing width finite in the tableau. The function shares the pivot budget across
+    Phase I, cleanup, and Phase II. It returns every completed pivot and phase status, including
+    failure or an exhausted budget. Independent
     feasibility and dual lower-bound checks qualify apparent optimality.
 
     The model is: minimize ``linear @ x + constant`` subject to ``inequality_matrix @ x <=
@@ -848,10 +863,10 @@ def _simplex_coordinate_limits(
 ) -> FloatArray:
     """Bound nonnegative coordinate movement from widths and eligible constraint rows.
 
-    For a nonnegative row and nonnegative right-hand side, use each positive
+    For a nonnegative row and nonnegative right-hand side, the function uses each positive
     coefficient's implied coordinate limit.
-    Flip nonpositive equality rows before this check.
-    Round an implied limit upward to avoid excluding a feasible boundary through
+    It flips nonpositive equality rows before this check.
+    It rounds an implied limit upward to avoid excluding a feasible boundary through
     rounding. Only the dual certificate uses these limits; they do not scale the coordinates.
 
     For a row ``a @ y <= b`` with ``a >= 0``, ``b >= 0``, and ``y >= 0``, each coordinate with
@@ -906,9 +921,9 @@ def _simplex_coordinate_scale(bounds: Bounds) -> FloatArray:
     [0, 1] (or [0, 2] after an overflowing width). Equal unit ranges make the Dantzig rule
     compare objective changes per full range instead of per caller unit. A small slope on a
     coordinate without a finite width stays material through the attainable-gain rule of
-    :func:`_improving_columns`: ``cost * maximum_step`` does not change under column scaling,
-    so such a slope is material under any column scale. The scale of an unbounded column mainly
-    changes the pivot order and the relative reduced-cost threshold.
+    :func:`_improving_columns`. The product ``cost * maximum_step`` does not change under column
+    scaling, so such a slope is material under any column scale. The scale of an unbounded column
+    mainly changes the pivot order and the relative reduced-cost threshold.
 
     Parameters
     ----------
@@ -943,10 +958,11 @@ def _simplex_optimality_message(
 ) -> str | None:
     """Return a dual-certificate failure message, or None when the objective gap is acceptable.
 
-    Recover dual multipliers from the explicit basis and refine their linear residuals. Correct
-    inequality multiplier signs and bound residual gains using finite coordinate limits. Reject NaN
-    or infinite evidence or an unresolved gain on an unbounded coordinate. Compare the primal and
-    dual objectives with the configured relative tolerance.
+    The function recovers dual multipliers from the explicit basis and refines their linear
+    residuals. It corrects inequality multiplier signs and bounds residual gains using finite
+    coordinate limits. It rejects NaN or infinite evidence or an unresolved gain on an unbounded
+    coordinate. It compares the primal and dual objectives with the configured relative
+    tolerance.
 
     The primal objective is the candidate value.
     The dual objective is a lower bound derived from constraint multipliers.
@@ -1025,7 +1041,8 @@ def _simplex_optimality_message(
 def _canonical_tableau(rows: FloatArray, cost: FloatArray, basis: IntArray) -> FloatArray:
     """Append the reduced-cost objective row for the supplied explicit basis.
 
-    Start with negative minimization costs and eliminate basic-column costs with constraint rows.
+    The function starts with negative minimization costs and eliminates basic-column costs with
+    constraint rows.
     Positive nonbasic entries then indicate objective-improving entering variables.
 
     Reduced costs are objective-change coefficients after eliminating basic variables.
@@ -1056,9 +1073,10 @@ def _canonical_tableau(rows: FloatArray, cost: FloatArray, basis: IntArray) -> F
 def _pivot_tableau(tableau: FloatArray, leaving: int, entering: int) -> FloatArray:
     """Return a copied tableau after one Gauss--Jordan pivot.
 
-    Require the selected pivot to be finite and nonzero without an absolute magnitude cutoff.
-    Normalize its row and eliminate its column from all other rows. Reject NaN or infinite results
-    because they cannot represent a reliable equivalent constraint system.
+    The function requires the selected pivot to be finite and nonzero without an absolute
+    magnitude cutoff. It normalizes the pivot row and eliminates the pivot column from all other
+    rows. It rejects NaN or infinite results because they cannot represent a reliable equivalent
+    constraint system.
 
     Parameters
     ----------
@@ -1095,7 +1113,8 @@ def _pivot_tableau(tableau: FloatArray, leaving: int, entering: int) -> FloatArr
 def _tableau_values(tableau: FloatArray, basis: IntArray) -> FloatArray:
     """Recover variable values from the explicit basis and right-hand side.
 
-    Initialize nonbasic values to zero and assign each basic column its constraint-row value.
+    The function initializes nonbasic values to zero and assigns each basic column its
+    constraint-row value.
     Objective rows do not own basic variables.
 
     Parameters
@@ -1120,9 +1139,9 @@ def _pivot_snapshot(
 ) -> _TableauPivot:
     """Copy one completed pivot into an internal history record.
 
-    Retain the full tableau and basis with the first dimension transformed design coordinates.
-    Record entering/leaving indices and the transformed tableau objective for later public
-    conversion.
+    The function retains the full tableau and basis with the first dimension transformed design
+    coordinates. It records entering/leaving indices and the transformed tableau objective for
+    later public conversion.
 
     Parameters
     ----------
@@ -1162,11 +1181,10 @@ def _improving_columns(
 
     The relative threshold ignores rounding-level reduced costs, which would only make pivots on
     noise. The attainable-gain test keeps a small slope over a wide variable range, because its
-    total objective change can still be large. An unblocked direction has unlimited gain. This is
-    the materiality rule, with the gain floor of one
-    objective unit. Phase II divides its costs by their largest magnitude, so one caller objective
-    unit is ``1 / objective_scale`` in tableau units. The tableau objective excludes the additive
-    constant, which therefore cannot change a pivot decision.
+    total objective change can still be large. An unblocked direction has unlimited gain. The
+    gain floor is one objective unit. Phase II divides its costs by their largest magnitude, so one
+    caller objective unit is ``1 / objective_scale`` in tableau units. The tableau objective
+    excludes the additive constant, which therefore cannot change a pivot decision.
 
     Parameters
     ----------
@@ -1213,12 +1231,13 @@ def _solve_tableau(
 ) -> _TableauSolve:
     """Pivot one simplex phase until optimality, unboundedness, numerical failure, or its budget.
 
-    Enter one material improving nonbasic column (see :func:`_improving_columns`) chosen by the
-    pivot rule. The Dantzig rule takes the largest reduced cost; the Bland rule takes the lowest
-    column index. Use positive entering-column coefficients for the ratio test. Treat ratios within
-    ``tolerance * |minimum ratio|`` of the minimum as ties. The Dantzig rule takes the lowest tied
-    row; the Bland rule takes the row whose basic variable has the lowest index. Return the
-    endpoint, explicit basis, and all completed pivots. Bland's two index rules prevent repeated
+    The function enters one material improving nonbasic column (see
+    :func:`_improving_columns`) chosen by the pivot rule. The Dantzig rule takes the largest
+    reduced cost; the Bland rule takes the lowest column index. The ratio test uses positive
+    entering-column coefficients. It treats ratios within ``tolerance * |minimum ratio|`` of the
+    minimum as ties. The Dantzig rule takes the lowest tied row; the Bland rule takes the row
+    whose basic variable has the lowest index. The function returns the endpoint, explicit
+    basis, and all completed pivots. Bland's two index rules prevent repeated
     bases (cycling) in degenerate exact-arithmetic problems; the Dantzig rule does not.
 
     A reduced cost measures objective change for a nonbasic variable.
@@ -1319,9 +1338,9 @@ def _simplex_iterations(
 ) -> list[SimplexIteration]:
     """Map completed internal pivots to public simplex iteration records.
 
-    Apply ``(design + scaled_lower) * coordinate_scale`` to each transformed design. Evaluate its
-    original linear objective, and retain the phase tableau and pivot indices. Offset iteration
-    numbers by the pivots completed in earlier phases.
+    The function applies ``(design + scaled_lower) * coordinate_scale`` to each transformed
+    design. It evaluates its original linear objective, and retains the phase tableau and pivot
+    indices. It offsets iteration numbers by the pivots completed in earlier phases.
 
     Parameters
     ----------
@@ -1375,17 +1394,18 @@ def _simplex_feasibility_message(
 ) -> str | None:
     """Return a final primal-feasibility failure message, or None when all checks pass.
 
-    Require a finite candidate and check its bounds and affine (linear terms plus a constant)
-    constraint residuals. Scale each allowance by its arithmetic terms and by the coordinate
-    scales. These checks account for rounding while preserving the caller's physical coordinates.
+    The function requires a finite candidate and checks its bounds and affine (linear terms plus
+    a constant) constraint residuals. It scales each allowance by its arithmetic terms and by the
+    coordinate scales. These checks account for rounding while preserving the caller's physical
+    coordinates.
 
     A bound allowance is ``tolerance * (scale + abs(bound) + abs(x))``. A row allowance is
     ``tolerance * (abs(rhs) + abs(A) @ (abs(x) + scale))``. The tableau works in the coordinates ``x
-    applies the same rule. The tableau works in the coordinates ``x / scale``, so its rounding error
-    in ``x`` is proportional to ``scale``; the scale term accepts that error in physical units. A
-    finite upper bound, which is also an inequality row ``x <= u``, then gets the same allowance in
-    both checks. The formulas are plain: near the float64 range limit, for example on
-    [-1e308, 1e308], a sum of terms can round to +inf. An infinite allowance accepts its check.
+    / scale``, so its rounding error in ``x`` is proportional to ``scale``; the scale term accepts
+    that error in physical units. A finite upper bound, which is also an inequality row ``x <= u``,
+    then gets the same allowance in both checks. The formulas are plain: near the float64 range
+    limit, for example on [-1e308, 1e308], a sum of terms can round to +inf. An infinite allowance
+    accepts its check.
 
     Parameters
     ----------

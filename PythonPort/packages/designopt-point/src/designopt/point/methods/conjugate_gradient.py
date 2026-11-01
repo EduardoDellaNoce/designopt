@@ -11,12 +11,13 @@ coefficient, and d_k = -pg_k + beta_k*d_(k-1). The coefficient becomes zero, a r
 blocked set changes or when the bound-projected d_k is not a descent direction; the step then
 uses -pg_k. A custom conjugacy_coefficient_function can replace the Fletcher--Reeves formula; it
 receives the projected gradients. At the first iteration the previous projected gradient is a
-zero vector, and the first step always restarts; the Fletcher--Reeves value there
-is zero. The preceding direction d_(k-1) is the direction after bound
-projection and before optional normalization. The Fletcher--Reeves coefficient assumes that
-unnormalized scale: on a quadratic with exact line searches, it makes successive directions
-conjugate. Normalization therefore rescales only the copy passed to the line search, and the
-line-search multiplier absorbs the scale.
+zero vector, and the first step always restarts; the Fletcher--Reeves value there is zero.
+
+The preceding direction d_(k-1) is the direction after bound projection and before optional
+normalization. The Fletcher--Reeves coefficient assumes that unnormalized scale: on a quadratic
+with exact line searches, it makes successive directions conjugate. Normalization therefore
+rescales only the copy passed to the line search, and the line-search multiplier absorbs the
+scale.
 
 The projected gradients keep the blocked components out of the coefficient. A large blocked
 component in a full-gradient coefficient keeps beta near one and repeats the previous direction,
@@ -30,12 +31,13 @@ first-order decrease along directions permitted by the bounds. After every gradi
 before the line search, the solver reports CONVERGED when ||pg_k||_inf is at most
 gradient_tolerance * max(1, ||pg_0||_inf). The default stopping test measures absolute objective
 change and does not prove stationarity or global optimality. When it fires, the next pass decides
-the status by the stationarity test: CONVERGED, otherwise STALLED, which is not a success. A
-rejected line search keeps the current design and reports NO_FEASIBLE_STEP. An accepted step that
-cannot change the stored coordinates reports NO_REPRESENTABLE_PROGRESS. A budget denial reports
-MAX_EVALUATIONS at the last accepted design. Each retained record stores starting_point, its
-gradient, the final direction, and the accepted endpoint point, with the raw and the effective
-conjugacy coefficients.
+the status by the stationarity test: CONVERGED, otherwise STALLED, which is not a success.
+
+A rejected line search keeps the current design and reports NO_FEASIBLE_STEP. An accepted step
+that cannot change the stored coordinates reports NO_REPRESENTABLE_PROGRESS. A budget denial
+reports MAX_EVALUATIONS at the last accepted design. Each retained record stores starting_point,
+its gradient, the final direction, and the accepted endpoint point, with the raw and the
+effective conjugacy coefficients.
 
 Examples
 --------
@@ -116,11 +118,11 @@ class ConjugateGradientIteration(GradientIteration):
     ----------
     conjugacy_coefficient : float
         Raw value of ``conjugacy_coefficient_function`` for the current and previous projected
-        gradients. On the first step the previous projected gradient is a zero
-        vector, so the Fletcher--Reeves value is zero.
+        gradients. On the first step the previous projected gradient is a zero vector, so the
+        Fletcher--Reeves value is zero.
     effective_coefficient : float
-        Coefficient that multiplied the preceding direction. Zero on
-        the first step and after a restart.
+        Coefficient that multiplied the preceding direction. Zero on the first step and after a
+        restart.
     restarted : bool
         Whether a previous direction existed and the effective coefficient was forced to zero,
         because the blocked set changed or because the bound-projected conjugate direction
@@ -138,8 +140,9 @@ ConjugacyCoefficientFunction = Callable[[FloatArray, FloatArray], float]
 def _scaled_norm(vector: FloatArray) -> float:
     """Return the Euclidean norm without squaring extreme components.
 
-    Divide by the largest absolute component before the norm, then multiply back. This keeps
-    components above about ``1e154`` from overflowing and tiny components from underflowing.
+    The function divides by the largest absolute component before the norm, then multiplies back.
+    This keeps components above about ``1e154`` from overflowing and tiny components from
+    underflowing.
 
     Parameters
     ----------
@@ -160,10 +163,10 @@ def _scaled_norm(vector: FloatArray) -> float:
 def fletcher_reeves_coefficient(current_gradient: object, previous_gradient: object) -> float:
     """Return the Fletcher--Reeves nonlinear conjugacy coefficient.
 
-    Return ``(||g_k|| / ||g_(k-1)||)**2``, the squared ratio of the current and the previous
-    gradient norms, which sets the contribution of the preceding direction. Return zero when
-    the ratio is NaN or infinite, for example for a zero previous gradient; the method then
-    restarts with steepest descent.
+    The function returns ``(||g_k|| / ||g_(k-1)||)**2``, the squared ratio of the current and the
+    previous gradient norms, which sets the contribution of the preceding direction. It returns
+    zero when the ratio is NaN or infinite, for example for a zero previous gradient; the method
+    then restarts with steepest descent.
 
     The coefficient is a dimensionless ratio, so it does not depend on the objective scale. The
     norm ratio, unlike a ratio of squared norms, does not overflow for components above about
@@ -203,8 +206,8 @@ def conjugate_gradient(
 ) -> GradientOptimizationResult:
     """Minimize a bounded problem using nonlinear conjugate gradients.
 
-    Use one initial continuous design; bounds can be finite or outward infinite. After each
-    gradient evaluation the solver tests stationarity first: CONVERGED when the projected
+    The method uses one initial continuous design; bounds can be finite or outward infinite.
+    After each gradient evaluation the solver tests stationarity first: CONVERGED when the projected
     gradient norm is at most ``options.gradient_tolerance * max(1, ||pg_0||_inf)``. Otherwise the
     Fletcher--Reeves recurrence combines the negative projected gradient with the preceding
     direction. A changed blocked set or a failed descent check after bound projection restarts
@@ -233,20 +236,20 @@ def conjugate_gradient(
         returns, and the record keeps the raw value.
     line_search : LineSearch | None
         Optional ``(scalar, point, direction, maximum_step) -> LineSearchResult``
-        callback. Treat point and direction as read-only design vectors.
-        Return a finite step_size within ``[0, maximum_step]``; ``maximum_step`` is infinite on
-        an unbounded ray. ``converged=True`` accepts the step. ``converged=False`` rejects it:
+        callback. The callback must treat point and direction as read-only design vectors.
+        It returns a finite step_size within ``[0, maximum_step]``; ``maximum_step`` is infinite
+        on an unbounded ray. ``converged=True`` accepts the step. ``converged=False`` rejects it:
         the solver keeps the current design and stops with NO_FEASIBLE_STEP.
     gradient_function : GradientFunction | None
         Optional ``(scalar, copied_point) -> gradient`` callback.
-        Differentiate the complete evaluator scalar, including configured
-        scalarization and constraint terms. Return one finite real component
-        per design variable; the result is flattened to shape ``(n_variables,)``.
-        If omitted, use bound-aware finite differences.
+        The callback differentiates the complete evaluator scalar, including configured
+        scalarization and constraint terms. It returns one finite real component
+        per design variable; the method flattens the result to shape ``(n_variables,)``.
+        If omitted, the method uses bound-aware finite differences.
     convergence_function : ConvergenceFunction | None
         Optional ``(previous_value, next_value, iteration) -> bool`` callback that replaces
         the objective-change rule. Values are consecutive evaluator scalars; iteration starts
-        at one. Return true to request a stop. The stationarity test of the next pass then
+        at one. A true return value requests a stop. The stationarity test of the next pass then
         decides between CONVERGED and STALLED. The final feasibility check can override that
         decision.
 

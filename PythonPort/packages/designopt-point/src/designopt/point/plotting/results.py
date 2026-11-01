@@ -77,7 +77,8 @@ def plot_results(
     Notes
     -----
     This is the quick summary view. ``plot_point_optimization_results`` draws the full dashboard.
-    Use retained iteration numbers for the design and objective histories. For a two-variable
+    The plot uses retained iteration numbers for the design and objective histories. For a
+    two-variable
     result, the optional third panel evaluates a 100-by-100 objective grid with 12 contour levels,
     overlays the recorded path, and draws each constraint's zero contour. Backgrounds prefer the
     saved ``result.merit_function`` and otherwise evaluate the problem objective. A merit value
@@ -168,8 +169,8 @@ def plot_point_optimization_results(
     show_constraints : bool
         Draw zero-level constraint boundaries on the two-dimensional contour panel.
     constraint_function : Callable[[np.ndarray], object] | None
-        Callback returning inequalities or an ``(inequality, equality)`` pair. Use the problem
-        constraints when omitted.
+        Callback returning inequalities or an ``(inequality, equality)`` pair. If omitted, the plot
+        uses the problem constraints.
     contour_levels : int | Sequence[float]
         Positive number of contour levels, or the level values in increasing order, as
         Matplotlib ``contour`` accepts them.
@@ -188,8 +189,8 @@ def plot_point_optimization_results(
         Arrange panels in a row, column, or two-column grid. All panels share one figure.
     gradient_arrow_scale : float
         Nonnegative scale for the schematic finite-difference gradient arrow on the contour.
-        Normalize the gradient, then stretch each component by its coordinate grid span and this
-        scale.
+        The plot normalizes the gradient, then stretches each component by its coordinate grid
+        span and this scale.
     make_individual_design_variable_plots : bool
         Add value and final-value difference panels for each design variable.
     make_normalized_design_variable_plots : bool
@@ -429,11 +430,11 @@ def plot_point_optimization_results(
 def _objective_gradient(result: OptimizationResult, point: np.ndarray) -> np.ndarray:
     """Evaluate a bounds-aware finite-difference objective gradient.
 
-    Prefer the saved merit callback; otherwise apply finite differences to the problem objective. A
-    merit value combines objectives into one scalar and applies the saved constraint penalty policy.
-    The result's ``evaluation_options`` records that policy. Pass the problem bounds so derivative
-    probes remain within the domain. These later callback evaluations do not alter completed solver
-    counts.
+    The function prefers the saved merit callback; otherwise it applies finite differences to the
+    problem objective. A merit value combines objectives into one scalar and applies the saved
+    constraint penalty policy. The result's ``evaluation_options`` records that policy. The
+    function passes the problem bounds so derivative probes remain within the domain. These later
+    callback evaluations do not alter completed solver counts.
 
     Parameters
     ----------
@@ -514,11 +515,12 @@ def plot_point_optimization_contour_2d(
 
     Notes
     -----
-    Build a Cartesian grid with spacing based on each bound width. Evaluate one scalar objective
-    value per point, then draw contour levels. Update coordinate labels and grid visibility on the
-    selected axes. When requested, set bound-based limits and equal aspect, and add a colorbar.
-    Apply ``plot_options`` to the selected axes and figure; line options also affect existing lines
-    there. If saving occurs with ``close_after_saving=True``, close the figure after saving.
+    The function builds a Cartesian grid with spacing based on each bound width. It evaluates
+    one scalar objective value per point, then draws contour levels. It updates coordinate labels
+    and grid visibility on the selected axes. When requested, it sets bound-based limits and
+    equal aspect, and adds a colorbar. It applies ``plot_options`` to the selected axes and
+    figure; line options also affect existing lines there. If saving occurs with
+    ``close_after_saving=True``, it closes the figure after saving.
     """
 
     from designopt.point.problem import Bounds
@@ -610,12 +612,12 @@ def plot_point_multiobjective_optimization_results(
 
     Notes
     -----
-    The archive contains nondominated objective vectors. Plot the first two objective coordinates,
-    even when the archive has more objectives. The design panel uses the first two design
-    coordinates. For one design variable, plot that coordinate against the first objective value.
-    With more than two objectives, a full-space nondominated point can be dominated in this
-    projection. Connecting stored points guides the eye; it does not certify a continuous frontier
-    or feasible intermediate designs.
+    The archive contains nondominated objective vectors. The function plots the first two
+    objective coordinates, even when the archive has more objectives. The design panel uses the
+    first two design coordinates. For one design variable, plot that coordinate against the first
+    objective value. With more than two objectives, a full-space nondominated point can be dominated
+    in this projection. Connecting stored points guides the eye; it does not certify a continuous
+    frontier or feasible intermediate designs.
     """
 
     objective_count = result.pareto_objectives.shape[1]

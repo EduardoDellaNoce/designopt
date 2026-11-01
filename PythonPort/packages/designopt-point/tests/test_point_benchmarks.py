@@ -227,7 +227,7 @@ def test_normalized_hartmann_four_converges_to_its_shift_far_from_all_wells() ->
 
 def test_ackley_and_branin_coefficients_change_the_landscape() -> None:
     """Nondefault Ackley and Branin coefficients change the values; defaults do not
-    not change.
+    change them.
 
     This test takes no arguments.
 
@@ -367,7 +367,7 @@ def test_every_registry_entry_has_consistent_domains_and_limits(name: str) -> No
 def test_benchmark_metadata_states_exceptional_regimes_and_physical_units() -> None:
     """Keep classification meaning and output units with their benchmark entries.
 
-    No inputs. Return None after checking the registered Levy and micro-actuator cases.
+    No inputs. The test returns None after checking the registered Levy and micro-actuator cases.
     Regression: A finite all-good limit must not imply a useful classification case.
     Physical response labels must not fall back to dimensionless output numbers.
     """
@@ -385,7 +385,7 @@ def test_benchmark_metadata_states_exceptional_regimes_and_physical_units() -> N
 def test_unlimited_benchmark_derives_shape_only_metadata() -> None:
     """Derive an all-good regime when every response limit is absent.
 
-    No inputs. Return None after constructing a one-output sphere definition.
+    No inputs. The test returns None after constructing a one-output sphere definition.
     Regression: A caller-defined unlimited benchmark must receive usable default metadata.
     """
     entry = BenchmarkDefinition(

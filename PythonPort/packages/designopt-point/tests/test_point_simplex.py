@@ -666,13 +666,14 @@ def test_final_feasibility_allowance_uses_the_coordinate_scale(
 
     Notes
     -----
-    A bound allowance is ``t * (s + |bound| + |x|)`` and a row allowance is
-    ``t * (|b| + |A| @ (|x| + s))`` with the bound width ``s``. On [0, 1] with t = 1e-6, the row
+    The bound width is ``s``. A bound allowance is ``t * (s + |bound| + |x|)``. A row
+    allowance is ``t * (|b| + |A| @ (|x| + s))``. On [0, 1] with t = 1e-6, the row
     ``x <= 0`` allows about 1e-6, so x = 5e-7 passes. On [0, 1e9] with t = 1e-9, the lower bound
     allows about 1, so x = -0.1 passes and x = -2 fails. The solver also checks a finite upper
     bound as the row ``x <= u``; both checks allow 3e-6 at x = 1 + 2.5e-6 on [0, 1].
 
-    Regression: Prevent the final simplex check from changing these pass and fail verdicts.
+    Regression: Prevent the final simplex check from using an allowance that ignores the
+    coordinate scale.
     """
     bounds = Bounds(np.array([0.0]), np.array([upper]))
     # The solver appends each finite upper bound as one inequality row.

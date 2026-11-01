@@ -40,9 +40,10 @@ def evaluate_optimization_constraint(
 ) -> tuple[FloatArray, FloatArray, bool]:
     """Evaluate a one- or two-output constraint callback exactly once.
 
-    Invoke the supplied function once for the normalized design matrix. A supplied function
-    invoked by this evaluator is a callback.
-    Keep inequality and equality groups separate because they use different feasibility conditions.
+    The function invokes the supplied function once for the normalized design matrix. A supplied
+    function invoked by this evaluator is a callback.
+    It keeps inequality and equality groups separate because they use different feasibility
+    conditions.
 
     A single returned array is interpreted as inequality residuals.  A
     two-item tuple is interpreted as inequality and equality residuals.  The
@@ -99,9 +100,10 @@ def evaluate_optimization_constraint(
 class ScalarizationOptions(ImmutableArrayRecord):
     """Weights and target values for reducing vector objectives.
 
-    Configure weights, normalization divisors, nominal targets, and lower and upper objective
-    targets. These output targets determine scalarization terms; they do not constrain design
-    coordinates. Expanding one supplied weight across all objective columns is scalar broadcasting.
+    The record configures weights, normalization divisors, nominal targets, and lower and upper
+    objective targets. These output targets determine scalarization terms; they do not constrain
+    design coordinates. Expanding one supplied weight across all objective columns is scalar
+    broadcasting.
 
     Attributes
     ----------
@@ -125,16 +127,16 @@ class ScalarizationOptions(ImmutableArrayRecord):
 
     Notes
     -----
-    Select one term per objective column before linear, quadratic, or worst-case aggregation. If
-    either limit is non-NaN, select its weighted violation; add both violations when both limits
-    exist. Otherwise, select weighted absolute nominal deviation when the nominal value is non-NaN.
-    If no target term exists, select the weighted raw objective. This selection does not add all
-    four term families.
+    The evaluator selects one term per objective column before linear, quadratic, or worst-case
+    aggregation. If either limit is non-NaN, it selects its weighted violation, and it adds both
+    violations when both limits exist. Otherwise, it selects weighted absolute nominal deviation
+    when the nominal value is non-NaN. If no target term exists, it selects the weighted raw
+    objective. This selection does not add all four term families.
 
-    For an omitted divisor, try upper minus lower, absolute upper, absolute lower, then absolute
-    nominal. Use the first positive finite value in that order. If none exists, use one. For
-    objective 3, nominal 2, lower 1, and upper 5, the selected limit violation is zero. The nominal
-    deviation of one is not selected. All values assume unit weight.
+    For an omitted divisor, the evaluator tries upper minus lower, absolute upper, absolute
+    lower, then absolute nominal. It uses the first positive finite value in that order. If none
+    exists, it uses one. For objective 3, nominal 2, lower 1, and upper 5, the selected limit
+    violation is zero. The nominal deviation of one is not selected. All values assume unit weight.
     """
 
     weights: FloatArray | None = None
@@ -146,15 +148,17 @@ class ScalarizationOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate scalarization vectors and preserve documented inactive-target markers.
 
-        Require finite weights, positive divisors, and correctly signed target infinities.
-        Check ordered finite paired targets before evaluation chooses active objective terms.
+        The method requires finite weights, positive divisors, and correctly signed target
+        infinities. It checks ordered finite paired targets before evaluation chooses active
+        objective terms.
 
-        No explicit inputs. Use the initialized fields documented on :class:`ScalarizationOptions`.
+        No explicit inputs. The initialized fields are documented on :class:`ScalarizationOptions`.
 
         Returns
         -------
         None
-            Validate and initialize this ScalarizationOptions instance in place. Return no value.
+            The method validates and initializes this ScalarizationOptions instance in place. It
+            returns no value.
         """
         _normalize_real_fields(self)
         for name in ("weights", "normalization", "nominal", "lower", "upper"):
@@ -190,7 +194,7 @@ class ScalarizationOptions(ImmutableArrayRecord):
 class EvaluationOptions(ImmutableArrayRecord):
     """Policies for converting raw objective and constraint values to a merit value.
 
-    Configure the scalar objective transformation and constraint merit terms.
+    The record configures the scalar objective transformation and constraint merit terms.
     A merit value combines optimization preference and constraint treatment in one scalar for each
     design row.
 
@@ -209,21 +213,24 @@ class EvaluationOptions(ImmutableArrayRecord):
         policies; evaluations that retain records still call them for the decomposition.
     inequality_penalty : PenaltyFunction | None
         Custom penalty applied to inequality residuals, replacing the default squared-violation
-        penalty. Receive residuals with shape (n_samples, n_constraints). Return finite values or
-        positive infinity with the same shape. Positive infinity is a saturated penalty: the
+        penalty. The function receives residuals with shape (n_samples, n_constraints). It
+        returns finite values or positive infinity with the same shape. Positive infinity is a
+        saturated penalty: the
         merit becomes positive infinity, worse than every finite merit. The evaluator sums
         returned constraint columns for each design row.
     equality_penalty : PenaltyFunction | None
         Custom penalty applied to equality residuals, replacing the default squared-residual
-        penalty. Receive residuals with shape (n_samples, n_constraints). Return finite values or
-        positive infinity with the same shape, as for ``inequality_penalty``. The evaluator sums
+        penalty. The function receives residuals with shape (n_samples, n_constraints). It
+        returns finite values or positive infinity with the same shape, as for
+        ``inequality_penalty``. The evaluator sums
         returned constraint columns for each design row.
     inequality_barrier : PenaltyFunction | None
         Custom interior-point barrier applied to inequality residuals instead
         of a penalty, active only when ``inequality_penalty`` is unset.
-        Receive residuals with shape (n_samples, n_constraints).
-        Return values with the same shape.
-        Return finite values or positive infinity to reject a row when penalty_constant is positive.
+        The function receives residuals with shape (n_samples, n_constraints).
+        It returns values with the same shape.
+        It returns finite values, or positive infinity to reject a row when penalty_constant is
+        positive.
         The evaluator sums returned constraint columns for each design row.
     inequality_lagrange : FloatArray | float
         Per-constraint (or scalar) Lagrange multiplier added linearly to the
@@ -275,16 +282,17 @@ class EvaluationOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate scalarization callbacks and finite scalar or vector merit coefficients.
 
-        Require a nonnegative penalty constant, callable custom terms, and nonnegative merit
-        weights.
+        The method requires a nonnegative penalty constant, callable custom terms, and
+        nonnegative merit weights.
         Policy validation keeps malformed coefficients out of row-wise merit arithmetic.
 
-        No explicit inputs. Use the initialized fields documented on :class:`EvaluationOptions`.
+        No explicit inputs. The initialized fields are documented on :class:`EvaluationOptions`.
 
         Returns
         -------
         None
-            Validate and initialize this EvaluationOptions instance in place. Return no value.
+            The method validates and initializes this EvaluationOptions instance in place. It
+            returns no value.
         """
         _normalize_real_fields(self)
         if not np.isfinite(self.penalty_constant) or self.penalty_constant < 0.0:
@@ -318,7 +326,7 @@ class EvaluationOptions(ImmutableArrayRecord):
 def squared_inequality_penalty(values: FloatArray) -> FloatArray:
     """Element-wise quadratic penalty for positive inequality residuals.
 
-    Return the squared positive part of each inequality residual.
+    The function returns the squared positive part of each inequality residual.
     Nonpositive residuals satisfy the constraint and contribute zero.
 
     Parameters
@@ -342,7 +350,7 @@ def squared_inequality_penalty(values: FloatArray) -> FloatArray:
 def squared_equality_penalty(values: FloatArray) -> FloatArray:
     """Element-wise quadratic penalty for equality residuals.
 
-    Square each equality residual while retaining its shape.
+    The function squares each equality residual while retaining its shape.
     Squaring penalizes departures from zero with either sign.
 
     Parameters
@@ -365,7 +373,8 @@ def squared_equality_penalty(values: FloatArray) -> FloatArray:
 def logarithmic_barrier(values: FloatArray) -> FloatArray:
     """Element-wise logarithmic barrier, infinite outside strict feasibility.
 
-    Return -log(-values) for negative inequality residuals and positive infinity otherwise.
+    The function returns -log(-values) for negative inequality residuals and positive infinity
+    otherwise.
     The barrier excludes the constraint boundary and infeasible points from a finite interior
     objective.
 
@@ -391,7 +400,8 @@ def logarithmic_barrier(values: FloatArray) -> FloatArray:
 def inverse_barrier(values: FloatArray) -> FloatArray:
     """Element-wise inverse barrier, infinite outside strict feasibility.
 
-    Return -1 / values for negative inequality residuals and positive infinity otherwise.
+    The function returns -1 / values for negative inequality residuals and positive infinity
+    otherwise.
     The barrier grows near the constraint boundary and requires strict interior feasibility.
 
     Parameters
@@ -418,8 +428,9 @@ def objective_base_terms(
 ) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
     """Return weighted raw, nominal, lower, and upper objective terms.
 
-    Return four weighted matrices for raw values, nominal deviations, and lower and upper target
-    violations. Target violations use positive parts divided by positive normalization factors.
+    The function returns four weighted matrices for raw values, nominal deviations, and lower
+    and upper target violations. Target violations use positive parts divided by positive
+    normalization factors.
 
     Parameters
     ----------
@@ -470,9 +481,9 @@ def objective_base_terms(
 def _normalization_factors(options: ScalarizationOptions, size: int) -> FloatArray:
     """Build safe per-objective divisors from configured normalization values.
 
-    Use supplied normalization divisors, or derive divisors from target widths and magnitudes.
-    Replace unusable derived divisors with 1 so normalization does not divide by zero or a NaN or
-    infinite value.
+    The function uses supplied normalization divisors, or derives divisors from target widths and
+    magnitudes. It replaces unusable derived divisors with 1 so normalization does not divide by
+    zero or a NaN or infinite value.
 
     A derived divisor is the first finite nonzero value of ``upper - lower``, ``abs(upper)``,
     ``abs(lower)``, and ``abs(nominal)``, in that order. A missing target is NaN and therefore
@@ -508,7 +519,7 @@ def _normalization_factors(options: ScalarizationOptions, size: int) -> FloatArr
 def scalarize_linear(values: FloatArray, options: ScalarizationOptions | None = None) -> FloatArray:
     """Reduce objectives through a weighted linear sum of applicable terms.
 
-    Sum the selected weighted objective terms for each design row.
+    The function sums the selected weighted objective terms for each design row.
     Linear aggregation adds the influence of each selected objective column.
 
     Parameters
@@ -527,9 +538,10 @@ def scalarize_linear(values: FloatArray, options: ScalarizationOptions | None = 
 
     Notes
     -----
-    A non-NaN limit term replaces nominal deviation and the raw objective in its column. With both
-    limits, add their weighted violations before summing columns. Without limit terms, use weighted
-    nominal deviation when available, otherwise the weighted raw value. This priority measures
+    A non-NaN limit term replaces nominal deviation and the raw objective in its column. With
+    both limits, the function adds their weighted violations before summing columns. Without
+    limit terms, it uses weighted nominal deviation when available, otherwise the weighted raw
+    value. This priority measures
     target satisfaction when limits exist. It does not also minimize the raw value. See
     ScalarizationOptions for derived divisors and NaN versus outward-infinity markers.
     """
@@ -544,7 +556,7 @@ def scalarize_quadratic(
 ) -> FloatArray:
     """Reduce objectives through a weighted quadratic aggregation.
 
-    Sum the squares of the selected weighted objective terms for each design row.
+    The function sums the squares of the selected weighted objective terms for each design row.
     Squaring increases the contribution of larger term magnitudes.
 
     Parameters
@@ -563,11 +575,11 @@ def scalarize_quadratic(
 
     Notes
     -----
-    Select limit violation before nominal deviation before the raw value, independently for each
-    column. Paired limit violations are added before squaring. Weights are applied before squaring.
-    Therefore, a weight w contributes a factor w**2 to the squared selected term. This score
-    emphasizes larger selected magnitudes; raw objectives can be negative before squaring. See
-    ScalarizationOptions for limit selection, derived divisors, and inactive markers.
+    The function selects limit violation before nominal deviation before the raw value,
+    independently for each column. Paired limit violations are added before squaring. Weights are
+    applied before squaring. Therefore, a weight w contributes a factor w**2 to the squared selected
+    term. This score emphasizes larger selected magnitudes; raw objectives can be negative before
+    squaring. See ScalarizationOptions for limit selection, derived divisors, and inactive markers.
     """
 
     effective_options = ScalarizationOptions() if options is None else options
@@ -580,7 +592,7 @@ def scalarize_worst_case(
 ) -> FloatArray:
     """Reduce objectives to the greatest applicable weighted term.
 
-    Return the largest selected weighted objective term for each design row.
+    The function returns the largest selected weighted objective term for each design row.
     The largest term controls the score instead of being offset by smaller terms.
 
     Parameters
@@ -599,10 +611,10 @@ def scalarize_worst_case(
 
     Notes
     -----
-    Select limit violation before nominal deviation before the raw value, independently for each
-    column. Paired limit violations are added before comparing columns. The maximum compares signed
-    weighted terms, not their absolute magnitudes. See ScalarizationOptions for limit selection,
-    derived divisors, and inactive markers.
+    The function selects limit violation before nominal deviation before the raw value,
+    independently for each column. Paired limit violations are added before comparing columns. The
+    maximum compares signed weighted terms, not their absolute magnitudes. See ScalarizationOptions
+    for limit selection, derived divisors, and inactive markers.
     """
 
     effective_options = ScalarizationOptions() if options is None else options
@@ -613,8 +625,9 @@ def scalarize_worst_case(
 def _select_objective_terms(values: FloatArray, options: ScalarizationOptions) -> FloatArray:
     """Select objective columns and apply configured normalization and weights.
 
-    Prefer target violation terms when target limits exist, then nominal deviations, then raw
-    objectives. This priority supplies one applicable term per objective column.
+    The function prefers target violation terms when target limits exist, then nominal
+    deviations, then raw objectives. This priority supplies one applicable term per objective
+    column.
 
     With both limits, the term is the sum of the lower and upper violations. With one limit, it
     is that violation. A limit term replaces the raw value, so a column with limits measures
@@ -652,7 +665,7 @@ def _select_objective_terms(values: FloatArray, options: ScalarizationOptions) -
 def _vector_option(value: FloatArray | None, size: int, default: float) -> FloatArray:
     """Broadcast a scalar option or validate a vector with the requested width.
 
-    Broadcast a scalar to the requested width or accept a vector with that width.
+    The function broadcasts a scalar to the requested width or accepts a vector with that width.
     Consistent widths align weights and targets with objective or constraint columns.
 
     Parameters
@@ -687,8 +700,9 @@ def _vector_option(value: FloatArray | None, size: int, default: float) -> Float
 class ObjectiveEvaluator:
     """Evaluate a problem consistently while recording evaluation counts.
 
-    Evaluate raw objectives, scalarize multiple columns, and add configured constraint terms.
-    Optionally retain read-only records that explain the final merit value for each sample.
+    The evaluator evaluates raw objectives, scalarizes multiple columns, and adds configured
+    constraint terms. It optionally retains read-only records that explain the final merit value
+    for each sample.
     Raw callback outputs must be finite. PenalizedObjectiveValues explicitly preserves positive
     infinity from validated barrier rejection across a nested evaluator.
     """
@@ -708,7 +722,8 @@ class ObjectiveEvaluator:
         Returns
         -------
         None
-            Initialize the evaluator and zero all work counters. Do not evaluate any callback.
+            The constructor initializes the evaluator and zeroes all work counters. It does not
+            evaluate any callback.
         """
         self.problem = problem
         self.options = EvaluationOptions() if options is None else options
@@ -721,7 +736,7 @@ class ObjectiveEvaluator:
     def evaluate(self, points: object) -> tuple[FloatArray, tuple[ObjectiveEvaluation, ...]]:
         """Evaluate one or more points and return scalar merits and records.
 
-        Return scalar merit values and one decomposition record per design row.
+        The method returns scalar merit values and one decomposition record per design row.
         The records preserve raw objectives and constraint terms so callers can explain each scalar
         result.
 
@@ -743,9 +758,9 @@ class ObjectiveEvaluator:
     def values(self, points: object) -> FloatArray:
         """Evaluate one or more designs without allocating decomposition records.
 
-        Return the same scalar merit values as evaluate, with the same callback counts.
-        Validate and scalarize each row through the shared evaluation policy.
-        Omit only the per-row records and their copied arrays.
+        The method returns the same scalar merit values as evaluate, with the same callback
+        counts. It validates and scalarizes each row through the shared evaluation policy.
+        It omits only the per-row records and their copied arrays.
         Positive infinity remains available for explicitly marked barrier rejection.
 
         Parameters
@@ -775,9 +790,10 @@ class ObjectiveEvaluator:
     def values_and_constraints(self, points: object) -> tuple[FloatArray, ConstraintValues]:
         """Evaluate designs and return their merits with the constraint values of the same batch.
 
-        Return the same scalar merits and callback counts as :meth:`values`. Also return the
-        linear and nonlinear constraint values that this same callback batch observed. Row i of
-        these values is the constraint witness of design row i. A method that
+        The method returns the same scalar merits and callback counts as :meth:`values`. It also
+        returns the linear and nonlinear constraint values that this same callback batch
+        observed. Row i of these values is the constraint witness of design row i, that is, the
+        constraint values observed together with that design. A method that
         keeps the witness with an accepted design can later qualify that exact observation
         without another constraint call. A fresh call can disagree with the accepted observation
         when a constraint callback is noisy or stateful. Like :meth:`values`, this method builds
@@ -811,17 +827,18 @@ class ObjectiveEvaluator:
     ) -> tuple[FloatArray, ConstraintValues, tuple[ObjectiveEvaluation, ...]]:
         """Share merit validation while allocating records only for retained evaluations.
 
-        Validate callback output groups and apply the same scalar merit formula with or without
-        retained records. Skipping record allocation reduces storage without changing merit values.
+        The method validates callback output groups and applies the same scalar merit formula
+        with or without retained records. Skipping record allocation reduces storage without
+        changing merit values.
 
-        The merit of one row is the scalarized objective plus Lagrange terms
-        ``lambda @ c + mu @ h``, merit-weight terms ``w @ max(c, 0) + v @ abs(h)``, and, when
-        ``penalty_constant`` r is positive, ``r * barrier + (inequality_penalty +
-        equality_penalty) / r``. Here c are inequality residuals and h equality residuals. Each
-        call adds the row count to ``objective_evaluations`` and, for nonlinear constraint
-        callbacks, the callback rows to ``constraint_evaluations``. The penalty and barrier
-        policies run only when r is positive or records are requested; otherwise their terms
-        are zero. Penalty and barrier values may be positive infinity, and finite terms that
+        The merit of one row is the sum of these terms. The first is the scalarized objective. The
+        second is the Lagrange terms ``lambda @ c + mu @ h``. The third is the merit-weight terms
+        ``w @ max(c, 0) + v @ abs(h)``. When ``penalty_constant`` r is positive, the fourth is ``r *
+        barrier + (inequality_penalty + equality_penalty) / r``. Here c are inequality residuals and
+        h equality residuals. Each call adds the row count to ``objective_evaluations`` and, for
+        nonlinear constraint callbacks, the callback rows to ``constraint_evaluations``. The penalty
+        and barrier policies run only when r is positive or records are requested; otherwise their
+        terms are zero. Penalty and barrier values may be positive infinity, and finite terms that
         overflow saturate to positive infinity without a warning.
 
         Parameters
@@ -981,8 +998,8 @@ class ObjectiveEvaluator:
     def scalar(self, point: object) -> float:
         """Evaluate a single point and return its scalar merit.
 
-        Require exactly one design and return its configured scalar merit.
-        Reuse the batch evaluation policy without allocating decomposition records.
+        The method requires exactly one design and returns its configured scalar merit.
+        It reuses the batch evaluation policy without allocating decomposition records.
 
         Parameters
         ----------
@@ -1011,10 +1028,10 @@ def _policy_values(
 ) -> FloatArray:
     """Validate elementwise custom merit policies before reducing their output.
 
-    Require each custom penalty or barrier to preserve the residual matrix shape.
-    The evaluator allows positive infinity for penalty and barrier policies: a barrier is
-    infinite at or beyond its boundary, and an overflowing penalty saturates to positive
-    infinity, which still ranks the row after every finite merit.
+    The function requires each custom penalty or barrier to preserve the residual matrix shape.
+    The evaluator allows positive infinity for penalty and barrier policies. A barrier is infinite
+    at or beyond its boundary. An overflowing penalty saturates to positive infinity, which still
+    ranks the row after every finite merit.
 
     Parameters
     ----------

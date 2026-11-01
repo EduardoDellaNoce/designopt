@@ -1,45 +1,46 @@
 """Evaluate designs and select the lowest scalar objective among feasible rows.
 
-Return evaluated designs, scalar values, constraint residuals, counts, and retained batch-incumbent
-(best candidate so far) records. A row is feasible when its objective is finite, its constraint
-residuals satisfy their tolerances, and the row lies in the design domain (inside the bounds, with
-integer values in the integer coordinates). When no row is feasible, return the lowest sampled
-objective with infeasibility evidence. The first evaluated row supplies initial_point and
-initial_objective_value.
+The function returns evaluated designs, scalar values, constraint residuals, counts, and retained
+batch-incumbent (best candidate so far) records. A row is feasible when its objective is finite,
+its constraint residuals satisfy their tolerances, and the row lies in the design domain (inside
+the bounds, with integer values in the integer coordinates). When no row is feasible, the function
+returns the lowest sampled objective with infeasibility evidence. The first evaluated row supplies
+initial_point and initial_objective_value.
 
 The algorithm has two steps:
 
-1. Choose the row source once: the supplied ``points``, or the initial designs followed by rows
-   from one sampler call. Validate the complete source once. By default, every supplied point
-   must lie inside the bounds, and integer coordinates are rounded to the problem's feasible
-   lattice. With outside_points="sweep", every supplied point is evaluated exactly as supplied,
-   without clipping or integer rounding. Keep at most the first ``max_evaluations`` rows.
-2. Run one batch loop. Each batch evaluates the objective and all constraints of its rows, updates
-   the incumbent, and stops early when a feasible incumbent reaches an active objective
-   threshold. Any threshold above negative infinity is active; positive infinity accepts the
-   first batch that contains a feasible design.
+1. The function chooses the row source once: the supplied ``points``, or the initial designs
+   followed by rows from one sampler call. It validates the complete source once. By default,
+   every supplied point must lie inside the bounds, and integer coordinates are rounded to the
+   problem's feasible lattice. With outside_points="sweep", every supplied point is evaluated
+   exactly as supplied, without clipping or integer rounding. The function keeps at most the
+   first ``max_evaluations`` rows.
+2. The function runs one batch loop. Each batch evaluates the objective and all constraints of
+   its rows, updates the incumbent, and stops early when a feasible incumbent reaches an active
+   objective threshold. Any threshold above negative infinity is active; positive infinity
+   accepts the first batch that contains a feasible design.
 
 Sweep rows outside the domain (outside the bounds, or with a fractional value in an integer
 coordinate) are diagnostics, not candidates: they are evaluated and recorded but they are
 infeasible, so a feasible inside row always takes priority and an outside row cannot satisfy the
 threshold. The last batch can include rows after the first threshold hit. When batch_size is
-omitted, use ``ceil(sqrt(sample_count))`` rows per batch, which gives progress records and stop
+omitted, each batch has ``ceil(sqrt(sample_count))`` rows, which gives progress records and stop
 callback opportunities during long sweeps. This direct comparison uses no gradients or
 population-update model.
 
 Success requires a feasible sample at or below an active objective_threshold (status
 OBJECTIVE_THRESHOLD). Processing ``max_evaluations`` rows without success is a budget stop
 (MAX_EVALUATIONS). Processing every supplied point, fewer than ``max_evaluations``, without success
-reports EVALUATIONS_COMPLETED. Both have success False; ``feasible``
-True then marks a usable incumbent. Success does not certify stationarity or a global optimum.
+reports EVALUATIONS_COMPLETED. Both have success False; ``feasible`` True then marks a usable
+incumbent. Success does not certify stationarity or a global optimum.
 Stationarity requires no first-order objective decrease in a feasible direction.
 
 The result records the row of the returned design in ``selected_observation_index``. The
 accounting boundary qualifies the returned design from that observed row, so final qualification
 spends no extra constraint row and pairs the reported objective with the constraint residuals of
-the same observation, which is the observed verdict of the incumbent row. When the
-problem ``evaluation_budget`` denies a batch, the run stops with MAX_EVALUATIONS and the
-incumbent of the completed batches, and the message names the denied callback kind. A denied
+the same observation. When the problem ``evaluation_budget`` denies a batch, the run stops with
+MAX_EVALUATIONS and the incumbent of the completed batches, and the message names the denied
+callback kind. A denied
 first batch leaves no observation: the result holds the first planned row with a NaN objective,
 empty evaluated arrays, ``selected_observation_index=None``, and ``n_iterations=0``.
 
@@ -104,13 +105,14 @@ from designopt.point.results import (
 class SamplingOptions(ImmutableArrayRecord):
     """Configure generated or explicit sampling and complete-batch stopping.
 
-    Default max_evaluations=1000 must be positive and caps the processed rows of both generated
-    and explicit sampling. Explicit points replace the initial sample set; the solver validates all
-    of them, then keeps the first max_evaluations rows. Default outside_points='reject' requires
-    explicit designs inside the bounds. objective_threshold defaults to negative infinity, which
-    disables threshold stopping. If batch_size is omitted, use ceil(sqrt(sample_count)) rows per
-    batch. Generate the complete candidate set before evaluating batches. Retained batch history
-    and stop callbacks observe completed evaluations rather than speculative candidates.
+    The default max_evaluations=1000 must be positive and caps the processed rows of both
+    generated and explicit sampling. Explicit points replace the initial sample set; the solver
+    validates all of them, then keeps the first max_evaluations rows. The default
+    outside_points='reject' requires explicit designs inside the bounds. objective_threshold
+    defaults to negative infinity, which disables threshold stopping. If batch_size is omitted,
+    each batch has ceil(sqrt(sample_count)) rows. The solver generates the complete candidate set
+    before evaluating batches. Retained batch history and stop callbacks observe completed
+    evaluations rather than speculative candidates.
 
     Attributes
     ----------
@@ -118,16 +120,16 @@ class SamplingOptions(ImmutableArrayRecord):
         Maximum retained iteration records after stride thinning; None retains all selected records.
         A positive integer when supplied.
     history_stride : int
-        Retain the first, latest, and each stride-th iteration; one keeps the
+        The history retains the first, latest, and each stride-th iteration; one keeps the
         full trace. Stop callbacks still observe every completed iteration. A positive integer.
     max_evaluations : int
         Maximum processed sample rows, a positive integer, default 1000. Generated sampling
         plans exactly this many rows. An explicit point set longer than this cap is truncated to
         its first max_evaluations rows: the run is cheaper, but the later points are not searched.
     batch_size : int | None
-        Maximum callback rows per batch. If None, use ``ceil(sqrt(sample_count))``, independent
-        of the threshold. A smaller batch can save evaluations after a useful candidate appears;
-        a larger batch makes fewer callback calls.
+        Maximum callback rows per batch. If None, the batch size is
+        ``ceil(sqrt(sample_count))``, independent of the threshold. A smaller batch can save
+        evaluations after a useful candidate appears; a larger batch makes fewer callback calls.
     objective_threshold : float
         Objective value at or below which a feasible incumbent stops sampling after its batch.
         Any value except NaN. Negative infinity disables the early stop; positive infinity
@@ -139,15 +141,15 @@ class SamplingOptions(ImmutableArrayRecord):
     outside_points : str
         "reject" requires supplied points inside bounds before evaluation and rounds their
         integer coordinates; "sweep" evaluates every supplied point exactly as supplied, without
-        clipping or integer rounding. Sweep rows outside the
-        bounds or with a fractional value in an integer coordinate are evaluated and recorded but
-        are infeasible, so they cannot become the incumbent while an inside row is feasible and
-        they cannot satisfy the threshold.
+        clipping or integer rounding. Sweep rows outside the bounds or with a fractional value in
+        an integer coordinate are evaluated and recorded but are infeasible, so they cannot
+        become the incumbent while an inside row is feasible and they cannot satisfy the
+        threshold.
     rng : Generator | int | None
         Random generator of the generated points: a NumPy Generator, a nonnegative integer
         seed, or None for fresh operating-system entropy. Explicit ``points`` draw nothing.
     stop_callback : StopCallback | None
-        Optional callback called after each iteration. Return true to request termination.
+        Optional callback called after each iteration. A true return value requests termination.
     """
 
     outside_points: str = "reject"
@@ -163,17 +165,19 @@ class SamplingOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate sampling controls and freeze caller-supplied arrays and mappings.
 
-        Reject invalid budgets, shapes, callback types, and random generators.
-        Permit infinite objective thresholds: negative infinity disables the early stop and
+        The method rejects invalid budgets, shapes, callback types, and random generators.
+        It permits infinite objective thresholds: negative infinity disables the early stop and
         positive infinity accepts the first feasible batch.
         Domain containment depends on the problem bounds and is checked by the solver.
 
-        No explicit inputs. Use the initialized fields documented on :class:`SamplingOptions`.
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`SamplingOptions`.
 
         Returns
         -------
         None
-            Validate and initialize this SamplingOptions instance in place. Return no value.
+            The method validates and initializes this SamplingOptions instance in place. It
+            returns no value.
 
         Raises
         ------
@@ -217,14 +221,14 @@ def sampling_optimization(
     """Evaluate supplied or generated points and select the best feasible objective.
 
     A row is feasible when its objective is finite, its constraint residuals satisfy their
-    tolerances, and it lies in the design domain. If no row is feasible, retain the unconstrained
-    sample minimum with separate
-    infeasibility evidence. A sampler receives ``(problem, remaining_count, rng, options)`` and
-    returns exactly that many design rows. The sampler is a keyword argument of this function, as
-    in the genetic algorithm and differential evolution; SamplingOptions holds no sampler.
-    Validate every supplied point, keep at most ``max_evaluations`` rows, and generate all
-    candidates before complete-batch evaluation. Any threshold above negative infinity is
-    active. The method compares observations directly and does not certify global optimality.
+    tolerances, and it lies in the design domain. If no row is feasible, the function retains the
+    unconstrained sample minimum with separate infeasibility evidence. A sampler receives
+    ``(problem, remaining_count, rng, options)`` and returns exactly that many design rows. The
+    sampler is a keyword argument of this function, as in the genetic algorithm and differential
+    evolution; SamplingOptions holds no sampler. The function validates every supplied point,
+    keeps at most ``max_evaluations`` rows, and generates all candidates before complete-batch
+    evaluation. Any threshold above negative infinity is active. The method compares
+    observations directly and does not certify global optimality.
 
     Parameters
     ----------
@@ -232,12 +236,13 @@ def sampling_optimization(
         Problem containing the objective, constraints, bounds, and initial design.
     options : SamplingOptions | None
         Sample count, batching, objective threshold, and random generator.
-        If omitted, use :class:`SamplingOptions` defaults.
+        If omitted, the function uses :class:`SamplingOptions` defaults.
     sampling_function : SamplingFunction | None
         Optional ``(problem, remaining_count, rng, sampling_options) -> designs`` callback
-        that generates the candidate rows after the initial designs. Return
-        ``remaining_count`` finite rows with one column per design variable. If omitted, sample
-        uniformly within the finite bounds. Explicit ``options.points`` replace sampling.
+        that generates the candidate rows after the initial designs. The callback returns
+        ``remaining_count`` finite rows with one column per design variable. If omitted, the
+        function samples uniformly within the finite bounds. Explicit ``options.points`` replace
+        sampling.
     sampling_options : Mapping[str, object] | None
         Dictionary-like option names and values passed as the sampling callback's fourth
         argument; omitted means an empty mapping.
@@ -246,7 +251,8 @@ def sampling_optimization(
     -------
     SamplingResult
         Best feasible design, or the sample objective minimum when none is feasible.
-        Include evaluated designs, objectives, constraints, counts, and best-so-far batch records.
+        The result includes evaluated designs, objectives, constraints, counts, and best-so-far
+        batch records.
         ``success`` is True only for OBJECTIVE_THRESHOLD. Processing ``max_evaluations`` rows
         reports MAX_EVALUATIONS; processing every supplied point, fewer than the cap, reports
         EVALUATIONS_COMPLETED. Both have ``success`` False; ``feasible`` tells whether the
@@ -339,7 +345,7 @@ def sampling_optimization(
     for iteration, start in enumerate(range(0, sample_count, batch_size), start=1):
         end = min(start + batch_size, sample_count)
         # A batch that the problem evaluation budget denies adds no observation. The run then
-        # stops with the incumbent of the completed batches, as every other point solver does.
+        # stops with the incumbent of the completed batches.
         try:
             values, records = evaluator.evaluate(points[start:end])
         except EvaluationBudgetExceededError as error:

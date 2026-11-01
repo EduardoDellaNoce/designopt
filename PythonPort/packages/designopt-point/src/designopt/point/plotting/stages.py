@@ -70,7 +70,7 @@ def _resolve_population_stage(
 ) -> PopulationStage:
     """Validate a stage request and resolve ``'auto'`` from the recorded trace.
 
-    Use the first retained record to choose an automatic stage drawing routine.
+    The function uses the first retained record to choose an automatic stage drawing routine.
     An explicit algorithm stage requires the corresponding record type.
 
     Parameters
@@ -138,7 +138,7 @@ def _stage_panels(
 ) -> tuple[Figure, tuple[Axes, ...], FrameUpdate]:
     """Create the algorithm-stage figure of one population optimizer and its frame callback.
 
-    Use unordered coordinate pairs.
+    The function uses unordered coordinate pairs.
     Differential evolution and genetic algorithms give each pair a row of four stage panels;
     a two-variable problem uses a two-by-two grid. Particle swarm gives each pair one panel.
     The returned callback fills every panel from one retained generation.
@@ -245,9 +245,9 @@ def _stage_layout(
 ) -> tuple[int, int]:
     """Resolve the subplot grid for one panel per variable pair.
 
-    Derive a nearly square grid when both dimensions are omitted.
-    If one dimension is supplied, calculate the other to hold every pair.
-    Reject a grid that has too few cells.
+    The function derives a nearly square grid when both dimensions are omitted.
+    If one dimension is supplied, it calculates the other to hold every pair.
+    It rejects a grid that has too few cells.
 
     Parameters
     ----------
@@ -311,9 +311,9 @@ def _create_stage_axes(
 ) -> tuple[Figure, tuple[Axes, ...]]:
     """Create, label, and optionally contour every panel of a stage figure.
 
-    Allocate the requested grid and hide cells that have no coordinate pair.
-    Reuse contour evaluations for repeated pairs in a two-variable problem.
-    Apply coordinate labels and bounds or observed population limits to each active axes.
+    The function allocates the requested grid and hides cells that have no coordinate pair.
+    It reuses contour evaluations for repeated pairs in a two-variable problem.
+    It applies coordinate labels and bounds or observed population limits to each active axes.
 
     Parameters
     ----------
@@ -400,7 +400,7 @@ def _stage_marker_options(
 ) -> dict[str, Any]:
     """Merge shared, stage-default, and user marker options in precedence order.
 
-    Apply base size, shared marker options, stage defaults, then caller overrides.
+    The function applies base size, shared marker options, stage defaults, then caller overrides.
     Later mappings replace matching keys from earlier mappings.
 
     Parameters
@@ -432,7 +432,7 @@ def _stage_derived_options(
 ) -> dict[str, Any]:
     """Derive one stage marker style from an already resolved style.
 
-    Copy the resolved style, then apply derived defaults and caller overrides.
+    The function copies the resolved style, then applies derived defaults and caller overrides.
 
     Parameters
     ----------
@@ -446,7 +446,7 @@ def _stage_derived_options(
     Returns
     -------
     dict[str, Any]
-        New merged dictionary. Keep nested style objects shared.
+        New merged dictionary. Nested style objects stay shared.
     """
     merged = dict(base)
     merged.update(dict(defaults))
@@ -457,7 +457,7 @@ def _stage_derived_options(
 def _stage_scatter(axis: Axes, label: str, options: Mapping[str, Any]) -> PathCollection:
     """Create one empty labeled stage scatter updated frame by frame.
 
-    Create an empty Matplotlib scatter with the supplied label and style.
+    The function creates an empty Matplotlib scatter with the supplied label and style.
     Frame callbacks fill its coordinate offsets later.
 
     Parameters
@@ -482,7 +482,7 @@ def _stage_line_collection(
 ) -> LineCollection:
     """Create one unlabeled connector-line collection for a stage panel.
 
-    Add an empty collection to the axes.
+    The function adds an empty collection to the axes.
     Shared connector styles override the stage defaults.
 
     Parameters
@@ -529,7 +529,7 @@ def _set_stage_offsets(
 ) -> PathCollection:
     """Update one stage scatter with the selected projection of design rows.
 
-    Select the two requested coordinate columns from sample rows.
+    The function selects the two requested coordinate columns from sample rows.
     Empty input clears the scatter by assigning an empty two-column offset matrix.
 
     Parameters
@@ -566,7 +566,8 @@ def _differential_evolution_stage_update(
 ) -> FrameUpdate:
     """Create the mutation, donor, recombination, and selection panel artists.
 
-    Build scatter and connector artists, then return a callback for recorded generations.
+    The function builds scatter and connector artists, then returns a callback for recorded
+    generations.
     The callback uses donor indices, recorded trial vectors, and survivor decisions to fill the
     stage panels. Binomial crossover mixes target and donor per coordinate, so the recombination
     panel draws each target, its donor, and its recorded trial vector, joined by a line from target
@@ -683,11 +684,13 @@ def _differential_evolution_stage_update(
 
         Notes
         -----
-        Select one retained generation and update this figure's existing stage artists.
+        The callback selects one retained generation and updates this figure's existing stage
+        artists.
         Donor indices identify source designs. The recorded trial vectors carry the
         per-coordinate recombination decisions. The acceptance mask separates retained targets
         from successful trials.
-        Keep this callback nested because it shares the panel artists and styles created above.
+        This callback stays nested because it shares the panel artists and styles created
+        above.
         """
         record = frames[frame]
         current = _population_start(result, frames, frame)
@@ -750,7 +753,8 @@ def _genetic_algorithm_stage_update(
 ) -> FrameUpdate:
     """Create the selection, crossover, mutation, and survivor panel artists.
 
-    Build scatter and connector artists, then return a callback for recorded generations.
+    The function builds scatter and connector artists, then returns a callback for recorded
+    generations.
     The callback uses saved parent, offspring, mutation, and survivor evidence to fill the stage
     panels.
 
@@ -865,10 +869,12 @@ def _genetic_algorithm_stage_update(
 
         Notes
         -----
-        Select one retained generation and update this figure's existing stage artists.
+        The callback selects one retained generation and updates this figure's existing stage
+        artists.
         Parent indices explain crossover. Mutation and survivor masks explain later selections.
         These saved decisions show how candidates moved without rerunning random operators.
-        Keep this callback nested because it shares the panel artists and styles created above.
+        This callback stays nested because it shares the panel artists and styles created
+        above.
         """
         record = frames[frame]
         current = _population_start(result, frames, frame)
@@ -949,7 +955,8 @@ def _particle_swarm_stage_update(
 ) -> FrameUpdate:
     """Create swarm position, personal-best, global-best, and velocity artists.
 
-    Build position and best-position artists, then return a callback for recorded generations.
+    The function builds position and best-position artists, then returns a callback for recorded
+    generations.
     The callback updates existing arrow positions and components from the retained velocity field.
     Coordinate-unit scaling makes each arrow display its recorded displacement.
 
@@ -1048,10 +1055,12 @@ def _particle_swarm_stage_update(
 
         Notes
         -----
-        Select one retained generation and update this figure's position and velocity artists.
+        The callback selects one retained generation and updates this figure's position and
+        velocity artists.
         Starting personal and global best positions show the attraction targets for that movement.
         Arrow components use recorded velocities in design-coordinate units.
-        Keep this callback nested because it shares the panel artists and styles created above.
+        This callback stays nested because it shares the panel artists and styles created
+        above.
         """
         record = frames[frame]
         current = _population_start(result, frames, frame)

@@ -1,6 +1,7 @@
 """Recover callback coefficients and solve the resulting linear or quadratic program.
 
-Keep probe and independent validation callback counts separate from coefficient arithmetic.
+The module keeps probe and independent validation callback counts separate from coefficient
+arithmetic.
 The coefficient representation lets program solvers operate without repeatedly calling the original
 model. After the solve, one constraint callback row qualifies the returned design, so a candidate
 that the true callbacks reject cannot report success.
@@ -60,12 +61,13 @@ def optimization_linear_programming(
 ) -> LinearProgrammingResult:
     """Recover an affine callback model and solve it with the Python dense two-phase simplex.
 
-    Return a :func:`~designopt.point.simplex` result with callback recovery and validation counts
-    included. Probe the callback within its design domain, convert residual constants to
-    right-hand sides, and solve the coefficient model. Independent finite samples check the affine
-    (linear terms plus a constant) assumption but cannot prove it globally. The returned problem
-    evaluates the recovered coefficient model, not the original callback. Its objective and
-    residuals therefore describe that model; callback counts include recovery and validation.
+    The function returns a :func:`~designopt.point.simplex` result with callback recovery and
+    validation counts included. It probes the callback within its design domain, converts
+    residual constants to right-hand sides, and solves the coefficient model. Independent finite
+    samples check the affine (linear terms plus a constant) assumption but cannot prove it globally.
+    The returned problem evaluates the recovered coefficient model, not the original callback. Its
+    objective and residuals therefore describe that model; callback counts include recovery and
+    validation.
 
     The simplex retains every pivot with its tableau, reports separate Phase I and Phase II
     statuses, and takes its status from its own primal feasibility and dual-certificate checks.
@@ -77,23 +79,24 @@ def optimization_linear_programming(
 
     The wrapper runs four steps:
 
-    1. Recover the affine objective and constraint coefficients inside the probe domain.
-    2. If ``validate_model`` is true, compare the model with the callbacks at four validation
-       designs.
-    3. Solve the coefficient model with the dense simplex.
-    4. Evaluate the constraint callback once at the returned design and qualify it.
+    1. It recovers the affine objective and constraint coefficients inside the probe domain.
+    2. If ``validate_model`` is true, it compares the model with the callbacks at four
+       validation designs.
+    3. It solves the coefficient model with the dense simplex.
+    4. It evaluates the constraint callback once at the returned design and qualifies it.
 
-    Step 4 accepts an inequality residual r when ``r <= tolerance * (1 + |b| + |A| @ |x|)``, and an
-    equality residual when ``|r|`` is at most that allowance. Here ``A @ x - b`` is the recovered
-    affine model of r, and tolerance is ``SimplexOptions.tolerance``. The allowance grows with the
-    summed terms, because their rounding grows with them, so a design that the simplex accepts is
-    not rejected for rounding alone. Agreement at four validation designs is evidence, not proof,
-    of the affine model, and ``validate_model=False`` skips it. Step 4 therefore keeps the result
-    truthful when the true callback rejects the design: ``feasible=False``, ``success=False``, and
-    an OPTIMAL status becomes INFEASIBLE; other statuses stay.
-    This INFEASIBLE does not certify that the callback problem is infeasible. A passing check keeps
-    the simplex ``feasible`` value. Step 4 costs one constraint row, counted in
-    ``counts.constraints``.
+    Step 4 accepts an inequality residual r when ``r <= tolerance * (1 + |b| + |A| @ |x|)``, and
+    an equality residual when ``|r|`` is at most that allowance. Here ``A @ x - b`` is the
+    recovered affine model of r, and tolerance is ``SimplexOptions.tolerance``. The allowance
+    grows with the summed terms, because their rounding grows with them, so a design that the
+    simplex accepts is not rejected for rounding alone.
+
+    Agreement at four validation designs is evidence, not proof, of the affine model, and
+    ``validate_model=False`` skips it. Step 4 therefore keeps the result truthful when the true
+    callback rejects the design: ``feasible=False``, ``success=False``, and an OPTIMAL status
+    becomes INFEASIBLE. Other statuses stay. This INFEASIBLE does not certify that the callback
+    problem is infeasible. A passing check keeps the simplex ``feasible`` value. Step 4 costs one
+    constraint row, counted in ``counts.constraints``.
 
     Parameters
     ----------
@@ -114,20 +117,20 @@ def optimization_linear_programming(
     constraint_options : Mapping[str, object] | None
         Dictionary-like named arguments forwarded whenever the constraint callback is probed.
     options : SimplexOptions | None
-        Simplex pivot budget, relative tolerance, and pivot rule. Omitted, use
-        ``SimplexOptions()``: 100 total pivots, tolerance 1e-10, and the Dantzig rule.
+        Simplex pivot budget, relative tolerance, and pivot rule. If omitted, the function
+        uses ``SimplexOptions()``: 100 total pivots, tolerance 1e-10, and the Dantzig rule.
     validate_model : bool
         Re-evaluate callbacks at independent points and reject non-affine behavior.
     validation_tolerance : float
         Positive finite relative and absolute tolerance for callback-versus-coefficient
-        comparisons, default 1e-8. It is checked before any callback runs, also when
+        comparisons, default 1e-8. It is checked before any callback runs, even when
         ``validate_model`` is False. A zero tolerance is not accepted: it would demand bit-exact
         agreement and reject an affine callback for the rounding of its recovered coefficients.
 
     probe_options : CoefficientProbeOptions | None
-        Control coefficient recovery points independently of initial_design.
-        Centered/scaled callback probes. Omitted, use the supplied design bounds;
-        finite intervals and fixed coordinates stay within the declared domain.
+        Centered and scaled callback probes. They control coefficient recovery points
+        independently of initial_design. If omitted, the function uses the supplied design
+        bounds; finite intervals and fixed coordinates stay within the declared domain.
         Batch size covers recovery and validation.
 
     Returns
@@ -243,24 +246,27 @@ def optimization_quadratic_programming(
 ) -> QuadraticProgrammingResult:
     """Recover a quadratic callback problem and solve it by active set.
 
-    Return an active-set quadratic program result with callback recovery and validation counts
-    included. Recover the quadratic objective and affine (linear terms plus a constant) constraints
-    within bounds before solving the convex coefficient model. Independent sample checks support the
-    model assumption without proving polynomial degree. The returned problem evaluates the validated
-    symmetric coefficient model, not the original callback. The solver uses that effective model;
-    callback counts include recovery, validation, and the final candidate check.
+    The function returns an active-set quadratic program result with callback recovery and
+    validation counts included. It recovers the quadratic objective and affine (linear terms
+    plus a constant) constraints within bounds before solving the convex coefficient model.
+    Independent sample checks support the model assumption without proving polynomial degree. The
+    returned problem evaluates the validated symmetric coefficient model, not the original callback.
+    The solver uses that effective model; callback counts include recovery, validation, and the
+    final candidate check.
 
     The wrapper runs the four steps of :func:`optimization_linear_programming`, with the
     active-set solver in step 3. Step 4 evaluates the constraint callback once at the returned
-    design and accepts an inequality residual r when ``r <= tolerance * (1 + |b| + |A| @ |x|)``
-    and an equality residual when ``|r|`` is at most that allowance, with tolerance
-    ``ActiveSetOptions.tolerance`` and ``A @ x - b`` the recovered affine model of r. The scaled
-    allowance does not reject a design that the active-set solver accepts for rounding alone.
+    design. It accepts an inequality residual r when
+    ``r <= tolerance * (1 + |b| + |A| @ |x|)`` and an equality residual when ``|r|`` is at most
+    that allowance. Here tolerance is ``ActiveSetOptions.tolerance`` and ``A @ x - b`` is the
+    recovered affine model of r. The scaled allowance does not reject a design that the
+    active-set solver accepts for rounding alone.
+
     Model validation at four designs is evidence, not proof, and ``validate_model=False`` skips
-    it, so a violated callback sets ``feasible=False`` and ``success=False``, and an OPTIMAL
+    it. Step 4 still checks the design: a violated callback sets ``feasible=False`` and
     ``success=False``, and an OPTIMAL status becomes INFEASIBLE. Other statuses stay. This
-    INFEASIBLE does not certify that the callback problem is infeasible. A passing check keeps the
-    solver ``feasible`` value. Step 4 costs one constraint row.
+    INFEASIBLE does not certify that the callback problem is infeasible. A passing check keeps
+    the solver ``feasible`` value. Step 4 costs one constraint row.
 
     Parameters
     ----------
@@ -268,7 +274,7 @@ def optimization_quadratic_programming(
         Scalar callback with one sample per row, assumed quadratic in the design variables.
     initial_design : object
         One initial design point matching the bound dimension and lying within the supplied bounds.
-        Pass this point to the active-set solver.
+        The function passes this point to the active-set solver.
         If its constraints are infeasible, that solver repairs the starting point when possible.
         CoefficientProbeOptions controls recovery points independently of this starting point.
     lower_bound : object
@@ -384,9 +390,10 @@ def _callback_matrix(
 ) -> FloatArray:
     """Evaluate callbacks and stack their outputs as matrix columns.
 
-    Forward callback keyword options and normalize outputs to a finite real matrix with one row per
-    sample. The output-group shape rule of :func:`designopt.core.arrays.as_output_group` applies:
-    for example, a scalar output is valid only for one requested sample.
+    The function forwards callback keyword options and normalizes outputs to a finite real matrix
+    with one row per sample. The output-group shape rule of
+    :func:`designopt.core.arrays.as_output_group` applies: for example, a scalar output is valid
+    only for one requested sample.
 
     Parameters
     ----------
@@ -420,7 +427,8 @@ def _extract_affine_callback(
 ) -> tuple[FloatArray, FloatArray]:
     """Extract affine coefficients from one callback, retaining zero-column output groups.
 
-    Return the linear rows and constants recovered through the shared affine probe routine.
+    The function returns the linear rows and constants recovered through the shared affine probe
+    routine.
     The callback matrix adapter ensures each probe keeps the requested sample-row layout.
 
     Parameters
@@ -458,8 +466,9 @@ def _extract_quadratic_callback(
 ) -> tuple[FloatArray, FloatArray, FloatArray]:
     """Extract quadratic coefficients from one callback, retaining zero-column output groups.
 
-    Return quadratic, linear, and constant arrays recovered through the shared quadratic probe
-    routine. The callback matrix adapter normalizes output layout before extracting coefficients.
+    The function returns quadratic, linear, and constant arrays recovered through the shared
+    quadratic probe routine. The callback matrix adapter normalizes output layout before extracting
+    coefficients.
 
     Parameters
     ----------
@@ -498,10 +507,10 @@ def _extract_constraints(
 ) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
     """Extract affine coefficients for inequality and equality callback residuals.
 
-    Return affine (linear terms plus a constant) coefficients for both nonlinear callback residual
-    groups, or empty arrays when absent. Combine both groups during each probe, then split them
-    using their validated widths. This avoids duplicate callback work for inequality and equality
-    recovery.
+    The function returns affine (linear terms plus a constant) coefficients for both nonlinear
+    callback residual groups, or empty arrays when absent. It combines both groups during each
+    probe, then splits them using their validated widths. This avoids duplicate callback work for
+    inequality and equality recovery.
 
     Parameters
     ----------
@@ -530,10 +539,10 @@ def _extract_constraints(
     def combined(points: FloatArray, **kwargs: object) -> FloatArray:
         """Return both residual groups of one probe batch from one callback call.
 
-        Evaluate both residual groups once and concatenate their columns, so affine (linear
-        terms plus a constant) recovery of both groups needs no duplicate callback work.
-        Require stable inequality and equality widths so the recovered rows can be split
-        consistently.
+        The function evaluates both residual groups once and concatenates their columns, so
+        affine (linear terms plus a constant) recovery of both groups needs no duplicate
+        callback work. It requires stable inequality and equality widths so the recovered rows
+        can be split consistently.
 
         Parameters
         ----------
@@ -582,11 +591,12 @@ def _validate_callback_program(
 ) -> None:
     """Compare coefficient-model and callback values at representative points.
 
-    Compare callback outputs with coefficient objective and residual predictions at bounded
-    representative points. Evaluate each callback in bounded batches. For the objective and for
-    every constraint column, check the values and also the changes from the first design, so a
-    large constant cannot hide a wrong design dependence. Use supplied relative and absolute
-    tolerances; finite comparisons cannot establish a global polynomial identity.
+    The function compares callback outputs with coefficient objective and residual predictions at
+    bounded representative points. It evaluates each callback in bounded batches. For the
+    objective and for every constraint column, it checks the values and also the changes from
+    the first design, so a large constant cannot hide a wrong design dependence. It uses supplied
+    relative and absolute tolerances; finite comparisons cannot establish a global polynomial
+    identity.
 
     The four validation designs come from :func:`designopt.point.coefficients._validation_designs`,
     the rule that :func:`~designopt.point.coefficients.extract_program_coefficients` also uses: the
@@ -612,8 +622,8 @@ def _validate_callback_program(
     Returns
     -------
     None
-        Return normally when the sampled callback values agree with the coefficient model. Raise
-        ValueError on disagreement.
+        The function returns normally when the sampled callback values agree with the
+        coefficient model. It raises ValueError on disagreement.
 
     Raises
     ------
@@ -670,22 +680,21 @@ def _qualify_callback_candidate[T: LinearProgrammingResult | QuadraticProgrammin
 ) -> T:
     """Evaluate the constraint callback once at the solver design and reject a violation.
 
-    This is step 4 of the callback wrappers, the qualification of the returned design. Without a
-    constraint callback, return the result unchanged. Otherwise evaluate the callback at
-    ``result.point`` through the counting wrapper, so the row joins the constraint counts. A
-    violation sets ``feasible=False`` and ``success=False``; an OPTIMAL status (and solver status)
-    becomes INFEASIBLE with a message that names the callback violation. Other statuses stay,
-    because they already claim no optimum. A pass keeps the solver ``feasible`` value, because
-    the callback check cannot certify the bounds or a feasibility that the solver left
-    unavailable.
+    This is step 4 of the callback wrappers. Without a constraint callback, the function returns
+    the result unchanged. Otherwise it evaluates the callback at ``result.point`` through the
+    counting wrapper, so the row joins the constraint counts. A violation sets ``feasible=False``
+    and ``success=False``. An OPTIMAL status (and solver status) becomes INFEASIBLE with a
+    message that names the violation. Other statuses stay, because they already claim no optimum. A
+    pass keeps the solver ``feasible`` value, because the callback check cannot certify the bounds
+    or a feasibility that the solver left unavailable.
 
     An inequality residual r passes when ``r <= tolerance * (1 + |b| + |A| @ |x|)``, and an
     equality residual when ``|r|`` is at most that allowance. ``A @ x - b`` is the recovered
-    affine model of r. This is the scaled residual rule of the coefficient solvers: rounding error
+    affine model of r. This is the scaled residual rule of the coefficient solvers. Rounding error
     grows with the magnitude of the summed terms, so a design that the solver accepts is not
     rejected for rounding alone. An absolute allowance would fail: for ``37 * x - 1e6 <= 0`` the
-    vertex residual is about 1e-10 from rounding, above the default tolerance 1e-10. A NaN
-    residual fails the comparison and therefore counts as a violation.
+    vertex residual is about 1e-10 from rounding, above the default tolerance 1e-10. A NaN residual
+    fails the comparison and therefore counts as a violation.
 
     Parameters
     ----------
@@ -754,9 +763,9 @@ def _count_callback(
 ) -> Callable[..., object]:
     """Count actual callback rows/batches across recovery and independent validation.
 
-    Return a callback that records actual design rows and batches before evaluation.
-    Count recovery and validation work at the user callback interface, excluding coefficient
-    arithmetic.
+    The function returns a callback that records actual design rows and batches before
+    evaluation. It counts recovery and validation work at the user callback interface, excluding
+    coefficient arithmetic.
 
     Parameters
     ----------
@@ -776,7 +785,8 @@ def _count_callback(
     def evaluate(points: FloatArray, **kwargs: object) -> object:
         """Invoke one model batch while retaining its actual work units.
 
-        Increase row and batch counts, then forward one callback batch and its keyword options.
+        The function increases row and batch counts, then forwards one callback batch and its
+        keyword options.
         Counts describe requested model work even when the callback raises an error.
 
         Parameters
@@ -805,8 +815,8 @@ def _add_callback_counts[T: LinearProgrammingResult | QuadraticProgrammingResult
 ) -> T:
     """Include recovery work without conflating coefficient arithmetic with model work.
 
-    Add recovery and validation counts to the existing solver result counts.
-    Keep coefficient arithmetic excluded because it does not invoke the user model.
+    The function adds recovery and validation counts to the existing solver result counts.
+    It keeps coefficient arithmetic excluded because it does not invoke the user model.
 
     Parameters
     ----------

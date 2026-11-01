@@ -1,7 +1,7 @@
 """Define controls for gradient methods, population methods, and initial feasibility recovery.
 
-Validate control values before solver work. Keep retention limits separate from iteration and
-callback work limits.
+The module validates control values before solver work. It keeps retention limits separate from
+iteration and callback work limits.
 
 Here, feasible means that the configured optimization constraints are satisfied.
 
@@ -79,8 +79,8 @@ def _validate_rng(value: object, name: str = "rng") -> None:
     Returns
     -------
     None
-        Return normally for an accepted random-generator control without advancing or creating a
-        generator.
+        The function returns normally for an accepted random-generator control without advancing or
+        creating a generator.
 
     Raises
     ------
@@ -102,9 +102,9 @@ def _validate_rng(value: object, name: str = "rng") -> None:
 class FeasibleStartOptions(ImmutableArrayRecord):
     """Scoped recovery controls used before a wrapper's main solver.
 
-    Set separate recovery work limits, randomness, and optional callback row limits. Recovery is
-    opt-in: ``solve`` runs it only when it receives this record (``feasible_start=None`` is the
-    default). The recovery phase minimizes positive
+    The options set separate recovery work limits, randomness, and optional callback row limits.
+    Recovery is opt-in: ``solve`` runs it only when it receives this record
+    (``feasible_start=None`` is the default). The recovery phase minimizes positive
     nonlinear inequality residuals plus squared nonlinear equality residuals. It keeps the bounds,
     the linear constraints, and the integer variables as hard requirements. This is the standard
     phase-one formulation: the linear rows are exact for SLSQP and SciPy differential evolution,
@@ -127,7 +127,7 @@ class FeasibleStartOptions(ImmutableArrayRecord):
     integer_population_size : int
         Differential-evolution population multiplier per variable; default 8. A positive integer.
     integer_polish : bool
-        Enable differential-evolution local polishing; default False.
+        Whether to enable differential-evolution local polishing; default False.
     rng : numpy.random.Generator | int | None
         Recovery random generator: a Generator, a nonnegative integer seed, or None. None uses
         the ``rng`` of the main solver options when that record has one. ``solve`` converts that
@@ -149,17 +149,19 @@ class FeasibleStartOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate recovery counts, random generator, and independent callback budget.
 
-        Require discrete work limits before model evaluation.
-        Validate the random generator control; None remains allowed for it and for the callback
-        budget. Recovery uses its own settings while the enclosing workflow can impose a total
-        row cap.
+        The method requires discrete work limits before model evaluation.
+        It validates the random generator control; None remains allowed for it and for the
+        callback budget. Recovery uses its own settings while the enclosing workflow can impose a
+        total row cap.
 
-        No explicit inputs. Use the initialized fields documented on :class:`FeasibleStartOptions`.
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`FeasibleStartOptions`.
 
         Returns
         -------
         None
-            Validate and initialize this FeasibleStartOptions instance in place. Return no value.
+            The method validates and initializes this FeasibleStartOptions instance in place. It
+            returns no value.
         """
         # Store built-in integers: later arithmetic on a narrow NumPy integer can overflow.
         for name, minimum in (
@@ -184,8 +186,9 @@ class FeasibleStartOptions(ImmutableArrayRecord):
 class LocalOptions(ImmutableArrayRecord):
     """Shared controls for local derivative-based methods.
 
-    Control derivative-based solver work, direction calculation, stop rules, and retained records.
-    Separate retention controls preserve work counts when callers discard detailed trace data.
+    The options control derivative-based solver work, direction calculation, stop rules, and
+    retained records. Separate retention controls preserve work counts when callers discard
+    detailed trace data.
 
     Steepest descent, conjugate gradient, quasi-Newton, and modified Newton use two stop
     tolerances. ``gradient_tolerance`` is the first-order stationarity test. After each gradient
@@ -206,17 +209,17 @@ class LocalOptions(ImmutableArrayRecord):
     Attributes
     ----------
     history_stride : int
-        Retain the first, latest, and each stride-th iteration; one keeps the
+        The history retains the first, latest, and each stride-th iteration; one keeps the
         full trace. Stop callbacks still observe every completed iteration. A positive integer.
     history_limit : int | None
         Maximum retained iteration records after stride thinning. None keeps
         every selected record; a positive cap keeps the most recent records.
     retain_evaluations : bool
-        Retain objective decomposition records at accepted endpoints.
+        Whether to retain objective decomposition records at accepted endpoints.
     retain_line_search : bool
-        Retain the detailed line-search evaluation trace.
+        Whether to retain the detailed line-search evaluation trace.
     retain_derivatives : bool
-        Retain gradients, directions, and method curvature matrices. False
+        Whether to retain gradients, directions, and method curvature matrices. False
         stores empty arrays and disables corresponding trace visualizations.
     max_iterations : int
         Maximum number of algorithm iterations. A nonnegative integer.
@@ -225,17 +228,16 @@ class LocalOptions(ImmutableArrayRecord):
         accepted designs; default ``1e-6``. A change at most this value stops the search.
         The stop is a success only if the projected-gradient check also passes.
     gradient_tolerance : float
-        Finite nonnegative relative tolerance of the stationarity test; default ``1e-6``.
-        The test passes when the infinity norm of the projected
-        gradient, with blocked components zero, is at most
+        Finite nonnegative relative tolerance of the stationarity test; default ``1e-6``. The
+        test passes when the infinity norm of the projected gradient, with blocked components
+        zero, is at most
         ``gradient_tolerance * max(1, ||pg_0||_inf)``. The projected gradient keeps gradient
         units, so the tolerance means the same in every box, also in a box narrower than the
         tolerance. The relative scale keeps the test reachable for large objective magnitudes,
         where finite-difference rounding noise of about ``eps * |f| / h`` exceeds an absolute
-        ``1e-6``. Below an initial norm of one the threshold is absolute. This first-order
-        optimality rule is less strict for badly scaled large objectives;
-        lower the tolerance or supply ``gradient_function`` there. Zero accepts only an exactly
-        stationary design.
+        ``1e-6``. Below an initial norm of one the threshold is absolute. The relative rule is
+        less strict for badly scaled large objectives; lower the tolerance or supply
+        ``gradient_function`` there. Zero accepts only an exactly stationary design.
     gradient_step : float | FloatArray
         Positive finite relative finite-difference step of the gradient, one scalar or one
         value per design variable; default ``cbrt(eps)``, about ``6.1e-6``. Coordinate i uses
@@ -290,17 +292,19 @@ class LocalOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate derivative steps, stopping controls, and retained-history settings.
 
-        Require finite tolerances, positive derivative steps, and matching option records.
-        Discrete retention controls change stored evidence rather than completed solver work.
-        The per-coordinate controls must hold one scalar or one value per variable; the solver
-        checks their length against the problem dimension.
+        The method requires finite tolerances, positive derivative steps, and matching option
+        records. Discrete retention controls change stored evidence rather than completed solver
+        work. The per-coordinate controls must hold one scalar or one value per variable; the
+        solver checks their length against the problem dimension.
 
-        No explicit inputs. Use the initialized fields documented on :class:`LocalOptions`.
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`LocalOptions`.
 
         Returns
         -------
         None
-            Validate and initialize this LocalOptions instance in place. Return no value.
+            The method validates and initializes this LocalOptions instance in place. It returns
+            no value.
         """
         _normalize_real_fields(self)
         if self.history_limit is not None:
@@ -333,8 +337,8 @@ class LocalOptions(ImmutableArrayRecord):
 class PopulationOptions(ImmutableArrayRecord):
     """Shared controls for population methods.
 
-    Control population size, random sampling, stopping rules, and retained generations.
-    A population maintains several candidate designs rather than one local iterate.
+    The options control population size, random sampling, stopping rules, and retained
+    generations. A population maintains several candidate designs rather than one local iterate.
 
     The random number generator (RNG) stores the random state used for sampling and variation.
     The solver converts ``rng`` with ``numpy.random.default_rng`` and records the state of the
@@ -345,7 +349,7 @@ class PopulationOptions(ImmutableArrayRecord):
     Attributes
     ----------
     history_stride : int
-        Retain the first, latest, and each stride-th iteration; one keeps the
+        The history retains the first, latest, and each stride-th iteration; one keeps the
         full trace. Stop callbacks still observe every completed iteration. A positive integer.
     history_limit : int | None
         Maximum retained iteration records after stride thinning. None keeps
@@ -383,16 +387,18 @@ class PopulationOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate population size, work limits, stopping controls, and the random generator.
 
-        Require discrete counts and a finite nonnegative convergence tolerance.
+        The method requires discrete counts and a finite nonnegative convergence tolerance.
         The random generator control owns its random state instead of changing NumPy's global
         state.
 
-        No explicit inputs. Use the initialized fields documented on :class:`PopulationOptions`.
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`PopulationOptions`.
 
         Returns
         -------
         None
-            Validate and initialize this PopulationOptions instance in place. Return no value.
+            The method validates and initializes this PopulationOptions instance in place. It
+            returns no value.
         """
         _normalize_real_fields(self)
         if self.history_limit is not None:

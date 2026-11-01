@@ -1,26 +1,29 @@
 """Minimize a bounded evaluator scalar through accepted or rejected Newton trust-region trials.
 
-Accept one continuous starting point, finite or outward infinite bounds, and optional analytic
-gradient and Hessian callbacks. Return the retained design, evaluator scalar, counts, and
-trial/model-agreement history. Use actual-to-predicted reduction to accept a trial and adjust its
-Euclidean trust radius. Keep rejected trials in history while retaining the last accepted design.
-At the initial design and after each accepted trial, report CONVERGED when the infinity norm of the
-projected gradient, the gradient with blocked components zero, is at most
-``gradient_tolerance * max(1, ||pg_0||_inf)``. A budget denial returns MAX_EVALUATIONS at the last
-accepted design. Final constraint feasibility must also pass before success is reported.
+The method accepts one continuous starting point, finite or outward infinite bounds, and optional
+analytic gradient and Hessian callbacks. It returns the retained design, evaluator scalar, counts,
+and trial and model-agreement history. It uses the actual-to-predicted reduction to accept a trial
+and adjust its Euclidean trust radius. It keeps rejected trials in history while retaining the
+last accepted design. At the initial design and after each accepted trial, the method reports
+CONVERGED when the infinity norm of the projected gradient, the gradient with blocked components
+zero, is at most ``gradient_tolerance * max(1, ||pg_0||_inf)``. A budget denial returns
+MAX_EVALUATIONS at the last accepted design. Final constraint feasibility must also pass before
+success is reported.
 
-The local model is m(p) = f(x) + g.T p + p.T B p / 2. Steihaug conjugate gradient (CG) approximately
-solves B p = -g within the trust region. Stop CG on a small residual, negative curvature, the trust
-boundary, or its dimension budget. Hold a coordinate whose negative gradient points out of the box
-when it lies at its bound or within eight relative machine epsilons of it: CG keeps its step zero,
-and the trial places it exactly on that bound, so the next stationarity test finds it blocked.
-Truncate the proposed displacement at the first box boundary. Compare it with a bounded Cauchy step
-along projected negative-gradient motion and use the larger predicted decrease. A coordinate that
-lands within rounding of the bound ahead of it is placed on that bound. This safeguard approximates
-the box-constrained quadratic subproblem; it does not solve that model exactly. Dense Hessian
-storage suits small or moderate problems. First-order stationarity can hold at a saddle with zero
-gradient. All derivatives must describe the complete evaluator scalar, including configured
-constraint terms.
+The local model is m(p) = f(x) + g.T p + p.T B p / 2. Steihaug conjugate gradient (CG)
+approximately solves B p = -g within the trust region. CG stops on a small residual, negative
+curvature, the trust boundary, or its dimension budget. The method holds a coordinate whose
+negative gradient points out of the box when it lies at its bound or within eight relative
+machine epsilons of it. CG keeps its step zero, and the trial places the coordinate exactly on
+that bound, so the next stationarity test finds it blocked.
+
+The method truncates the proposed displacement at the first box boundary. It compares the
+truncated step with a bounded Cauchy step along projected negative-gradient motion and uses the
+larger predicted decrease. A coordinate that lands within rounding of the bound ahead of it is
+placed on that bound. This safeguard approximates the box-constrained quadratic subproblem; it
+does not solve that model exactly. Dense Hessian storage suits small or moderate problems.
+First-order stationarity can hold at a saddle with zero gradient. All derivatives must describe
+the complete evaluator scalar, including configured constraint terms.
 
 The infinity norm is the largest absolute component.
 A Cauchy step minimizes the quadratic model along negative-gradient motion.
@@ -90,11 +93,11 @@ from designopt.point.results import (
 class TrustRegionOptions(ImmutableArrayRecord):
     """Configure bounded Newton trust-region trials and conjugate gradient (CG) subproblems.
 
-    Default to max_iterations=100 and gradient_tolerance=1e-6.
-    Default initial, maximum, and minimum radii are 1, 100, and 1e-12.
+    The defaults are max_iterations=100 and gradient_tolerance=1e-6.
+    The default initial, maximum, and minimum radii are 1, 100, and 1e-12.
     acceptance_threshold=0.1 requires positive actual-to-predicted agreement.
     cg_tolerance=0.1 controls the relative model residual.
-    Retain every trial by default, including rejected trials, and call
+    By default the options retain every trial, including rejected trials, and call
     stop_callback after each completed trial.
 
     The trust radius limits Euclidean step length. Conjugate gradient approximately solves the
@@ -107,9 +110,9 @@ class TrustRegionOptions(ImmutableArrayRecord):
     max_iterations : int
         Maximum number of model trials, including rejected trials. A nonnegative integer.
     gradient_tolerance : float
-        Finite nonnegative relative tolerance of the stationarity test; default ``1e-6``.
-        The test passes when the infinity norm of the projected
-        gradient, with blocked components zero, is at most
+        Finite nonnegative relative tolerance of the stationarity test; default ``1e-6``. The
+        test passes when the infinity norm of the projected gradient, with blocked components
+        zero, is at most
         ``gradient_tolerance * max(1, ||pg_0||_inf)``, with ``pg_0`` at the initial design. This
         is the rule of the other local methods; below an initial norm of one it is absolute.
     hessian_step : float | FloatArray
@@ -137,7 +140,8 @@ class TrustRegionOptions(ImmutableArrayRecord):
     cg_tolerance : float
         Relative residual tolerance for the truncated conjugate-gradient solve, in (0, 1).
     history_stride : int
-        Retain first, latest, and each stride-th iteration. A positive integer.
+        The history retains the first, the latest, and each stride-th iteration. A positive
+        integer.
     history_limit : int | None
         Maximum retained iteration records after stride thinning. None keeps every selected
         record; a positive cap keeps the most recent records. Counts and ``n_iterations`` still
@@ -166,17 +170,19 @@ class TrustRegionOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate radius ordering, derivative steps, and model-agreement controls.
 
-        Require positive radii with minimum_radius <= initial_radius <= maximum_radius.
-        The ordered radii bound trial movement.
+        The method requires positive radii with minimum_radius <= initial_radius <=
+        maximum_radius. The ordered radii bound trial movement.
         Acceptance and residual controls qualify the local model. The per-coordinate controls
         hold one scalar or one value per variable; the derivative functions check their length.
 
-        No explicit inputs. Use the initialized fields documented on :class:`TrustRegionOptions`.
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`TrustRegionOptions`.
 
         Returns
         -------
         None
-            Validate and initialize this TrustRegionOptions instance in place. Return no value.
+            The method validates and initializes this TrustRegionOptions instance in place. It
+            returns no value.
 
         Raises
         ------
@@ -252,13 +258,14 @@ def trust_region(
 ) -> GradientOptimizationResult:
     """Minimize a bounded scalar through Newton trust-region model trials.
 
-    Use the supplied options or defaults and differentiate the complete ObjectiveEvaluator scalar.
-    Solve the local model with truncated conjugate gradient (CG) and compare its step with a bounded
-    Cauchy step. Accept trials using actual-to-predicted objective reduction. A rejected trial keeps
-    the design and its gradient, so the next trial reuses the same Hessian with a smaller radius; a
-    new Hessian is computed only after an accepted step. Return the retained design, counts, and
-    trial/model history; subproblems counts CG solves. At the initial design and after each
-    accepted trial, report CONVERGED when the projected-gradient infinity norm is at most
+    The method uses the supplied options or defaults and differentiates the complete
+    ObjectiveEvaluator scalar. It solves the local model with truncated conjugate gradient (CG)
+    and compares its step with a bounded Cauchy step. It accepts trials using the
+    actual-to-predicted objective reduction. A rejected trial keeps the design and its gradient,
+    so the next trial reuses the same Hessian with a smaller radius; a new Hessian is computed
+    only after an accepted step. The method returns the retained design, counts, and trial and
+    model history; subproblems counts CG solves. At the initial design and after each accepted
+    trial, it reports CONVERGED when the projected-gradient infinity norm is at most
     ``options.gradient_tolerance * max(1, ||pg_0||_inf)``. This check establishes first-order
     stationarity rather than a global minimum. A radius below ``minimum_radius``, or remaining
     motion only within rounding of active bounds, gives NO_FEASIBLE_STEP. A budget denial gives
@@ -277,17 +284,17 @@ def trust_region(
         Radius, stationarity, evaluation, retention, and stopping controls.
     gradient_function : GradientFunction | None
         Optional ``(scalar, copied_point) -> gradient`` callback.
-        Differentiate the complete evaluator scalar, including configured
-        scalarization and constraint terms. Return one finite real component per
-        variable; the result is flattened to shape ``(n_variables,)``.
+        The callback differentiates the complete evaluator scalar, including configured
+        scalarization and constraint terms. It returns one finite real component per
+        variable; the method flattens the result to shape ``(n_variables,)``.
     hessian_function : HessianFunction | None
         Optional ``(scalar, copied_point) -> Hessian`` callback. Numerical derivatives
         are bound-aware. Analytic derivatives must differentiate the complete
-        evaluator scalar. Return a finite real matrix with shape ``(n_variables, n_variables)``.
-        The solver accepts an asymmetry ``max|H - H.T|`` up to ``1e-8 * max|H|``, the rounding
-        of mixed second derivatives evaluated in floating point, and uses the symmetric part
-        ``0.5 * H + 0.5 * H.T``; a larger asymmetry
-        raises ``ValueError``.
+        evaluator scalar. The callback returns a finite real matrix with shape
+        ``(n_variables, n_variables)``. The solver accepts an asymmetry ``max|H - H.T|`` up to
+        ``1e-8 * max|H|``, the rounding of mixed second derivatives evaluated in floating point.
+        It uses the symmetric part ``0.5 * H + 0.5 * H.T``. A larger asymmetry raises
+        ``ValueError``.
 
     Returns
     -------
@@ -464,8 +471,8 @@ def trust_region(
             if used_cauchy_step:
                 displacement = cauchy_step
             # Clip the trial to the box and place reached coordinates exactly on their bounds
-            # (the bounded line-search rule). Held coordinates move onto their bounds too,
-            # so the next stationarity test finds them blocked.
+            # Held coordinates move onto their bounds too, so the next stationarity test
+            # finds them blocked.
             trial_point = _bounded_step_point(current, 1.0, displacement, problem.bounds)
             trial_point[held_lower] = lower[held_lower]
             trial_point[held_upper] = upper[held_upper]

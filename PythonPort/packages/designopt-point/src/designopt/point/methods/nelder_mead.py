@@ -1,18 +1,21 @@
 """Minimize a bounded scalar objective with Nelder-Mead simplex updates.
 
-Accept one continuous starting design, finite bounds, and optional linear and nonlinear
-constraints. Return the best retained vertex, actual counts, and simplex/trial history. Normalize
-free coordinates to [0, 1] and exclude fixed coordinates. Mirror trial coordinates repeatedly into
-the box. ``max_evaluations`` caps the objective rows plus the nonlinear constraint callback rows
-of the run. Each design costs ``1 + callback_count`` rows, so the solver
-plans every batch in whole designs: ``floor(remaining_rows / rows_per_design)``. If the initial
-simplex cannot fit, return its best evaluated vertex and MAX_EVALUATIONS. A batch that the problem
-``evaluation_budget`` denies also stops the run with MAX_EVALUATIONS instead of raising: a denied
+The solver accepts one continuous starting design, finite bounds, and optional linear and
+nonlinear constraints. It returns the best retained vertex, actual counts, and simplex/trial
+history. It normalizes free coordinates to [0, 1] and excludes fixed coordinates. It mirrors
+trial coordinates repeatedly into the box.
+
+``max_evaluations`` caps the objective rows plus the nonlinear constraint callback rows. Each
+design costs ``1 + callback_count`` rows, so the solver plans every batch in whole designs:
+``floor(remaining_rows / rows_per_design)``. If the initial simplex cannot fit, the solver
+returns its best evaluated vertex and MAX_EVALUATIONS. A batch that the problem
+``evaluation_budget`` denies also stops the run with MAX_EVALUATIONS instead of raising. A denied
 initial simplex returns the initial design with a NaN objective, and a later denial keeps the
 retained vertices. A reflection that beats the best vertex replaces the worst vertex before the
-expansion trial, so a denied expansion still returns that reflection. Require both small
-normalized simplex diameter and small objective spread for convergence. This convergence check
-does not certify stationarity.
+expansion trial, so a denied expansion still returns that reflection.
+
+Convergence requires both a small normalized simplex diameter and a small objective spread. This
+convergence check does not certify stationarity.
 
 Constraints enter the simplex comparisons only through the merit of ``options.evaluation``: its
 penalty, barrier, merit-weight, and multiplier terms. The default ``penalty_constant=0`` adds no
@@ -22,15 +25,16 @@ result returns the witness of the best vertex in ``final_constraints``, and the 
 boundary classifies the vertex with it. Thus the final check needs no new callback row and stays
 inside ``max_evaluations``. A noisy or stateful constraint callback can give another value for a
 repeated design, so the verdict never comes from another observation with equal coordinates.
-A converged infeasible vertex reports INFEASIBLE. A penalty merit with an independent final
-verdict is a constraint treatment for derivative-free search; it gives no feasibility guarantee.
+A converged infeasible vertex reports INFEASIBLE. A penalty merit with an independent final verdict
+is a constraint treatment for derivative-free search; it gives no feasibility guarantee.
 
-A simplex has d+1 vertices for d free coordinates. Reflect its worst vertex through the centroid of
-the other vertices. Expand a good reflection, contract an unsuccessful reflection, and shrink after
-a failed contraction. The configurable coefficients default to (1, 2, 1/2, 1/2). This
-derivative-free simplex is a geometric search object, distinct from linear-programming simplex. If
-mirroring causes numerical rank loss before geometric convergence, rebuild inward coordinate
-vertices at the current scale. Bounds and rebuilding change the classical unconstrained method.
+A simplex has d+1 vertices for d free coordinates. The solver reflects its worst vertex through
+the centroid of the other vertices. It expands a good reflection, contracts an unsuccessful
+reflection, and shrinks after a failed contraction. The configurable coefficients default to
+(1, 2, 1/2, 1/2). This derivative-free simplex is a geometric search object, distinct from
+linear-programming simplex. If mirroring causes numerical rank loss before geometric
+convergence, the solver rebuilds inward coordinate vertices at the current scale. Bounds and
+rebuilding change the classical unconstrained method.
 
 Rank loss means the vertex differences no longer span all free design directions.
 
@@ -79,20 +83,24 @@ from designopt.point.results import (
 class NelderMeadOptions(ImmutableArrayRecord):
     """Configure bounded Nelder-Mead geometry, budgets, and retained trial records.
 
-    Default to 500 iterations, 10000 callback rows, and initial_step=0.05 of each free bound width.
-    point_tolerance=1e-7 bounds normalized distance from the best vertex; objective_tolerance=1e-10
-    bounds objective spread. Require both convergence checks. max_evaluations counts the objective
-    rows plus the nonlinear constraint callback rows, including simplex initialization and the
-    final feasibility check; linear constraint rows cost no callback row. A design costs
-    ``1 + problem.constraints.callback_count`` rows. Default reflection, expansion, contraction,
-    and shrink are 1, 2, 0.5, and 0.5.
-    Require positive reflection, expansion greater than one and reflection, and contraction/shrink
-    strictly between zero and one. history_stride retains the first, latest, and stride-aligned
-    updates; callbacks receive every completed update. history_limit (None or positive) keeps only
-    the most recent retained updates; counts and n_iterations still include every update. evaluation
-    configures scalarization and the constraint merit terms; its default ``penalty_constant=0``
-    leaves the search unconstrained. These controls change geometric exploration and stopping
-    without requiring derivatives.
+    The defaults are 500 iterations, 10000 callback rows, and initial_step=0.05 of each free
+    bound width. point_tolerance=1e-7 bounds the normalized distance from the best vertex;
+    objective_tolerance=1e-10 bounds the objective spread. Both convergence checks are required.
+
+    max_evaluations counts the objective rows plus the nonlinear constraint callback rows,
+    including simplex initialization and the final feasibility check; linear constraint rows cost
+    no callback row. A design costs ``1 + problem.constraints.callback_count`` rows.
+
+    The default reflection, expansion, contraction, and shrink coefficients are 1, 2, 0.5, and
+    0.5. The options require positive reflection, expansion greater than one and reflection, and
+    contraction/shrink strictly between zero and one.
+
+    history_stride retains the first, latest, and stride-aligned updates; callbacks receive every
+    completed update. history_limit (None or positive) keeps only the most recent retained
+    updates; counts and n_iterations still include every update. evaluation configures
+    scalarization and the constraint merit terms; its default ``penalty_constant=0`` leaves the
+    search unconstrained. These controls change geometric exploration and stopping without
+    requiring derivatives.
     """
 
     max_iterations: int = 500
@@ -112,17 +120,18 @@ class NelderMeadOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate simplex geometry, budgets, and callbacks before objective work.
 
-        Require positive reflection and larger expansion.
-        Require contraction and shrink factors between zero and one.
+        The method requires positive reflection and larger expansion.
+        It requires contraction and shrink factors between zero and one.
         These ranges preserve the stated outward and inward simplex movements.
-        Freeze the validated configuration for use throughout the search.
+        It freezes the validated configuration for use throughout the search.
 
-        No explicit inputs. Use the initialized fields documented on :class:`NelderMeadOptions`.
+        No explicit inputs. The initialized fields are documented on :class:`NelderMeadOptions`.
 
         Returns
         -------
         None
-            Validate and initialize this NelderMeadOptions instance in place. Return no value.
+            The method validates and initializes this NelderMeadOptions instance in place. It
+            returns no value.
 
         Raises
         ------
@@ -180,11 +189,12 @@ def nelder_mead(
 ) -> ConstrainedOptimizationResult:
     """Minimize a scalarized objective with a bounded, mirrored Nelder-Mead simplex.
 
-    Use one continuous starting point and finite bounds, with optional linear and nonlinear
-    constraints. Return the best retained vertex, exact callback counts, and geometric/trial
-    records. Mirror proposals into normalized free coordinates and rebuild a rank-deficient
-    simplex when needed. Require both small vertex spread and small objective spread for
-    convergence. These derivative-free stopping checks do not establish first-order stationarity.
+    The function uses one continuous starting point and finite bounds, with optional linear and
+    nonlinear constraints. It returns the best retained vertex, exact callback counts, and
+    geometric/trial records. It mirrors proposals into normalized free coordinates and rebuilds
+    a rank-deficient simplex when needed. Convergence requires both small vertex spread and
+    small objective spread. These derivative-free stopping checks do not establish first-order
+    stationarity.
 
     A geometric simplex has one more vertex than free coordinates.
     Its centroid is the mean of the selected vertices.
@@ -197,10 +207,9 @@ def nelder_mead(
     The accounting boundary classifies the returned vertex with that witness, not with another
     observation of equal coordinates. ``max_evaluations`` caps the objective rows plus the
     nonlinear constraint callback rows, the final feasibility check included. The solver therefore
-    ``MaxFunctionEvaluations``). The solver therefore runs on a copy of ``problem`` whose
-    ``evaluation_budget`` holds the smaller of ``max_evaluations`` and the problem budget
-    (:func:`~designopt.point._accounting.with_row_cap`); the result returns the caller's
-    ``problem``.
+    runs on a copy of ``problem`` whose ``evaluation_budget`` holds the smaller of
+    ``max_evaluations`` and the problem budget (:func:`~designopt.point._accounting.with_row_cap`);
+    the result returns the caller's ``problem``.
 
     Parameters
     ----------
@@ -270,7 +279,7 @@ def _bounded_nelder_mead(
     def remaining_designs() -> int:
         """Return how many more designs fit in ``max_evaluations``.
 
-        No explicit inputs. Read the enclosing evaluation counters, total row limit, and rows
+        No explicit inputs. It reads the enclosing evaluation counters, total row limit, and rows
         required per design.
 
         Returns
@@ -334,8 +343,9 @@ def _bounded_nelder_mead(
     def evaluate_trial(candidate: FloatArray) -> tuple[FloatArray, float, ConstraintValues]:
         """Mirror one normalized trial into the box and evaluate its physical design.
 
-        Return the repaired free-coordinate vector, scalar objective, and constraint witness.
-        Append the physical design and value to the shared current-trial logs.
+        The function returns the repaired free-coordinate vector, scalar objective, and
+        constraint witness. It appends the physical design and value to the shared current-trial
+        logs.
         Mirroring preserves finite-box queries while changing the unconstrained trial
         geometry.
 

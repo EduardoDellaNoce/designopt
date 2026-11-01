@@ -307,7 +307,7 @@ def test_quantities_of_interest_restores_fixed_variables_in_batch_mapping() -> N
     class Mapping:
         """Record full design batches to check fixed-coordinate reconstruction.
 
-        No constructor inputs. Retain copied batches in samples. The response method
+        No constructor inputs. The class retains copied batches in samples. The response method
         returns the second design coordinate without physical feasibility measures.
         """
 
@@ -1734,8 +1734,9 @@ def test_performance_workflow_keeps_inactive_physical_evidence(inactive_only: bo
     class Evaluator:
         """Provide inactive physical requirements and an optional finite constraint.
 
-        No constructor inputs. Read inactive_only from the enclosing test. The evaluate
-        method returns score -x, an inactive negative-infinity column, and optionally x - 0.5.
+        No constructor inputs. The class reads inactive_only from the enclosing test. The
+        evaluate method returns score -x, an inactive negative-infinity column, and
+        optionally x - 0.5.
         """
 
         def evaluate(self, points: FloatArray) -> tuple[FloatArray, FloatArray]:
@@ -1798,7 +1799,6 @@ def test_small_positive_physical_deficit_fails_final_qualification() -> None:
     -----
     Requirement satisfaction is deficit <= 0, so the selected design is reported infeasible
     with the qualification status FINAL_FEASIBILITY_FAILED.
-    ``FinalFeasibilityFailed``).
     """
 
     class Evaluator:
@@ -2197,12 +2197,12 @@ def test_noisy_pareto_mode_qualifies_the_archive_with_one_fresh_observation() ->
     Notes
     -----
     A first run counts the mapping calls of the seeded search, N. A second run repeats the
-    same requests and changes only call N, the fresh archive observation: it adds 10 to the
-    first objective column and violates the inequality ``physical <= 0`` in the first
+    same requests and changes only call N, the fresh archive observation. This call adds 10
+    to the first objective column and violates the inequality ``physical <= 0`` in the first
     archive row. The search path is therefore identical. The returned objective rows are the
     fresh rows, and ``final_feasible`` marks only the first row as failed. The failed row
     withdraws success and feasibility with FINAL_FEASIBILITY_FAILED. The ``solver_status``
-    ``Feasible=false``, and ``solver_status`` keeps the loop termination.
+    keeps the loop termination.
     """
     calls = [0]
     final_call = [0]
@@ -2299,7 +2299,7 @@ def test_failed_noisy_threshold_recheck_reports_final_objective_threshold_failed
     -----
     Each model call returns its call index. Sampling observes the objective 0, below the
     threshold 0.5, and its constraint request observes call 1. The fresh final observation
-    has the objective 2, above the threshold. The status then names the failed recheck, as
+    has the objective 2, above the threshold. The status then names the failed recheck.
     The design stays feasible, and
     ``solver_status`` keeps the threshold stop of the sampling run.
     """

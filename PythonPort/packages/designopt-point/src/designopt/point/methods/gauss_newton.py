@@ -1,19 +1,21 @@
 """Minimize a bounded residual sum of squares with Gauss-Newton steps.
 
-Accept a LeastSquaresProblem with one initial point, optional analytic residual Jacobian, optional
-design bounds, and an optional residual row budget. Return the accepted design, final residual
-vector, half-squared cost, counts, and retained step records. Backtrack along the bounded
-Gauss-Newton direction until the cost satisfies the Armijo sufficient-decrease inequality. Only
-``||pg||_inf <= gradient_tolerance * max(1, ||pg0||_inf)`` certifies the first-order convergence
-check. Here ``pg`` is the projected gradient (``J.T @ r`` with each component zero whose descent an
-active bound blocks) and ``pg0`` its value at the initial design. The method tests it at the start
-of every pass, before the step. A small accepted step requests one more pass, which tests the new
-design: ``CONVERGED`` when the test passes, ``STALLED`` otherwise.
+The solver accepts a LeastSquaresProblem with one initial point, optional analytic residual
+Jacobian, optional design bounds, and an optional residual row budget. It returns the accepted
+design, final residual vector, half-squared cost, counts, and retained step records. It
+backtracks along the bounded Gauss-Newton direction until the cost satisfies the Armijo
+sufficient-decrease inequality.
+
+Only ``||pg||_inf <= gradient_tolerance * max(1, ||pg0||_inf)`` certifies the first-order
+convergence check. Here ``pg`` is the projected gradient (``J.T @ r`` with each component zero
+whose descent an active bound blocks) and ``pg0`` its value at the initial design. The method
+tests it at the start of every pass, before the step. A small accepted step requests one more
+pass, which tests the new design: ``CONVERGED`` when the test passes, ``STALLED`` otherwise.
 
 For ``F(x) = 0.5 ||r(x)||²``, linearize ``r(x+p) ≈ r + Jp`` and solve ``min_p
 ||Jp+r||``.
 Here, r is the residual vector and J is its Jacobian of first derivatives.
-Solve this least-squares model directly instead of forming normal equations.
+The solver solves this least-squares model directly instead of forming normal equations.
 The minimum-norm solution supports rank-deficient Jacobians.
 The local approximation can fail when residual curvature is large or the
 initial point is unsuitable.
@@ -29,16 +31,18 @@ Bounds use an active-set step (Bertsekas projected Newton). Coordinates whose de
 bound blocks keep ``p_i = 0``, and the model is solved on the free columns ``J_F``. The shared
 bound projection then removes outward components at active bounds. Removing an outward component
 cannot remove descent, because each removed term ``g_i * p_i`` is nonnegative. In exact
-arithmetic ``g @ p = -||projection of r on range(J_F)||**2 < 0`` at a nonstationary design. Rank
-truncation in the minimum-norm solve or rounding can still give ``g @ p >= 0``. The direction is
-then replaced by the projected negative gradient, which descends at every nonstationary design,
-and the record sets ``descent_fallback``. The Armijo search (``backtracking_search``) limits the
-step to the box and clips each trial into it. It accepts a trial when
-``F(x + t p) <= F(x) + c t (g @ p)``. A trial that meets this inequality with an equal cost, as
-when ``c t (g @ p)`` is below the cost resolution, is accepted; the stationarity test still decides
-success, so this cannot give a false ``CONVERGED``. A rejected search keeps the design and stops
-with ``NO_FEASIBLE_STEP``. An accepted step that cannot change the stored design stops with
-``NO_REPRESENTABLE_PROGRESS``.
+arithmetic ``g @ p = -||projection of r on range(J_F)||**2 < 0`` at a nonstationary design.
+
+Rank truncation in the minimum-norm solve or rounding can still give ``g @ p >= 0``. The
+direction is then replaced by the projected negative gradient, which descends at every
+nonstationary design, and the record sets ``descent_fallback``.
+
+The Armijo search (``backtracking_search``) limits the step to the box and clips each trial into
+it. It accepts a trial when ``F(x + t p) <= F(x) + c t (g @ p)``. A trial that meets this
+inequality with an equal cost, as when ``c t (g @ p)`` is below the cost resolution, is
+accepted. The stationarity test still decides success, so this cannot give a false
+``CONVERGED``. A rejected search keeps the design and stops with ``NO_FEASIBLE_STEP``. An
+accepted step that cannot change the stored design stops with ``NO_REPRESENTABLE_PROGRESS``.
 
 ``LeastSquaresProblem.evaluation_budget`` caps the residual callback rows, including the
 finite-difference probes; analytic Jacobian calls cost no row. A row that does not fit ends the
@@ -103,17 +107,17 @@ from designopt.point.results import (
 class GaussNewtonOptions(LeastSquaresOptions):
     """Configure Gauss-Newton backtracking and inherited least-squares controls.
 
-    Default sufficient_decrease_fraction=1e-4 requires that fraction of predicted
-    first-order decrease in the Armijo inequality ``F(x + t p) <= F(x) + c t (g @ p)``; a trial
-    that meets it is accepted also when its cost equals ``F(x)``. ``backtracking_search`` applies
+    The default sufficient_decrease_fraction=1e-4 requires that fraction of predicted
+    first-order decrease in the Armijo inequality ``F(x + t p) <= F(x) + c t (g @ p)``. A trial
+    that meets it is accepted even when its cost equals ``F(x)``. ``backtracking_search`` applies
     this one rule for Gauss-Newton and limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS).
-    Default step_contraction_factor=0.5 halves a rejected step.
-    Require both factors strictly between zero and one.
+    The default step_contraction_factor=0.5 halves a rejected step.
+    Both factors must lie strictly between zero and one.
     max_backtracks=30 permits 30 reductions after the first full-step attempt, so each search
     evaluates at most ``max_backtracks + 1`` trials. The first trial is the full step, or the box
     limit when that is shorter.
-    LeastSquaresOptions supplies default 100 iterations, gradient_tolerance=1e-8 relative to the
-    initial gradient, step_tolerance=1e-12, and numerical Jacobian controls.
+    LeastSquaresOptions supplies the default 100 iterations, gradient_tolerance=1e-8 relative to
+    the initial gradient, step_tolerance=1e-12, and numerical Jacobian controls.
     """
 
     sufficient_decrease_fraction: float = 1e-4
@@ -123,16 +127,18 @@ class GaussNewtonOptions(LeastSquaresOptions):
     def __post_init__(self) -> None:
         """Validate inherited residual controls and the Armijo backtracking settings.
 
-        Require a nonnegative backtrack count and both search factors strictly between zero and one.
+        The method requires a nonnegative backtrack count and both search factors strictly
+        between zero and one.
         Contraction shortens rejected steps.
         The decrease fraction compares actual and predicted improvement.
 
-        No explicit inputs. Use the initialized fields documented on :class:`GaussNewtonOptions`.
+        No explicit inputs. The initialized fields are documented on :class:`GaussNewtonOptions`.
 
         Returns
         -------
         None
-            Validate and initialize this GaussNewtonOptions instance in place. Return no value.
+            The method validates and initializes this GaussNewtonOptions instance in place. It
+            returns no value.
 
         Raises
         ------
@@ -199,7 +205,8 @@ class _ResidualTrials:
         Returns
         -------
         None
-            Initialize an empty last-trial cache. Do not evaluate the residual callback.
+            The constructor initializes an empty last-trial cache. It does not evaluate the
+            residual callback.
         """
         self._evaluator = evaluator
         self._last: tuple[FloatArray, FloatArray] | None = None
@@ -245,12 +252,12 @@ def gauss_newton(
 ) -> LeastSquaresResult:
     """Minimize half the squared residual norm with bounded Gauss-Newton steps.
 
-    Use the supplied GaussNewtonOptions or its defaults and the problem's analytic or numerical
-    residual Jacobian. Solve the residual linearization on the free coordinates directly, project
-    the direction onto the bounds, then backtrack for Armijo sufficient decrease inside the box.
-    Return the accepted endpoint and final residuals with exact callback counts and retained search
-    records. Only a sufficiently small projected residual gradient reports convergence; a small
-    nonstationary step reports ``STALLED``.
+    The function uses the supplied GaussNewtonOptions or its defaults and the problem's analytic
+    or numerical residual Jacobian. It solves the residual linearization on the free coordinates
+    directly, projects the direction onto the bounds, then backtracks for Armijo sufficient
+    decrease inside the box. It returns the accepted endpoint and final residuals with exact
+    callback counts and retained search records. Only a sufficiently small projected residual
+    gradient reports convergence; a small nonstationary step reports ``STALLED``.
 
     Each pass linearizes the residuals at the current design and tests
     ``||pg||_inf <= gradient_tolerance * max(1, ||pg0||_inf)`` before its step, with ``pg`` the

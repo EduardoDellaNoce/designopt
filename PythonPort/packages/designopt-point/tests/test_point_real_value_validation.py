@@ -1,7 +1,7 @@
 """Check real-value validation before numeric conversion at point optimization boundaries.
 
 Each boundary receives one complex128 array whose conversion to float would drop the imaginary
-part; every boundary calls the same core rule, whose own tests cover the other complex forms.
+part. Every boundary calls the same core rule, whose own tests cover the other complex forms.
 Real object arrays exercise accepted inputs and the meanings of infinite or unavailable values.
 Analytic optima check that validation preserves valid numerical behavior.
 Narrow NumPy integer work limits must keep their loop counts after normalization.

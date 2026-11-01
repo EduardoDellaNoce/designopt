@@ -6,8 +6,8 @@ A hard total budget stops before a callback row exceeds the cap and keeps the be
 The local gradient methods and the constrained methods return a budget stop as a MAX_EVALUATIONS
 result, and a denied final feasibility check leaves feasibility unavailable. Under a finite budget,
 the final check reuses the constraint rows observed with the returned design, so it needs no new
-row; a result's own record of that design comes first. Observations of one design with
-conflicting verdicts certify nothing, so the final check queries again; an objective batch with a
+row. A result's own record of that design comes first. Observations of one design with
+conflicting verdicts certify nothing, so the final check queries again. An objective batch with a
 non-finite value still supplies such observations. Sampling and Bayesian
 results read the constraint row of their selected observation, also without a budget. A denied
 stationarity check or an inner budget stop is not convergence evidence.
@@ -725,10 +725,9 @@ def test_finite_budget_qualifies_a_population_design_without_a_new_constraint_ro
     objective row costs one constraint row. The merit ignores the constraint
     (penalty constant zero), so the returned population design can be infeasible and
     can come from an earlier generation. The deterministic constraint gives every
-    observation of that design the same verdict, so the final check reuses those
-    observations (its constraint witness) and adds no constraint row, and
-    ``feasible`` agrees with the constraint at the returned design. This is the
-    rule for the population solvers.
+    observation of that design the same verdict. The final check therefore reuses
+    those observations (its constraint witness) and adds no constraint row.
+    ``feasible`` agrees with the constraint at the returned design.
 
     Regression: Prevent redundant population qualification rows despite reusable observations.
     """
@@ -758,15 +757,16 @@ def test_conflicting_equal_population_observations_leave_feasibility_unavailable
     Notes
     -----
     Differential evolution keeps no witness of its own. Its four initial members are
-    all x = 0, and the first column of the two-column objective, [2, 0, 3, 4], makes
+    all x = 0. The first column of the two-column objective, [2, 0, 3, 4], makes
     the second member the accepted best design. The constraint callback returns -1
-    (satisfied) for the first row of a four-row batch and +1 (violated) for the
-    other rows, so the observations of x = 0 disagree. Coordinate equality cannot
+    (satisfied) for the first row of a four-row batch. It returns +1 (violated) for
+    the other rows, so the observations of x = 0 disagree. Coordinate equality cannot
     tell which observation the solver accepted, so the boundary requests the final
     constraint query instead of borrowing the first verdict. The initial objective
     and constraint batches spend the whole total budget of eight rows, so the budget
     denies that query. The result is a budget stop: ``status`` is MAX_EVALUATIONS,
-    feasible=None, success=False, and the nominal CONVERGED solver status.
+    ``feasible`` is None, ``success`` is False, and ``solver_status`` is the nominal
+    CONVERGED.
 
     Regression: Prevent conflicting equal-coordinate observations from certifying feasibility.
     """
@@ -866,10 +866,9 @@ def test_finite_budget_qualifies_a_constrained_result_by_its_own_record() -> Non
     afterwards. The fixture solver accepts its first observation of x = 0.5 and
     records those residuals in ``final_constraints``. It then observes the same
     design once more, feasibly, which also makes that design the feasible incumbent
-    of the boundary. The witness of the returned design is the accepted observation,
-    so the converged result becomes
-    infeasible although the newest observation passes, and the final check spends no
-    constraint row.
+    of the boundary. The witness of the returned design is the accepted observation.
+    The converged result therefore becomes infeasible although the newest
+    observation passes. The final check spends no constraint row.
 
     Regression: Prevent later observations from replacing the accepted constraint witness.
     """
@@ -968,11 +967,11 @@ def test_non_finite_objective_batch_still_counts_as_feasibility_evidence() -> No
     -----
     The noisy constraint returns -1 (satisfied) at its first call and +1 (violated)
     afterwards. The fixture solver keeps no witness. It observes x = 0.5 alone,
-    feasibly, and then in a second batch with x = 0.9, whose objective value is NaN;
-    that batch violates the constraint at x = 0.5. The NaN row does not remove the
-    second observation of x = 0.5 from the evidence, so the two observations
-    conflict and certify nothing. The final check therefore spends one more
-    constraint row, which the budget of ten rows allows, and the fresh violated
+    feasibly. It then observes x = 0.5 in a second batch with x = 0.9, whose
+    objective value is NaN. That batch violates the constraint at x = 0.5. The NaN
+    row does not remove the second observation of x = 0.5 from the evidence, so the
+    two observations conflict and certify nothing. The final check therefore spends
+    one more constraint row, which the budget of ten rows allows. The fresh violated
     query makes the converged result infeasible. Without the second observation, the
     boundary would have certified the design from the first observation alone, with
     three constraint rows.
@@ -1098,7 +1097,7 @@ def test_sampling_qualifies_its_selected_row_without_a_new_constraint_row() -> N
     Four supplied points in batches of two cost four objective rows and four
     constraint rows. The returned design 1.0 is one of the evaluated rows, so the
     final check reads that row and spends no fifth constraint row. The reported
-    the observed verdict of its incumbent row.
+    verdict is the observed verdict of that incumbent row.
 
     Regression: Prevent sampling qualification from reevaluating its selected observation.
     """
@@ -1374,7 +1373,6 @@ def test_denied_initial_constraint_batch_keeps_the_observed_start_objective(
     ``initial_objective_value`` instead of NaN. No residual was observed:
     ``final_constraints`` is None, the final feasibility check is denied too, and
     ``feasible`` is None with MAX_EVALUATIONS.
-    ``MaxFunctionEvaluations``).
 
     Regression: Prevent denied constraints from discarding an already charged start objective.
     """
@@ -1414,14 +1412,14 @@ def test_denied_stationarity_check_reports_a_budget_stop_at_the_accepted_design(
     -----
     sequential linear programming (SLP) minimizes ``(x - 0.6)**2`` subject to ``x <=
     0.5`` with an analytic gradient and a numerical Jacobian. The stationarity check
-    reuses the first-iteration gradient for its scale and the known residuals at ``x
-    = 0.5`` as the Jacobian stencil base, so it needs exactly the two central probe
-    rows of the constraint callback. The unbudgeted reference run converges at ``x =
-    0.5``; its total also includes one fresh final feasibility row. A budget of the
-    reference total minus these three rows admits the whole solve and denies the
-    check. The claim is then not verified: the run keeps the accepted design, its
-    objective, residuals, and history, and reports MAX_EVALUATIONS in ``status`` and
-    ``solver_status``. The final feasibility
+    reuses the first-iteration gradient for its scale. It also uses the known
+    residuals at ``x = 0.5`` as the Jacobian stencil base. It therefore needs
+    exactly the two central probe rows of the constraint callback. The unbudgeted
+    reference run converges at ``x = 0.5``; its total also includes one fresh final
+    feasibility row. A budget of the reference total minus these three rows admits
+    the whole solve and denies the check. The claim is then not verified. The run
+    keeps the accepted design, its objective, residuals, and history. It reports
+    MAX_EVALUATIONS in ``status`` and ``solver_status``. The final feasibility
     check reuses the observed residuals of the design, so ``feasible`` stays
     available.
 

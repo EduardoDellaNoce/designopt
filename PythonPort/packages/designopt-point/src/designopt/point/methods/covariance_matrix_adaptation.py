@@ -1,18 +1,21 @@
 """Search a finite box with covariance matrix adaptation evolution strategy (CMA-ES).
 
-Accept one continuous initial design, finite bounds, and optional linear and nonlinear
-constraints. Return the best evaluated design, actual row counts, and retained
-population/distribution records. Normalize free coordinates to [0, 1] and remove fixed coordinates
-from the sampling distribution. Mirror each proposed coordinate repeatedly at the box faces.
+The solver accepts one continuous initial design, finite bounds, and optional linear and
+nonlinear constraints. It returns the best evaluated design, actual row counts, and retained
+population/distribution records. It normalizes free coordinates to [0, 1] and removes fixed
+coordinates from the sampling distribution. It mirrors each proposed coordinate repeatedly at
+the box faces.
+
 ``max_evaluations`` caps the objective rows plus the nonlinear constraint callback rows; each
-``MaxFunctionEvaluations``); each design costs ``1 + callback_count`` rows. Start a generation only
-when the entire population fits the remaining rows: ``floor(remaining_rows / rows_per_design)``
-designs. A batch that the problem ``evaluation_budget`` denies also stops the run with
-MAX_EVALUATIONS instead of raising: a denied initial evaluation returns the initial design with a
-NaN objective, and a denied generation keeps the best evaluated design. Require both small
-normalized sampling scale and small objective spread for convergence. These checks do not certify
-stationarity or a global optimum. Stationarity requires no first-order objective decrease in a
-feasible direction.
+design costs ``1 + callback_count`` rows. A generation starts only when the entire population
+fits the remaining rows: ``floor(remaining_rows / rows_per_design)`` designs. A batch that the
+problem ``evaluation_budget`` denies also stops the run with MAX_EVALUATIONS instead of raising.
+A denied initial evaluation returns the initial design with a NaN objective, and a denied
+generation keeps the best evaluated design.
+
+Convergence requires both a small normalized sampling scale and a small objective spread. These
+checks do not certify stationarity or a global optimum. Stationarity requires no first-order
+objective decrease in a feasible direction.
 
 Constraints enter the ranking only through the merit of ``options.evaluation``: its penalty,
 barrier, merit-weight, and multiplier terms. The default ``penalty_constant=0`` adds no term, so the
@@ -23,12 +26,14 @@ Thus the final check needs no new callback row and stays inside ``max_evaluation
 verdict never comes from another observation with equal coordinates. A converged infeasible
 design reports INFEASIBLE. The penalty merit gives no feasibility guarantee.
 
-Sample m + sigma*C**(1/2)*z from a Gaussian distribution and rank its observed objectives. Recombine
-the best half with positive logarithmic weights. Cumulative step-size adaptation (CSA) uses whitened
-mean steps to update sigma. A second evolution path supplies the rank-one covariance update. A
-rank-mu update adds covariance information from selected repaired steps. Learning rates use the free
-dimension and effective parent count. Floor covariance eigenvalues relative to the largest so
-whitening remains defined. Mirroring changes the Gaussian distribution and classical CMA-ES
+The solver samples m + sigma*C**(1/2)*z from a Gaussian distribution and ranks its observed
+objectives. It recombines the best half with positive logarithmic weights. Cumulative step-size
+adaptation (CSA) uses whitened mean steps to update sigma. A second evolution path supplies the
+rank-one covariance update. A rank-mu update adds covariance information from selected repaired
+steps. Learning rates use the free dimension and effective parent count. The solver floors
+covariance eigenvalues relative to the largest so whitening remains defined.
+
+Mirroring changes the Gaussian distribution and classical CMA-ES
 invariance near bounds. This variant has no active negative weights, automatic restarts, or elitist
 parent selection. The reported best observation remains available even when later populations are
 worse.
@@ -87,23 +92,28 @@ from designopt.point.results import (
 class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
     """Configure covariance matrix adaptation evolution strategy (CMA-ES) search and retention.
 
-    Default to 300 generations, 100000 callback rows, and initial_step_size=0.2 in normalized
-    coordinates. population_size=None uses 4 + floor(3*log(d)) for d free variables; explicit sizes
-    require at least four. point_tolerance=1e-7 bounds sigma times the largest covariance standard
-    deviation. objective_tolerance=1e-10 bounds offspring objective spread; require both checks for
-    convergence. max_evaluations counts the objective rows plus the nonlinear constraint callback
-    rows, including the initial design and the final feasibility check; linear constraint rows cost
-    no callback row. A design costs ``1 + problem.constraints.callback_count`` rows, and each
-    generation must fit completely in the remaining rows. history_stride retains the first,
-    latest, and stride-aligned generations. history_limit (None or positive) keeps only the most
-    recent retained generations.
-    stop_callback still receives every completed generation. rng is the random generator of the
-    normal draws: a NumPy Generator, a nonnegative integer seed, or None for fresh operating-system
-    entropy. The solver converts it with ``numpy.random.default_rng`` and records the state before
-    the first draw in ``initial_rng_state`` of the result. evaluation configures objective
-    scalarization and the constraint merit terms; its default ``penalty_constant=0`` leaves the
-    search unconstrained. These sampling-spread checks measure a contracted search distribution
-    rather than checking whether any feasible first-order objective decrease remains.
+    The defaults are 300 generations, 100000 callback rows, and initial_step_size=0.2 in
+    normalized coordinates. population_size=None uses 4 + floor(3*log(d)) for d free variables;
+    explicit sizes require at least four. point_tolerance=1e-7 bounds sigma times the largest
+    covariance standard deviation. objective_tolerance=1e-10 bounds offspring objective spread.
+    Convergence requires both checks.
+
+    max_evaluations counts the objective rows plus the nonlinear constraint callback rows,
+    including the initial design and the final feasibility check; linear constraint rows cost no
+    callback row. A design costs ``1 + problem.constraints.callback_count`` rows, and each
+    generation must fit completely in the remaining rows.
+
+    history_stride retains the first, latest, and stride-aligned generations. history_limit (None
+    or positive) keeps only the most recent retained generations. stop_callback still receives
+    every completed generation.
+
+    rng is the random generator of the normal draws: a NumPy Generator, a nonnegative integer
+    seed, or None for fresh operating-system entropy. The solver converts it with
+    ``numpy.random.default_rng`` and records the state before the first draw in
+    ``initial_rng_state`` of the result. evaluation configures objective scalarization and the
+    constraint merit terms; its default ``penalty_constant=0`` leaves the search unconstrained.
+    These sampling-spread checks measure a contracted search distribution rather than checking
+    whether any feasible first-order objective decrease remains.
     """
 
     max_iterations: int = 300
@@ -121,18 +131,18 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate sampling controls and freeze the configuration before objective work.
 
-        Require a positive initial scale and nonnegative spread tolerances.
-        Validate row and generation budgets, callbacks, and the random generator control.
+        The method requires a positive initial scale and nonnegative spread tolerances.
+        It validates row and generation budgets, callbacks, and the random generator control.
         These controls keep the sampling distribution and stopping comparisons defined.
 
-        No explicit inputs. Use the initialized fields documented on
+        No explicit inputs. The initialized fields are documented on
         :class:`CovarianceMatrixAdaptationOptions`.
 
         Returns
         -------
         None
-            Validate and initialize this CovarianceMatrixAdaptationOptions instance in place. Return
-            no value.
+            The method validates and initializes this CovarianceMatrixAdaptationOptions instance in
+            place. It returns no value.
 
         Raises
         ------
@@ -192,12 +202,12 @@ def covariance_matrix_adaptation(
 ) -> PopulationOptimizationResult:
     """Minimize over a finite box with covariance matrix adaptation evolution strategy (CMA-ES).
 
-    Use positive parent weights and repeatedly mirrored Gaussian offspring. Exclude fixed
-    coordinates; accept optional linear and nonlinear constraints. Return the best evaluated
-    design and read-only distribution/population records. The initial population contains only
-    the evaluated initial mean. The final population is the last offspring batch or that initial
-    row when no generation ran. Covariance and step-size adaptation model promising search
-    directions from selected population displacements.
+    The function uses positive parent weights and repeatedly mirrored Gaussian offspring. It
+    excludes fixed coordinates and accepts optional linear and nonlinear constraints. It returns
+    the best evaluated design and read-only distribution/population records. The initial population
+    contains only the evaluated initial mean. The final population is the last offspring batch or
+    that initial row when no generation ran. Covariance and step-size adaptation model promising
+    search directions from selected population displacements.
 
     Covariance describes directional spread and correlation in the sampled designs.
     Evolution paths accumulate successive mean changes to guide covariance and step-size updates.
@@ -209,10 +219,9 @@ def covariance_matrix_adaptation(
     accounting boundary classifies the returned design with that witness, not with another
     observation of equal coordinates. ``max_evaluations`` caps the objective rows plus the
     nonlinear constraint callback rows, the final feasibility check included. The solver therefore
-    ``MaxFunctionEvaluations``). The solver therefore runs on a copy of ``problem`` whose
-    ``evaluation_budget`` holds the smaller of ``max_evaluations`` and the problem budget
-    (:func:`~designopt.point._accounting.with_row_cap`); the result returns the caller's
-    ``problem``.
+    runs on a copy of ``problem`` whose ``evaluation_budget`` holds the smaller of
+    ``max_evaluations`` and the problem budget (:func:`~designopt.point._accounting.with_row_cap`);
+    the result returns the caller's ``problem``.
 
     Parameters
     ----------
@@ -286,7 +295,7 @@ def _bounded_covariance_matrix_adaptation(
     def remaining_designs() -> int:
         """Return how many more designs fit in ``max_evaluations``.
 
-        No explicit inputs. Read the enclosing evaluation counters, total row limit, and rows
+        No explicit inputs. It reads the enclosing evaluation counters, total row limit, and rows
         required per design.
 
         Returns

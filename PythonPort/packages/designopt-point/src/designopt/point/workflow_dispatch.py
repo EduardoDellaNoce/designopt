@@ -1,14 +1,13 @@
 """Select a named or custom solver and call it with a validated problem and matching options.
 
-Resolve each solver implementation from its import path when the solver is selected. Selecting an
-implementation from a name or supplied function is dispatch. The package root ``designopt.point``
-already imports every bundled solver, so this late resolution matters for a custom specification
-whose module nothing has imported yet.
-Explicit problem families prevent passing scalar objectives to residual or Pareto solver rules.
-A bundled solver receives the problem and its options record. A custom solver receives the
-problem and, when supplied, the options value.
-Optional workflow policies add evaluation logging, feasible-start recovery, best-feasible
-selection, or a refinement phase around a named solver.
+The module resolves each solver implementation from its import path when the solver is
+selected. Selecting an implementation from a name or supplied function is dispatch. The package root
+``designopt.point`` already imports every bundled solver, so this late resolution matters for a
+custom specification whose module nothing has imported yet. Explicit problem families prevent
+passing scalar objectives to residual or Pareto solver rules. A bundled solver receives the problem
+and its options record. A custom solver receives the problem and, when supplied, the options value.
+Optional workflow policies add evaluation logging, feasible-start recovery, best-feasible selection,
+or a refinement phase around a named solver.
 
 Here, feasible means that the configured optimization constraints are satisfied.
 
@@ -44,10 +43,10 @@ type SolverFunction = Callable[..., SolverResult]
 class SolverSpec:
     """Describe a named solver and load its implementation when selected.
 
-    Store import paths, supported problem family, option type, and integer support for one solver.
-    Load the implementation only when selected. A custom spec can therefore name a module that
-    nothing has imported yet, without changing a shared solver collection. The package root
-    ``designopt.point`` already imports every bundled solver.
+    The spec stores import paths, supported problem family, option type, and integer support for
+    one solver. It loads the implementation only when selected. A custom spec can therefore name a
+    module that nothing has imported yet, without changing a shared solver collection. The package
+    root ``designopt.point`` already imports every bundled solver.
 
     Lazy loading imports a solver only when selected. A dataclass is a Python data record class.
     This frozen dataclass prevents callers from reassigning its fields after construction. These
@@ -82,15 +81,17 @@ class SolverSpec:
     def __post_init__(self) -> None:
         """Validate import paths and family declarations before dispatch.
 
-        Validate dotted import paths, problem family, and integer support representation.
-        Reject invalid specifications before importing or dispatching solver code.
+        The method validates dotted import paths, problem family, and integer support
+        representation. It rejects invalid specifications before importing or dispatching solver
+        code.
 
-        No explicit inputs. Use the initialized fields documented on :class:`SolverSpec`.
+        No explicit inputs. The initialized fields are documented on :class:`SolverSpec`.
 
         Returns
         -------
         None
-            Validate and initialize this SolverSpec instance in place. Return no value.
+            The method validates and initializes this SolverSpec instance in place. It returns no
+            value.
         """
         for name in ("function", "options_type"):
             path = getattr(self, name)
@@ -104,13 +105,14 @@ class SolverSpec:
     def load(self) -> tuple[Callable[..., SolverResult], type[object] | None]:
         """Load the selected solver callable and its validated option type.
 
-        Import and return the selected callable and optional options class.
-        Resolve each dotted path into its owning module and public attribute only when needed.
+        The method imports and returns the selected callable and optional options class.
+        It resolves each dotted path into its owning module and public attribute only when
+        needed.
 
         A dotted path names a module followed by an attribute, with periods separating the parts.
         A callable is a function or object that supports a function call.
 
-        No explicit inputs. Read ``function``, ``options_type`` from this SolverSpec instance.
+        No explicit inputs. It reads ``function``, ``options_type`` from this SolverSpec instance.
 
         Returns
         -------
@@ -289,8 +291,9 @@ def list_solvers(
 
     Notes
     -----
-    Read the same specifications used by dispatch. Descriptions contain import strings,
-    so discovery does not import solver implementations or create a mutable plugin registry.
+    The function reads the same specifications used by dispatch. Descriptions contain import
+    strings, so discovery does not import solver implementations or create a mutable plugin
+    registry.
     """
     if problem_family not in {None, "scalar", "multiobjective", "residual"}:
         raise ValueError("problem_family must be scalar, multiobjective, residual, or None.")
@@ -324,7 +327,8 @@ def describe_solver(name: str) -> SolverSpec:
 
     Notes
     -----
-    Resolve the existing registry metadata without executing a solver or loading its implementation.
+    The function resolves the existing registry metadata without executing a solver or loading
+    its implementation.
     A caller can use options_type to locate the options class before constructing a problem.
     """
     if not isinstance(name, str):
@@ -350,9 +354,9 @@ def solve(
 ) -> SolverResult:
     """Solve a problem through a common interface that selects the requested solver.
 
-    Return a common scalar or Pareto result from a named solver, specification, or custom
-    callback. Selecting and invoking the matching solver is dispatch.
-    Check problem family and options type before dispatch.
+    The function returns a common scalar or Pareto result from a named solver, specification, or
+    custom callback. Selecting and invoking the matching solver is dispatch.
+    It checks problem family and options type before dispatch.
     Residual solvers require LeastSquaresProblem because scalar objective columns do not define
     residual equations.
 
@@ -388,11 +392,11 @@ def solve(
         ``"scipy-minimize"``. A custom solver receives the value unchanged. ``None`` selects the
         defaults of the solver.
     log_evaluations : bool
-        Retain every objective and nonlinear constraint callback call in ``objective_log`` and
-        ``constraint_log``. Default False. The loggers keep the callback layout: a ``combined``
-        callback stays combined, and separate ``inequality`` and ``equality`` callbacks stay
-        separate. Each user callback therefore runs as often as without logging, so logs change
-        no design and no count, and the counts report the user-callback rows.
+        When true, the workflow retains every objective and nonlinear constraint callback call
+        in ``objective_log`` and ``constraint_log``. Default False. The loggers keep the callback
+        layout: a ``combined`` callback stays combined, and separate ``inequality`` and ``equality``
+        callbacks stay separate. Each user callback therefore runs as often as without logging, so
+        logs change no design and no count, and the counts report the user-callback rows.
     log_history_limit : int | None
         Nonnegative maximum of retained calls in each log when ``log_evaluations`` is True;
         None retains all calls and zero retains none. The logs keep complete row counters after
@@ -406,8 +410,9 @@ def solve(
         linear constraints, and the integer variables as hard requirements (phase one). The
         solver then starts from the recovered design.
     return_best_feasible : bool
-        Return the best feasible design among the start, the retained history, and the final
-        design when it improves the result or replaces an infeasible final design. Default False.
+        When true, the workflow returns the best feasible design among the start, the retained
+        history, and the final design when it improves the result or replaces an infeasible final
+        design. Default False.
         A returned earlier design has status ``BEST_FEASIBLE_SELECTED`` and success False;
         ``solver_status`` keeps the termination of the solver run. A solver's stopping test
         certifies the point where it stopped, not an earlier iterate, so a replacement never
@@ -446,9 +451,11 @@ def solve(
     design even when the recovery stops without feasibility. Integer problems use SciPy
     differential evolution for recovery, with the random generator ``rng`` of ``options`` when
     ``feasible_start`` supplies no ``rng``. Continuous problems use SciPy SLSQP.
+
     A workflow converts the ``rng`` of ``options`` into one Generator before the run (see
     :func:`_shared_generator`). The recovery and the solver then advance the same generator,
     so one integer seed reproduces both phases.
+
     With ``refinement``, the policies apply to both phases. The top-level design and status
     describe the refinement phase, and the history identifiers of the refinement phase continue
     after the completed search iterations.
@@ -460,9 +467,9 @@ def solve(
     run and cannot raise ``EvaluationBudgetExceededError``. This also holds for the phases of a
     nested workflow result that a custom ``SolverSpec`` solver returns. With module-level
     callbacks, the whole result can be saved with ``pickle``. The ``inner_result`` records of the
-    augmented Lagrangian and penalty methods are an exception: they keep the counted callbacks of
-    the run, so their merit can raise ``EvaluationBudgetExceededError`` after the run used its
-    whole budget, and a result that retains them cannot be saved with ``pickle``.
+    augmented Lagrangian and penalty methods are an exception. They keep the counted callbacks of
+    the run, so their merit can raise ``EvaluationBudgetExceededError`` after the run used its whole
+    budget. A result that retains them cannot be saved with ``pickle``.
     """
 
     if not isinstance(log_evaluations, bool) or not isinstance(return_best_feasible, bool):
@@ -606,8 +613,8 @@ def _shared_generator(options: object) -> tuple[object, np.random.Generator | No
 def _named_entry(solver: str | SolverSpec, problem: OptimizationProblem) -> SolverSpec:
     """Resolve a bundled scalar or Pareto solver and check its integer support.
 
-    Normalize a name by case and by underscore/hyphen form. A passed specification is used
-    directly. Residual solvers and unknown names raise before a solver is loaded.
+    The function normalizes a name by case and by underscore/hyphen form. It uses a passed
+    specification directly. Residual solvers and unknown names raise before a solver is loaded.
     A continuous-only solver rejects a problem with integer variables.
 
     Parameters
@@ -681,10 +688,10 @@ def _call_custom_solver(
 ) -> SolverResult:
     """Call a custom solver with the counted problem and return its normalized result.
 
-    Call ``solver(problem)``, or ``solver(problem, options=options)`` when ``options`` is not
-    None. The accounting decorator passes a problem whose callbacks count their rows, so the
-    result reports the user work that the custom solver caused. The decorator also qualifies the
-    returned design.
+    The function calls ``solver(problem)``, or ``solver(problem, options=options)`` when
+    ``options`` is not None. The accounting decorator passes a problem whose callbacks count their
+    rows, so the result reports the user work that the custom solver caused. The decorator also
+    qualifies the returned design.
 
     Parameters
     ----------
