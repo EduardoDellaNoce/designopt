@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Component leanness uses evaluated rows only, so padding and shape rows cannot change a cut. Seeded component runs can change.
+- `trial_membership` shortcuts are checked against the applied membership, and box-volume factors are validated before broadcasting.
 - Enum options accept the member or its exact value only, so `trimming_order` takes `"score-ascending"` but not `"SCORE_ASCENDING"`.
 - `XRayOptimizationWorkPlan.hard_deadline_enforced` is removed. It was always false. The in-process worker cannot stop a running evaluator.
 - The local exclusion count of a component cut holds only the rows that the cut removes from that component. The default

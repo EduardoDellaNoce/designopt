@@ -1299,6 +1299,142 @@ class _BelowTargetInterval(_IntervalRegion):
         return (points[:, 0] > limit.upper)[:, None], (limit,)
 
 
+@dataclass(frozen=True)
+class _ReportedTrialInterval(_IntervalRegion):
+    """Return a controlled shortcut claim for the rows 0.2, 0.6, and 0.8.
+
+    A limit of 0.45 keeps only 0.2. The lying shortcut also claims to keep 0.6.
+    """
+
+    report_kind: str = "lying"
+
+    def trial_membership(self, samples: ArrayLike, is_inside: ArrayLike) -> np.ndarray:
+        """Return a lying, scalar, integer, or column claim for the three input rows."""
+        del samples, is_inside
+        if self.report_kind == "scalar":
+            return np.array(False)
+        if self.report_kind == "integer":
+            return np.array([1, 1, 0])
+        if self.report_kind == "column":
+            return np.array([[True], [True], [False]])
+        return np.array([True, True, False])
+
+
+@pytest.mark.parametrize("retain_diagnostics", [False, True])
+def test_selected_exact_trial_membership_must_match_the_full_apply(
+    retain_diagnostics: bool,
+) -> None:
+    """Rank two claimed viable rows, then reject an applied region keeping only one.
+
+    The exact shortcut promise applies with and without retained diagnostic history.
+    """
+    ranked_viable: list[int] = []
+
+    def record_ranking(diagnostic: CutDiagnostics) -> tuple[float, ...]:
+        """Record and rank the supplied cut's claimed viable count."""
+        ranked_viable.append(diagnostic.viable_inside)
+        return (float(diagnostic.viable_inside),)
+
+    region = _ReportedTrialInterval(Box([0.0], [1.0]), limits=(0.45,))
+    with pytest.raises(ValueError, match=r"trial_membership.*applied|applied.*trial_membership"):
+        trim_components(
+            [[0.2], [0.6], [0.8]],
+            [True, True, False],
+            [2],
+            (region,),
+            ComponentLayout(([0],), 1),
+            passes="single",
+            cut_cost=record_ranking,
+            component_choice=record_ranking,
+            controls=ComponentTrimmingControls(retain_diagnostics=retain_diagnostics),
+        )
+    assert ranked_viable == [2, 2]
+
+
+@pytest.mark.parametrize("report_kind", ["scalar", "integer", "column"])
+def test_trial_membership_requires_one_boolean_per_sample(report_kind: str) -> None:
+    """Reject scalar, integer, and column claims before ranking the three sample rows."""
+    region = _ReportedTrialInterval(Box([0.0], [1.0]), limits=(0.45,), report_kind=report_kind)
+    with pytest.raises(ValueError, match="trial_membership"):
+        trim_components(
+            [[0.2], [0.6], [0.8]],
+            [True, True, False],
+            [2],
+            (region,),
+            ComponentLayout(([0],), 1),
+            passes="single",
+        )
+
+
+@pytest.mark.parametrize("retain_diagnostics", [False, True])
+def test_builtin_box_exact_trial_membership_keeps_the_full_apply_result(
+    retain_diagnostics: bool,
+) -> None:
+    """Keep the applied box's actual labels and counts when its exact shortcut is correct."""
+    points = np.array([[0.2], [0.6], [0.8]])
+    bounds = Box([0.0], [1.0])
+    result = trim_components(
+        points,
+        [True, True, False],
+        [2],
+        (BoundingBoxRegion(bounds).initialize_from_box(bounds),),
+        ComponentLayout(([0],), 1),
+        passes="single",
+        controls=ComponentTrimmingControls(retain_diagnostics=retain_diagnostics),
+    )
+    np.testing.assert_array_equal(result.regions[0].classify(points).is_inside, [True, True, False])
+    assert result.final_viable_inside == 2
+    assert result.residual_exclusions == 0
+    assert result.diagnostics_generated == 1
+    if retain_diagnostics:
+        assert result.diagnostics[-1].viable_inside == 2
+        assert result.diagnostics[-1].excluded_removed == 1
+    else:
+        assert result.diagnostics == ()
+
+
+def test_exact_proposal_masks_keep_the_applied_boundary_membership() -> None:
+    """Keep a boundary row included by full apply without enforcing a trial shortcut claim.
+
+    The proposal labels the row at 0.6 outside. Full apply includes this boundary row.
+    This represents the permitted rounding difference of the exact proposal-mask path.
+    """
+
+    class BoundaryInterval(_IntervalRegion):
+        """Use proposal masks with a boundary convention different from full apply."""
+
+        @property
+        def exact_proposal_masks(self) -> bool:
+            """Rank proposal masks without calling the optional trial shortcut."""
+            return True
+
+        def propose_trimming(
+            self, samples: ArrayLike, remove_index: int, is_keep: ArrayLike
+        ) -> tuple[np.ndarray, tuple[_UpperLimit, ...]]:
+            """Mark the boundary and larger coordinates outside in one removal column."""
+            del remove_index, is_keep
+            points = np.asarray(samples)
+            return (points[:, 0] >= 0.6)[:, None], (_UpperLimit(0.6),)
+
+        def trial_membership(self, samples: ArrayLike, is_inside: ArrayLike) -> np.ndarray:
+            """Fail if this unused shortcut receives a provider query."""
+            raise AssertionError("the exact proposal-mask path must not query trial_membership")
+
+    points = np.array([[0.2], [0.6], [0.8]])
+    result = trim_components(
+        points,
+        [True, True, False],
+        [2],
+        (BoundaryInterval(Box([0.0], [1.0])),),
+        ComponentLayout(([0],), 1),
+        passes="single",
+    )
+    np.testing.assert_array_equal(result.regions[0].classify(points).is_inside, [True, True, False])
+    assert result.final_viable_inside == 2
+    assert result.diagnostics[-1].viable_inside == 2
+    assert result.diagnostics[-1].excluded_removed == 1
+
+
 def test_exact_cut_tie_keeps_the_first_proposal() -> None:
     """Limits 0.7 and 0.45 both remove 0.8 and keep 0.2, so every count ties.
 

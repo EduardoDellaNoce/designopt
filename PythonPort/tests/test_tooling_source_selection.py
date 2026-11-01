@@ -94,6 +94,7 @@ def test_source_selection_preserves_authored_hidden_files_and_resources(tmp_path
         "src/example/site/style.css",
         "tests/resources/fixture.tar.gz",
         "tests/resources/example.whl",
+        "tests/resources/artifacts/value.txt",
         "tests/resources/.artifacts/value.txt",
     }
     for relative in resources:

@@ -662,8 +662,9 @@ def _apply_component_leanness(
 
     Leanness is one pass of component trimming with a different purpose. It removes the
     evaluated rows that are not useful, in ascending score order, and it protects every
-    evaluated row that is both acceptable and useful. Padding and shape rows are neither
-    removed nor protected. The per-iteration pass (``LeannessPolicy.ALWAYS``) and the final
+    evaluated row that is both acceptable and useful. It uses evaluated rows only: padding
+    and shape rows do not enter, so they cannot change a cut. The per-iteration pass
+    (``LeannessPolicy.ALWAYS``) and the final
     pass (``ALWAYS`` or ``END_ONLY``) both use this function, so both follow one rule.
 
     Parameters
@@ -699,10 +700,14 @@ def _apply_component_leanness(
     measure_seconds : float
         Wall-clock seconds spent measuring the leaner regions.
     """
-    is_remove = ~useful & ~is_padding
-    is_keep = acceptable & useful & ~is_padding
+    evaluated = ~is_padding
+    samples = samples[evaluated]
+    is_remove = ~useful[evaluated]
+    is_keep = acceptable[evaluated] & useful[evaluated]
     orderer = trimming_order if options.trimming_orderer is None else options.trimming_orderer
-    lean_order = orderer(is_remove, score, mode=TrimmingOrderMode.SCORE_ASCENDING, rng=rng)
+    lean_order = orderer(
+        is_remove, score[evaluated], mode=TrimmingOrderMode.SCORE_ASCENDING, rng=rng
+    )
     measure_start: float | None = None
     try:
         lean_regions, diagnostics = _component_leanness_pass(

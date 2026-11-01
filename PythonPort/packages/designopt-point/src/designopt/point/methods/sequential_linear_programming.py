@@ -405,8 +405,9 @@ def sequential_linear_programming(
         Optional ``(linear_program) -> OptimizationResult`` callback for each elastic LP, also
         for the steering LPs. The program has the variables ``[d, t, u, v]``: the step d in
         displacement coordinates, then the elastic variables. A successful result holds them in
-        this order in ``point``; an unsuccessful result stops the run with its status. If
-        omitted, the method uses :func:`simplex` with ``options.simplex_options``.
+        this order in ``point``. An unsuccessful result stops the run with NUMERICAL_ERROR;
+        ``subproblem_failure`` retains its original status and message. If omitted, use
+        :func:`simplex` with ``options.simplex_options``.
     convergence_function : ConstraintConvergence | None
         Optional ``(previous, next, constraints, iteration, tolerance) -> bool``
         callback. previous and next are consecutive scalar objective values;

@@ -672,9 +672,9 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         If true, remove duplicate evidence rows after merging an update with
         prior samples and corner anchors.
     check_redundancy_cadence : int
-        Number of pruning events between detailed-check opportunities, default 10. A pruning
-        event is an update or a pruning growth step of a region with at least two cuts. The
-        counter resets at each opportunity. A smaller cadence removes covered cuts sooner at
+        Number of cut-adding updates with pruning enabled between detailed-check opportunities,
+        default 10. Growth and evidence-only refreshes do not use a cadence slot. The counter
+        resets at each opportunity. A smaller cadence removes covered cuts sooner at
         the cost of more partition proofs. Between proofs the region can keep a cut that other
         cuts cover. Such a cut excludes no point. Its anchor still joins later evidence, and
         growth moves it with the other cuts. The cadence can therefore change later

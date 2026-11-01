@@ -37,6 +37,7 @@ from designopt.core.arrays import (
     BoolArray,
     FloatArray,
     ImmutableArrayRecord,
+    as_float_array,
     as_samples,
     as_vector,
 )
@@ -679,7 +680,8 @@ def box_volumes(lower: ArrayLike, upper: ArrayLike, factors: ArrayLike = 1.0) ->
     lower, upper : array_like
         Finite matrices of shape ``(n_boxes, dimension)`` with ``lower <= upper``.
     factors : float or array_like, default=1.0
-        Nonnegative finite factors: one scalar for every box or one value per box.
+        Real, nonnegative finite factors: one scalar for every box or one value per box.
+        Factors must be valid even when ``n_boxes`` is zero.
 
     Returns
     -------
@@ -691,7 +693,7 @@ def box_volumes(lower: ArrayLike, upper: ArrayLike, factors: ArrayLike = 1.0) ->
     ------
     ValueError
         If the bounds are not finite matrices of equal shape with ``lower <= upper``, or a
-        factor is negative or not finite.
+        factor is complex, negative, not finite, or cannot broadcast to one value per box.
 
     Notes
     -----
@@ -706,9 +708,11 @@ def box_volumes(lower: ArrayLike, upper: ArrayLike, factors: ArrayLike = 1.0) ->
     highs = as_samples(upper, name="upper")
     if lows.shape != highs.shape or np.any(lows > highs):
         raise ValueError("lower and upper must have equal shapes with lower <= upper")
-    scale = np.broadcast_to(np.asarray(factors, dtype=np.float64), (lows.shape[0],))
-    if np.any(~np.isfinite(scale)) or np.any(scale < 0.0):
+    raw_factors = as_float_array(factors, name="factors")
+    # Check supplied values before an empty broadcast can erase an invalid scalar.
+    if np.any(~np.isfinite(raw_factors)) or np.any(raw_factors < 0.0):
         raise ValueError("factors must be nonnegative and finite")
+    scale = np.broadcast_to(raw_factors, (lows.shape[0],))
     zero = (scale == 0.0) | np.any(lows == highs, axis=1)
     fraction, exponent = np.frexp(scale)
     exponent = exponent.astype(np.int64)

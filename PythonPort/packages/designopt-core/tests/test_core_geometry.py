@@ -204,6 +204,20 @@ def test_box_volumes_equal_box_measure_row_by_row() -> None:
     assert_array_equal(box_volumes(lower, upper, factors), expected)
 
 
+@pytest.mark.parametrize("factor", [-1.0, np.nan, np.inf])
+def test_empty_box_batch_rejects_invalid_raw_scalar_factors(factor: float) -> None:
+    """Reject invalid scalar factors before broadcasting them to zero box rows."""
+    with pytest.raises(ValueError, match="factors"):
+        box_volumes(np.empty((0, 1)), np.empty((0, 1)), factors=factor)
+
+
+@pytest.mark.parametrize("factor", [1.0 + 2.0j, 1.0 + 0.0j])
+def test_box_batch_rejects_complex_array_factors(factor: complex) -> None:
+    """Reject a complex factor for one unit interval, including a zero imaginary part."""
+    with pytest.raises(ValueError, match=r"factors.*real"):
+        box_volumes([[0.0]], [[1.0]], factors=np.array([factor]))
+
+
 def test_box_contains_is_the_membership_of_classify_without_scores() -> None:
     """Check box contains is the membership of classify without scores.
 

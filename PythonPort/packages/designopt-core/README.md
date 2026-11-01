@@ -268,6 +268,8 @@ For opposite-sign bounds, it first divides the bounds and the point by `s = max(
 
 `box_volumes(lower, upper, factors=1.0)` measures many boxes at once, one per row, with unit weights and no reference box.
 Each entry equals `box_measure` for that box bit for bit, because the same steps act on all rows together.
+Factors must be real, finite, and nonnegative. They are checked before broadcasting to box rows.
+An empty batch cannot hide invalid scalar factors. Complex factors fail without discarding imaginary components.
 
 `Box.contains(samples)` returns the inclusive membership of `Box.classify` without the violation scores.
 
