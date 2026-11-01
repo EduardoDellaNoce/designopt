@@ -241,9 +241,8 @@ class XRayOptimizationWorkPlan:
 
         No call-time inputs.
 
-        The method reads the optimization work counts and ``hard_deadline_enforced`` from this
-        record.
-        Counts are nonnegative non-Boolean integers; the deadline flag is Boolean.
+        The method reads the optimization work counts from this record.
+        Counts are nonnegative non-Boolean integers.
         Positive ``evaluation_count`` requires positive ``largest_batch_size``. These are planning
         limits, not evidence of completed optimization work.
 

@@ -1483,8 +1483,8 @@ def _nearest_boundary_rows(
 def train_svm_active(
     bottom_up_mapping: BottomUpMapping | Callable[[FloatArray], object],
     design_space: Box,
-    lower_limits: ArrayLike,
-    upper_limits: ArrayLike,
+    lower_limits: ArrayLike | None,
+    upper_limits: ArrayLike | None,
     *,
     iterations: int = 30,
     number_initial_evaluations: int = 10,
