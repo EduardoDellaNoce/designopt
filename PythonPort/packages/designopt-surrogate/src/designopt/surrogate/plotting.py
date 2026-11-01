@@ -1,6 +1,7 @@
 """Plot surrogate training data, validation predictions, sections, and learning progress.
 
-Use observed coordinates and public model predictions to construct each figure.
+The functions use observed coordinates and public model predictions to construct each
+figure.
 Requirement contours or surfaces locate predicted response levels on a bounded grid.
 
 A section varies one design coordinate while fixing the others. A contour joins points
@@ -50,8 +51,8 @@ def _matrix(value: object, name: str) -> np.ndarray:
     Notes
     -----
     Sample-major arrays store one observation per row and one quantity per column.
-    Preserve NaN and infinity so plotting can handle unavailable observations;
-    regression training uses a separate finite-data boundary.
+    The function preserves NaN and infinity so plotting can handle unavailable
+    observations. Regression training uses a separate finite-data boundary.
     """
     array = _real_numeric_array(value, name)
     if array.ndim == 1:
@@ -199,7 +200,7 @@ def plot_cross_validation_predictions(
     measure_names : sequence of str, optional
         One display label per output column. Indexed labels are generated when omitted.
     show_reference_line : bool, default=True
-        Draw a dashed identity line spanning the finite observed and predicted
+        True draws a dashed identity line spanning the finite observed and predicted
         values for each output.
     scatter_options : dict, optional
         Keyword properties overriding the default prediction-point style.
@@ -392,8 +393,7 @@ def plot_top_down_iteration_progress(
     tuple of matplotlib.figure.Figure
         One newly created figure per measure and iteration having a fitted model
         with retained designs. A round without a model update holds no snapshot, so it
-        has no figure.
-        Absent model snapshots raise ValueError.
+        has no figure. Absent model snapshots raise ValueError.
 
     Raises
     ------
@@ -409,12 +409,12 @@ def plot_top_down_iteration_progress(
     snapshot predicts ``interpolation_points**2`` or ``isosurface_points**3`` grid
     designs once, and the cache keeps these predictions until the call returns.
 
-    Use each retained pre-update model to predict finite response limits over the
-    selected plotting domain. Show its training designs and that iteration's new
-    evaluations. Sparse or missing snapshots cannot reconstruct every requested
-    boundary. Reuse each record's grid and complete prediction across output plots.
-    Storing these intermediate results for reuse is caching; it avoids repeated
-    predictions within this plotting call.
+    The function uses each retained pre-update model to predict finite response limits
+    over the selected plotting domain. It shows the training designs of the model and the
+    new evaluations of that iteration. Sparse or missing snapshots cannot reconstruct
+    every requested boundary. The function reuses each record's grid and complete
+    prediction across output plots. Storing these intermediate results for reuse is
+    caching; it avoids repeated predictions within this plotting call.
 
     An isosurface contains points with the same response value. Marching tetrahedra
     splits grid cells into four-corner solids.

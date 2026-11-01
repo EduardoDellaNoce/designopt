@@ -1,6 +1,7 @@
 """Fit and query linear least-squares response models.
 
-Fit one coefficient matrix to paired design and response rows, with optional weights.
+The module fits one coefficient matrix to paired design and response rows, with optional
+weights.
 Prediction multiplies the design basis by the fitted coefficients.
 This module depends on core arrays and shared prediction and training interfaces.
 
@@ -31,7 +32,7 @@ class LinearSurrogate:
     Parameters
     ----------
     include_intercept : bool, default=True
-        Add a constant column to the design matrix.
+        True adds a constant column to the design matrix.
 
     Attributes
     ----------
@@ -89,14 +90,17 @@ class LinearSurrogate:
 
         Notes
         -----
-        Build the linear design matrix with the configured intercept. Apply observation
-        or matrix weights, then solve least squares for all output coefficients.
-        Vector weights are rescaled so the mean positive weight is 1, and matrix weights
-        are divided by their largest magnitude. A common positive factor does not change
-        the weighted least-squares solution. A weight matrix ``W`` enters through a factor
-        ``R = sqrt(diag(eigenvalues)) @ eigenvectors.T`` with ``R^T R = W``, so the fit
-        minimizes ``r^T W r`` for each output residual ``r``. When the weighted design matrix is
-        rank deficient, :func:`numpy.linalg.lstsq` returns the minimum-norm solution.
+        The method builds the linear design matrix with the configured intercept. It
+        applies observation or matrix weights, then solves least squares for all output
+        coefficients. Vector weights are rescaled so the mean positive weight is 1, and
+        matrix weights are divided by their largest magnitude. A common positive factor
+        does not change the weighted least-squares solution.
+
+        A weight matrix ``W`` enters through a factor
+        ``R = sqrt(diag(eigenvalues)) @ eigenvectors.T`` with ``R^T R = W``. The fit
+        therefore minimizes ``r^T W r`` for each output residual ``r``. When the weighted
+        design matrix is rank deficient, :func:`numpy.linalg.lstsq` returns the
+        minimum-norm solution.
 
         Matrix weights pass two tolerance checks after the division by the largest
         magnitude. The symmetry check accepts ``||W - W^T||_F <= 1e-12 * max(1, ||W||_F)``
@@ -269,15 +273,15 @@ class LinearSurrogate:
         RuntimeError
             If the model has not been fitted.
         ValueError
-            If the queries are not finite, their width differs from the fitted width, or
-            the product overflows float64 (``"prediction mean is not finite: ..."``).
+            If the queries are not finite. If their width differs from the fitted width.
+            If the product overflows float64 (``"prediction mean is not finite: ..."``).
 
         Notes
         -----
-        Multiply the query design matrix, including any fitted intercept column, by the
-        fitted coefficient matrix. Linear predictions do not supply uncertainty. The
-        NumPy overflow warning of the product is suppressed, so the owned error of
-        :class:`Prediction` is the only overflow signal.
+        The method multiplies the query design matrix, including any fitted intercept
+        column, by the fitted coefficient matrix. Linear predictions do not supply
+        uncertainty. The NumPy overflow warning of the product is suppressed, so the owned
+        error of :class:`Prediction` is the only overflow signal.
         """
         if self.coefficients is None or self.design_samples is None:
             raise RuntimeError("the surrogate has not been fitted")

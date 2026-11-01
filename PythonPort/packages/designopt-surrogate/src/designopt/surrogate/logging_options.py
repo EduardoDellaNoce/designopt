@@ -1,6 +1,6 @@
 """Resolve logging settings and write progress records for surrogate learning workflows.
 
-Convert named or numeric severities to logging levels.
+The module converts named or numeric severities to logging levels.
 None and off disable progress records without changing the selected learning workflow.
 
 Copyright 2026 Eduardo Rodrigues Della Noce

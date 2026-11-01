@@ -100,8 +100,8 @@ def plot_classifier_decision_boundary_2d(
 
     Notes
     -----
-    Query signed scores on a uniform rectangular grid. Draw a contour only when the
-    sampled score range reaches the selected level.
+    The function queries signed scores on a uniform rectangular grid. It draws a contour
+    only when the sampled score range reaches the selected level.
 
     A contour joins points at the selected decision-score level. The first score-column
     index is zero.
@@ -331,9 +331,9 @@ def plot_classifier_training_data_2d(
     Raises
     ------
     ValueError
-        If ``training_samples`` is not a finite real matrix with two columns, if the
-        label count differs from the row count, or if the support vectors are not
-        real, are not finite, or cannot form rows of two columns.
+        If ``training_samples`` is not a finite real matrix with two columns. If the
+        label count differs from the row count. If the support vectors are not real, are
+        not finite, or cannot form rows of two columns.
 
     Notes
     -----
@@ -417,9 +417,9 @@ def plot_classifier_training_data_3d(
     Raises
     ------
     ValueError
-        If ``training_samples`` is not a finite real matrix with three columns, if the
-        label count differs from the row count, or if the support vectors are not
-        real, are not finite, or cannot form rows of three columns.
+        If ``training_samples`` is not a finite real matrix with three columns. If the
+        label count differs from the row count. If the support vectors are not real, are
+        not finite, or cannot form rows of three columns.
 
     Notes
     -----

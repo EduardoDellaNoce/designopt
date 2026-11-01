@@ -1,7 +1,8 @@
 """Plot predicted requirement boundaries with up to three free design coordinates.
 
-Predict on a bounded grid and locate the requested response level.
-Use interpolation for line crossings, contours for planes, and tetrahedral subdivision for surfaces.
+The module predicts on a bounded grid and locates the requested response level.
+It uses interpolation for line crossings, contours for planes, and tetrahedral subdivision
+for surfaces.
 
 A level set contains points with the same predicted response. In three dimensions, that
 set forms an isosurface.

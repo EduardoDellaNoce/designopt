@@ -1,6 +1,6 @@
 """Fit independent nonlinear least-squares models for each response output.
 
-Predict with fitted parameters or an explicitly reported linear fallback.
+The module predicts with fitted parameters or an explicitly reported linear fallback.
 Numerical failures or optimizer nonconvergence can permit fallback.
 Malformed callbacks and configuration errors propagate instead.
 This module depends on core arrays and shared model interfaces.
@@ -55,8 +55,8 @@ def quadratic_response(parameters: FloatArray, design_samples: FloatArray) -> Fl
 
     Notes
     -----
-    Evaluate the intercept, independent first powers, and independent squares. This
-    response form contains no cross-variable products.
+    The function evaluates the intercept, independent first powers, and independent
+    squares. This response form contains no cross-variable products.
 
     The intercept is a constant. Each linear coefficient multiplies one coordinate; each
     quadratic coefficient multiplies its square.
@@ -76,12 +76,11 @@ def quadratic_response(parameters: FloatArray, design_samples: FloatArray) -> Fl
 class NonlinearSurrogate:
     """Fit a separate nonlinear least-squares model to each output.
 
-    The default model is the intercept-plus-linear-plus-quadratic
-    response. A failed nonlinear fit can either raise or use a transparent
-    linear least-squares fallback for that output. Only numerical arithmetic
-    failures or explicit optimizer nonconvergence permit fallback; malformed
-    callback outputs, configuration errors, and other callback exceptions
-    propagate.
+    The default model is an intercept-plus-linear-plus-quadratic response. A failed
+    nonlinear fit can either raise or use a transparent linear least-squares fallback
+    for that output. Only numerical arithmetic failures or explicit optimizer
+    nonconvergence permit fallback; malformed callback outputs, configuration errors,
+    and other callback exceptions propagate.
 
     Parameters
     ----------
@@ -89,8 +88,9 @@ class NonlinearSurrogate:
         Response callback with signature ``model_function(parameters, design_samples)``.
         Parameters form a vector of shape ``(n_parameters,)``. Design samples have shape
         ``(n_samples, n_dimensions)`` in original design coordinates.
-        Return one finite real response per row, with shape ``(n_samples,)`` or
-        ``(n_samples, 1)``. The same callback is fitted separately to each output.
+        The callback returns one finite real response per row, with shape
+        ``(n_samples,)`` or ``(n_samples, 1)``. The same callback is fitted separately to
+        each output.
         The default contains an intercept, each coordinate, and each coordinate's square.
         It contains no cross-variable products.
     initial_parameters : ndarray, sequence of ndarray, or None, default=None
@@ -116,19 +116,20 @@ class NonlinearSurrogate:
         ``loss`` raises SciPy's own ``ValueError`` when :meth:`fit` runs; it never triggers
         the fallback. A custom ``optimizer`` receives the options unchanged.
     fit_failure_action : {"fallback", "error"}, default="fallback"
-        Use an intercept-plus-linear ordinary least-squares fallback after permitted
-        numerical failure or optimizer nonconvergence, or raise the failure.
-        Fallback always minimizes squared residuals, including when the nonlinear fit
+        ``"fallback"`` uses an intercept-plus-linear ordinary least-squares fallback
+        after permitted numerical failure or optimizer nonconvergence. ``"error"`` raises
+        the failure. Fallback always minimizes squared residuals, including when the nonlinear fit
         requests a different loss. ``used_fallback``, ``fit_failures``, and
         ``fit_failure_kinds`` report each output's result.
     optimizer : callable or None, default=None
         Optional optimizer replacing :func:`scipy.optimize.least_squares`.
-        Receive ``optimizer(residual, initial, **least_squares_options)`` once per output.
-        The residual callback returns prediction minus observation for each training row.
-        Return a result with ``success``, a finite parameter vector ``x`` with the shape of
-        ``initial``, and failure ``message``. A vector of another shape, or a complex or
-        nonnumeric vector, raises ValueError under either ``fit_failure_action`` and
-        whatever ``success`` reports. None uses SciPy's optimizer.
+        The model calls ``optimizer(residual, initial, **least_squares_options)`` once
+        per output. The residual callback returns prediction minus observation for each
+        training row. The optimizer returns a result with ``success``, a finite parameter
+        vector ``x`` with the shape of ``initial``, and failure ``message``. A vector of
+        another shape, or a complex or nonnumeric vector, raises ValueError under either
+        ``fit_failure_action`` and whatever ``success`` reports. None uses SciPy's
+        optimizer.
 
     Attributes
     ----------
@@ -197,12 +198,13 @@ class NonlinearSurrogate:
 
         No call-time inputs.
 
-        Read ``model_function``, optional ``initial_parameters``, ``fit_failure_action``,
-        and ``least_squares_options``. Require a callable model and explicit initial
-        parameters for a custom model. The failure action is fallback or error. Options
-        have supported string keys; supplied ftol, xtol, gtol, and f_scale are positive
-        finite. Copy the option mapping. SciPy validates remaining solver choices at fit
-        time, so construction does not establish that a nonlinear fit will succeed.
+        The method reads ``model_function``, the optional ``initial_parameters``,
+        ``fit_failure_action``, and ``least_squares_options``. It requires a callable
+        model and explicit initial parameters for a custom model. The failure action is
+        fallback or error. Options have supported string keys; supplied ftol, xtol,
+        gtol, and f_scale are positive finite. The method copies the option mapping.
+        SciPy validates remaining solver choices at fit time, so construction does not
+        establish that a nonlinear fit will succeed.
 
         Returns
         -------
@@ -317,9 +319,10 @@ class NonlinearSurrogate:
 
         Notes
         -----
-        Fit a parameter vector separately for each output. Numerical arithmetic failures
-        or completed optimizer nonconvergence can use the configured linear fallback.
-        Validate callback outputs before committing any replacement fitted state.
+        The method fits a parameter vector separately for each output. Numerical
+        arithmetic failures or completed optimizer nonconvergence can use the configured
+        linear fallback. The method validates callback outputs before it commits any
+        replacement fitted state.
         A parameter vector of another shape does not describe the model that the initial
         parameters describe. Installing it would replace the prior fit with parameters
         that ``model_function`` can reject at prediction, so the fit raises first.

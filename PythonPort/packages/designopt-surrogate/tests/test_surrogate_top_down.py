@@ -477,7 +477,7 @@ def test_top_down_trains_on_finite_rows_and_records_a_rejected_design() -> None:
     The response is 1 + 2x, except +Inf at the rejected design 0.6. The round evaluates 0.3 and 0.6.
     The linear model update leaves the rejected row out, so the training data hold 0, 1, and 0.3.
     The round record and the ledger keep the rejected design with its raw +Inf response. The fit
-    response and drops the row from the fit.
+    drops that row.
 
     Regression: Prevent rejected new designs from entering regression fits or disappearing from
     raw records and the ledger.
@@ -1496,8 +1496,8 @@ def test_point_prediction_route_with_its_default_model_fits_the_limit_contour() 
     Notes
     -----
     The route uses its default model, a cascade-forward network with 10 hidden units, and its
-    default 10 initial designs and 30 rounds. The test pins 1000 candidates per route, the pool with
-    which the tolerance was calibrated, so it stays fast; the default pool of one million
+    default 10 initial designs and 30 rounds. The test pins 1000 candidates per route, the pool
+    with which the tolerance was calibrated, so it stays fast. The default pool of one million
     candidates resolves the boundary more finely but costs more. With these settings, the contour
     error of seeds 0 to 5 stays below 0.04 at both the minimum and the locked dependency versions. A
     smaller network or fewer rounds missed the tolerance for some seeds at the minimum versions. The

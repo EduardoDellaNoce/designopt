@@ -405,7 +405,7 @@ def test_cross_validation_keeps_zero_entries_when_each_fold_has_positive_mass() 
 def test_model_selection_forwards_score_options_to_the_custom_loss() -> None:
     """Apply custom loss settings to aligned prediction rows.
 
-    No inputs. Return None after checking a scaled absolute-error loss.
+    No inputs. The test returns None after checking a scaled absolute-error loss.
     Regression: A custom scorer must receive score_options unchanged.
     """
 

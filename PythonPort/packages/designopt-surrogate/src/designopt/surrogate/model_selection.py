@@ -1,7 +1,7 @@
 """Select Gaussian process families with explicit validation partitions and scoring.
 
-Fit on training partitions and predict held-out rows in their original order.
-Minimize the configured loss in original response units.
+The module fits on training partitions and predicts held-out rows in their original order.
+It minimizes the configured loss in original response units.
 Default partitions and scores are deterministic (reproducible for the same inputs) and
 unweighted.
 
@@ -68,8 +68,9 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
     scores one output at a time. A weight across outputs would not change any
     selection, so the policy has none.
 
-    Keep grouped observations in the same held-out fold. Reconstruct predictions in
-    original row order before scoring, so observation weights remain aligned.
+    The policy keeps grouped observations in the same held-out fold. It reconstructs
+    predictions in original row order before scoring, so observation weights remain
+    aligned.
 
     A fold is a group of observations withheld from fitting and then used to assess the
     model. Comparing results across these fits is cross-validation.
@@ -91,10 +92,11 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
 
         No call-time inputs.
 
-        Read optional ``partition``, ``splitter``, ``scorer``, and ``score_options``.
-        A fixed partition and a splitter are mutually exclusive. Scoring options require
-        a scorer. Copy retained data into read-only storage. This check prevents ambiguous
-        validation routing; it does not execute a split or estimate generalization error.
+        The method reads the optional ``partition``, ``splitter``, ``scorer``, and
+        ``score_options``. A fixed partition and a splitter are mutually exclusive.
+        Scoring options require a scorer. The method copies retained data into read-only
+        storage. This check prevents ambiguous validation routing; it does not execute a
+        split or estimate generalization error.
 
         Returns
         -------
@@ -197,8 +199,9 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
         Raises
         ------
         ValueError
-            If the matrices are not finite and aligned, the weight vector is misaligned,
-            negative, non-finite, or all zero, or the loss is not a finite scalar.
+            If the matrices are not finite and aligned. If the weight vector is
+            misaligned, negative, non-finite, or all zero. If the loss is not a finite
+            scalar.
 
         Notes
         -----

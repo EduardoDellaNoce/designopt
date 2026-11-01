@@ -128,8 +128,8 @@ class CrossValidationResult(ImmutableArrayRecord):
 
     Notes
     -----
-    Fold metrics remain available through ``fold_metrics`` in either mode. The compact
-    output keeps the same result type.
+    Fold metrics remain available through ``fold_metrics`` in either mode, so the result
+    type does not change.
 
     An out-of-fold prediction comes from a model trained without that observation's
     validation group.
@@ -207,9 +207,8 @@ class UncertaintyValidationIteration(ImmutableArrayRecord):
     evaluated_samples : ndarray of shape (n_batch, n_dimensions)
         Candidates evaluated in this batch.
     performance, physical_feasibility : ndarray or None
-        Bottom-up performance and physical feasibility measures of the batch. None when the mapping
-        did not return
-        the group.
+        Bottom-up performance and physical feasibility measures of the batch. None when
+        the mapping did not return the group.
     response_metadata : object or None
         Response metadata of the batch.
     predicted_deficit : ndarray of shape (n_batch, n_outputs)
@@ -343,11 +342,11 @@ def cross_validate(
         Balanced fold count or one positive fold label per sample. Arbitrary
         labels are normalized in first-appearance order.
     save_only_performance_metrics : bool, default=False
-        Omit the data-heavy :class:`CrossValidationFold` records when true;
-        aggregate and per-fold metrics are still retained. Each fold record copies
-        the training and validation data and keeps its fitted model, so the records
-        store about ``8 * number_of_folds * n_samples * (n_dimensions + n_outputs)``
-        bytes of arrays plus the fold models.
+        True omits the data-heavy :class:`CrossValidationFold` records; aggregate and
+        per-fold metrics are still retained. Each fold record copies the training and
+        validation data and keeps its fitted model. The records therefore store about
+        ``8 * number_of_folds * n_samples * (n_dimensions + n_outputs)`` bytes of arrays
+        plus the fold models.
     shuffle : bool, default=True
         Randomize sample order before assigning balanced scalar-count folds.
         Explicit assignment vectors are never shuffled.
@@ -373,7 +372,7 @@ def cross_validate(
         Row-associated fitting data selected with each training fold.
     fit_adapter : callable, optional
         Receives (model, designs, measures, training_weights, fit_metadata) and
-        returns the fitted model. Use for metadata beyond built-in adapters.
+        returns the fitted model. Use it for metadata beyond built-in adapters.
     n_predictors : int, optional
         Predictor count excluding the intercept. Omission uses the fitted
         model's ``n_predictors`` when available; otherwise adjusted R-squared
@@ -389,17 +388,18 @@ def cross_validate(
     Raises
     ------
     ValueError
-        If the data are not finite paired matrices, the partition is invalid, the
-        weights are misaligned or invalid, a fold has no positive diagnostic weight,
-        ``logging_level`` is invalid, or a fold prediction is malformed.
+        If the data are not finite paired matrices. If the partition is invalid. If the
+        weights are misaligned or invalid. If a fold has no positive diagnostic weight.
+        If ``logging_level`` is invalid. If a fold prediction is malformed.
     TypeError
         If ``save_only_performance_metrics`` is not Boolean.
 
     Notes
     -----
-    Assign or validate folds, fit each training subset, and write held-out predictions
-    back to their original rows. Subset training weights and diagnostic weights
-    independently. Fit a final model to all observations after validation.
+    The function assigns or validates folds, fits each training subset, and writes
+    held-out predictions back to their original rows. It subsets training weights and
+    diagnostic weights independently. After validation, it fits a final model to all
+    observations.
 
     A scalar partition specification creates that many balanced folds. A
     one-dimensional integer specification assigns each sample to a fold;
@@ -600,8 +600,9 @@ def _frozen_conversion(
     -----
     A deficit measures response violation relative to its requirement limits.
     Inferring separate divisors for observations and predictions would change their scale.
-    Resolve the divisor from the observed reference once, then reuse it for both scores.
-    This keeps classification comparisons and error thresholds in common normalized units.
+    The function resolves the divisor from the observed reference once, then reuses it
+    for both scores. This keeps classification comparisons and error thresholds in
+    common normalized units.
     An evaluated measure of ``+inf`` is the bottom-up model's rejection signal, so the policy
     rejects it in every column, whatever the limits. Predictions and retained training
     measures are finite, so this rule changes only evaluated deficits. The returned policy
@@ -646,9 +647,9 @@ def validate_uncertainty_threshold(
         Inclusive measure limits accepted by :func:`measure_to_deficit`; NaN
         retains its unavailable-limit marker semantics.
     conversion_policy : DeficitConversionPolicy, optional
-        Normalization and directional limit weights. If supplied, override the limit
-        arguments. Freeze normalization to the observed reference. The policy used and
-        returned sets ``reject_positive_infinity=True``.
+        Normalization and directional limit weights. If supplied, it overrides the limit
+        arguments. The function freezes normalization to the observed reference. The
+        policy used and returned sets ``reject_positive_infinity=True``.
     scoring_policy : DeficitScoringPolicy, optional
         Requirement weights and aggregation applied to every data source.
     normalization_reference : ndarray, optional
@@ -667,14 +668,14 @@ def validate_uncertainty_threshold(
     Raises
     ------
     ValueError
-        If the designs are not finite, the measures contain NaN or are misaligned, the
-        prediction is malformed or has another shape, or a policy rejects the data.
+        If the designs are not finite. If the measures contain NaN or are misaligned. If
+        the prediction is malformed or has another shape. If a policy rejects the data.
 
     Notes
     -----
-    Convert observed and predicted measures using one fixed normalization reference,
-    then compare inclusive classifications. Take the largest absolute predicted score
-    among errors. No observed error leaves the threshold unavailable.
+    The function converts observed and predicted measures using one fixed normalization
+    reference, then compares inclusive classifications. It takes the largest absolute
+    predicted score among errors. No observed error leaves the threshold unavailable.
 
     A missing threshold means no error boundary was observed. It does not imply
     that unchecked predictions are reliable. Use physical evaluation by default
@@ -766,17 +767,17 @@ def find_uncertainty_score(
     ----------
     bottom_up_mapping : BottomUpMapping or callable
         Evaluator used for a bounded score-stratified candidate subset. Available
-        performance and physical feasibility measures must be real and contain no NaN. Signed
-        infinities retain
-        their physical-response meaning; predictions and training data stay finite.
+        performance and physical feasibility measures must be real and contain no NaN.
+        Signed infinities retain their physical-response meaning; predictions and
+        training data stay finite.
     model : RetainedPredictionModel
         Fitted model retaining aligned training designs and measures.
     lower_limits, upper_limits : array_like
         Inclusive limits used consistently for training, predicted, and
         evaluated deficits.
     measure_choice : str or int, default="solution"
-        Select performance/solution measures (``1``) or physical-feasibility
-        measures (``2``) from bottom-up evaluations.
+        ``1`` selects performance/solution measures and ``2`` selects physical
+        feasibility measures from bottom-up evaluations.
     sampling_function : BoxSamplingFunction, optional
         Candidate generator receiving the sampling box (the relaxed training-data box,
         or ``validation_region``), requested count, generator, and sampling options.
@@ -798,9 +799,9 @@ def find_uncertainty_score(
         NaN. No observed misclassification returns threshold None and an explicit
         status. The default limits cost; it is not a statistical guarantee.
     conversion_policy : DeficitConversionPolicy, optional
-        Normalization and directional limit weights. If supplied, override the limit
-        arguments. Freeze normalization to the observed reference. The policy used and
-        returned sets ``reject_positive_infinity=True``.
+        Normalization and directional limit weights. If supplied, it overrides the limit
+        arguments. The function freezes normalization to the observed reference. The
+        policy used and returned sets ``reject_positive_infinity=True``.
     scoring_policy : DeficitScoringPolicy, optional
         Requirement weights and aggregation applied to every data source.
     normalization_reference : ndarray, optional
@@ -824,31 +825,32 @@ def find_uncertainty_score(
     Raises
     ------
     ValueError
-        If a count is not a positive integer, ``measure_choice`` names no response
-        group, the model data, sampler output, predictions, or mapping outputs are
-        invalid, the evaluated and predicted widths differ, or ``validation_region``
+        If a count is not a positive integer. If ``measure_choice`` names no response
+        group. If the model data, sampler output, predictions, or mapping outputs are
+        invalid. If the evaluated and predicted widths differ. If ``validation_region``
         has another dimension than the training designs.
     TypeError
         If the mapping result has an unsupported form.
 
     Notes
     -----
-    Sort candidates by absolute predicted score and evaluate bounded, evenly spaced
-    ranks. Compare observed and predicted labels on the shared score scale without
-    assuming errors vary monotonically.
+    The function sorts candidates by absolute predicted score and evaluates bounded,
+    evenly spaced ranks. It compares observed and predicted labels on the shared score
+    scale without assuming errors vary monotonically.
 
     Up to ``maximum_evaluations`` (default 500) evenly spaced ranks are evaluated.
     For ``n`` candidates and ``m = min(maximum_evaluations, n)`` checks, the checked
     one-based ranks are ``round(linspace(1, n, m))``, rounded half away from zero.
-    Rounding selects the rank nearest each evenly spaced position, so the
-    checks cover small and large absolute scores symmetrically. Truncation would shift
-    every check toward smaller absolute scores. Equal rounded ranks are checked once.
-    Every candidate is checked when the pool fits that budget. The threshold is the
-    maximum observed error score, or None if none is observed, consistent with the
-    standalone validator. An unavailable threshold must not imply trust: use physical
-    evaluation by default. Any empirical trust policy requires an explicit caller
-    decision. Unchecked NaN rows report coverage explicitly. This finite-sample
-    diagnostic does not certify unsampled designs.
+    Rounding selects the rank nearest each evenly spaced position, so the checks cover
+    small and large absolute scores symmetrically. Truncation would shift every check
+    toward smaller absolute scores. Equal rounded ranks are checked once.
+    Every candidate is checked when the pool fits that budget.
+
+    The threshold is the maximum observed error score, or None if none is observed,
+    consistent with the standalone validator. An unavailable threshold must not imply
+    trust: use physical evaluation by default. Any empirical trust policy requires an
+    explicit caller decision. Unchecked NaN rows report coverage explicitly. This
+    finite-sample diagnostic does not certify unsampled designs.
 
     Score stratification selects evenly spaced positions across ordered absolute
     predicted scores.
@@ -859,8 +861,8 @@ def find_uncertainty_score(
     responses.
     Monotone errors would change in only one direction with score rank; this search
     makes no such assumption.
-    Store evaluated candidate scores and labels for later reuse. This is caching:
-    already evaluated rows avoid another expensive evaluator call.
+    The search stores evaluated candidate scores and labels for later reuse. This is
+    caching: already evaluated rows avoid another expensive evaluator call.
     """
 
     for name, value in (
@@ -908,8 +910,8 @@ def find_uncertainty_score(
     evaluated_score = np.full(number_candidate_samples, np.nan, dtype=float)
     evaluated_label = np.full(number_candidate_samples, np.nan, dtype=float)
     records: list[UncertaintyValidationIteration] = []
-    # Evenly spaced one-based ranks, rounded half away from zero,
-    # then converted to zero-based indices. NumPy rint rounds half to even instead.
+    # Evenly spaced one-based ranks, rounded half away from zero, then converted to
+    # zero-based indices. NumPy rint rounds half to even instead.
     coverage = np.unique(
         np.floor(
             np.linspace(

@@ -51,7 +51,8 @@ Result = TopDownActiveLearningResult | BayesianUncertaintyResult | SvmActiveLear
 class ResponseModel:
     """Retain observations and predict y = x in every output with unit uncertainty.
 
-    Update changes this model in place, so only an independent copy keeps earlier state.
+    The ``update`` method changes this model in place, so only an independent copy keeps
+    earlier state.
     """
 
     def __init__(self) -> None:
@@ -430,9 +431,9 @@ def test_regression_workflows_fit_only_the_finite_selected_rows(workflow: str) -
     Notes
     -----
     The initial designs are 0.25, 0.5, and 0.75. The selected performance is x, except +Inf at the
-    rejected design 0.75. The linear model fits the two finite rows, and the initial records keep
+    rejected design 0.75. The training step drops the infinite row, so the linear model fits the
     two finite rows. The initial records keep +Inf. The unused physical feasibility measures
-    keeps its signed infinities. A batch whose selected values are all infinite has no finite row,
+    keep their signed infinities. A batch whose selected values are all infinite has no finite row,
     so the fit raises.
 
     Regression: Prevent selected infinite rejection signals from entering regression fits or
@@ -1011,8 +1012,8 @@ def test_top_down_continues_after_a_round_without_novel_designs() -> None:
 
     Notes
     -----
-    The top-down cadences can change the sampler and every round draws new candidates, so an empty
-    round keeps its record and the run continues. Only the iteration count ends this
+    The top-down cadences can change the sampler, and every round draws new candidates. An empty
+    round therefore keeps its record, and the run continues. Only the iteration count ends this
     run.
 
     Regression: Prevent top-down learning from stopping before a later cadence can find novel

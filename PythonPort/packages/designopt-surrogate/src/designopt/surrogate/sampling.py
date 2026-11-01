@@ -1,13 +1,12 @@
 """Select active-learning candidates near response limits or within predicted regions.
 
-Use random pools, bounded line searches, or acquisition optimization.
+The samplers use random pools, bounded line searches, or acquisition optimization.
 Each regional sampler returns a ``CandidateSelection``: the selected design and the evidence
 of how it was chosen.
 Maximin selection prefers the candidate farthest from its nearest observed design.
 A random pool of ``n`` candidates in ``d`` dimensions stores about ``8 * n * (4 * d + 8)``
 bytes while it is ranked. Choose the candidate count with this cost in mind. Without an
-explicit count, the random and line-search samplers use :func:`default_candidate_count`,
-a pool size bounded by an estimated memory budget.
+explicit count, the random and line-search samplers use :func:`default_candidate_count`.
 
 An acquisition function assigns each design a score for choosing the next expensive
 evaluation.
@@ -485,16 +484,16 @@ def default_candidate_count(n_dimensions: int) -> int:
     Notes
     -----
     The random and line-search samplers use this count when their candidate count is
-    omitted. A larger pool resolves the predicted
-    response boundary more finely. Its prediction work and memory grow in proportion to the
-    count, so this default is a thorough, not a cheap, search.
+    omitted. A larger pool resolves the predicted response boundary more finely. Its
+    prediction work and memory grow in proportion to the count, so this default is a
+    thorough, not a cheap, search.
 
-    The formula estimates ``3 * d + 8`` doubles of storage per candidate; ``53_687_091``
-    doubles are 80 percent of 512 MiB. The samplers store about ``4 * d + 8`` doubles per
-    candidate while they rank the pool, so a default pool can use up to one third more
-    memory than that estimate, about 546 MiB at most. Neither estimate includes model
-    or callback workspace. The count is a default, not a cap: an explicit count can be
-    larger.
+    The rule estimates ``3 * d + 8`` doubles of storage per candidate;
+    ``53_687_091`` doubles are 80 percent of 512 MiB. The Python samplers store about
+    ``4 * d + 8`` doubles per candidate while they rank the pool. A default Python pool
+    can therefore use up to one third more memory than that estimate, about 546 MiB at
+    most. Neither estimate includes model or callback workspace. The count is a default,
+    not a cap: an explicit count can be larger.
     """
     dimension = validate_integer(n_dimensions, "n_dimensions", minimum=1)
     count = min(1_000_000, 53_687_091 // (3 * dimension + 8))
@@ -744,8 +743,9 @@ def _region_membership_and_margin(
     Returns
     -------
     ndarray of bool
-        Inclusive membership between two limits. With only an upper limit, select
-        values strictly above it. With only a lower limit, select values below it.
+        Inclusive membership between two limits. With only an upper limit, members are
+        the values strictly above it. With only a lower limit, members are the values
+        below it.
     ndarray
         Positive interior distance, zero at the boundary, and negative exterior distance.
         Distances have the same units and shape as ``measure``.
@@ -771,8 +771,8 @@ def _region_membership_and_margin(
 
     ``sample_exploration_optimal_acquisition`` also applies this rule to its optimized
     designs. Its optimizer works with the closed condition ``r(x) <= 0``, because a
-    constrained optimum need not exist on an open set, but the reported membership and
-    the ranking use this rule.
+    constrained optimum need not exist on an open set. The reported membership and the
+    ranking use this rule.
     """
     if lower_limit is None and upper_limit is None:
         raise ValueError("an exploration region requires at least one limit")
@@ -807,8 +807,9 @@ def _margin_to_limits(measure: FloatArray, lower: float, upper: float) -> FloatA
     Notes
     -----
     ``measure_normalization_factor`` supplies one common divisor for the selected response.
-    Use a positive finite limit span first.
-    If that scale is unusable, try absolute upper limit, then absolute lower limit, then one.
+    The divisor first uses a positive finite limit span.
+    If that scale is unusable, it tries the absolute upper limit, then the absolute lower
+    limit, then one.
     This call leaves observation-based normalization disabled.
     A common divisor lets cutoff tolerances compare candidate proximity without units.
     The nearer limit controls the distance because either boundary can change feasibility.
@@ -831,7 +832,8 @@ def _cutoff(margin: FloatArray, minimum: float, maximum: float) -> NDArray[np.bo
     -------
     ndarray of bool
         Selection mask with the shape of ``margin`` and at least one selected entry.
-        If no margin meets the maximum cutoff, select the smallest valid margin.
+        If no margin meets the maximum cutoff, the mask selects the smallest valid
+        margin.
 
     Raises
     ------
@@ -840,9 +842,10 @@ def _cutoff(margin: FloatArray, minimum: float, maximum: float) -> NDArray[np.bo
 
     Notes
     -----
-    Begin at the minimum cutoff and increase it tenfold until a candidate qualifies.
-    Stop at the maximum cutoff. The nearest valid candidate supplies a final fallback.
-    This preserves a useful proposal when a sampled pool misses a narrow boundary region.
+    The function begins at the minimum cutoff and increases it tenfold until a candidate
+    qualifies. It stops at the maximum cutoff. The nearest valid candidate supplies a
+    final fallback. This preserves a useful proposal when a sampled pool misses a narrow
+    boundary region.
     """
     if not np.isfinite(minimum) or minimum <= 0 or not np.isfinite(maximum) or maximum <= 0:
         raise ValueError("cutoff tolerances must be positive and finite")
@@ -949,7 +952,6 @@ def sample_limit_random(
     acquisition_parameters : int, mapping, or None, default=None
         Positive candidate count or mapping containing ``NumberOfCandidates``. None
         selects :func:`default_candidate_count` of the design dimension.
-        default.
     sampling_function : callable
         Candidate sampler receiving a box, count, and generator.
     sampling_options : mapping, optional
@@ -986,26 +988,30 @@ def sample_limit_random(
     ------
     ValueError
         If the candidate count, limits, cutoffs, growth rate, model data, ledger, or
-        sampler output is invalid, or no candidate has a finite nonnegative margin.
+        sampler output is invalid. If no candidate has a finite nonnegative margin.
     TypeError
         If ``measure_index`` or the candidate count is not an integer.
 
     Notes
     -----
-    Grow and clip the training box, predict a candidate pool, and retain designs near
-    either requested limit. Apply the adaptive cutoff, then maximize distance to the nearest
-    training design.
+    The function grows and clips the training box, predicts a candidate pool, and
+    retains designs near either requested limit. It applies the adaptive cutoff, then
+    maximizes distance to the nearest training design.
 
-    Divide absolute predicted-response distance to the nearer limit by
+    The function divides the absolute predicted-response distance to the nearer limit by
     ``measure_normalization_factor``. Cutoff values therefore have no response units.
     The divisor first uses a positive finite limit span.
-    If that scale is unusable, try absolute upper limit, then absolute lower limit, then one.
+    If that scale is unusable, it tries the absolute upper limit, then the absolute lower
+    limit, then one.
     Observation-based normalization is disabled for this calculation.
-    Start at ``minimum_tolerance_cutoff``.
-    If no candidate qualifies, increase the threshold tenfold, without exceeding
-    ``maximum_tolerance_cutoff``. If none meets that maximum, select the nearest valid candidate.
-    The maximum bounds threshold expansion. It does not bound the returned candidate's distance.
-    This fallback preserves a proposal when the candidate pool misses a narrow boundary region.
+    The cutoff starts at ``minimum_tolerance_cutoff``.
+    If no candidate qualifies, the function increases the threshold tenfold, without
+    exceeding ``maximum_tolerance_cutoff``. If none meets that maximum, it selects the
+    nearest valid candidate.
+    The maximum bounds threshold expansion. It does not bound the returned candidate's
+    distance.
+    This fallback preserves a proposal when the candidate pool misses a narrow boundary
+    region.
 
     The first output index is zero. Maximin chooses the candidate farthest from its
     nearest training design.
@@ -1071,13 +1077,12 @@ def sample_exploration_random(
         Zero-based predicted-output column defining the requested region.
     lower_limit, upper_limit : array_like or None
         Scalar or per-measure region limits; at least one must be supplied.
-        If both are supplied, target the interval, including both boundaries.
-        If only upper is supplied, target predictions strictly above it.
-        If only lower is supplied, target predictions strictly below it.
+        If both are supplied, the sampler targets the interval, including both
+        boundaries. If only upper is supplied, it targets predictions strictly above it.
+        If only lower is supplied, it targets predictions strictly below it.
     acquisition_parameters : int, mapping, or None, default=None
         Positive candidate count or mapping containing ``NumberOfCandidates``. None
         selects :func:`default_candidate_count` of the design dimension.
-        default.
     sampling_function : BoxSamplingFunction, optional
         Candidate sampler receiving the grown regional box.
     sampling_options : mapping, optional
@@ -1109,21 +1114,21 @@ def sample_exploration_random(
     Raises
     ------
     ValueError
-        If both limits are missing, a limit, the candidate count, the growth rate, the
+        If both limits are missing. If a limit, the candidate count, the growth rate, the
         model data, the ledger, or the sampler output is invalid.
     TypeError
         If ``measure_index`` or the candidate count is not an integer.
 
     Notes
     -----
-    If training observations belong to the region, grow their design bounding box.
-    If none belong, grow the bounding box of all training observations.
-    Classify candidate predictions against the requested region.
-    If eligible candidates belong, choose the largest nearest-training distance among them.
-    If none belong, choose the candidate with the smallest predicted-response distance to the
+    If training observations belong to the region, the sampler grows their design
+    bounding box. If none belong, it grows the bounding box of all training
+    observations. It classifies candidate predictions against the requested region.
+    If eligible candidates belong, it chooses the largest nearest-training distance
+    among them. If none belong, it chooses the candidate with the smallest
+    predicted-response distance to the region.
+    This fallback can return a one-sided boundary point, which is outside the strict
     region.
-    This fallback can return a one-sided boundary point, which is outside the strict region.
-    The returned evidence reports ``is_in_requested_region`` and ``used_region_fallback``.
 
     These one-sided requests explore rejected response regions outside an acceptable interval.
     Learning these regions helps the surrogate distinguish acceptable and rejected designs.
@@ -1232,9 +1237,10 @@ def _line_inputs(
 
     Notes
     -----
-    Prefer training rows in the requested response region; use all rows when it is empty.
-    Divide each direction by its largest magnitude before applying the requested norm.
-    This preserves the ray while avoiding overflow and underflow from finite scale extremes.
+    The function prefers training rows in the requested response region. It uses all rows
+    when the region is empty. It divides each direction by its largest magnitude before
+    it applies the requested norm. This preserves the ray while avoiding overflow and
+    underflow from finite scale extremes.
     New direction arrays preserve buffers owned by the sampling collaborator.
     """
     count = _candidate_count(acquisition_parameters, design_space.dimension)
@@ -1327,7 +1333,6 @@ def sample_limit_line_search(
     acquisition_parameters : int, mapping, or None, default=None
         Number of start/direction pairs, or a mapping containing ``NumberOfCandidates``.
         None selects :func:`default_candidate_count` of the design dimension.
-        default.
     vector_norm : float
         Norm used to normalize sampled directions; at least one.
     max_line_search_iterations : int
@@ -1337,7 +1342,8 @@ def sample_limit_line_search(
         Repeated indices are permitted; selected starts are projected into the proposal box.
     initial_point_selection_options : mapping, optional
         Keyword settings forwarded to ``initial_point_selector``. Set ``replace=False``
-        with the default selector for distinct indices when enough training rows are available.
+        with the default selector for distinct indices when enough training rows are
+        available.
     direction_sampling_function : DirectionSamplingFunction, optional
         Callback generating one direction vector per selected start.
     direction_sampling_options : mapping, optional
@@ -1372,28 +1378,34 @@ def sample_limit_line_search(
     ------
     ValueError
         If the ray count, limits, norm order, cutoffs, model data, ledger, selected
-        indices, or directions are invalid, or no candidate has a finite nonnegative
+        indices, or directions are invalid. If no candidate has a finite nonnegative
         margin.
     TypeError
         If ``measure_index`` or the ray count is not an integer.
 
     Notes
     -----
-    Choose starts and normalized directions, search both rays for response-limit
-    crossings, and select a candidate passing the cutoff, farthest from its nearest training design.
+    The function chooses starts and normalized directions, searches both rays for
+    response-limit crossings, and selects a candidate that passes the cutoff and lies
+    farthest from its nearest training design.
 
-    Divide absolute predicted-response distance to the nearer limit by
+    The function divides the absolute predicted-response distance to the nearer limit by
     ``measure_normalization_factor``. Cutoff values therefore have no response units.
     The divisor first uses a positive finite limit span.
-    If that scale is unusable, try absolute upper limit, then absolute lower limit, then one.
+    If that scale is unusable, it tries the absolute upper limit, then the absolute lower
+    limit, then one.
     Observation-based normalization is disabled for this calculation.
-    Start at ``minimum_tolerance_cutoff``.
-    If no candidate qualifies, increase the threshold tenfold, without exceeding
-    ``maximum_tolerance_cutoff``. If none meets that maximum, select the nearest valid candidate.
-    The maximum bounds threshold expansion. It does not bound the returned candidate's distance.
-    This fallback preserves a proposal when the candidate pool misses a narrow boundary region.
+    The cutoff starts at ``minimum_tolerance_cutoff``.
+    If no candidate qualifies, the function increases the threshold tenfold, without
+    exceeding ``maximum_tolerance_cutoff``. If none meets that maximum, it selects the
+    nearest valid candidate.
+    The maximum bounds threshold expansion. It does not bound the returned candidate's
+    distance.
+    This fallback preserves a proposal when the candidate pool misses a narrow boundary
+    region.
 
-    Project selected training starts into the proposal box without changing observations.
+    The function projects selected training starts into the proposal box without
+    changing observations.
     A ray extends from this bounded start along one normalized direction.
     Maximin chooses the candidate farthest from its nearest training design. The first
     output index is zero.
@@ -1501,13 +1513,12 @@ def sample_exploration_line_search(
         Zero-based predicted-output column defining regional membership.
     lower_limit, upper_limit : array_like or None
         Scalar or per-measure region limits; at least one must be supplied.
-        If both are supplied, target the interval, including both boundaries.
-        If only upper is supplied, target predictions strictly above it.
-        If only lower is supplied, target predictions strictly below it.
+        If both are supplied, the sampler targets the interval, including both
+        boundaries. If only upper is supplied, it targets predictions strictly above it.
+        If only lower is supplied, it targets predictions strictly below it.
     acquisition_parameters : int, mapping, or None, default=None
         Number of start/direction pairs, or a mapping containing ``NumberOfCandidates``.
         None selects :func:`default_candidate_count` of the design dimension.
-        default.
     vector_norm : float, default=2.0
         Norm used to normalize sampled directions; must be at least one.
     max_line_search_iterations : int, default=20
@@ -1517,7 +1528,8 @@ def sample_exploration_line_search(
         Repeated indices are permitted; selected starts are projected into the proposal box.
     initial_point_selection_options : mapping, optional
         Keyword settings forwarded to ``initial_point_selector``. Set ``replace=False``
-        with the default selector for distinct indices when enough training rows are available.
+        with the default selector for distinct indices when enough training rows are
+        available.
     direction_sampling_function : DirectionSamplingFunction, optional
         Callback generating one direction vector per selected start.
     direction_sampling_options : mapping, optional
@@ -1547,21 +1559,23 @@ def sample_exploration_line_search(
     Raises
     ------
     ValueError
-        If both limits are missing, or the ray count, a limit, the norm order, the model
+        If both limits are missing. If the ray count, a limit, the norm order, the model
         data, the ledger, the selected indices, or the directions are invalid.
     TypeError
         If ``measure_index`` or the ray count is not an integer.
 
     Notes
     -----
-    If training observations belong to the region, choose ray starts from those observations.
-    If none belong, choose starts from all training observations.
-    Find predicted-region chord endpoints along sampled directions. Interpolate candidate points
-    across the chords.
-    If eligible points belong to the region, choose the largest nearest-training distance among
-    them.
-    If none belong, choose the point with the smallest predicted-response distance to the region.
-    This fallback can return a one-sided boundary point, which is outside the strict region.
+    If training observations belong to the region, the sampler chooses ray starts from
+    those observations. If none belong, it chooses starts from all training
+    observations. It finds predicted-region chord endpoints along sampled directions and
+    interpolates candidate points across the chords.
+    If eligible points belong to the region, it chooses the largest nearest-training
+    distance among them.
+    If none belong, it chooses the point with the smallest predicted-response distance to
+    the region.
+    This fallback can return a one-sided boundary point, which is outside the strict
+    region.
 
     These one-sided requests explore rejected response regions outside an acceptable interval.
     Learning these regions helps the surrogate distinguish acceptable and rejected designs.
@@ -1686,10 +1700,11 @@ def _single_measure_prediction(
 
     Notes
     -----
-    Request latent uncertainty only from a model that provides ``predict_latent``.
-    Latent uncertainty describes the underlying response without observation noise.
-    Generic predictors retain their ordinary prediction contract.
-    Keep the quantity name so acquisition functions can validate the uncertainty they use.
+    The function requests latent uncertainty only from a model that provides
+    ``predict_latent``. Latent uncertainty describes the underlying response without
+    observation noise. Generic predictors retain their ordinary prediction contract.
+    The function keeps the quantity name so acquisition functions can validate the
+    uncertainty they use.
     """
     prediction = _acquisition_prediction(model, designs)
     deviation = prediction.standard_deviation
@@ -1753,9 +1768,10 @@ def _optimized_trial_designs(
 
     Notes
     -----
-    A refinement can reach a known design. When repeats are disabled, replace a known
-    refinement by its start if that start is novel. This keeps the number of trial designs
-    at the trial count. Then remove the rows that remain known.
+    A refinement can reach a known design. When repeats are disabled, the function
+    replaces a known refinement by its start if that start is novel. This keeps the
+    number of trial designs at the trial count. The function then removes the rows that
+    remain known.
 
     The combined record follows ``scipy_uncertainty_optimizer``, which also runs one
     local optimization per start. ``converged`` is True only when every start reported
@@ -1930,11 +1946,12 @@ def sample_limit_optimal_acquisition(
 
     Notes
     -----
-    Optimize the limit-acquisition callback from each supplied start.
-    Choose the candidate with the lowest negative acquisition objective.
-    Apply the configured policy to reported nonconvergence. A useful bounded candidate
-    can exist before convergence; accepting it does not certify acquisition optimality.
-    Standalone calls permit repeats; workflow callers can exclude ledger coordinates.
+    The function optimizes the limit-acquisition callback from each supplied start.
+    It chooses the candidate with the lowest negative acquisition objective.
+    It applies the configured policy to reported nonconvergence. A useful bounded
+    candidate can exist before convergence; accepting it does not certify acquisition
+    optimality. Standalone calls permit repeats; workflow callers can exclude ledger
+    coordinates.
 
     Acquisition assigns a score for the next evaluation; the negative score becomes the
     minimization objective.
@@ -2034,9 +2051,9 @@ def sample_exploration_optimal_acquisition(
         Zero-based prediction column defining uncertainty and feasibility.
     lower_limit, upper_limit : array_like or None
         Scalar or per-measure region limits; at least one must be supplied.
-        If both are supplied, target the interval, including both boundaries.
-        If only upper is supplied, target predictions strictly above it.
-        If only lower is supplied, target predictions strictly below it.
+        If both are supplied, the sampler targets the interval, including both
+        boundaries. If only upper is supplied, it targets predictions strictly above it.
+        If only lower is supplied, it targets predictions strictly below it.
     acquisition_parameters : object, optional
         Accepted for the common strategy signature and otherwise ignored.
     sampling_function : BoxSamplingFunction, optional
@@ -2081,10 +2098,11 @@ def sample_exploration_optimal_acquisition(
     Raises
     ------
     ValueError
-        If both limits are None, or a limit, the trial count, the model data, the ledger,
-        the sampler output, the acquisition values, or the optimizer results are invalid,
-        or the optimizer method ignores constraints. The missing-region check runs before
-        any sampling or prediction, as in the random and line-search samplers.
+        If both limits are None. If a limit, the trial count, the model data, the
+        ledger, the sampler output, the acquisition values, or the optimizer results are
+        invalid. If the optimizer method ignores constraints. The missing-region check
+        runs before any sampling or prediction, as in the random and line-search
+        samplers.
     TypeError
         If ``measure_index`` or ``batch_trial_size`` is not an integer, or an optimizer
         option is unsupported.
@@ -2093,14 +2111,14 @@ def sample_exploration_optimal_acquisition(
 
     Notes
     -----
-    Optimize acquisition with the requested predicted-region constraint.
-    Then classify each eligible optimized candidate with the package membership rule of
-    ``_region_membership_and_margin``. If any candidate is in the region, rank only those
-    candidates by gain. If none is in it, retain the eligible candidate with the lowest
-    optimizer objective and report the fallback.
+    The function optimizes acquisition with the requested predicted-region constraint.
+    It then classifies each eligible optimized candidate with the package membership
+    rule of ``_region_membership_and_margin``. If any candidate is in the region, it
+    ranks only those candidates by gain. If none is in it, it retains the eligible
+    candidate with the lowest optimizer objective and reports the fallback.
     This fallback can return a prediction outside the requested region.
-    Retain optimizer status separately from candidate usefulness. A useful bounded candidate can
-    exist before convergence.
+    The function retains optimizer status separately from candidate usefulness. A useful
+    bounded candidate can exist before convergence.
     Accepting it does not certify acquisition optimality or predicted-region membership.
 
     These one-sided requests explore rejected response regions outside an acceptable interval.
@@ -2108,10 +2126,10 @@ def sample_exploration_optimal_acquisition(
     Membership uses predictions; new evaluations can disagree with them.
 
     Acquisition assigns a score for the next evaluation. The optimizer uses the closed
-    constraint residual ``r(x) <= 0``. For one-sided requests, negate the interval deficit
-    to constrain optimization to the corresponding exterior. The closed set lets a
-    constrained optimum exist: on an open set the best point can lie on the excluded
-    boundary. The closed condition also holds on a one-sided boundary, where the
+    constraint residual ``r(x) <= 0``. For one-sided requests, the function negates the
+    interval deficit to constrain optimization to the corresponding exterior. The closed
+    set lets a constrained optimum exist: on an open set the best point can lie on the
+    excluded boundary. The closed condition also holds on a one-sided boundary, where the
     prediction equals the limit and therefore satisfies it. Such a point is not in the
     rejected side that a one-sided request asks for. The post-check therefore uses the
     strict exterior, like every other exploration sampler.

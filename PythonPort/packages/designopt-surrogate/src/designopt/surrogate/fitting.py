@@ -1,8 +1,10 @@
 """Keep estimator fitting options aligned with their observations.
 
-Subset or append row metadata with the corresponding training rows.
-Separate static options from row data and route weights to the selected estimator fit keyword.
-Compute the weighted standardization center and scale shared by the kernel learners.
+The module subsets or appends row metadata with the corresponding training rows.
+It separates static options from row data and routes weights to the selected estimator
+fit keyword.
+It also computes the weighted standardization center and scale shared by the kernel
+learners.
 
 Metadata is additional observation data or fitting controls, such as weights and
 row-specific offsets.
@@ -68,10 +70,11 @@ class FitMetadataPolicy(ImmutableArrayRecord):
 
         No call-time inputs.
 
-        Read ``static_options``, ``row_metadata``, and ``sample_weight_parameter``.
-        Static and row-aligned option names must be disjoint. A supplied weight-routing
-        name is nonempty text. Store independent read-only metadata. Keeping the two
-        option groups separate prevents filtering sample rows from corrupting static settings.
+        The method reads ``static_options``, ``row_metadata``, and
+        ``sample_weight_parameter``. Static and row-aligned option names must be
+        disjoint. A supplied weight-routing name is nonempty text. The method stores
+        independent read-only metadata. Keeping the two option groups separate prevents
+        filtering sample rows from corrupting static settings.
 
         Returns
         -------
@@ -256,16 +259,16 @@ def _weighted_standardization(
 
     Notes
     -----
-    Steps. First find the exactly constant columns: every training row holds the same
-    value. Give each one the center equal to that value and the scale 1, so it is only
-    centered. Then compute the weighted mean and the weighted standard deviation of the
-    other columns.
+    Steps. The function first finds the exactly constant columns: every training row
+    holds the same value. It gives each one the center equal to that value and the scale
+    1, so the column is only centered. It then computes the weighted mean and the
+    weighted standard deviation of the other columns.
 
     The variance uses the unbiased reliability-weights denominator,
     ``sum(w * (x - mu)**2) / (1 - sum(w**2))`` for weights that sum to one.
     Equal weights give the ordinary sample variance with denominator ``n - 1``. A column
     with zero variance keeps scale 1, so it is only centered. One effective observation
-    column undivided. One effective observation (``sum(w**2) == 1``) has no spread.
+    (``sum(w**2) == 1``) has no spread.
     Standardization makes the Gaussian kernel geometry independent of the units of each
     design variable.
 

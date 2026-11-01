@@ -41,9 +41,9 @@ class CascadeForwardSurrogate:
 
     Each hidden layer receives the standardized original inputs and every preceding
     hidden activation. The linear output layer likewise receives the original inputs
-    plus every hidden activation. This preserves the defining direct and cascading
-    connections of a cascade-forward network without introducing another required
-    dependency.
+    plus every hidden activation. These direct and cascading connections define a
+    cascade-forward network. The implementation uses
+    only NumPy and SciPy for fitting.
 
     Parameters
     ----------
@@ -55,10 +55,9 @@ class CascadeForwardSurrogate:
         Standardize design columns and response columns before training.
     l2_regularization : float, default=0.0
         Finite nonnegative coefficient of the optional squared-weight penalty. Biases
-        are not penalized. The default 0 minimizes the plain mean squared error, the
-        unregularized least-squares objective.
-        A positive value reduces overfitting on noisy data, but it also biases the
-        fitted weights toward zero.
+        are not penalized. The default 0 minimizes the plain mean squared error. A
+        positive value reduces overfitting on noisy data, but it also biases the fitted
+        weights toward zero.
     maximum_iterations : int, default=500
         Positive L-BFGS-B iteration limit (SciPy ``maxiter``).
     tolerance : float, default=1e-8
@@ -114,10 +113,9 @@ class CascadeForwardSurrogate:
     Training uses every accepted row. It minimizes
     ``0.5 * sum(r**2) / n + 0.5 * l2_regularization * ||W||**2`` in the training
     coordinates, where ``r`` holds the residuals of the ``n`` rows and ``W`` holds every
-    weight. No rows are held out for validation or early stopping. The inputs are
-    standardized by z-score. Another affine input scaling, such as a map to ``[-1, 1]``,
-    gives the same model class, because the first-layer weights absorb an affine input
-    transform.
+    weight. No rows are held out for validation or early stopping. The inputs use a
+    z-score. Another affine input scaling, such as to ``[-1, 1]``, describes the same
+    model class, because the first-layer weights absorb an affine input transform.
 
     ``nonconvergence`` selects what happens when L-BFGS-B stops at its iteration or
     evaluation limit with finite weights. ``"use_result"`` (default) keeps those weights.
@@ -168,12 +166,13 @@ class CascadeForwardSurrogate:
 
         No call-time inputs.
 
-        Read optimizer options, nonconvergence policy, hidden-layer sizes, activation,
-        iteration cap, regularization, tolerance, initial weight scale, and random source.
-        Layer sizes and the iteration cap are positive integers. Regularization is
-        nonnegative finite; tolerance and initial scale are positive finite. A random
-        source is a Generator, a nonnegative integer seed, or None. These checks preserve
-        the configured training policy without claiming the later optimizer will converge.
+        The method reads the optimizer options, nonconvergence policy, hidden-layer
+        sizes, activation, iteration cap, regularization, tolerance, initial weight
+        scale, and random source. Layer sizes and the iteration cap are positive
+        integers. Regularization is nonnegative finite; tolerance and initial scale are
+        positive finite. A random source is a Generator, a nonnegative integer seed, or
+        None. These checks preserve the configured training policy without claiming the
+        later optimizer will converge.
 
         Returns
         -------
@@ -275,8 +274,11 @@ class CascadeForwardSurrogate:
         -------
         ndarray
             Elementwise derivative of the activation with respect to its input:
-            ``1 - a**2`` for tanh, ``a * (1 - a)`` for logistic, 1 where the input is
-            positive and 0 elsewhere for relu, and 1 for identity.
+
+            - tanh: ``1 - a**2``;
+            - logistic: ``a * (1 - a)``;
+            - relu: 1 where the input is positive and 0 elsewhere;
+            - identity: 1.
 
         Raises
         ------
@@ -698,8 +700,8 @@ class CascadeForwardSurrogate:
 
         Notes
         -----
-        Pass standardized query inputs through every direct and cascading connection.
-        Convert the linear output back to response units.
+        The method passes standardized query inputs through every direct and cascading
+        connection. It converts the linear output back to response units.
 
         Standardization uses fitted training means and standard deviations.
         Destandardization reverses this transformation for response outputs.

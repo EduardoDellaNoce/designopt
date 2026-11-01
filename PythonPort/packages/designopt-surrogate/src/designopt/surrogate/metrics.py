@@ -12,8 +12,7 @@ textbook value, and it stays valid for data near 1e-200 or 1e200 and for weights
 RMSE, R-squared, explained variance, and the residual standard deviation use these scaled roots.
 A residual, the maximum error, a centered residual, or a centered observation that is not finite
 raises ValueError that names it. ``regression_metrics`` states the remaining limits, for
-roots, weight normalization, and residual errors. ``regression_metrics`` states the remaining
-limits, for example MSE = RMSE**2 can be +inf.
+example MSE = RMSE**2 can be +inf.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -51,8 +50,9 @@ def _weighted_median(values: FloatArray, weights: FloatArray) -> float:
     -----
     When the cumulative weight stops exactly at half, every number between the two adjacent
     values splits the weight equally. The midpoint is then the median, as for an ordinary median
-    of an even count. Rounding in the cumulative sum can move an exact half by a few units in the
-    last place, so the tolerance is eight floating-point spacings at the total weight.
+    of an even count. Rounding in the cumulative sum can move an exact half by a few units in
+    the last place. The tolerance is therefore eight floating-point spacings at the total
+    weight.
     """
     order = np.argsort(values)
     ordered = values[order]
@@ -83,14 +83,14 @@ def _weighted_root_mean_square(values: FloatArray, weights: FloatArray) -> Float
 
     Notes
     -----
-    Divide each column by its largest absolute value, the scale, before squaring. Multiply
-    the root by the same scale afterward. In exact arithmetic the scale cancels, so the result
-    is the textbook root mean square. In floating point, the scaled values lie in [-1, 1], so
-    their squares cannot overflow. The largest scaled square is one, so the weighted sum is at
-    least the weight of its row and does not underflow to zero. Without this scaling, the
-    squares of residuals near 1e-200 underflow to zero, and the squares of residuals near
-    1e200 overflow to +inf. This technique is the scaled 2-norm of ``hypot`` and of the BLAS
-    routine ``nrm2``.
+    The function divides each column by its largest absolute value, the scale, before
+    squaring. It multiplies the root by the same scale afterward. In exact arithmetic the
+    scale cancels, so the result is the textbook root mean square. In floating point, the
+    scaled values lie in [-1, 1], so their squares cannot overflow. The largest scaled
+    square is one, so the weighted sum is at least the weight of its row and does not
+    underflow to zero. Without this scaling, the squares of residuals near 1e-200
+    underflow to zero, and the squares of residuals near 1e200 overflow to +inf. This
+    technique is the scaled 2-norm of ``hypot`` and of the BLAS routine ``nrm2``.
     """
     scale = np.max(np.abs(values), axis=0)
     scale[scale == 0] = 1.0
@@ -232,7 +232,7 @@ def regression_metrics(
     Raises
     ------
     ValueError
-        If the inputs are invalid, or if a residual ``y - p``, the maximum error, a centered
+        If the inputs are invalid. If a residual ``y - p``, the maximum error, a centered
         residual ``r - b``, or a centered observation ``y - y_mean`` is not finite. Such a
         value lies beyond the double-precision range, about 1.8e308, so the inputs are
         outside the supported numeric domain of this module. The message names that
@@ -240,10 +240,10 @@ def regression_metrics(
 
     Notes
     -----
-    Let y be an observed response, p its prediction, and r = y - p the residual. Remove the
-    zero-weight rows. Divide the positive observation weights by their largest value, and
-    then by their sum, so that the weights w sum to one. Each sum below runs over these
-    effective rows of one output.
+    Let y be an observed response, p its prediction, and r = y - p the residual. The
+    function removes the zero-weight rows. It divides the positive observation weights by
+    their largest value, and then by their sum, so that the weights w sum to one. Each
+    sum below runs over these effective rows of one output.
 
     - MAE is ``sum(w*abs(r))``. RMSE is ``sqrt(sum(w*r**2))``, and MSE is ``RMSE**2``.
     - Mean bias error is ``b = sum(w*r)``. Positive bias means predictions are too low on average.
@@ -295,8 +295,7 @@ def regression_metrics(
     to zero. A perfect fit of data near 1e-200 would then give R-squared 0/0 = NaN instead of
     one. The scaling also keeps the squares of residuals near 1e200 finite. The weights are
     divided by their largest value before their sum is formed, so very large weights keep a
-    representable sum. Residuals and centered values that are not representable raise
-    ``ValueError``.
+    representable sum.
     """
     truth = as_float_array(true_measures, name="true_measures")
     prediction = as_float_array(predicted_measures, name="predicted_measures")

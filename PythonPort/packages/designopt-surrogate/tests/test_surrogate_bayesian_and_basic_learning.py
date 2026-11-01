@@ -588,8 +588,8 @@ def test_basic_integer_controls_are_rejected_before_evaluation(
 
     Notes
     -----
-    Each case checks one rule: a Boolean is not a count, a count must be an integer, the iteration
-    count may be zero but not negative, and the candidate count must be positive.
+    Each case checks one rule. A Boolean is not a count, and a count must be an integer. The
+    iteration count may be zero but not negative. The candidate count must be positive.
 
     Regression: Prevent invalid integer controls from reaching expensive basic-learning
     measurements.

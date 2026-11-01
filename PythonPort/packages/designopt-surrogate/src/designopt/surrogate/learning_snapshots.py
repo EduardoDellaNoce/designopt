@@ -1,8 +1,8 @@
 """Retain the history of active learning: round records and selected model state.
 
 Policies choose metrics only, parameters, periodic model checkpoints, or every model.
-Capture pre-update state at retained model updates and keep the final fitted model in the
-result. The cadence counts completed model updates.
+The module captures pre-update state at retained model updates, and the result keeps the
+final fitted model. The cadence counts completed model updates.
 A round history stores or streams each completed round record and keeps the final checkpoint.
 
 A snapshot is an independent saved copy of model state. A checkpoint saves a complete
@@ -91,10 +91,10 @@ class ActiveLearningSnapshotPolicy:
         Also retain the final update when it is off interval. The final
         post-update model is always present in the result independently.
         Workflows expose this pre-update record as final_checkpoint.
-        When the iteration count or the evaluation budget ends the run, the workflows
-        know before the update that it is final, so its record and its live event
-        carry the snapshot. When rounds without an update end the run, the record of
-        the final update follows the cadence, and only final_checkpoint carries it.
+        The iteration count or the evaluation budget can end the run. The workflows then
+        know before the update that it is final, so its record and its live event carry
+        the snapshot. Rounds without an update can end the run instead. Then the record
+        of the final update follows the cadence, and only final_checkpoint carries it.
     parameter_snapshotter : ModelParameterSnapshotter, optional
         Required only for ``PARAMETERS`` mode and rejected for other modes.
 
@@ -104,9 +104,9 @@ class ActiveLearningSnapshotPolicy:
         If ``mode`` is not a :class:`SnapshotMode`, ``cadence`` is not an integer
         (Booleans are rejected), or ``retain_final`` is not Boolean.
     ValueError
-        If ``cadence`` is not positive, if ``parameter_snapshotter`` is missing in
-        ``PARAMETERS`` mode or supplied in another mode, or if ``FULL_MODELS`` mode
-        has ``cadence`` other than 1 or ``retain_final=False``.
+        If ``cadence`` is not positive. If ``parameter_snapshotter`` is missing in
+        ``PARAMETERS`` mode or supplied in another mode. If ``FULL_MODELS`` mode has
+        ``cadence`` other than 1 or ``retain_final=False``.
 
     Notes
     -----
@@ -117,9 +117,7 @@ class ActiveLearningSnapshotPolicy:
 
     Why the cadence counts updates. A retained pre-update model shows the model before
     one change. When the cadence counts completed updates, each copy belongs to one
-    model change, and a round without an update copies no unchanged model. The first
-    update keeps the initial model. With ``retain_final``, the final update is also kept
-    when it is off the cadence; workflows expose that record as final_checkpoint.
+    model change, and a round without an update copies no unchanged model.
 
     How the final update is kept. The workflows copy the pre-update state before an
     update, so they must decide before the update whether to keep it. The iteration
@@ -135,11 +133,14 @@ class ActiveLearningSnapshotPolicy:
     Memory and run-time cost. Each full-model snapshot holds a deep copy of the
     pre-update model. A Gaussian process with ``n`` training rows stores its training
     arrays and an ``n``-by-``n`` covariance factor, about ``8 * n**2`` bytes.
-    ``FULL_MODELS`` keeps one copy per update, so a run that adds ``b`` rows per update
-    for ``k`` updates keeps about ``8 * k * (n + k * b)**2`` bytes at most.
-    ``CHECKPOINTS`` keeps about ``k / cadence + 2`` copies (the first, every
-    ``cadence``-th, and the final update). ``PARAMETERS`` keeps what
-    ``parameter_snapshotter`` returns. The copy time grows with the copied state.
+
+    - ``FULL_MODELS`` keeps one copy per update. A run that adds ``b`` rows per update
+      for ``k`` updates keeps about ``8 * k * (n + k * b)**2`` bytes at most.
+    - ``CHECKPOINTS`` keeps about ``k / cadence + 2`` copies (the first, every
+      ``cadence``-th, and the final update).
+    - ``PARAMETERS`` keeps what ``parameter_snapshotter`` returns.
+
+    The copy time grows with the copied state.
     With ``retain_final``, the pending snapshot makes ``CHECKPOINTS`` copy the model at
     every update, as ``FULL_MODELS`` does, and ``PARAMETERS`` call its snapshotter at
     every update. They hold at most one pending copy at a time. Set
@@ -167,11 +168,12 @@ class ActiveLearningSnapshotPolicy:
 
         No call-time inputs.
 
-        Read ``mode``, ``cadence``, ``retain_final``, and ``parameter_snapshotter``.
-        Require SnapshotMode, a positive non-Boolean cadence, and a Boolean final flag.
-        Parameter mode requires its snapshot callback; other modes forbid it. Full-model
-        mode retains every iteration and the final state. These combinations keep the
-        reported retention policy consistent with the snapshots that training can produce.
+        The method reads ``mode``, ``cadence``, ``retain_final``, and
+        ``parameter_snapshotter``. It requires SnapshotMode, a positive non-Boolean
+        cadence, and a Boolean final flag. Parameter mode requires its snapshot
+        callback; other modes forbid it. Full-model mode retains every iteration and the
+        final state. These combinations keep the reported retention policy consistent
+        with the snapshots that training can produce.
 
         Returns
         -------
@@ -225,8 +227,8 @@ class ActiveLearningSnapshotPolicy:
         -----
         Parameter and checkpoint modes keep the first update, every ``cadence``-th
         update, and, with ``retain_final``, the final update. The first update holds the
-        initial model. The snapshot of update ``k * cadence`` holds the model from before
-        that completed update.
+        initial model. The prior model of update ``k * cadence`` is the model before that
+        update.
         """
 
         if (
@@ -299,8 +301,9 @@ def _capture_model_snapshot[T](
         count. The round history calls this function only in a round that updates the
         model.
     actual_final : bool, default=False
-        Treat the coming update as final: the evaluation budget or the iteration count
-        forbids the next round, or the round history captures a pending final snapshot.
+        True treats the coming update as final. This holds when the evaluation budget or
+        the iteration count forbids the next round, or when the round history captures a
+        pending final snapshot.
 
     Returns
     -------
@@ -315,9 +318,9 @@ def _capture_model_snapshot[T](
 
     Notes
     -----
-    Apply the selected mode and update interval before copying state. Actual-final
-    handling retains the final pre-update state when configured, even after an early
-    stop.
+    The function applies the selected mode and update interval before it copies state.
+    Actual-final handling retains the final pre-update state when configured, even
+    after an early stop.
 
     A snapshot stores pre-update model state. Deep copying recursively copies nested
     data according to each object's copying rules. This preserves the saved state
@@ -341,9 +344,10 @@ class _RoundHistory[R: DataclassInstance]:
     Parameters
     ----------
     retain_trace : bool
-        Store every completed record in ``records``.
+        True stores every completed record in ``records``.
     trace_sink : callable or None
-        Receive every completed record as it completes, also when it is not stored.
+        The history passes every completed record to this callable as the record
+        completes, also when it is not stored.
     retain_final : bool, default=False
         The snapshot policy keeps the pre-update state of the final update.
 

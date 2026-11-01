@@ -55,8 +55,8 @@ def fixed_gp(**options: object) -> GaussianProcessSurrogate:
     Notes
     -----
     The defaults switch off the family selection and the continuous optimization. They set a unit
-    signal standard deviation, so a native kernel has prior variance 1, and a noise standard
-    deviation of 1e-4 (noise variance 1e-8) with a lower bound of 1e-12. The closed-form
+    signal standard deviation, so a native kernel has prior variance 1. They also set a noise
+    standard deviation of 1e-4 (noise variance 1e-8) with a lower bound of 1e-12. The closed-form
     expectations of the tests assume these values. Keyword options replace them.
     """
     settings: dict[str, object] = {
@@ -276,11 +276,12 @@ def test_design_standardization_uses_the_sample_standard_deviation(
     Notes
     -----
     The fixed zero-basis Gaussian process (GP) has length scale 1, signal deviation 1, and noise
-    deviation 0.1, and it predicts at the midpoint of the designs 0 and ``upper_design``. For
+    deviation 0.1. It predicts at the midpoint of the designs 0 and ``upper_design``. For
     ``upper_design = 2`` the sample standard deviation ``sqrt(2)`` maps the designs to
     ``-1/sqrt(2)`` and ``1/sqrt(2)``, which gives the mean 0.565217. For ``upper_design = 2e-9`` the
-    deviation is below ``sqrt(eps)``, so the column stays unchanged and the mean is 0.497512. A
-    population deviation would give 0.529566 for both.
+    deviation is below ``sqrt(eps)``, where ``eps`` is the double-precision machine epsilon. The
+    column then stays unchanged and the mean is 0.497512. A population deviation would give
+    0.529566 for both.
 
     Regression: Prevent design standardization from using population deviation or scaling below
     the ``sqrt(eps)`` threshold.
@@ -684,9 +685,9 @@ def test_fixed_hyperparameter_posterior_matches_scikit_learn(
     Notes
     -----
     Both models use length scale 0.7, unit signal variance, noise variance 0.01, a zero mean, and
-    unscaled data, so they condition the same Gaussian prior on the same observations. scikit-learn
-    returns the latent deviation, which excludes the noise. The comparison is an independent
-    reference for the covariance formulas and the Cholesky-based conditioning.
+    unscaled data. They therefore condition the same Gaussian prior on the same observations.
+    scikit-learn returns the latent deviation, which excludes the noise. The comparison is an
+    independent reference for the covariance formulas and the Cholesky-based conditioning.
 
     Regression: Prevent native covariance conditioning from differing from an independent
     fixed-kernel posterior.
@@ -728,9 +729,8 @@ def test_gp_rejects_undocumented_kernel_and_basis_names(option: dict[str, str]) 
 
     Notes
     -----
-    An alias of a single-scale kernel name would silently become a per-coordinate fit here, so
-    every
-    alias raises instead of selecting a family.
+    A single-scale kernel name would silently become a per-coordinate fit here.
+    Every such alias therefore raises instead of selecting a family.
 
     Regression: Prevent kernel and basis aliases from silently selecting another family.
     """
@@ -754,8 +754,8 @@ def test_optimization_rejects_discrete_choice_names(value: str | tuple[str, str]
 
     Notes
     -----
-    The names ``basisfunction`` and ``kernelfunction`` refer to discrete families, so the
-    option rejects them instead of accepting a request that optimizes nothing.
+    The names ``basisfunction`` and ``kernelfunction`` select discrete families. The option
+    rejects them instead of accepting a request that optimizes nothing.
 
     Regression: Prevent discrete family names from being accepted as continuous optimization
     controls.
@@ -1196,10 +1196,9 @@ def test_gp_selection_keeps_the_first_pair_when_every_candidate_fails() -> None:
     -----
     The indefinite kernel fails the first scoring fold of both pairs, so both pairs score infinity
     after one fit each. The selection keeps the first pair, and the final fit with that pair
-    fails too. The
-    default ``fit_failure_action="fallback"`` then uses the recovery fit. Its squared-exponential
-    kernel keeps the fixed settings of ``fixed_gp``, so no optimizer runs. The record shows the
-    infinite scores, the kept pair, and the recovery.
+    fails too. The default ``fit_failure_action="fallback"`` then uses the recovery fit.
+    Its squared-exponential kernel keeps the fixed settings of ``fixed_gp``, so no optimizer
+    runs. The record shows the infinite scores, the kept pair, and the recovery.
 
     Regression: Prevent all-failed family searches from changing deterministic first-pair
     selection and recovery evidence.
@@ -1429,10 +1428,10 @@ def test_actual_covariance_failure_recovers_same_finite_rows_and_noise() -> None
 
     Notes
     -----
-    The overrides fix the recovery settings, so the result has a closed form: a squared-exponential
-    kernel with a zero basis, unit signal variance, and noise variance 0.25. Two repeated
-    observations have covariance 1, so their posterior mean multiplier is 2 / 2.25 = 8 / 9 and the
-    response variance is 1 - 2 / 2.25 + 0.25 = 13 / 36.
+    The overrides fix the recovery settings, so the result has a closed form. The model is a
+    squared-exponential kernel with a zero basis, unit signal variance, and noise variance 0.25.
+    Two repeated observations have covariance 1. Their posterior mean multiplier is
+    2 / 2.25 = 8 / 9, and the response variance is 1 - 2 / 2.25 + 0.25 = 13 / 36.
 
     Regression: Prevent numerical recovery from changing retained finite rows or configured noise
     and posterior formulas.

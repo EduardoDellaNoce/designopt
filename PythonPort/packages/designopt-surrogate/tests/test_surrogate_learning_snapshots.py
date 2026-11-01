@@ -1,9 +1,9 @@
 """Test active-learning snapshot retention and final checkpoints in every trainer.
 
 A snapshot is an independent saved copy of model state or of selected model parameters,
-taken before a round updates the model. The snapshot mode and the cadence, counted in
-completed updates, select the updates that keep one, and the
-final update can keep one as the final checkpoint. A round without an update keeps none.
+taken before a round updates the model. The snapshot mode and the cadence select the
+updates that keep one. The cadence counts completed updates. The final update can keep
+one as the final checkpoint. A round without an update keeps none.
 The controlled models change in place during updates, so a saved design matrix that
 keeps its earlier rows proves an independent copy.
 
@@ -52,7 +52,8 @@ Result = TopDownActiveLearningResult | BayesianUncertaintyResult | SvmActiveLear
 class ResponseModel:
     """Retain observations and predict y = x in every output with unit uncertainty.
 
-    Update changes this model in place, so only an independent copy keeps earlier state.
+    The ``update`` method changes this model in place, so only an independent copy keeps
+    earlier state.
     """
 
     def __init__(self) -> None:
@@ -512,8 +513,8 @@ def test_snapshot_policy_retention_follows_cadence_and_the_final_update() -> Non
 
     Notes
     -----
-    With cadence 2 over five updates, parameters and checkpoints keep the first update (the initial
-    model), updates 2 and 4, and the final update 5 unless retain_final is
+    With cadence 2 over five updates, parameters and checkpoints keep the first update
+    (the initial model), updates 2 and 4, and the final update 5 unless retain_final is
     false. The model before update k holds one initial row plus one row per earlier update.
 
     Regression: Prevent sparse snapshot policies from dropping initial, cadence, or requested
@@ -726,8 +727,8 @@ def test_rounds_without_an_update_keep_no_snapshot(route: str, mode: SnapshotMod
     -----
     Every proposal is the known design 0.25. The Bayesian trainer stops at its first empty round.
     The top-down trainer continues through its four rounds. No round updates the model, so no record
-    holds a snapshot and no final checkpoint exists. The record keeps no model for a
-    round without an update.
+    holds a snapshot and no final checkpoint exists. A round without an update keeps no model in
+    its record.
 
     Regression: Prevent empty rounds from retaining unchanged model snapshots or inventing final
     checkpoints.
@@ -840,12 +841,12 @@ def test_final_update_before_a_round_without_a_novel_design_keeps_its_checkpoint
 
     Notes
     -----
-    Each run resumes from x = 0.25 and proposes 0.5, then 0.75, then the known 0.75. Update one
-    keeps the initial model. Update two is off the cadence 10 and was not known as final when it
-    ran. Round three finds no novel design: the top-down trainer completes its three iterations, and
-    the other trainers stop. The final checkpoint is round two with the model trained on 0.25 and
-    0.5. The trace records follow the cadence, so only round one holds a snapshot, and the empty
-    round holds none.
+    Each run resumes from x = 0.25 and proposes 0.5, then 0.75, then the known 0.75. The first
+    update keeps the initial model. The second update is off the cadence 10 and was not known as
+    final when it ran. Round three finds no novel design. The top-down trainer completes its
+    three iterations, and the other trainers stop. The final checkpoint is round two with the
+    model trained on 0.25 and 0.5. The trace records follow the cadence, so only round one
+    holds a snapshot, and the empty round holds none.
 
     Regression: Prevent a later empty round from losing an off-cadence final-update checkpoint.
     """
@@ -1028,9 +1029,9 @@ def test_uneven_evaluation_budget_ends_with_a_short_final_round_that_keeps_its_s
     Notes
     -----
     The budget is not a multiple of the batch size. Truncating the second batch spends the budget
-    exactly and never exceeds it. All three trainers apply the same stop rule before the update, so
-    the live event of the final update already carries its pre-update snapshot, and final_checkpoint
-    holds that same round. The first update keeps the initial model for every
+    exactly and never exceeds it. All three trainers apply the same stop rule before the update.
+    The live event of the final update therefore already carries its pre-update snapshot, and
+    final_checkpoint holds that same round. The first update keeps the initial model for every
     finite cadence.
 
     Regression: Prevent a short budget-limited final batch from exceeding budget or losing its

@@ -1,6 +1,6 @@
 """Define shared prediction values and model interfaces for surrogate consumers.
 
-Validate real observations, row alignment, and selected output columns.
+The module validates real observations, row alignment, and selected output columns.
 Concrete model families use these shared interfaces without depending on one another.
 This module imports only core array interfaces.
 
@@ -59,7 +59,8 @@ def _real_numeric_array(value: object, name: str) -> FloatArray:
     -----
     Dtype is NumPy's name for the numeric storage type used by an array.
     Converting accepted inputs to the required floating-point type is type coercion.
-    Reject complex values first so coercion cannot discard imaginary components.
+    The function rejects complex values first so coercion cannot discard imaginary
+    components.
     """
     raw = np.asarray(value)
     if np.iscomplexobj(raw) or not np.issubdtype(raw.dtype, np.number):
@@ -233,7 +234,7 @@ class Prediction(ImmutableArrayRecord):
     Raises
     ------
     ValueError
-        If an array is not finite, the shapes differ, a deviation is negative, or
+        If an array is not finite. If the shapes differ. If a deviation is negative. If
         ``uncertainty_kind`` is not a supported name. A nonfinite mean raises the owned
         message ``"prediction mean is not finite: ..."``, which names the overflow cause
         and the remedy.
@@ -246,8 +247,8 @@ class Prediction(ImmutableArrayRecord):
     A finite fitted model gives a nonfinite mean only when the response arithmetic
     leaves the float64 range (about ``1.8e308``), for example for a polynomial query far
     from the training data. This lies outside ordinary engineering magnitudes, so the
-    record raises an owned error instead of rescaling. Every surrogate builds its result through
-    this record, so this one check gives the same owned error for every family.
+    record raises an owned error instead of rescaling. Every surrogate builds its result
+    through this record, so this one check gives the same owned error for every family.
 
     Marginal uncertainty describes each output separately rather than joint output
     correlations.
@@ -266,11 +267,12 @@ class Prediction(ImmutableArrayRecord):
 
         No call-time inputs.
 
-        Read ``mean``, optional ``standard_deviation``, and ``uncertainty_kind``.
-        Normalize finite real predictions to sample-major matrices. Supplied deviations
-        are finite, nonnegative, and the same shape as the mean. The uncertainty kind is
-        response, latent, or None. Store independent read-only arrays. None means that
-        the model did not report uncertainty; it does not mean zero uncertainty.
+        The method reads ``mean``, the optional ``standard_deviation``, and
+        ``uncertainty_kind``. It normalizes finite real predictions to sample-major
+        matrices. Supplied deviations are finite, nonnegative, and the same shape as the
+        mean. The uncertainty kind is response, latent, or None. The method stores
+        independent read-only arrays. None means that the model did not report
+        uncertainty; it does not mean zero uncertainty.
 
         Returns
         -------
@@ -322,8 +324,8 @@ def _measure_selection_indices(measure_index: MeasureSelection, output_width: in
 
     Notes
     -----
-    Resolve public defaults before applying column selection. This keeps the
-    empty default distinct from a Boolean mask that explicitly requests no work.
+    The function resolves public defaults before it applies column selection. This keeps
+    the empty default distinct from a Boolean mask that explicitly requests no work.
     """
     if measure_index is None:
         return np.arange(output_width, dtype=np.int64)
@@ -351,14 +353,14 @@ def select_prediction(
 ) -> Prediction:
     """Select zero-based output measures from a prediction.
 
-    A caller can select output measures by an optional measure index.
     Keeping selection as a shared function lets third-party Python surrogate
     implementations retain the small ``predict(samples)`` protocol.
 
     Parameters
     ----------
     prediction : Prediction
-        Sample-major (one row per sample) predictive means and optional standard deviations.
+        Sample-major (one row per sample) predictive means and optional standard
+        deviations.
     measure_index : int, sequence of int, or Boolean vector, optional
         Zero-based output columns to retain. ``None`` or an empty numeric sequence
         retains every output. A Boolean vector must match the output width;
@@ -379,8 +381,9 @@ def select_prediction(
 
     Notes
     -----
-    Apply the same output-column selection to means and available deviations. Preserve
-    the uncertainty metadata so acquisition can identify the supplied quantity.
+    The function applies the same output-column selection to means and available
+    deviations. It preserves the uncertainty metadata so acquisition can identify the
+    supplied quantity.
 
     Zero-based indexing starts at zero. A protocol is the required prediction interface,
     independent of a concrete model class.
@@ -463,9 +466,9 @@ def predict_measures(
     Raises
     ------
     ValueError
-        If ``design_samples`` is not a finite real vector or matrix, if the model does
-        not return a :class:`Prediction` with ``n_samples`` rows, or if
-        ``measure_index`` is invalid as described in :func:`select_prediction`.
+        If ``design_samples`` is not a finite real vector or matrix. If the model does
+        not return a :class:`Prediction` with ``n_samples`` rows. If ``measure_index`` is
+        invalid as described in :func:`select_prediction`.
     IndexError
         If ``measure_index`` requests an unavailable output column.
 
@@ -474,10 +477,11 @@ def predict_measures(
     Errors raised by the model's own ``predict`` or ``predict_selected`` propagate
     unchanged.
 
-    A model that provides ``predict_selected(design_samples, measure_index)`` computes only the
-    selected outputs. The built-in Gaussian-process and scikit-learn adapters provide it, so
-    they skip backend work for zero selected outputs. Other predictors receive the minimal
-    ``predict(design_samples)`` call; this function then selects the returned columns.
+    A model that provides ``predict_selected(design_samples, measure_index)`` computes
+    only the selected outputs. The built-in Gaussian-process and scikit-learn adapters
+    provide it, so they skip backend work for zero selected outputs. Other predictors
+    receive the minimal ``predict(design_samples)`` call; this function then selects the
+    returned columns.
     The method name is the explicit capability. This function never inspects parameter
     lists, so a wrapped model receives the same call as the original model.
     """
