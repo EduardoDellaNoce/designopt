@@ -9,10 +9,19 @@ This distribution provides truss analysis, plotting, and parametric design model
   It returns nodal displacements, support reactions, tension-positive bar axial forces, strain, and stress.
   `truss_stress` and `truss_strain` compute the stress quotient and the geometric strain separately.
 - Rigidity and accuracy checks: `prepare_truss_geometry` tests the supports with a pivoted QR rank test of the compatibility matrix.
-  The solver uses an equilibrated sparse LU factorization, one step of iterative refinement,
+  The solver uses equilibrated dense Cholesky or sparse LU factorization, one step of iterative refinement,
   and two componentwise backward-error checks against `1e-8`.
-  A mechanism or unresolved rigidity raises `TrussDesignRejectedError`. A condition estimate above `1e12` gives a warning.
+  A mechanism or unresolved rigidity raises `TrussDesignRejectedError`. A condition number above `1e12` gives a warning.
+- Exact condition diagnostics: every solve checks the scaled one-norm condition number against `1 / eps`.
+  A larger value raises `TrussDesignRejectedError`, even when force balance has a small residual.
+  `conditioning_estimate` now holds the exact unscaled one-norm condition number, up to rounding, at every system size.
+  Blocked inverse-column solves replace the lower-bound estimate above 32 free coordinates and preserve global random state.
+- Small free systems use dense Cholesky factorization: at most 100 free coordinates, or 250 in three dimensions.
+  Larger systems retain sparse storage and use symmetric ordering with positive-pivot verification.
+  Global assembly remains sparse to bound memory when many coordinates are prescribed.
+  Displacements and forces can change at rounding level; all rigidity and equilibrium checks remain active.
 - Prepared geometry: pass a `TrussGeometry` to `analyze_truss` to reuse lengths, directions, and assembly indices when materials or loads change.
+- Movable-node batches compute the constant Euler-load numerator once and reuse each prepared geometry's bar lengths.
 - Parametric application models: `evaluate_truss_bar_properties`, `evaluate_truss_bar_properties_fixed_material`,
   and `evaluate_movable_node_truss` return a `designopt.core.mapping.MappingResult`
   with performance and physical feasibility groups.

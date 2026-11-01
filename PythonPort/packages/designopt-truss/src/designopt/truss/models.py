@@ -354,7 +354,9 @@ def evaluate_movable_node_truss(
     -----
     Fill the NaN coordinates from each design row, prepare that geometry, and solve equilibrium.
     The Euler load is ``pi**2 * E * I / L**2``; the buckling ratio is compression force divided
-    by this load. The load uses its plain formula. A load that overflows or underflows would
+    by this load. Its numerator is constant across the batch and is computed once. Each row
+    uses the lengths already prepared for its equilibrium solve. The load uses its plain
+    formula. A load that overflows or underflows would
     give a false buckling demand, for example zero demand for a compressed bar, so it raises
     ValueError that names the Euler load.
 
@@ -391,6 +393,10 @@ def evaluate_movable_node_truss(
         if moments_of_inertia is None
         else _element_values(moments_of_inertia, number_elements, "moments_of_inertia")
     )
+    euler_numerator = None
+    if moments is not None:
+        with np.errstate(over="ignore", under="ignore"):
+            euler_numerator = np.pi**2 * moduli * moments
     # Keep the names of the measures that the supplied properties make available.
     all_names = truss_performance_names(definition)
     available = np.ones(len(all_names), dtype=np.bool_)
@@ -422,10 +428,10 @@ def evaluate_movable_node_truss(
         if element_density is not None:
             measures.append(np.array([np.sum(element_density * lengths * areas)]))
         measures.append(np.abs(result.stress))
-        if moments is not None:
+        if euler_numerator is not None:
             # The range check below is the signal for an out-of-range Euler load.
             with np.errstate(over="ignore", under="ignore"):
-                euler_load = np.pi**2 * moduli * moments / lengths**2
+                euler_load = euler_numerator / lengths**2
             _require_positive_finite(euler_load, "Euler load")
             compression = np.maximum(-result.axial_force, 0.0)
             measures.append(compression / euler_load)

@@ -1,4 +1,4 @@
-"""Analyze pin-jointed trusses with a sparse direct-stiffness solver.
+"""Analyze pin-jointed trusses with the direct-stiffness method.
 
 Return nodal displacements, support reactions, tension-positive axial forces, strain, and
 stress. Use connectivity starting at node index zero in any positive spatial dimension. Use
@@ -19,13 +19,14 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.linalg import qr
+from scipy.linalg import cho_factor, cho_solve, qr
 from scipy.sparse import coo_matrix, csr_matrix
 from scipy.sparse.csgraph import connected_components
-from scipy.sparse.linalg import LinearOperator, SuperLU, splu
+from scipy.sparse.linalg import splu
 
 from designopt.core.arrays import (
     BoolArray,
@@ -150,10 +151,10 @@ class TrussResult(ImmutableArrayRecord):
         extension at the returned displacement is available separately from
         :func:`truss_strain`.
     conditioning_estimate : float
-        Estimated one-norm stiffness condition number, which measures sensitivity to small input
-        changes. Up to 32 free coordinates, all basis vectors give the exact inverse one-norm.
-        Above 32, fixed probes give a lower bound. It is one when no coordinates are free.
-        Estimates above 1e12 emit a conditioning warning.
+        Exact one-norm stiffness condition number, up to rounding. It measures sensitivity to
+        small input changes. The name remains ``conditioning_estimate`` because arithmetic is
+        finite precision. It is one when no coordinates are free. Values above 1e12 emit a
+        conditioning warning.
     equilibrium_backward_error : float
         Maximum dimensionless error of each free equilibrium equation, for the solved stiffness
         equations and for the recovered axial forces. Accepted responses are at most 1e-8.
@@ -302,7 +303,7 @@ def prepare_truss_geometry(model: TrussModel) -> TrussGeometry:
 
 
 def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -> TrussResult:
-    """Solve a pin-jointed truss with sparse direct stiffness.
+    """Solve a pin-jointed truss with direct stiffness and verified equilibrium.
 
     Parameters
     ----------
@@ -322,7 +323,7 @@ def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -
     ------
     TrussDesignRejectedError
         If an element is numerically zero length, the structure is a mechanism, or the
-        equilibrium residual cannot be satisfied.
+        scaled stiffness is numerically singular or cannot satisfy equilibrium.
     ValueError
         If inputs are invalid or a response is not finite.
 
@@ -345,15 +346,17 @@ def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -
 
     1. Scale the free equations by the square roots of their diagonal stiffness values. This
        equilibration reduces disparities between equations.
-    2. Factor the scaled matrix once with sparse LU (lower-upper) factorization with partial
-       pivoting and solve.
+    2. Factor the scaled matrix and solve. Up to 100 free coordinates (250 in three
+       dimensions), use dense Cholesky factorization. Larger systems use sparse LU
+       (lower-upper) factorization with symmetric ordering and no pivot exchanges. Positive
+       pivots certify positive definiteness. Sparse global assembly bounds memory even when
+       many prescribed coordinates surround a small free system.
     3. Apply one step of iterative refinement with the same factor: compute the residual
-       ``r = b - A x`` and add the correction ``A^-1 r``. LU with partial pivoting is backward
-       stable in norm, but a single equation can keep a relative error well above rounding
-       level. One refinement step in working precision makes the solve componentwise
-       backward stable when the matrix is not too ill-conditioned (Skeel, 1980). It costs one
-       sparse matrix-vector product and one extra solve with the existing factors per design,
-       which is small next to the factorization.
+       ``r = b - A x`` and add the correction ``A^-1 r``. A single equation can keep a
+       relative error well above rounding level after a normwise stable solve. One refinement
+       step in working precision improves componentwise backward stability when the matrix
+       is not too ill-conditioned (Skeel, 1980). It costs one matrix-vector product and one
+       extra solve with the existing factors per design.
     4. Check two componentwise backward errors against ``1e-8``: the solved stiffness
        equations, scaled by ``|A| |x| + |b|``, and the equilibrium of the recovered axial
        forces, ``C_f^T t = f_f``. The second check scales each equation by
@@ -361,6 +364,14 @@ def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -
        ``t`` and ``C_f^T t`` are formed, so they bound the rounding error. The scale ``|t|``
        alone is not sufficient: in a zero-force bar the terms of ``t`` cancel, ``|t|`` is about
        zero, and the rounding error of a correct solve would look like a large error.
+
+    Both storage paths compute exact one-norm condition numbers, up to rounding, by solving
+    blocks of at most 64 unit columns. This needs no random numbers and bounds inverse storage
+    by ``64 * n_free`` entries. A scaled condition number above ``1 / eps`` rejects the design:
+    rounding can then decide its displacements despite a small residual. Here ``eps`` is the
+    gap between one and the next larger double-precision number. Equilibration removes stiffness
+    contrasts caused only by coordinate scales, so orthogonal bars with very different moduli
+    can still pass. The result reports the condition number before equilibration.
     """
     positions = model.node_positions
     connectivity = model.connectivity
@@ -380,6 +391,8 @@ def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -
     stiffness = coo_matrix(
         (values.reshape(-1), (prepared.rows, prepared.columns)), shape=(n_dof, n_dof)
     ).tocsr()
+    if np.any(~np.isfinite(stiffness.data)):
+        raise ValueError("assembled stiffness is outside the floating-point range")
     compatibility = _compatibility(prepared.directions, prepared.element_dofs, n_dof)
     prescribed = np.asarray(model.prescribed_displacements, dtype=np.float64).reshape(-1)
     fixed = ~np.isnan(prescribed)
@@ -396,19 +409,64 @@ def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -
         # Step 1: equilibrate. The scaled system is A y = b with A = S^-1 K_ff S^-1,
         # y = S u_f, and b = S^-1 (right-hand side), where S holds sqrt(diag(K_ff)).
         scale = np.sqrt(free_stiffness.diagonal())
+        if np.any(~np.isfinite(scale) | (scale <= 0.0)) or np.any(~np.isfinite(right_hand_side)):
+            raise ValueError("stiffness equation is outside the floating-point range")
         equilibrated = free_stiffness.multiply(1.0 / scale[:, None]).multiply(1.0 / scale)
         with np.errstate(over="ignore", invalid="ignore"):
             equilibrated_force = right_hand_side / scale
             # Step 2: factor once and solve.
             try:
-                factor = splu(equilibrated.tocsc())
-            except RuntimeError as error:
+                solve: Callable[[FloatArray], FloatArray]
+                if free_stiffness.shape[0] <= (250 if dimension == 3 else 100):
+                    dense_factor = cho_factor(equilibrated.toarray(), check_finite=False)
+
+                    def solve_dense(value: FloatArray) -> FloatArray:
+                        """Solve scaled vector or matrix right-hand sides with the dense factor.
+
+                        ``value`` has one finite entry per free coordinate in each column.
+                        Return the solution with the same shape, using the stored factor.
+                        """
+                        return np.asarray(cho_solve(dense_factor, value, check_finite=False))
+
+                    solve = solve_dense
+
+                else:
+                    sparse_factor = splu(
+                        equilibrated.tocsc(),
+                        permc_spec="MMD_AT_PLUS_A",
+                        diag_pivot_thresh=0.0,
+                        options={"SymmetricMode": True},
+                    )
+                    pivots = sparse_factor.U.diagonal()
+                    if np.any(~np.isfinite(pivots) | (pivots <= 0.0)) or not np.array_equal(
+                        sparse_factor.perm_r, sparse_factor.perm_c
+                    ):
+                        raise TrussDesignRejectedError(
+                            "scaled free stiffness is not positive definite in floating point"
+                        )
+
+                    def solve_sparse(value: FloatArray) -> FloatArray:
+                        """Solve scaled vector or matrix right-hand sides with the sparse factor.
+
+                        ``value`` has one finite entry per free coordinate in each column.
+                        Return the solution with the same shape, using the stored factor.
+                        """
+                        return np.asarray(sparse_factor.solve(value))
+
+                    solve = solve_sparse
+
+            except (RuntimeError, np.linalg.LinAlgError) as error:
                 raise TrussDesignRejectedError(
                     "free-degree stiffness is singular; check supports and mechanisms"
                 ) from error
-            equilibrated_solution = factor.solve(equilibrated_force)
+            scaled_condition, condition_estimate = _condition_numbers(free_stiffness, scale, solve)
+            if not scaled_condition <= 1.0 / np.finfo(float).eps:
+                raise TrussDesignRejectedError(
+                    "scaled free stiffness is numerically singular; rounding decides the response"
+                )
+            equilibrated_solution = solve(equilibrated_force)
             # Step 3: one iterative-refinement step with the same factor.
-            equilibrated_solution = equilibrated_solution + factor.solve(
+            equilibrated_solution = equilibrated_solution + solve(
                 equilibrated_force - equilibrated @ equilibrated_solution
             )
             solved = equilibrated_solution / scale
@@ -418,7 +476,6 @@ def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -
         backward_error = _backward_error(equilibrated, equilibrated_solution, equilibrated_force)
         if backward_error > 1e-8:
             raise TrussDesignRejectedError("stiffness solve did not satisfy equilibrium")
-        condition_estimate = _condition_estimate(free_stiffness, scale, factor)
         if condition_estimate > 1e12:
             warnings.warn(
                 "truss conditioning: verified equilibrium has high stiffness sensitivity",
@@ -667,96 +724,63 @@ def _require_rigidity(compatibility: csr_matrix) -> None:
             )
 
 
-def _condition_estimate(free_stiffness: csr_matrix, scale: FloatArray, factor: SuperLU) -> float:
-    """Estimate the one-norm condition number ``||K|| ||K^-1||`` of the free stiffness.
-
-    The condition number measures how much a small relative change of the loads or the
-    stiffness can change the solved displacements. The one-norm ``||M||_1`` of a matrix is its
-    largest column sum of absolute entries.
+def _condition_numbers(
+    free_stiffness: csr_matrix,
+    scale: FloatArray,
+    solve: Callable[[FloatArray], FloatArray],
+) -> tuple[float, float]:
+    """Return exact one-norm condition numbers before and after equilibration.
 
     Parameters
     ----------
     free_stiffness : csr_matrix of shape (n_free, n_free)
-        Stiffness ``K`` restricted to the free displacement coordinates. The rigidity check
-        has passed, so ``K`` is symmetric positive definite.
+        Positive definite free-coordinate stiffness matrix ``K``.
     scale : ndarray of shape (n_free,)
-        Positive equilibration scale ``S = sqrt(diag(K))`` used by the solve.
-    factor : scipy.sparse.linalg.SuperLU
-        Sparse LU (lower-upper) factorization of the equilibrated matrix ``A = S^-1 K S^-1``.
+        Positive diagonal scale ``S = sqrt(diag(K))``.
+    solve : callable
+        Solve ``A X = B`` for vector or matrix right-hand sides, where
+        ``A = S^-1 K S^-1``. The caller supplies its existing factorization.
 
     Returns
     -------
-    float
-        Positive estimate of ``||K||_1 ||K^-1||_1``. It is exact up to rounding for at most
-        32 free coordinates and a lower bound above that (see
-        :func:`_deterministic_inverse_norm`).
+    tuple of float
+        One-norm condition numbers of ``A`` and ``K``, in that order. They are exact
+        up to rounding. A value outside the finite floating-point range gives infinity.
 
     Notes
     -----
-    Divide ``K`` by its largest entry magnitude ``c`` first. Uniform scaling leaves the
-    condition number unchanged and keeps the estimated inverse norm inside the
-    floating-point range. The inverse acts through the existing factorization: with
-    ``D = S / sqrt(c)``, the inverse of ``K / c`` is ``D^-1 A^-1 D^-1``, so no second
-    factorization is needed.
+    The one-norm is the largest absolute column sum. Solving every unit column gives
+    that norm for the inverse, rather than a lower-bound estimate from selected probes.
+    Blocks of at most 64 columns bound storage without changing the answer. For the
+    unscaled diagnostic, divide ``K`` by its largest entry magnitude first. Uniform
+    scaling preserves condition number and prevents uniform engineering-unit changes
+    from overflowing an inverse that is otherwise well conditioned. The inverse is
+    ``D^-1 A^-1 D^-1``, where ``D = S / sqrt(max(abs(K)))``. No random draws occur.
     """
     normalization = float(np.max(np.abs(free_stiffness.data)))
     diagnostic_scale = scale / np.sqrt(normalization)
-    solve = factor.solve
-    inverse = LinearOperator(
-        free_stiffness.shape,
-        matvec=lambda value: solve(value.reshape(-1) / diagnostic_scale) / diagnostic_scale,
-        rmatvec=lambda value: (
-            solve(value.reshape(-1) / diagnostic_scale, trans="T") / diagnostic_scale
-        ),
-        matmat=lambda value: solve(value / diagnostic_scale[:, None]) / diagnostic_scale[:, None],
-    )
-    matrix_norm = abs(free_stiffness).sum(axis=0).max() / normalization
-    return float(matrix_norm * _deterministic_inverse_norm(inverse))
-
-
-def _deterministic_inverse_norm(inverse: LinearOperator) -> float:
-    """Estimate an inverse matrix one-norm with fixed probe vectors, without random draws.
-
-    Parameters
-    ----------
-    inverse : scipy.sparse.linalg.LinearOperator of shape (n, n)
-        Action of an inverse matrix ``B``. It must support ``B @ x``, the transpose action
-        ``B.T @ x``, and ``B @ X`` for a matrix ``X``.
-
-    Returns
-    -------
-    float
-        Nonnegative estimate of the one-norm ``||B||_1``, the largest absolute column sum.
-        It is exact up to rounding for ``n <= 32`` and a lower bound above that.
-
-    Notes
-    -----
-    Small systems (at most 32 coordinates) apply ``B`` to every basis vector and give the
-    exact norm. Larger systems use up to five steps of Hager's estimator. Each step applies
-    ``B`` to the current probe, applies ``B.T`` to the signs of that image, and moves the
-    probe to the basis vector of the largest dual response. The steps stop early when that
-    coordinate repeats. A final probe with alternating signs, divided by ``n``, covers
-    matrices that the basis-vector steps miss. Every probe has unit one-norm, so each
-    ``||B x||_1`` is a lower bound of ``||B||_1``. Fixed probes make the estimate repeatable
-    without touching NumPy's global random number generator.
-    """
-    dimension = int(inverse.shape[0])
-    if dimension <= 32:
-        return float(np.max(np.sum(np.abs(inverse @ np.eye(dimension)), axis=0)))
-    point = np.full(dimension, 1.0 / dimension)
-    estimate = 0.0
-    previous = -1
-    for _ in range(5):
-        image = inverse @ point
-        estimate = max(estimate, float(np.sum(np.abs(image))))
-        index = int(np.argmax(np.abs(inverse.T @ np.where(image >= 0.0, 1.0, -1.0))))
-        if index == previous:
-            break
-        previous = index
-        point = np.zeros(dimension)
-        point[index] = 1.0
-    alternating = np.where(np.arange(dimension) % 2, -1.0, 1.0)
-    return max(estimate, float(np.sum(np.abs(inverse @ alternating))) / dimension)
+    scaled_matrix = free_stiffness.multiply(1.0 / scale[:, None]).multiply(1.0 / scale)
+    scaled_norm = float(abs(scaled_matrix).sum(axis=0).max())
+    matrix_norm = float(abs(free_stiffness).sum(axis=0).max() / normalization)
+    dimension = free_stiffness.shape[0]
+    scaled_inverse_norm = 0.0
+    inverse_norm = 0.0
+    for first in range(0, dimension, 64):
+        columns = np.arange(first, min(first + 64, dimension))
+        unit_columns = np.zeros((dimension, len(columns)))
+        unit_columns[columns, np.arange(len(columns))] = 1.0
+        inverse_columns = solve(unit_columns)
+        if np.any(~np.isfinite(inverse_columns)):
+            return np.inf, np.inf
+        scaled_inverse_norm = max(
+            scaled_inverse_norm, float(np.max(np.sum(np.abs(inverse_columns), axis=0)))
+        )
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            inverse_columns = (
+                inverse_columns / diagnostic_scale[:, None] / diagnostic_scale[columns][None, :]
+            )
+            inverse_norm = max(inverse_norm, float(np.max(np.sum(np.abs(inverse_columns), axis=0))))
+    return scaled_norm * scaled_inverse_norm, matrix_norm * inverse_norm
 
 
 def _relative_residual(residual: FloatArray, denominator: FloatArray) -> float:

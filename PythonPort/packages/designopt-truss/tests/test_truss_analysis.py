@@ -1,4 +1,4 @@
-"""Test the sparse direct-stiffness truss solver and the strain and stress functions.
+"""Test the direct-stiffness truss solver and the strain and stress functions.
 
 Analytic bar solutions give the expected displacements, reactions, forces, strain, and stress.
 Rigidity tests separate structural mechanisms from ill-conditioning.
@@ -444,6 +444,96 @@ def test_series_bars_return_analytic_displacements_and_finite_conditioning() -> 
     assert result.equilibrium_backward_error <= 1e-10
 
 
+@pytest.mark.parametrize("number_bars", [40, 110])
+def test_series_bar_condition_number_includes_every_inverse_column(number_bars: int) -> None:
+    """Keep the exact one-norm condition diagnostic for dense and sparse free systems.
+
+    Parameters
+    ----------
+    number_bars : int
+        Number of unit bars in a supported chain; either 40 or 110.
+
+    Returns
+    -------
+    None
+        Regression: Prevent selected inverse probes from understating stiffness sensitivity.
+
+    Notes
+    -----
+    The free inverse stiffness has entries ``min(i, j)``, for indices starting at one.
+    Its largest column sum is ``n * (n + 1) / 2``. The stiffness one-norm is four.
+    """
+    forces = np.zeros((number_bars + 1, 1))
+    forces[-1] = 1.0
+    supports = np.zeros((number_bars + 1, 1), dtype=np.bool_)
+    supports[0] = True
+    result = analyze_truss(
+        TrussModel(
+            np.arange(number_bars + 1).reshape(-1, 1),
+            np.column_stack((np.arange(number_bars), np.arange(1, number_bars + 1))),
+            1.0,
+            1.0,
+            forces,
+            supports,
+        )
+    )
+    assert_allclose(result.conditioning_estimate, 2 * number_bars * (number_bars + 1), rtol=1e-11)
+
+
+@pytest.mark.parametrize("independent_bars", [0, 248])
+def test_locally_singular_joint_is_rejected_among_independent_supported_bars(
+    independent_bars: int,
+) -> None:
+    """Reject rounding-decided joint motion on both storage paths, even with zero loads.
+
+    Parameters
+    ----------
+    independent_bars : int
+        Number of independent supported bars; 248 gives 251 free coordinates in three dimensions.
+
+    Returns
+    -------
+    None
+        Regression: Prevent a lower-bound condition estimate from hiding one singular joint.
+
+    Notes
+    -----
+    Three almost parallel bars restrain a free joint at the origin. The scaled stiffness
+    condition exceeds ``1 / eps`` although compatibility retains full numerical column rank.
+    Independent stiff bars cannot resolve that local joint. A small force residual alone
+    cannot certify a usable response, especially when every applied load is zero.
+    """
+    far_end = np.array(
+        [
+            [0.5773502708090863, 0.57735027817002471, 0.57735025858976619],
+            [0.57735025416166819, 0.57735028003905997, 0.57735027336814893],
+            [0.57735026817129842, 0.5773502593204648, 0.57735028007711386],
+        ]
+    )
+    position = np.arange(independent_bars, dtype=np.float64) + 11.0
+    nodes = np.concatenate(
+        (
+            np.zeros((1, 3)),
+            far_end,
+            np.column_stack((position, np.zeros((independent_bars, 2)))),
+            np.column_stack((position, np.ones(independent_bars), np.zeros(independent_bars))),
+        )
+    )
+    supports = np.ones_like(nodes, dtype=np.bool_)
+    supports[0] = False
+    supports[4 + independent_bars :, 1] = False
+    connectivity = np.concatenate(
+        (
+            np.column_stack((np.zeros(3, dtype=np.int64), np.arange(1, 4))),
+            np.column_stack(
+                (np.arange(4, 4 + independent_bars), np.arange(4 + independent_bars, len(nodes)))
+            ),
+        )
+    )
+    with pytest.raises(TrussDesignRejectedError, match=r"singular|positive definite"):
+        analyze_truss(TrussModel(nodes, connectivity, 1.0, 1.0, np.zeros_like(nodes), supports))
+
+
 def test_translated_unit_bar_keeps_local_response() -> None:
     """Verify transverse translation preserves the unit-bar response and length resolution.
 
@@ -873,11 +963,17 @@ def test_condition_number_is_invariant_under_uniform_stiffness_scaling(
     assert result.equilibrium_backward_error <= 1e-8
 
 
-def test_conditioning_diagnostic_does_not_mutate_legacy_random_state() -> None:
+@pytest.mark.parametrize("independent_bars", [0, 511])
+def test_conditioning_diagnostic_does_not_mutate_legacy_random_state(
+    independent_bars: int,
+) -> None:
     """Verify repeatable condition estimates without random draws preserve the global random number
     generator (RNG) state.
 
-    No inputs.
+    Parameters
+    ----------
+    independent_bars : int
+        Independent supported bars; zero exercises the dense path and 511 the sparse path.
 
     Returns
     -------
@@ -886,9 +982,8 @@ def test_conditioning_diagnostic_does_not_mutate_legacy_random_state() -> None:
 
     Notes
     -----
-    Using fixed probe vectors makes the estimate deterministic: the same operator gives the same
-    result without random draws. The diagnostic must therefore leave later draws from the global
-    random number generator unchanged.
+    Solving every unit column makes the condition diagnostic deterministic without random draws.
+    The diagnostic must leave later draws from the global random number generator unchanged.
 
     Regression: Prevent deterministic conditioning diagnostics from consuming the caller's legacy
     random stream.
@@ -898,7 +993,7 @@ def test_conditioning_diagnostic_does_not_mutate_legacy_random_state() -> None:
         expected_generator = np.random.RandomState()
         expected_generator.set_state(before)
         with pytest.warns(RuntimeWarning, match="conditioning"):
-            analyze_truss(_sensitive_model(40))
+            analyze_truss(_sensitive_model(independent_bars))
         assert_allclose(
             np.random.random_sample(4), expected_generator.random_sample(4), rtol=1e-12, atol=1e-12
         )
