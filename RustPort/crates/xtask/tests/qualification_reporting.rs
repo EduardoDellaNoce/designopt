@@ -520,9 +520,9 @@ fn headless_engine_and_optional_gui_have_separate_qualification_configurations()
     );
 }
 
-/// Protects against the behavior group running a binary without its required features, which Cargo refuses to build.
+/// Protects against the behavior group failing on a binary that needs caller input: it compiles the binary with its features and does not run it.
 #[test]
-fn behavior_group_runs_binaries_with_their_required_features() {
+fn behavior_group_compiles_binaries_with_required_features() {
     let fixture = Fixture::new();
     fixture.add_package("native_first", "[features]\ndefault = []\ncatalogue = []\n[[bin]]\nname = \"catalogue_lesson\"\npath = \"src/bin/catalogue_lesson.rs\"\nrequired-features = [\"catalogue\"]\n");
     let binaries = fixture.root.join("RustPort/crates/native_first/src/bin");
@@ -543,7 +543,7 @@ fn behavior_group_runs_binaries_with_their_required_features() {
         .as_array()
         .expect("command evidence")
         .iter()
-        .find(|step| step["label"] == "native_first: binary catalogue_lesson")
+        .find(|step| step["label"] == "native_first: catalogue_lesson")
         .expect("binary command");
     assert_eq!(step["status"], "passed");
 }
