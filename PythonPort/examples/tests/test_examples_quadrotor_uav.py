@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check the quadrotor model physics, component catalogues, costs, fleet scaling, and seeds.
 
 Hover power follows momentum theory, so it grows with weight to the power 1.5. Stored charge
@@ -6,9 +9,6 @@ speed. Each component catalogue is a convex hull; a design inside the hull has a
 signed distance. Fleet costs scale with the component count raised to the economies-of-scale
 exponent. Controlled catalogue files isolate these checks from shipped data. The seed search
 qualifies a start independently of its repair.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

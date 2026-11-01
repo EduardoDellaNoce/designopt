@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Provide population initialization, convergence checks, and result construction.
 
 These helpers retain supplied initial designs, sample missing rows, and project the resulting
@@ -29,9 +32,6 @@ queries the constraints again, and a denied query gives MAX_EVALUATIONS with ``f
 swarm optimization also share the underscore-named helpers of this module.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

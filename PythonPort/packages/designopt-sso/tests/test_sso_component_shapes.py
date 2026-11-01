@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test component shape samples and their limits.
 
 Shape samples are boundary designs taken from region evidence. They help later trimming keep the
 region outline. A proposal cap limits the complement sampling work of one call.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

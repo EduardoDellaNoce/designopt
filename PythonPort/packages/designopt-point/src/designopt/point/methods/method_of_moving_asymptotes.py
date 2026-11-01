@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Solve smooth constrained problems with the Method of Moving Asymptotes (MMA).
 
 The method accepts one continuous initial design, finite bounds, configured residuals, and
@@ -160,9 +163,6 @@ True
 >>> first_step_residuals = result.history[0].constraints
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

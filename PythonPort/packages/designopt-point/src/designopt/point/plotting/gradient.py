@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Draw local optimization steps and recorded line-search evaluations.
 
 Gradient views show derivative norms, derivative vectors, search directions, and accepted
@@ -7,9 +10,6 @@ Animations update saved evidence. Optional background curves evaluate the stored
 callback.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

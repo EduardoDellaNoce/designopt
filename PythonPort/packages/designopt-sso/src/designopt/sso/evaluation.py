@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Normalize evaluation results, score deficits, and adapt model interfaces.
 
 Solution space optimization (SSO) consumes :class:`~designopt.core.DesignEvaluation` objects.
@@ -10,9 +13,6 @@ An empty matrix with shape ``(n_samples, 0)`` confirms that no requirements of t
 An adapter translates one model interface into the evaluator interface.
 A surrogate is a fitted approximation to an expensive model.
 Multi-fidelity evaluation combines approximate and detailed models to reduce detailed model work.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Draw one-, two-, and three-dimensional box views.
 
 Functions accept ``Box`` objects or two-row arrays with lower and upper bound rows.
 Dimension indices are zero based. Functions update supplied axes and return the created graphics
 objects.
 They do not display or close figures. Box vertices and intervals define the displayed geometry.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

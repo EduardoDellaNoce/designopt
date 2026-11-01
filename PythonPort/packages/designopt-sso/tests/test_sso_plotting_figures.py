@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test box, interval, region, metric, and component-evolution figures.
 
 Plot functions draw on supplied axes or create figures that the caller owns. They save figures
 only below a requested folder. A failure closes the figures that the call created and keeps the
 caller's figures.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

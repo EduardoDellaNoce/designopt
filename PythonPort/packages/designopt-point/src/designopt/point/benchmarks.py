@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Evaluate vectorized optimization benchmarks and expose their named benchmark collection.
 
 Each scalar benchmark returns one value per input row. Composite benchmarks return one column for
@@ -8,9 +11,6 @@ than its evaluated response. The named collection of benchmarks is a registry. E
 design rows in one call is vectorization. The engineering model also validates positive physical
 inputs. Selected NumPy expressions need local casts to state their known float-array output types. A
 cast tells a static type checker the result type. It does not change the returned value.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

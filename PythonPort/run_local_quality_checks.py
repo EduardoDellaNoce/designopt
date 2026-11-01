@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check style, types, build inputs, documentation, and dependency directions.
 
 The runner runs each static checker on the current source, so uncommitted changes are
@@ -14,9 +17,6 @@ This runner is the one definition of the static checks; the Nox ``quality`` sess
 it in a locked environment. Import Linter checks the intentional dependency directions
 that ``pyproject.toml`` declares. A preceding check confirms that Import Linter reads the
 source of this workspace.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

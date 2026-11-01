@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Keep estimator fitting options aligned with their observations.
 
 The module subsets or appends row metadata with the corresponding training rows.
@@ -9,9 +12,6 @@ learners.
 Metadata is additional observation data or fitting controls, such as weights and
 row-specific offsets.
 A scikit-learn pipeline applies several processing steps before its final estimator.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

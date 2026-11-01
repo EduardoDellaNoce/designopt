@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Construct rotated ellipses and ellipsoids and test point membership.
 
 The functions rotate each centered point into the principal-axis frame and divide each
@@ -10,9 +13,6 @@ It does not rescale coordinates, offsets, or squares that leave the float64 rang
 Outside the domain, a local check raises ValueError that names the quantity. The quantity is
 a squared normalized radius or a quadratic_form matrix that is not finite, or an inverse
 squared semi-axis that underflows to zero.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

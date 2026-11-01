@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test selective design-space projections and their plots.
 
 A projection samples designs in a box around the solution box and labels each design by its
 deficits. Each plot shows one pair of design variables. Inactive requirements are neutral, and
 explicit model rejection stays visible in the labels.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

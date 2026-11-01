@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Provide shared gradient-method validation, bound projection, and stopping rules.
 
 These helpers validate callback outputs and keep accepted steps inside the feasible line segment.
@@ -25,9 +28,6 @@ After a positive step, a coordinate that lands within rounding of the bound ahea
 on that bound, so the next stationarity test finds it blocked.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

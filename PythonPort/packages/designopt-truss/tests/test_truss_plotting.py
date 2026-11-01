@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test two- and three-dimensional truss deformation and element-response plots.
 
 Inspect public coordinates, colors, line widths, markers, and labels for controlled geometry.
 Invalid inputs must leave the caller's axes unchanged.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

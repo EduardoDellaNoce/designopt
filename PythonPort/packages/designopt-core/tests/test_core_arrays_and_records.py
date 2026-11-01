@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check real and integer array validation and immutable value records.
 
 Array validators convert raw input once at a public boundary. Value records own read-only
 snapshots and compare by content.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

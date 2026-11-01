@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Sample benchmark functions, report output statistics, and plot one- or two-variable examples.
 
 The module computes means, medians, standard deviations, minima, maxima, and the percentage of
@@ -9,9 +12,6 @@ The module does not write figure files or produce three-dimensional and multi-ou
 comparisons.
 This module keeps the statistics and the one- and two-dimensional plots without those archive
 side effects.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

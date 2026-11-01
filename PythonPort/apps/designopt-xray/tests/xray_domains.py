@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Build the small controlled X-Ray domains that several application test files share.
 
 Each domain has literal bounds, two or three variables, and a few samples per projection, so a
 controller starts quickly without a display. Raw-measure domains return physical quantities
 that the domain converts with its requirement limits. RadialDeficits returns already-normalized
 deficits instead.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

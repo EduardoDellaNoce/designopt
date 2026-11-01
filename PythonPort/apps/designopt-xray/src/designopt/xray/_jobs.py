@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Run X-Ray model jobs on one background worker thread.
 
 A thread runs code independently inside the same Python process. The worker computes
@@ -5,9 +8,6 @@ projections or an optimization while the controller keeps the window responsive.
 evaluates a copy of the domain in its own session, so the live session stays unchanged. The
 worker sends read-only progress and completion messages through a queue. The controller reads
 them and commits a completed result into the live session after validation.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

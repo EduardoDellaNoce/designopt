@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check objective evaluation, scalarization, penalty merits, and barrier rejection.
 
 Literal objective and residual values give known scalar merits.
@@ -5,9 +8,6 @@ An explicitly marked positive infinity rejects a barrier design. Raw nonfinite o
 Stored scalarization settings must not change when callers modify their original arrays.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from typing import NoReturn

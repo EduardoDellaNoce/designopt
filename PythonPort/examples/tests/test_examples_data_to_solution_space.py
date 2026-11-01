@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check the complete noisy-data, surrogate, and solution-box example.
 
 The example fits a surrogate to noisy observations of an affine system, optimizes a solution
 box on the surrogate, and validates the box on independent noise-free samples. The validation
 fraction (purity) is the share of validation samples that satisfy the requirements. The
 complete workflow is slow, so it runs in the dedicated slow-test group.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

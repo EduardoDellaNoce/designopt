@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check the values that the tutorial lessons and starting recipes return.
 
 Each lesson uses small controlled designs with hand-computed or bounded expected results.
 Stochastic lessons use random samples or choices. Their checks use invariants such as bounds,
 positive widths, and finite values, and an independent sampled purity. Lessons with an
 optional figure write it as a Portable Network Graphics (PNG) file and close it.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

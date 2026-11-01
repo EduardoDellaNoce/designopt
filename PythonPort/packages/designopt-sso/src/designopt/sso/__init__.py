@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Expose solution space optimization, evaluation adapters, regions, and batch studies.
 
 The package provides box and component searches, evaluation adapters, candidate regions, and batch
@@ -11,9 +14,6 @@ It does not import Matplotlib. Import plots from ``designopt.sso.plotting`` and
 ``designopt.sso.batch_plotting``, and the Box X-Ray engine from ``designopt.sso.xray``.
 Import shared core objects, such as ``Box``, ``RequirementSpace``, ``DesignEvaluation``, and
 ``DesignEvaluator``, from ``designopt.core`` and its submodules.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from designopt.sso._component_orchestration import optimize_components, postprocess_components

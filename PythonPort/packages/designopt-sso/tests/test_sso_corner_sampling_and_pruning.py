@@ -1,8 +1,7 @@
-"""Protect corner sampling bounds, exact pruning, and hull trial membership.
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
-"""
+"""Protect corner sampling bounds, exact pruning, and hull trial membership."""
 
 from __future__ import annotations
 

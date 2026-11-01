@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Plot surrogate training data, validation predictions, sections, and learning progress.
 
 The functions use observed coordinates and public model predictions to construct each
@@ -7,9 +10,6 @@ Requirement contours or surfaces locate predicted response levels on a bounded g
 A section varies one design coordinate while fixing the others. A contour joins points
 with the same response level.
 In three dimensions, points with the same response level form an isosurface.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

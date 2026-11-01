@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Select visualization palettes and convert colors to normalized RGB channels.
 
 RGB means red, green, and blue. The original Solution Space Optimization (SSO) palette assigns
@@ -8,9 +11,6 @@ Packaged data and fixed name tables keep exact color values, independent of the 
 Supported numeric domain for packed decimal colors: channel widths of at most 255 hexadecimal
 digits, so that the channel scale 16**number_digits - 1 is a finite float64 number. A wider
 channel raises ValueError that names number_digits.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

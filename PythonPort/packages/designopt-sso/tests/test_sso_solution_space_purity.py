@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test the independent purity estimate of a returned solution space.
 
 The estimator draws uniform designs from a sampling box and keeps the draws inside the region.
 It evaluates them once. It reports the accepted fraction (purity) with a 95 percent Wilson
 score interval. Each test controls the region and the deficits.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

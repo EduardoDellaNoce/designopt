@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check genetic algorithm, differential evolution, and particle swarm optimization.
 
 Literal populations expose fitness, parent selection, crossover, mutation, and survivor decisions.
@@ -6,9 +9,6 @@ Every evaluated and retained population stays in the box and keeps declared inte
 Callback arguments and zero variation rates must keep operator inputs and evaluated work.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

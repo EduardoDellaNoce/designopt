@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test bounding-box, convex-hull, and analytical candidate regions.
 
 A candidate region classifies designs as inside or outside and reports a measure. Box and hull
 regions fit their geometry to inside evidence. This file also covers the shared region evidence
 record and the component layout.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

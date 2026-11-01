@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Display solution-box projections and controls in a Matplotlib graphical user interface (GUI).
 
 The module binds an XRayDomain configuration to an XRaySession. The interface evaluates or optimizes
@@ -6,9 +9,6 @@ and optimization evidence with the figures. The engine retains model configurati
 evidence. The controller retains its windows and controls. A rendering implementation without a
 display supports tests, batch rendering, and use inside another application. Recorded evidence
 cannot capture hidden state inside custom model functions.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

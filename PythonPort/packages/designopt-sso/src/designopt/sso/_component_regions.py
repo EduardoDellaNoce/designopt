@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Construct, expand, measure, and sample component regions for solution space optimization (SSO).
 
 A component layout embeds local coordinates in complete designs. Region definitions supply boundary
 sample rows.
 Proposal boxes limit sampling while read-only design bounds limit expansion.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

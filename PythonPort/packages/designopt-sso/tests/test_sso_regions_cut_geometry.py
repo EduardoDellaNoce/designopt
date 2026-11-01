@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test planar-cut and corner-removal candidate regions.
 
 A planar region keeps the intersection of half-spaces with the design box. A corner-removal region
 removes open corner orthants from the design box. An orthant is the set of points on one side of
 an anchor in every coordinate. Each test compares membership, measure, or retained cuts with a
 hand calculation.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

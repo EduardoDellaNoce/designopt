@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Select Gaussian process families with explicit validation partitions and scoring.
 
 The module fits on training partitions and predicts held-out rows in their original order.
@@ -9,9 +12,6 @@ A validation fold is a group of observations withheld from fitting and then used
 assess the model. Repeating this with different withheld folds is cross-validation.
 A loss is a scalar measure of prediction error; smaller values receive priority during
 selection.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

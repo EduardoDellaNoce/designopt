@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Tutorial 09: search separate candidate regions for two groups of design variables.
 
 Solution Space Optimization (SSO) evaluates the combined designs while retaining each
 component's geometry. The combined designs are all combinations of one value from each
 component region: their Cartesian product.
 The exact acceptable intervals ``[-1, 1]`` and ``[-0.5, 0.5]`` are the analytic reference.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

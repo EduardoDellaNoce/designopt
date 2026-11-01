@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Plot batch results for box and component solution spaces.
 
 Cases and metric objects must have the same positional order. Functions return figure collections
@@ -13,9 +16,6 @@ Python frees each one when the caller drops it. They need no closing. The per-ru
 ``plot_batch_box_metrics`` and ``plot_batch_component_metrics`` come from
 ``plot_box_metrics`` and ``plot_component_metrics``, which create pyplot figures for
 interactive display. Their ``close_after_saving`` option closes only those per-run figures.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

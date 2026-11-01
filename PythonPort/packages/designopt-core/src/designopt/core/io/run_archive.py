@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Create timestamped run directories, copy run inputs, and record console output.
 
 Console output is recorded while the run context is active. Each run creates its directory and
@@ -5,9 +8,6 @@ a log handler, which sends logging records to its output file. It closes that ha
 restores captured console streams when its ``with`` block ends. Archive updates use locks and
 temporary trees to preserve prior files if a copy or replacement fails. Interrupted archive
 updates recover from the stored transaction trees when the next update starts.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

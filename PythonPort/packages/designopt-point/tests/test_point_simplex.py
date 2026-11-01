@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check dense simplex optima, infeasibility, unboundedness, and pivot budgets.
 
 One-variable bounds give analytic endpoints. Duplicate columns determine only the optimal sum.
@@ -6,9 +9,6 @@ These cases examine results without constraining internal bases or pivot order. 
 the documented entering column of each pivot rule through its one-pivot partial result.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from typing import Literal

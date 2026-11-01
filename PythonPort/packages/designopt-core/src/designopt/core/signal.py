@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Smooth sampled signals and calculate filtered derivatives.
 
 First-order filters use trapezoidal integration. Spencer smoothing combines fixed interior
@@ -9,9 +12,6 @@ Supported numeric domain: ordinary engineering magnitudes in double precision. T
 their plain formulas. Each time ratio divides by the time constant first, and Spencer
 smoothing applies predivided weights. An output that is not finite raises ValueError that
 names its sample.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Evaluate quadrotor unmanned aerial vehicle (UAV) performance and component feasibility.
 
 The module evaluates every design row with a 13-variable model.
@@ -10,9 +13,6 @@ states the data source and the release restrictions, which this code's license d
 
 A convex hull is the smallest convex region containing the catalogue points.
 Facet inequalities classify designs relative to its flat boundary faces.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

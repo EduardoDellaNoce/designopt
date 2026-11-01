@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Minimize a bounded residual sum of squares with Gauss-Newton steps.
 
 The solver accepts a LeastSquaresProblem with one initial point, optional analytic residual
@@ -65,9 +68,6 @@ Examples
 True
 >>> np.allclose(result.history[0].search_direction, [2.0, -1.0], atol=1e-7)
 True
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

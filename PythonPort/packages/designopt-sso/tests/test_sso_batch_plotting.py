@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test batch metric comparison plots and their file exports.
 
 Comparison plots draw each case's metric history. Sensitivity plots draw a final metric against
 one numeric option that changes between cases. Exports write files below the requested folder
 only.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

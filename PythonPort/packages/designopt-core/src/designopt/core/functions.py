@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Evaluate user functions with one design sample per array row.
 
 The module calls a function with the complete sample matrix or separately with each row. It
 validates returned row counts and finite values, so outputs remain paired with their input
 samples.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

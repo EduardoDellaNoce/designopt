@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Create and format Matplotlib graphics used across DesignOpt packages.
 
 The functions apply changes to the supplied figure or axes. Local formatting preserves
 application defaults. The caller controls when its figures are closed or removed.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from designopt.core.plotting.colors import (

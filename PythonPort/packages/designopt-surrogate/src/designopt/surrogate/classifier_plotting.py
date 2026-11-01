@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Plot classifier boundaries and labeled training data without requiring a training implementation.
 
 Query the public decision-score interface on two-dimensional or three-dimensional grids.
@@ -7,9 +10,6 @@ A decision score indicates the predicted boundary side. Its magnitude need not b
 distance in coordinate units.
 The plotting interface needs scores without requiring any particular training
 implementation.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

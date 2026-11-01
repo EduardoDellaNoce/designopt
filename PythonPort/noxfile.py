@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Run repeatable local quality sessions for the DesignOpt Python workspace.
 
 The sessions use the checked lock for repeatable package checks. The runtime-matrix and
@@ -9,9 +12,6 @@ A dependency lock records selected versions; uv reads it to install reproducible
 dependency sets. The static checks and the behavior tests are defined once, in
 ``run_local_quality_checks.py`` and ``run_all_tests.py``; the ``quality``, ``tests``, and
 ``slow`` sessions only provide their locked environments.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

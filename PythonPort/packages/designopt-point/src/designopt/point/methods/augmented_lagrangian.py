@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Minimize a constrained objective through bounded augmented-Lagrangian subproblems.
 
 The method accepts one continuous initial point, finite or outward infinite bounds, and configured
@@ -69,9 +72,6 @@ NEOS Guide, Augmented Lagrangian Methods:
 https://neos-guide.org/guide/algorithms/augmented-lagrangian/
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

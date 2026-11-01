@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Estimate requirement acceptance in a solution space with independent validation draws.
 
 Solution space optimization (SSO) returns a region that finite samples support. This module
 checks a returned region with fresh uniform draws that the optimizer did not see. It reports
 the observed purity, the fraction of in-region draws that meet every requirement, together
 with a 95 percent Wilson score interval for the finite-sample uncertainty.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

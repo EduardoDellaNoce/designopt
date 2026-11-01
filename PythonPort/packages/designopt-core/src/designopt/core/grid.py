@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Evaluate scalar supplied function outputs on a structured design-space grid.
 
 One to three dimensions vary over the box. The remaining dimensions stay fixed. Grid coordinates
 retain the relation between each design point and its objective or constraint values.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

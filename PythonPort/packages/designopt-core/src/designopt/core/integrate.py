@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Integrate ordinary differential equations (ODEs) with fixed-step explicit Runge--Kutta methods.
 
 The integrator stores states at the supplied times and optionally evaluates auxiliary outputs
 there. Each method combines derivative stages to advance the state over one supplied
 interval. The methods do not estimate integration error or adapt the interval length.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

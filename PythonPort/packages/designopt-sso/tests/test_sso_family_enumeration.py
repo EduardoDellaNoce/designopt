@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test product-family partition counts, assignment enumeration, and commonality restrictions.
 
 An assignment scheme partitions product variants into groups that share one component design.
 Restricted growth string (RGS) labels number the groups by their first occurrence. A commonality
 pattern lists the variants that one shared design can serve.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Draw population histories and the recorded decisions of population algorithms.
 
 Static plots show final generations. Animation frames show successive retained generations.
 Coordinate projections expose population movement. Stage plots also show the operators that produced
 each generation.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

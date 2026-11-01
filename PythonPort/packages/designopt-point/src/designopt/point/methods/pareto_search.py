@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Approximate a feasible nondominated archive with evolutionary population search.
 
 The function accepts finite bounds and an objective callback returning at least two columns per
@@ -46,9 +49,6 @@ True
 >>> archive_after_first_generation = result.history[0].pareto_designs
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

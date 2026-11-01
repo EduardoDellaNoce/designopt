@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test samplers that draw designs inside component candidate regions.
 
 Rejection samplers draw proposals in a box and keep the designs inside the regions. The
 hit-and-run sampler moves along chords inside the regions; a chord is the segment of a line that
 lies inside a region. Proposal budgets and cancellation stop sampling work.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

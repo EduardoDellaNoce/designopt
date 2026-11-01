@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Evaluate and optionally export the five-variable car-crash X-Ray example.
 
 The example reads examples/application_examples/data/XRayInputCarCrash.xlsx
@@ -14,9 +17,6 @@ for numeric exports without the application window.
 
 A seed sets the initial random-generator state for reproducible samples.
 NPZ is NumPy's archive format for several numeric arrays.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

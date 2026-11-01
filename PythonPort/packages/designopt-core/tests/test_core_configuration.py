@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check configuration capture, provenance status, and configuration cloning.
 
 Small models declare the inputs that control their responses. Each test changes a declared or
 undeclared input and checks whether the status claims only what the capture can establish.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

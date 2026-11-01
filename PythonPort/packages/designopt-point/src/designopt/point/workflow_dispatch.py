@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Select a named or custom solver and call it with a validated problem and matching options.
 
 The module resolves each solver implementation from its import path when the solver is
@@ -10,9 +13,6 @@ Optional workflow policies add evaluation logging, feasible-start recovery, best
 or a refinement phase around a named solver.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

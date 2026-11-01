@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Approximate bounded derivatives, store their relative steps, and update Hessian approximations.
 
 The module uses polynomial finite difference weights, a guarded Broyden-Fletcher-Goldfarb-Shanno
@@ -20,9 +23,6 @@ from its nominal offset o by more than ``max(1e-6 * abs(o), 32 * spacing(max abs
 of h. The nominal weights then do not describe the evaluated points. A step near the rounding
 scale of the coordinate is an example.
 A derivative that is not finite raises ValueError that names its entry.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

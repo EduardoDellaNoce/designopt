@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Store product-family results, verification evidence, and the per-call search memo.
 
 Every family operation returns one of these records. A common-design result distinguishes three
@@ -6,9 +9,6 @@ A bounded subproblem result carries its verification evidence: the point that th
 returned, and the reason why it rejected each other point. Within one call, a search memo keeps
 the conclusive answers, so a repeated query does not repeat its numerical work. Nothing is reused
 across calls.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

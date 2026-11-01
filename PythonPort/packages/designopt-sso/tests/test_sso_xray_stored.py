@@ -1,8 +1,7 @@
-"""Protect stored X-Ray evidence, panel selection, and bounded trimming behavior.
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
-"""
+"""Protect stored X-Ray evidence, panel selection, and bounded trimming behavior."""
 
 from __future__ import annotations
 

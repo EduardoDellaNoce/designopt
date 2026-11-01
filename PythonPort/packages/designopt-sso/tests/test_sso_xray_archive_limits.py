@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check that the X-Ray workbook reader's archive limits reject unsafe archive metadata.
 
 The X-Ray workbook reader passes its ``InputLimits`` to the shared designopt.core archive
 validator. Controlled ZIP entries exercise duplicate names, encryption, expanded size, and
 compression ratio. These checks reject unsafe archives before a reader expands workbook data.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

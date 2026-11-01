@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Capture declared model inputs and preserve configured collaborator behavior.
 
 The module copies supported configuration values, excludes undeclared runtime properties,
 and marks unknown executable state as unverifiable. Optional declarations identify inputs
 that affect results. Counters and caches therefore need not invalidate a model's own
 calculation.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

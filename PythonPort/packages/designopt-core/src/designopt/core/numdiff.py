@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Differentiate sampled signals and batched functions with finite differences.
 
 The functions return derivatives and, when requested, the evaluations used to calculate them.
@@ -33,9 +36,6 @@ Outside the domain, a local check raises ValueError that names the quantity:
   the call. That error names relative_points. A fixed coordinate fits no stencil, so no
   weights are checked for it.
 - A derivative that is not finite raises and names its sample, output, and dimensions.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

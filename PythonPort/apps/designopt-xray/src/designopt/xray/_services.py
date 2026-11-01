@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Validate record indices, export filenames, and evaluator imports for the X-Ray application.
 
 These services operate without Matplotlib widgets. Filename filtering keeps a variable name within
 one path component.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Read and validate Box X-Ray workbooks and their color themes.
 
 The module parses the five required worksheets into domain records and a runtime session.
@@ -9,9 +12,6 @@ and literal limits) and the X-Ray sheet and theme limits apply before any model 
 Defensive parsers read the workbook metadata and the theme. The workbook names its options
 with its own option names, so this reader keeps the table that translates them to
 ``XRayDomain`` field names.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

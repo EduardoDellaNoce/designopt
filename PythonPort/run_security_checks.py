@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Run the security checks of the Python workspace.
 
 The command runs three checks and fails when any of them fails:
@@ -21,9 +24,6 @@ of check 2, so that check closes the gap. The reviewed Bandit exclusions are B10
 statements), B404 (importing ``subprocess``), and B603 (``subprocess`` without a shell).
 Changing them requires security review. A pass shows that these rules and the advisory data
 found nothing. It does not show that the code or its dependencies have no vulnerabilities.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

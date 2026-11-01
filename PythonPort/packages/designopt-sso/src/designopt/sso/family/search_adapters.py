@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Connect continuous solvers to product-family searches and verify their proposals.
 
 A bounded family subproblem has a scalar objective, coordinate bounds, inequality residuals
@@ -32,9 +35,6 @@ allowance therefore rejects many valid proposals and silently returns the start.
 is ``1e-6``. The allowance has a scale: for residuals in large units it is strict, for
 residuals in tiny units it is loose. Bounds have no allowance, so a returned design never
 lies outside its declared box.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

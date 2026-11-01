@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test metrics that postprocessing derives from box and component SSO traces.
 
 Postprocessing turns iteration records into cumulative counts, normalized measures, and ratios.
 Literal trace records give the expected values by hand calculation.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Validate domain constraints that Python type hints do not describe.
 
 Type hints annotate expected Python value types; they do not enforce array contents or shapes.
@@ -10,9 +13,6 @@ checks enforce numeric domains and shape relationships before callers use the da
 seed. The DesignOpt packages call it instead of keeping private copies of this rule. A value
 of the wrong type raises ``TypeError``, and an integer below its minimum raises
 ``ValueError``.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

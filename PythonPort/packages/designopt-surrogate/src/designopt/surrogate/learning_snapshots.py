@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Retain the history of active learning: round records and selected model state.
 
 Policies choose metrics only, parameters, periodic model checkpoints, or every model.
@@ -9,9 +12,6 @@ A snapshot is an independent saved copy of model state. A checkpoint saves a com
 model at selected rounds.
 A deep copy also copies nested data, which keeps later model updates from changing the
 saved state.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

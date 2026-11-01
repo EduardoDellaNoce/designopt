@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Save batch and individual figures within selected output folders.
 
 The exporter resolves the requested file formats before it saves. Apply formatting before
 saving. If closing is requested, the exporter closes figures after all requested saves succeed.
 The shared exporter keeps output paths under the selected save folder.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

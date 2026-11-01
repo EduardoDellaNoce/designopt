@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test result signals that the box and component SSO workflows share.
 
 Each test runs both workflows with the same controlled samples and deficits. Both workflows must
 apply the same scoring, budget, retention, growth, and trimming rules.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

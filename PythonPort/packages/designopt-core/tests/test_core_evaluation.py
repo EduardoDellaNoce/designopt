@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check requirement deficits, labels, scores, policies, and evaluator results.
 
 A deficit is a normalized requirement violation: nonpositive values satisfy a requirement.
 Negative infinity marks an inactive requirement, positive infinity marks explicit model
 rejection, and NaN is malformed data.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

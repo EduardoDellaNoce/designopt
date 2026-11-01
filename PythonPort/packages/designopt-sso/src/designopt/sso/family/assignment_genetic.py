@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Search bounded integer product-family assignments with a genetic algorithm.
 
 The solver returns its best assignment variables, objective value, and search trace.
@@ -7,9 +10,6 @@ The nested objective normalizes group labels and caches component subproblems.
 A chromosome is one assignment-label vector; each entry is a gene.
 Crossover combines parent entries. Mutation changes entries. Elitism copies the best candidates into
 the next generation.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

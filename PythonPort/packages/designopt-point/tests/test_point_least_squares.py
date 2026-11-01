@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check Gauss-Newton and Levenberg-Marquardt fits against analytic and controlled residuals.
 
 A least-squares optimum can have nonzero residuals when observations are inconsistent.
 Linear models give exact Gauss-Newton steps. Damped models give known Levenberg-Marquardt
 reductions.
 Rejected trials, sparse histories, and derivative probes must keep values, status, and work counts.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from collections.abc import Callable

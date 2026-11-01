@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Define region interfaces, evidence records, and input validation.
 
 Membership queries return aligned inside labels and scores. Each point-matrix row is one sample.
@@ -5,9 +8,6 @@ The shared records preserve region evidence, classification results, and measure
 Validation checks dimensions and values before region algorithms use them.
 The evidence helpers merge labeled rows, derive evidence boxes, and mark shape rows. Planar and
 corner regions also label their evidence by their own geometric membership.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

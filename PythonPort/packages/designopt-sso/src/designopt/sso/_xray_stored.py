@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Convert stored X-Ray observations and trim their valid design evidence.
 
 Stored rows need no sampler or model. Their direct quantities use the same conversion
 policies as raw model responses. A trimmed box states only what the retained rows show;
 an unsampled gap inside the box remains untested.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Explore stored car-crash responses without evaluating a model in X-Ray.
 
 The example draws five-variable crash designs and evaluates the crash model once. It binds
@@ -9,9 +12,6 @@ Import ``run`` for a headless session. Direct execution opens the interactive wi
 and saves its projections. Use a smaller ``number_rows`` to see how a tight solution
 box can leave some projections empty. The rows describe tested designs only. An empty
 part of a plot provides no evidence that designs there meet the requirements.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

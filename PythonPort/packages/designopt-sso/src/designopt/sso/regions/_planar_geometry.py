@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Evaluate planar projections, normalize bounded half-space geometry, and limit growth steps.
 
 Membership tolerances use the products for each point and each plane. Reconstruction
@@ -8,9 +11,6 @@ Supported numeric domain: ordinary engineering magnitudes in double precision. T
 their plain form. A projection or normalized coefficient that is not finite raises
 :class:`GeometryUnavailableError` with status ``arithmetic-unavailable`` instead of a label.
 This finite check cannot detect precision loss in a finite result.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

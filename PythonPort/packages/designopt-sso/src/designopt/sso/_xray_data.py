@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Keep named, immutable design rows and their direct X-Ray responses.
 
 Stored responses replace sampling and model evaluation. Names bind each numeric column to
 its variable or quantity when configuration records are reordered.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

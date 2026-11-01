@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check problem bounds, constraint composition, design domains, and result records.
 
 Controlled residual callbacks give known output shapes, tolerances, and feasibility values.
@@ -5,9 +8,6 @@ Each constraint source keeps its own tolerance when sources combine.
 Result records must own read-only copies of their numerical arrays.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 import pickle

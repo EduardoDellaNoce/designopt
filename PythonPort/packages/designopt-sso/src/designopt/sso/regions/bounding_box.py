@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Represent candidate regions with axis-aligned bounding boxes.
 
 Inside sample rows fit the candidate box. Classification also enforces the outer design bounds.
 A box uses the minimum and maximum retained coordinate on each axis.
 The proposal box can relax these limits toward evidence or design bounds for sampling.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

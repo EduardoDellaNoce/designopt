@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Tutorial 08: compare labels under all four Omega requirement-space rules.
 
 Each rule combines performance satisfaction and physical feasibility into acceptable and
 useful labels. Acceptance controls trimming and sampled purity. Usefulness supports the
 retained geometry and its useful measure.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

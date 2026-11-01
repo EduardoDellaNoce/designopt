@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test the compensation evaluator and its optimizer adapter.
 
 Compensation splits each design into fixed A-space coordinates and adjustable B-space coordinates.
 For each A-space row, the evaluator searches B space for a design that satisfies the
 requirements. A path order sets the sequence in which the A-space rows are processed.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

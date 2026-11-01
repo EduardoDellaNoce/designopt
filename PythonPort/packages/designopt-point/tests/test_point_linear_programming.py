@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check linear program models, backend solutions, and the scalar problem adapter.
 
 Bounded linear programs give known optima, slacks, and infeasible or unbounded outcomes.
@@ -5,9 +8,6 @@ Program models own read-only copies of their coefficient arrays.
 The adapter keeps the objective and affine feasibility of the coefficient model.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 import numpy as np

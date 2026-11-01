@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check full-factorial, random, Latin-hypercube, and hit-and-run sampling.
 
 Seeded generators give reproducible draws. Box membership, stratum occupancy, and region
 predicates are invariants that every accepted sample must satisfy.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

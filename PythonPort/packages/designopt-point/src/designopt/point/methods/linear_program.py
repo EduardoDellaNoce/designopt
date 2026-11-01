@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Solve coefficient-based linear programs with the SciPy HiGHS solver.
 
 The adapter minimizes c.T*x + constant subject to A*x <= b, E*x = d, and variable bounds. It
@@ -25,9 +28,6 @@ Examples
 True
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

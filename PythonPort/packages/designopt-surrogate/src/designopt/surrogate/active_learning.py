@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Train regression surrogates by selecting and evaluating new designs.
 
 The trainers use predicted boundary risk or predictive deviation to rank candidates.
@@ -12,9 +15,6 @@ in advance.
 An acquisition score ranks designs for the next evaluation; larger scores receive
 priority here.
 A callback is a function supplied by the caller and called during training.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

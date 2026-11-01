@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check the exact-value editor: complete-row application, rejection, and model work.
 
 Applying a row validates every field before it changes the domain. A rejected row restores the
 retained valid text. Input edits leave projections historical until Update plot; display-only
 edits, such as a color or a save destination, keep the current numeric evidence. The tests
 apply the focused row with the Ctrl+Enter shortcut that the editor documents.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

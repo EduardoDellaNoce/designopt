@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Run reproducible batches of solution space studies.
 
 Batch tables use exact ``ID`` and ``ReferenceID`` columns to identify cases. Every remaining cell is
@@ -12,9 +15,6 @@ state, so a case cannot set its own generator.
 Snake-case names join lowercase words with underscores. CamelCase names join words with capital
 letters.
 A typed options object stores validated named fields instead of unrestricted option keys.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

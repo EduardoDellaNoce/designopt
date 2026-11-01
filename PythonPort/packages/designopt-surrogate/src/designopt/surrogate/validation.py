@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Validate surrogate predictions with held-out folds or evaluated classification errors.
 
 Cross-validation predicts each observation from a model fitted without its validation fold.
@@ -8,9 +11,6 @@ A fold is a validation group withheld from the corresponding fit. Out-of-fold
 predictions therefore exclude their own group.
 An error envelope bounds the absolute predicted scores of observed classification
 errors.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

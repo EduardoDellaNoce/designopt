@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check objective, gradient, line-search, and constraint progress plots against recorded traces.
 
 Caller-supplied artist identifiers expose the public coordinate data of each plotted series.
 Sparse histories keep their recorded iteration numbers and actual step origins.
 Animation frames reveal only the evidence that exists at the selected frame.
 Disabled or omitted backgrounds must not evaluate the objective.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

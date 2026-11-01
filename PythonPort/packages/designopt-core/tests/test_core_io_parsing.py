@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check non-executing spreadsheet literal parsing and field extraction.
 
 The literal parser reads matrices, cells, Booleans, and quoted text as data and never executes
 the text. Parser limits bound text length, nesting depth, and element counts.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

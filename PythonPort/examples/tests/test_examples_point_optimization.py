@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check the point-optimization example objectives, constraints, and workflows.
 
 Known minima give zero objective values. Nonpositive constraint residuals identify feasible
 designs. Problem-family names select the study, so an unrecognized name must fail.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

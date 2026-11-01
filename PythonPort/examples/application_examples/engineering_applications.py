@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Evaluate bead travel time and simplified vehicle crash responses.
 
 The module provides the physical models of a bead slide, a two-variable crash, and a
@@ -15,9 +18,6 @@ They do not rescale products that leave the double-precision range.
 A crash response that is not finite raises ValueError that names the quantity.
 The cycloid functions keep a small-angle series, because near-vertical endpoints are
 ordinary geometry inside this domain.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

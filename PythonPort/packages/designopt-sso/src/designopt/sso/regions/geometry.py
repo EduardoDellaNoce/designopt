@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Compare candidate geometry in normalized coordinates.
 
 Coordinates are normalized to their declared design domains. Convex comparisons use boundary
@@ -5,9 +8,6 @@ vertices and bounded optimization.
 Corner comparisons use exposed rectangular faces or partition cells.
 Work limits prevent unbounded geometry enumeration. Unsupported comparisons raise an error instead
 of certifying a result.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

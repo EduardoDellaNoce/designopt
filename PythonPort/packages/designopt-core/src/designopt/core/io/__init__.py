@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Parse configuration values, read bounded workbooks, and archive run files.
 
 Literal parsing treats input text as data and never executes it. Readers of untrusted input
 take one explicit ``designopt.core.InputLimits`` object. File operations own the creation and
 closing of each file to control allocation, output replacement, and cleanup.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from designopt.core.io.fields import extract_fields

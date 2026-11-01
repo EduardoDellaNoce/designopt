@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check the continuous-area stiffness model and the validation evidence of its study.
 
 A constant section has the stiffness ``E*A/L``, and parallel bars add their stiffnesses. A
 linear taper from ``A0`` to ``A1`` has the exact compliance ``L*ln(A1/A0)/(E*(A1 - A0))``, so
 the trapezoidal compliance must converge to it as the integration resolution grows. The study
 checks every returned region with independent validation draws.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

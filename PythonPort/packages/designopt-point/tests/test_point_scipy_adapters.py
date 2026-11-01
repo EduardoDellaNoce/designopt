@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check the SciPy minimize and differential evolution adapters.
 
 Analytic bounded problems give known minima. Independent counters check derivative work.
@@ -6,9 +9,6 @@ Integer designs are projected before every callback. Budget statuses describe co
 History records reuse the SciPy observation, so objective rows equal SciPy work plus the start.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 import numpy as np

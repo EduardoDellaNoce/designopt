@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check design-space grid evaluation for scalar, objective, and constraint functions.
 
 The grid evaluates evenly spaced points in a box and returns the coordinates with the function
 values in the last output. Linear functions give literal grid values.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

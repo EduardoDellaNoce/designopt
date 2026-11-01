@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Record the duration of each test file and print the slowest files.
 
 ``run_all_tests.py`` loads this pytest plugin and passes ``--designopt-timing-file PATH``.
@@ -12,9 +15,6 @@ teardown runs it. A subtest also reports its duration, but the call report of it
 already contains that time, so the plugin skips subtest reports. A file total is therefore
 a sum of report durations. It excludes collection, process startup, and time between tests.
 The totals describe cost; they set no pass or fail limit.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Tutorial 03: compare polynomial and Gaussian-process prediction errors.
 
 Both approximations learn the same observations and are checked at withheld interval midpoints.
 
 A Gaussian process models unknown responses through covariance between observed and queried designs.
 A polynomial model combines variables raised to integer powers.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

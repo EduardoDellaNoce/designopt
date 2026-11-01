@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Record objective and constraint calls in separate logger instances.
 
 The loggers keep exact call layouts, flattened sample rows, and total evaluated row counts. The
 constraint logger keeps the callback layout of its source, so each user callback runs as often with
 logging as without it. Retained-call limits discard old records without reducing counters or sharing
 state across nested solver calls.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check positional-only inputs and accepted return forms for public evaluator and mapping
 adapters with the type checker.
 
@@ -14,9 +17,6 @@ This is structural typing: an object's declared interface determines compatibili
 An adapter supplies the required interface around a concrete implementation.
 The protocols accept every return form that ``coerce_evaluation`` and ``coerce_mapping_result``
 convert, such as a deficit tuple or a bare performance array.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 import numpy as np

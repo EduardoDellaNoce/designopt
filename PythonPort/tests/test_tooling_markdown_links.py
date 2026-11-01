@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check Markdown heading anchors, link-target parsing, and the scanned document selection.
 
 The tests use small authored documents to exercise duplicate headings, explicit anchors,
 spaces in paths, literal code, and generated output.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Run the DesignOpt Python package checks locally and retain their reports.
 
 ``run_pre_release_checks.py`` calls ``main``. The run copies the current source into a
@@ -22,9 +25,6 @@ cannot pass. ``support_qualified`` adds the support stages to that condition. Th
 written only after the private execution folder has been removed, so a cleanup failure cannot leave
 a passing report. The checks do not run the ordinary behavior test suite or the static quality
 checks; run those separately.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

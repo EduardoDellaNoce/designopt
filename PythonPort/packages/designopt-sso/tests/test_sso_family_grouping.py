@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test common-design search and product-family grouping heuristics.
 
 A common design is a witness that lies inside every region of a variant group. Grouping
 heuristics cover all variants with verified groups. A search miss is retryable uncertainty; only
 a certified result proves that a group is infeasible.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

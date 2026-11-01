@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test batch case tables, batch execution, and the SSO batch option facade.
 
 A batch runs one case per table row. A reference case identifies the comparison baseline for each
 case. The option facade translates CamelCase option names into SSO options before any model work.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

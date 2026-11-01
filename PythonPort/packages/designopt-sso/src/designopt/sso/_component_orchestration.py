@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Prepare, run, and summarize component solution space optimization (SSO).
 
 Exploration grows component regions before sampling. Consolidation samples their current geometry.
@@ -7,9 +10,6 @@ Retained records preserve selected arrays and timing data for later analysis.
 The Cartesian product combines one local design from every component into a full design.
 Shape rows define region boundaries. Padding rows supplement geometry construction without new model
 evaluation.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

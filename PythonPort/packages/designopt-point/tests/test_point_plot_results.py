@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check result dashboards, contour views, and generic plots against recorded results.
 
 Recorded histories give known iteration coordinates, objective values, and design paths.
 Missing or infinite bounds use finite display limits from the recorded history.
 Restricted callbacks detect contour or derivative samples outside the model domain.
 A failed drawing operation closes its own figures and keeps existing figures open.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

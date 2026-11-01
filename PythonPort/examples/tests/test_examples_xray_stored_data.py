@@ -1,8 +1,7 @@
-"""Check that the stored crash example evaluates once and retains its source evidence.
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
-"""
+"""Check that the stored crash example evaluates once and retains its source evidence."""
 
 from __future__ import annotations
 

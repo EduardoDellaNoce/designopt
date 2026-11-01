@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Limit geometry enumeration and optional convex comparison solve work.
 
 Read-only policies carry a positive integer limit for each comparison and its rounding precision.
 Comparisons check cell and combination limits before enumeration. The optional solve limit
 applies before linear-program construction. None leaves that limit disabled.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from dataclasses import dataclass

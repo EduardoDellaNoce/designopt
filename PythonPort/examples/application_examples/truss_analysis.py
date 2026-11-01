@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Analyze a planar three-bar truss and check its bar forces against hand statics.
 
 ``run`` solves the supported three-bar structure with the stiffness solver.
@@ -6,9 +9,6 @@ two answers can be compared. ``run_tube_designs`` evaluates sampled two-bar tube
 ``meets_strength_limits`` marks the designs whose stress and buckling ratios are at most one.
 Running the module prints the displacements, the stresses, the computed and hand-derived bar
 forces side by side, and the number of sampled tube designs that meet both limits.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

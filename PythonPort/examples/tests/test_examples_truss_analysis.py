@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check the truss-analysis application example against hand statics and its tube sampling domain.
 
 The three-bar truss is statically determinate, so joint equilibrium gives its bar stresses by
 hand. The example samples tube radii and wall fractions inside a bounded domain. Every sampled
 tube must give finite measures and satisfied geometry deficits.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

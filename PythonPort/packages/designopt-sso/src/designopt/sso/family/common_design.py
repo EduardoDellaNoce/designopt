@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Find one design shared by several component regions, and answer such queries for subsets.
 
 A product family can use one component design for several variants only if that design lies in
@@ -31,9 +34,6 @@ witness, and stores conclusive answers in a per-call memo. Nothing is reused acr
 Every family workflow accepts regions that implement
 :class:`~designopt.sso.regions.base.RegionQuery`: ``bounds``, ``membership_box``, and
 ``classify``. Built-in regions implement it, and a small adapter can too.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

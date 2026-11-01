@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Optimize measures and scores derived from bottom-up mapping responses.
 
 The main entry point returns a MappedOptimizationResult: the reconstructed full design, the
@@ -12,9 +15,6 @@ This reuse assumes a deterministic mapping. ``noisy_repeat_evaluations=True`` di
 qualifies the returned design with one fresh final observation.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

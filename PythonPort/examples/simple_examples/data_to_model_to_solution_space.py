@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Fit a surrogate to noisy data, search a solution box, and check it on the true system.
 
 The check uses the noise-free system, so it measures how many designs of the box are good.
@@ -6,9 +9,6 @@ Generate reproducible measurements and cross-validate a linear fast-forward mode
 Find a good seed with margin from the requirement
 boundaries, then grow a box using the surrogate.
 Draw separate validation samples and evaluate the noise-free system.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

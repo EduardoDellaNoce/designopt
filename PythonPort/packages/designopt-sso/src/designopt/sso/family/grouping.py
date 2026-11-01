@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Cover product variants with groups that share one verified component design.
 
 Each grouping function below returns a cover: every variant belongs to one group, and each group
@@ -17,9 +20,6 @@ The clique and validation functions take one ``common_design`` argument: ``None`
 :func:`find_common_design`, a :class:`CommonDesignOptions` record, or a caller-supplied finder.
 Within one call, a memo stores conclusive answers, so a repeated subset query costs no new
 search. Nothing is reused across calls, so a changed problem never meets an obsolete answer.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Store read-only trimming proposal settings and validate proposal inputs.
 
 Region objects store these settings. The planar and corner region modules use them to construct
@@ -7,9 +10,6 @@ Component coordinators rank the resulting candidates.
 A proposal need not remove its target or preserve every preferred keep row.
 Inspect target removal and preferred-row loss before selecting a cut.
 The proposal functions validate their keyword settings by constructing these records.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

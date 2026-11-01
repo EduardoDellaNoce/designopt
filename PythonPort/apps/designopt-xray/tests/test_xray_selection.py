@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check nearest-sample selection, its displayed quantities, and its independent storage.
 
 A click selects the nearest current sample in normalized coordinates. The status text shows
 the clicked projection coordinates and their quantities with physical units, or dimensionless
 deficits for normalized evaluators. Selection never evaluates the model again, and it is
 suppressed while the displayed samples are stale or being replaced.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

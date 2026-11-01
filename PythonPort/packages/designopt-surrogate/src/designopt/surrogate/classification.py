@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Train and query support-vector classifiers for active learning.
 
 Classify designs by inclusive response limits and return labels with signed decision scores.
@@ -10,9 +13,6 @@ A signed decision score indicates the predicted side of that boundary; its magni
 not necessarily geometric distance.
 A one-class model learns the region occupied by observations when only one label is
 available.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

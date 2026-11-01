@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Define shared prediction values and model interfaces for surrogate consumers.
 
 The module validates real observations, row alignment, and selected output columns.
@@ -8,9 +11,6 @@ A Python Protocol specifies required attributes and methods without requiring
 inheritance from a common model class. Matching these members is structural typing.
 Sample-major arrays contain one row per design and one column per coordinate or
 response.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Design product families whose variants share verified component designs.
 
 A product family is a set of product variants. An assignment gives each variant a group label;
@@ -38,9 +41,6 @@ infeasibility, or a search miss, which proves nothing. Only a proof prunes large
 Group bounds are outer envelopes; for nonconvex regions, points inside an envelope can lie outside
 the shared intersection. None of the grouping or optimization methods guarantees a minimum cover
 or a global optimum.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from designopt.sso.family.assignment_genetic import (

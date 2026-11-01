@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Define objective callbacks, design bounds, constraint residuals, and callback work limits.
 
 The module represents design samples as matrix rows and design variables as columns.
@@ -5,9 +8,6 @@ It uses nonpositive inequality residuals and zero equality residuals, with expli
 tolerances.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

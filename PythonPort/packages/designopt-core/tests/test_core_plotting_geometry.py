@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check plotted hulls, circles, ellipses, spheres, ellipsoids, and shaded regions.
 
 Each plot function adds its artist to the supplied axes. Generated vertices must satisfy the
 geometric equation of the plotted shape, and 3-D anchors must appear in the drawn paths.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

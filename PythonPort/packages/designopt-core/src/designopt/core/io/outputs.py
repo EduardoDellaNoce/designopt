@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Write a set of output files through temporary files beside their destinations.
 
 On normal completion, replace the destinations with the completed files. On a handled failure,
@@ -5,9 +8,6 @@ restore previous file contents. Sibling temporary files support filesystem repla
 allow recovery after a later replacement fails. A transaction groups file replacements with
 recovery after a handled failure. Readers can see intermediate replacements. Recovery does not
 cover process termination.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

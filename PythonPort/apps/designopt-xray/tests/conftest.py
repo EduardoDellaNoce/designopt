@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Close the Matplotlib figures that each test of this component opens.
 
 Pytest reads this file before it imports the test modules of this folder. The file belongs
@@ -5,9 +8,6 @@ to the component, so the cleanup also applies when the component tests run alone
 example in an extracted source distribution (sdist). An sdist does not contain the
 workspace ``conftest.py``, which selects the noninteractive Agg plotting backend; set
 ``MPLBACKEND=Agg`` for such a run.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 import sys

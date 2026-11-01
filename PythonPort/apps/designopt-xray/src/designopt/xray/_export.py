@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Own a temporary X-Ray export folder until all output files are written.
 
 The module commits complete output through a directory rename. It removes incomplete staged
 output on failure.
 The controller retains figure rendering and scientific export decisions.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

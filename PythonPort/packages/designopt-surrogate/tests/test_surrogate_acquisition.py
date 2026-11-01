@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test acquisition scores and acquisition optimizers.
 
 An acquisition is a score used to choose the next expensive evaluation.
 Boundary distances and predictive deviations give the expected scores.
 Smooth one-dimensional objectives give known bounded optima.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

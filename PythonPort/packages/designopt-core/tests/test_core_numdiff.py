@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check finite-difference coefficients, gradients, Hessians, and signal derivatives.
 
 Derivative arrays use the axes sample, output, and variable. Polynomials with known derivatives
 supply the expected values. Sequential division by each step keeps steps usable whose products
 leave the normal float64 range. Unrepresentable stencil nodes must raise before the callback.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

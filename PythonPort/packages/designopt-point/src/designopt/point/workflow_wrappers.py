@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Apply the workflow options of ``solve`` around one selected solver.
 
 ``solve`` calls these workflows when a caller requests evaluation logging, feasible-start recovery,
@@ -17,9 +20,6 @@ When a workflow returns, ``solve`` gives its retained phase and recovery results
 callbacks (:func:`_with_caller_callbacks`), so later inspection does not charge the finished run.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

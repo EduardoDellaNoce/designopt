@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check run directories, run archives, archived file copies, and console logging.
 
 An archive update copies a batch of files into the run folder ``Files`` as one unit. A handled
 failure restores the prior bytes, and a link out of the search or run tree is rejected.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Hold the validated Box X-Ray configuration and plan its projection work.
 
 ``XRayDomain`` stores the model inputs as read-only records: design variables, quantities of
@@ -12,9 +15,6 @@ collaborators, and the computation options. A session compares two such declarat
 decide whether a result is current. ``plan_workload`` checks the total projection sample
 count of a model projection request, the admission rule of model work, before any array
 is allocated. The configuration itself accepts any size.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

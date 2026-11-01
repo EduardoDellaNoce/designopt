@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test product-family optimization over assignment schemes.
 
 Exhaustive optimization solves one bounded design problem for each assignment scheme. The
 metaheuristic searches assignment schemes with a genetic algorithm. The family workflow verifies
 the start and each solver proposal against raw costs, constraints, region membership, and bounds
 before it returns a design.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

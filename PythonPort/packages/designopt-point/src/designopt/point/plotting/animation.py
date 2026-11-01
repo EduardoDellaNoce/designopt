@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Animate recorded optimization frames with a slider and export images or an animation file.
 
 A plot builds its figure once and supplies one update callback that redraws a selected frame.
@@ -8,9 +11,6 @@ The controller uses the same callback for playback, slider changes, and exports.
 An artist is a drawable Matplotlib object, such as a line or marker collection.
 A callback is a function that the controller calls for each frame.
 A writer converts animation frames into an output file.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

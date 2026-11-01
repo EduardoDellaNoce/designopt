@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test shared active-learning rules for evaluation eligibility, budgets, and traces.
 
 The top-down, Bayesian, basic, and classifier trainers share these rules.
 An evaluation ledger holds known design coordinates without responses. Controlled
 evaluators expose which designs receive physical observations. Formula predictors
 isolate selection from fitting.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

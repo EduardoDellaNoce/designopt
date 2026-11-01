@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check the level-set triangles of marching tetrahedra against an analytic plane.
 
 An affine score has a plane as its level set, and linear edge interpolation is exact for it.
 The extracted triangles must therefore lie on the plane and tile its cut through the cube.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

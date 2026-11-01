@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check that callback results keep one row per design and that degenerate dimensions stay valid.
 
 A mapping returns one response row for each requested design, so designs and responses stay
 paired. A fixed coordinate has equal lower and upper bounds. A zero-dimensional box has one
 unique empty design.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

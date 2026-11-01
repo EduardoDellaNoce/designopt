@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Count objective and constraint callback rows and batches for each solver call.
 
 The module includes nested solver work and enforces the optional total callback row limit.
@@ -8,9 +11,6 @@ invoke a user model. A callback is a supplied callable that the solver invokes. 
 function or object that supports function-call syntax.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

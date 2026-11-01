@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Parse a restricted set of spreadsheet literals without executing code.
 
 Supported text describes numbers, strings, numeric matrices, and cell arrays. Other text remains
 unchanged. Text length, nesting depth, and parsed element counts limit parsing work.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

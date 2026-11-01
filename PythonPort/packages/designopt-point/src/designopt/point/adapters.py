@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Call SciPy solvers and return common DesignOpt result records.
 
 The module translates bounds, constraints, termination codes, and derivative counts at the
@@ -11,9 +14,6 @@ History records use the observation (x, fun) that SciPy passes to its iteration 
 Retained history then costs no extra objective calls.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

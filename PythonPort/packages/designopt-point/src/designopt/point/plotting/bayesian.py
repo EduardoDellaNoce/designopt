@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Draw Bayesian surrogate predictions, uncertainty, and acquisition curves.
 
 The functions require one design variable and saved predictive models.
@@ -6,9 +9,6 @@ Progress figures use the previous model for acquisition and the updated model fo
 
 A surrogate is a model fitted to recorded observations.
 Acquisition is the score used to select the next evaluation.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

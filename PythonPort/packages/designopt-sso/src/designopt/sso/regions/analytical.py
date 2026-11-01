@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Provide analytical candidate regions for tests and demonstrations.
 
 A caller-supplied score function classifies each point. Nonpositive scores indicate inside points.
 Optional proposal-box checks constrain membership. These controlled examples do not support geometry
 updates or expansion.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

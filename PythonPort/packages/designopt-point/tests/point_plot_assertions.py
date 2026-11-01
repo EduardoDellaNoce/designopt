@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Compare rendered Matplotlib data with controlled optimization test data.
 
 The helpers find artists through caller-supplied identifiers and inspect public coordinate data.
 Line comparisons preserve chronology. Scatter comparisons allow grouping and row-order changes.
 Spatial vector checks project known endpoints through the axes' public projection.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from collections.abc import Iterable

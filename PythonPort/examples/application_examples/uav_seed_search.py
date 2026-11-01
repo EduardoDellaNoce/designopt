@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Find qualified quadrotor starting designs (seeds) with a phase I repair.
 
 A seed is a starting design that meets every requirement of one product. Solution-space and
@@ -13,9 +16,6 @@ fail, and prints the outcome. Importing the module reads no catalogue files and 
 
 This module contains the seed search and the product definitions that it needs. It does not
 contain a product-family workflow; the seeds are its starting designs.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

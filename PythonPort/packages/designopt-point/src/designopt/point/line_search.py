@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Select scalar steps along a supplied design direction and retain search evaluations.
 
 Golden-section search brackets and refines a local minimum. Armijo backtracking requires sufficient
@@ -13,9 +16,6 @@ trial keeps their fast local convergence (Nocedal and Wright, Numerical Optimiza
 3.5). An infinite ``maximum_step`` is allowed: it describes a ray without a restricting bound.
 Both searches accept optional ``bounds``: they then limit the step by the box and clip each trial
 design to it, so no evaluated design leaves the callback domain.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

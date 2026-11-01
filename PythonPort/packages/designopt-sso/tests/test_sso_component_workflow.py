@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test the component solution space optimization (SSO) workflow.
 
 The component workflow keeps one candidate region per component. It samples designs inside all
 regions, labels the designs, and trims the regions. Each test controls the samples and deficits.
 It checks the returned regions and the result signals, such as the termination reason.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

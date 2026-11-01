@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Retain iteration data and assemble metrics for solution space optimization (SSO).
 
 Saved iteration records copy retained arrays. Disabled fields remain None.
 Metric helpers align phase indices, measures, counts, and elapsed seconds with those records.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

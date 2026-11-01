@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Expose point optimization problems, solvers, options, and results.
 
 Point optimization searches for one best design: the variable values that minimize an objective.
 Importing this package imports every listed name directly. This is an eager import.
 It imports every bundled solver, but it does not import Matplotlib.
 Import plot functions and plot options from ``designopt.point.plotting``.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from designopt.point.adapters import scipy_differential_evolution, scipy_minimize

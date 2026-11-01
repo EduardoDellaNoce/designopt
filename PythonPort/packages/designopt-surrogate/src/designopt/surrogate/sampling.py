@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Select active-learning candidates near response limits or within predicted regions.
 
 The samplers use random pools, bounded line searches, or acquisition optimization.
@@ -12,9 +15,6 @@ An acquisition function assigns each design a score for choosing the next expens
 evaluation.
 A ray starts at a design and extends in one direction; a chord joins two endpoints of a
 regional line segment.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

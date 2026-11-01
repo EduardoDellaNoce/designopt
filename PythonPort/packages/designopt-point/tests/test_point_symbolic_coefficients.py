@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check exact symbolic recovery of linear and quadratic program coefficients.
 
 Callbacks written with arithmetic operations receive real SymPy symbols. A constant gradient
@@ -5,9 +8,6 @@ proves an affine expression, and a constant Hessian proves a quadratic expressio
 design. Finite numeric probes cannot prove the degree: a degree-5 polynomial that vanishes at
 every numeric probe and validation point passes the numeric route but fails the symbolic route.
 The tests that run SymPy fail with a message that names it when the optional extra is absent.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

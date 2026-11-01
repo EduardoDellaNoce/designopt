@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Validate arrays and make independent, read-only value snapshots.
 
 Every installable DesignOpt package uses these array types and validation functions.
@@ -6,9 +9,6 @@ Sample-major arrays store one sample per row. The aliases are ``FloatArray``, ``
 objects receive data. Finite values exclude not-a-number (NaN) and infinity. The aliases use the
 Python Enhancement Proposal (PEP) 695 ``type`` syntax. Integer arrays use ``numpy.int64`` on
 every platform. Independent copies prevent later input changes from changing stored records.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

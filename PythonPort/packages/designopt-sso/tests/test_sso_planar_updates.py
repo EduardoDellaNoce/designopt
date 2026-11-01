@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Protect planar shape policies, coordinate bounds, and exact removal labels.
 
 The tests use finite double-precision geometry and compare public membership with proposed
 removal labels. They also compare reused coordinate bounds with independently rebuilt regions.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

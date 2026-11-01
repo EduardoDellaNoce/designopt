@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test the trimming proposals that candidate regions make and apply.
 
 A trimming proposal is a cut that removes one requested sample row. Trimming options select the
 reference designs, the slack, and the candidate budget. Slack sets how far a cut moves from the
 removed row toward the kept rows.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

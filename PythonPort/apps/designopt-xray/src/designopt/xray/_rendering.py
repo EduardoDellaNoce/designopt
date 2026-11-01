@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Set the X-Ray canvas sizes and resolutions, and validate them before drawing or export.
 
 A raster buffer stores image pixels in memory before display or file export. The render plan
 records the size of one buffer, computed exactly from the physical dimensions and the
 resolution of a canvas. No panel, raster, or memory limit rejects a canvas: Matplotlib errors
 and ``MemoryError`` remain.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,9 +1,9 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check Spencer smoothing, first-order low-pass filtering, and filtered derivatives.
 
 Polynomial preservation and hand-derived step responses give the expected values.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

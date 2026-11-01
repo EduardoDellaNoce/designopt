@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Sample, evaluate, and classify two-variable projections for plots and X-Ray sessions.
 
 The module evaluates projection samples in batches and labels them with a performance active
@@ -13,9 +16,6 @@ metadata of every batch in batch order, so the batch size never removes evidence
 ``evaluate_projection_pair`` holds the one projection contract that
 :func:`designopt.sso.plotting.evaluate_selective_projection` and the X-Ray session use.
 ``QoiMaskEvaluator`` applies the mask inside an evaluator, for the X-Ray optimizer.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

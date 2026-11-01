@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Export truss analysis, plotting, and parametric application models.
 
 The analysis solver computes linear axial equilibrium. Application models convert design rows
 into solver inputs and return performance and physical feasibility measures as a mapping result.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from designopt.truss.analysis import (

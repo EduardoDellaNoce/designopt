@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check color conversion, authored palettes, and colormap resampling.
 
 Colors are rows of red, green, and blue (RGB) channels in [0, 1]. Authored eight-bit anchor
 values divided by 255 give the expected channels. Resampled colormaps must keep finite channels
 in [0, 1] and their endpoints.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

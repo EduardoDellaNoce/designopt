@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Train surrogates by selecting designs near response limits and in exploration regions.
 
 Candidate strategies receive the current model, domain, limits, and known designs.
@@ -8,9 +11,6 @@ Accepted designs receive bottom-up evaluations before model updates.
 An acquisition assigns each proposed design a score for the next evaluation.
 A candidate strategy is a caller-supplied function or object that selects designs from
 the current request.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Compare two compensation configurations across selected formula-based benchmarks.
 
 Hold A-space variables fixed and optimize B-space
@@ -16,9 +19,6 @@ The study omits an independent B-space witness search and archived summary figur
 
 A Latin hypercube divides each coordinate range into equal strata and samples each stratum once.
 This spreads samples across each coordinate range while randomizing their combinations.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test Box X-Ray domain records, configuration updates, and resource limits.
 
 A Box X-Ray domain holds design variables, quantities of interest (QOIs), parameters, and plot
 options. An update validates the complete request before it changes the domain, so an invalid
 request leaves the domain and its revision unchanged.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

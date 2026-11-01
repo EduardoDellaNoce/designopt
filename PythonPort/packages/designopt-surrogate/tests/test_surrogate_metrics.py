@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test regression metric values, observation weights, predictor counts, and domain signals.
 
 Hand calculations on small fixtures give the expected metric values.
 Zero-weight observations must not affect weighted statistics or logarithmic-domain checks.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 import warnings

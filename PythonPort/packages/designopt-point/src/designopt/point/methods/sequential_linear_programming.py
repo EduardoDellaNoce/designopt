@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Solve smooth constrained problems with steered l1 exact-penalty sequential linear programming.
 
 The method accepts one continuous initial design, finite or outward infinite bounds, configured
@@ -109,9 +112,6 @@ True
 >>> first_step_residuals = result.history[0].constraints
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check that solution space records and configuration keep independent copies of caller data.
 
 A record stores an owning, read-only snapshot of each array it receives, so later caller edits
 cannot change a stored result. A documented optimizer payload stays the caller's object.
 Serialization converts object state into saved data; pickle is Python's object serialization
 format.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Minimize bounded residuals with adaptive Levenberg-Marquardt damping.
 
 The method accepts one initial point and a residual model with optional analytic Jacobian,
@@ -54,9 +57,6 @@ Examples
 True
 >>> result.history[0].predicted_reduction > 0.0
 True
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

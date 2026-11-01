@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Store limits for reading untrusted files, archives, workbooks, and spreadsheet literals.
 
 Readers use one immutable limit object. They reject input that exceeds a limit before they
 create the related data.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

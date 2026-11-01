@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check the crash, bead-slide, and fastest-descent examples against hand calculations.
 
 The crash models balance kinetic energy against the work of two deforming sections. The bead
 slide integrates travel time along a sampled curve. The brachistochrone (fastest-descent curve)
 is a cycloid that joins the endpoints; its analytic travel time is the reference for the
 numerical slide.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

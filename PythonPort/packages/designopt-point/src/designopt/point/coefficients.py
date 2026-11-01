@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Recover affine (linear terms plus a constant) and quadratic models from callback values.
 
 The extractors use probes in the declared physical design domain and retain optional probe
@@ -5,9 +8,6 @@ evidence.
 Finite probe comparisons check model consistency; they cannot prove a callback polynomial degree.
 The optional symbolic route, :func:`extract_program_coefficients_symbolic`, differentiates
 callbacks that accept SymPy symbols. It proves the degree exactly for such callbacks.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

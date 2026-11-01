@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Convert design measures into requirement deficits, labels, and ranking scores.
 
 A non-positive deficit satisfies a requirement. A positive deficit violates it. Normalization
@@ -10,9 +13,6 @@ Normalized deficits use the plain formulas (lower_limit - measure) / factor and
 (measure - upper_limit) / factor. They do not rescale differences that leave the float64 range.
 A deficit, weighted solver residual, or score that is not finite for finite inputs raises
 ValueError that names the quantity.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

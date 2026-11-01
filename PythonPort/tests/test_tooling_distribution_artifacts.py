@@ -1,9 +1,9 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check archive identity, pair completeness, project discovery, and the source candidate.
 
 The tests use controlled filenames, source files, and project metadata to test the package rules.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

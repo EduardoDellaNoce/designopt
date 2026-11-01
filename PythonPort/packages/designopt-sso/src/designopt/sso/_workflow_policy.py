@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Adapt growth and apply stopping and trimming limits in solution space optimization (SSO).
 
 Each exploration batch updates the growth rate once. A rollback reduces the rate. An accepted
@@ -7,9 +10,6 @@ scheduled batch only when the whole batch fits every remaining cap. Work diagnos
 complete and incomplete trimming searches.
 The module classifies the stopping facts of a run in a fixed priority, so specific stopping
 outcomes take precedence over the general evaluation and iteration limits.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

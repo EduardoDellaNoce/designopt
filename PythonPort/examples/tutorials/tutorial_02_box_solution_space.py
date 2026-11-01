@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Tutorial 02: search a candidate box inside a circular region of good designs.
 
 Solution Space Optimization (SSO) grows and trims the box using finite sampled labels.
 The largest square inside the circle is the analytic reference for the returned box.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

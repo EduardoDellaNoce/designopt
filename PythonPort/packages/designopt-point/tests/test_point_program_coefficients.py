@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check coefficient recovery from callbacks and the callback linear and quadratic program solvers.
 
 Analytic polynomials give known constants, linear terms, and symmetric cross terms.
@@ -7,9 +10,6 @@ Rounded probe offsets raise before a callback runs. Recovered models are finite 
 extraction raises; a dependence below the response resolution gives a warning.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

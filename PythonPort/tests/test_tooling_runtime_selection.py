@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check independent compatibility ranges with small controlled metadata fixtures.
 
 Runtime selection uses declared bounds and a supplied current interpreter.
 Project eligibility follows each declaration instead of requiring equal ranges.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

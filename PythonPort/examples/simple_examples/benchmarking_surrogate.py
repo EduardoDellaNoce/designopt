@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Compare surrogate classification error under random sampling and active learning.
 
 The study fits Gaussian-process (GP) models to selected benchmarks as training sample counts
@@ -23,9 +26,6 @@ acquisition. The kernel fits one length scale per coordinate.
 A Gaussian process models unknown responses using covariance between observed and queried designs.
 Acquisition is a score used to select the next expensive evaluation. Monte Carlo
 estimates use random samples.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

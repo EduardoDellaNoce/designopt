@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check finite-difference derivatives and quasi-Newton secant updates.
 
 Analytic polynomials give known gradients, Jacobians, and Hessians.
@@ -6,9 +9,6 @@ Bounded stencils never evaluate a callback outside its box or along a fixed coor
 Outside the domain, a stencil or a derivative raises ValueError that names the design variable.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

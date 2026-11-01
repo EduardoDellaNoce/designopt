@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Store solver outputs, callback counts, and iteration records in read-only result objects.
 
 The records retain method-specific design transitions and termination evidence for later
@@ -12,9 +15,6 @@ fields and numerical copies are immutable snapshots. Supported nested containers
 recursively; unsupported objects can remain shared.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

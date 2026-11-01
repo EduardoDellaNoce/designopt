@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Draw objective and constraint histories beside recorded design trajectories.
 
 Each design panel projects the recorded path onto two design coordinates.
@@ -6,9 +9,6 @@ Animations reveal retained points and population states in sequence.
 The plots show recorded optimization progress without executing a solver.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

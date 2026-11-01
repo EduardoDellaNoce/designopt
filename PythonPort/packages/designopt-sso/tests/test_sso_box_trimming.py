@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test box trimming, removal orders, box growth, and box measures.
 
 Box trimming removes requested sample rows by moving box faces. It keeps viable rows when a cut
 can do so. A removal order lists rows in the sequence that trimming tries to remove them.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

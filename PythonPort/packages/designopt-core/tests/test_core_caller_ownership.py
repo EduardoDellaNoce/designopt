@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check that records and operations leave caller-owned arrays, payloads, and streams unchanged.
 
 A record stores an independent, read-only snapshot of each array it receives. Later caller edits
 therefore cannot change a stored result. A field marked opaque keeps the caller's object, because
 the caller owns that payload. Serialization converts object state into saved data; pickle is
 Python's object serialization format.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

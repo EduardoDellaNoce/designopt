@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test surrogate, classifier, data, and learning-progress plots through public geometry.
 
 Coordinate-sum and affine models give formula-based crossings, contours, and planes.
 The tests compare public plot coordinates with those boundaries in one, two, and three free
 dimensions.
 Each test closes the figures it creates and leaves caller figures open.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Define residual problems, evaluate residuals and Jacobians, and retain result evidence.
 
 The minimized scalar is ``F(x) = 0.5 * r(x).T @ r(x)``. Residual callbacks
@@ -7,9 +10,6 @@ bounds (infinite limits allowed) and an optional cap on the residual callback ro
 express physical parameter limits, for example a positive rate constant; the row cap limits the
 work of an expensive simulation. A scalar-objective adapter allows ordinary result plotting
 without discarding the residual structure used by Gauss-Newton and Levenberg-Marquardt.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

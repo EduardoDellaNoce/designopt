@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check fixed-step Runge--Kutta integration of ordinary differential equations (ODEs).
 
 Analytic solutions of time-dependent, exponential, and oscillator equations give the expected
 states.
 Each interval holds its left-endpoint external input through all stages.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

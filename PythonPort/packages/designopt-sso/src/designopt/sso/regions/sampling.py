@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Generate feasible designs from component candidate regions.
 
 Uniform rejection sampling retains inside proposals and can preserve rejected rows as padding.
@@ -9,9 +12,6 @@ completed work. The proposal unit of every budget and count is one component-reg
 test.
 Supported numeric domain: ordinary engineering magnitudes in double precision, with plain
 formulas. The package README section "Supported numeric domain" lists the errors outside it.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test the direct-stiffness truss solver and the strain and stress functions.
 
 Analytic bar solutions give the expected displacements, reactions, forces, strain, and stress.
 Rigidity tests separate structural mechanisms from ill-conditioning.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

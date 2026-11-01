@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Validate samples, binary labels, and trimming indices for solution space optimization (SSO).
 
 Each matrix row is one sample. Labels have one entry per row, and trimming indices are zero based.
 Validation rejects invalid shapes or values before geometry uses them.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

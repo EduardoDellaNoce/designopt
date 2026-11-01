@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check benchmark anchor values, registry requirement bands, and physical input domains.
 
 Separated anchor designs detect altered well centers and output transforms. A registry entry
 pairs a function with requirement limits; a design satisfies them when its value lies inside
 the band. Physical benchmark inputs such as gap, area, and stiffness must be positive.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test the box solution space optimization (SSO) workflow.
 
 The box workflow grows a candidate box, samples it, labels the samples, and trims the box. Each
 test controls the samples and the requirement deficits. It checks the returned box and the
 result signals, such as the termination reason.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

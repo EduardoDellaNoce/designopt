@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Represent candidate regions with a design box and planar cuts.
 
 Membership requires each point to satisfy every retained half-space and the applicable bounds.
@@ -8,9 +11,6 @@ Trimming proposals construct candidate planes and their removal masks from label
 Planar, bounding-box, and convex-hull regions use these proposals.
 Supported numeric domain: ordinary engineering magnitudes in double precision, with plain
 formulas. The package README section "Supported numeric domain" lists the errors outside it.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

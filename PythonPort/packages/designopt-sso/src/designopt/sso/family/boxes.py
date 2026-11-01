@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Find shared intervals and boxes and optimize box product families.
 
 When every variant's solution space is a box, sharing is exact. A group of boxes has a common
@@ -8,9 +11,6 @@ Interval arrays have shape ``(2, n_variants)`` and box arrays ``(2, n_dimensions
 The first axis selects lower or upper bounds; the last axis selects product variants. A component
 is a tuple of coordinate indices whose values the members of one group share. Group labels and
 indices are zero based.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

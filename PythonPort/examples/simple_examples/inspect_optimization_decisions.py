@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Solve known point-optimization problems and print selected decisions from nine methods.
 
 Run from PythonPort with ``python examples/simple_examples/inspect_optimization_decisions.py``.
@@ -8,9 +11,6 @@ x = 0.14.
 The residual problem fits a line with slope two and intercept one.
 These formula-based results let the histories illustrate each method's decisions.
 Pass ``figure_folder`` to :func:`run` to save the population-stage and Bayesian views.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

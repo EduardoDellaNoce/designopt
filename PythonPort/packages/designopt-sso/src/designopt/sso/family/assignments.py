@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Count, enumerate, restrict, and pack product-family assignments.
 
 An assignment gives each product variant a group label. Variants with the same label share one
@@ -27,9 +30,6 @@ visited search states and returns the schemes found so far with an explicit comp
 
 Functions that accept a single pattern matrix describe one component type. A sequence of matrices
 describes independent component types, which share one evaluation budget.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

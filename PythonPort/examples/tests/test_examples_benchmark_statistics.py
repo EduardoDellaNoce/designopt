@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check benchmark sampling, statistics, and plotted numeric geometry.
 
 One- and two-dimensional benchmarks use structured grids; higher dimensions use random
 samples. Literal Booth and Forrester values give the expected numbers.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Represent candidate regions with convex hull vertices and facet equations.
 
 The hull fits retained inside samples. Classification checks each facet and the outer design bounds.
@@ -7,9 +10,6 @@ A hull initialized from a box is pending. It is that box until the first evidenc
 Its first fit uses the box corners as prior inside evidence.
 Supported numeric domain: ordinary engineering magnitudes in double precision, with plain
 formulas. The package README section "Supported numeric domain" lists the errors outside it.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

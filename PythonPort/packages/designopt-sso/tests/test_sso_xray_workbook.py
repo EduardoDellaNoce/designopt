@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test the Box X-Ray workbook reader.
 
 The reader parses a five-sheet Excel workbook (XLSX) into a domain and a session. It validates
 the complete workbook before it changes supplied objects. Resource limits reject oversized
 archives, sheets, and themes before the reader allocates their contents.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

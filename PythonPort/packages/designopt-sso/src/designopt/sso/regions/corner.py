@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Represent candidate regions by removing oriented corners from a design box.
 
 Corner anchors and direction flags identify the open regions to exclude. Cut boundaries remain
@@ -7,9 +10,6 @@ Bounded redundancy proofs retain every cut whose coverage they cannot prove.
 Trimming proposals construct candidate corner cuts and their removal masks from labeled samples.
 Supported numeric domain: ordinary engineering magnitudes in double precision, with plain
 formulas. The package README section "Supported numeric domain" lists the errors outside it.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

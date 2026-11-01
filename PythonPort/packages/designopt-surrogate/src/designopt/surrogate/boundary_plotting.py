@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Plot predicted requirement boundaries with up to three free design coordinates.
 
 The module predicts on a bounded grid and locates the requested response level.
@@ -8,9 +11,6 @@ A level set contains points with the same predicted response. In three dimension
 set forms an isosurface.
 Tetrahedral subdivision splits each grid cell into four-corner solids to interpolate the
 surface.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

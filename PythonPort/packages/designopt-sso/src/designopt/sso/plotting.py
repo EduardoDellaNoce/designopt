@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Draw solution space geometry and optimization results with Matplotlib.
 
 Functions draw into supplied axes and do not call ``show``. Arrays contain one design sample per
@@ -5,9 +8,6 @@ row.
 Projection indices are zero based. Views support one, two, or three dimensions.
 The caller supplies labels and units because numeric design coordinates do not identify physical
 units.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

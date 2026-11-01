@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test classification-error calibration evidence and unavailable error thresholds.
 
 Controlled coordinate predictions define exact classification labels and error margins.
@@ -6,9 +9,6 @@ Observe evaluated designs, returned coverage, and score thresholds under indepen
 Score stratification samples across ordered predicted-score ranks. It does not assume
 classification errors change monotonically with rank. A missing threshold means no error
 boundary was observed; it does not establish reliability for unchecked predictions.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

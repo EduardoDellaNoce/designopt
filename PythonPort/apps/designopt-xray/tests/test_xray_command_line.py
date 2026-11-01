@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check the designopt-xray command line: workbook binding, evaluator import, and seeding.
 
 The command reads a workbook and opens the window. Model sessions import the evaluator named
 by MODULE:ATTRIBUTE. Stored-data sessions need no evaluator. A seed reproduces projection
 samples. An invalid evaluator reference fails before the workbook is read.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

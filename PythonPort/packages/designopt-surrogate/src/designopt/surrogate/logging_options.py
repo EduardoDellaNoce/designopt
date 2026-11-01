@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Resolve logging settings and write progress records for surrogate learning workflows.
 
 The module converts named or numeric severities to logging levels.
 None and off disable progress records without changing the selected learning workflow.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 import logging

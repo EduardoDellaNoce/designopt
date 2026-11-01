@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Evaluate objective and constraint callbacks and return scalar merit values with optional records.
 
 Scalarization reduces multiple objective columns to one value for each design row.
 Configured penalties, barriers, and multiplier terms then modify that scalar value.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

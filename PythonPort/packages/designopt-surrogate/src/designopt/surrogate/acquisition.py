@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Validate acquisition candidates and retain optimizer completion and selection evidence.
 
 A bounded finite candidate can remain useful when optimization reaches an iteration limit.
@@ -10,9 +13,6 @@ expensive evaluation.
 Convergence means the optimizer met its numerical convergence criteria.
 Reaching an iteration limit alone does not establish convergence.
 Useful coordinates can exist before convergence.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

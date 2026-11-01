@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check design mappings, mapping-result coercion, and sample-wise function evaluation.
 
 A mapping converts design rows into performance and physical feasibility measures. Each test
 controls the supplied function and checks the returned row-aligned outputs.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

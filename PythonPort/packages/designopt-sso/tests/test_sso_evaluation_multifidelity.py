@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test multifidelity evaluators and refinement decisions.
 
 A multifidelity evaluator sends selected designs to a more accurate model. A decision function
 selects those designs. A low-fidelity deficit of positive infinity rejects a design without an
 estimate, for example outside a surrogate's trusted range. Such a design therefore always goes
 to the more accurate model.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

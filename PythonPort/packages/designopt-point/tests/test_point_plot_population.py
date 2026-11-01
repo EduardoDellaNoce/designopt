@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check population progress and algorithm stage plots against recorded population evidence.
 
 Literal traces distinguish donors, trials, offspring, survivors, and swarm velocities.
 Caller-supplied artist identifiers expose the public coordinate data of each stage series.
 Sparse traces keep their own starting populations and retained iteration numbers.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

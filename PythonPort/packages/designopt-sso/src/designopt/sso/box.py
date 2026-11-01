@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Grow, sample, evaluate, and trim axis-aligned solution spaces.
 
 Solution space optimization (SSO) keeps each candidate hyperrectangle inside the design domain.
 Sampled requirement labels determine which unacceptable designs to exclude.
 Arrays have shape ``(n_samples, n_variables)``, with one sample per row. All indices are zero based.
 Lengths use the design-variable units. Products of lengths use the corresponding product of units.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

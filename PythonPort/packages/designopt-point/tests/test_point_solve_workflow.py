@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check solver selection, discovery, and the workflow options of solve.
 
 Analytic one-variable problems give known starts, minima, and feasible candidates.
@@ -5,9 +8,6 @@ Feasible-start recovery, best-feasible selection, refinement, and logging keep e
 Returned designs pass an independent final check of bounds, residuals, and integer coordinates.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

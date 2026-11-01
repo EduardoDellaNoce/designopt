@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Plot truss geometry, deformation, and element responses with Matplotlib.
 
 The functions create element line collections and optional endpoint markers on supplied
 axes. They map areas to line widths and scalar responses to colors. Each function validates
 its inputs and builds its line collections before it adds anything to the axes. An invalid
 input therefore leaves the caller's axes unchanged.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check convex quadratic program models and active-set solutions.
 
 Analytic Karush-Kuhn-Tucker (KKT) solutions give known optima and multipliers.
@@ -7,9 +10,6 @@ The model rejects material negative curvature, even at subnormal or overflowing 
 A failed start repair returns a status, and the final gap rejects a false optimality claim.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 import numpy as np

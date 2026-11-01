@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Compute the axial stiffness of two parallel bars whose cross-sectional area varies along them.
 
 A design row holds sampled cross-sectional areas at equally spaced points of two bars.
@@ -18,9 +21,6 @@ percent Wilson interval. Importing the module runs no search.
 
 Supported numeric domain: ordinary engineering magnitudes in double precision. The formulas use
 their plain form. A bar compliance that leaves the positive finite range raises ValueError.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

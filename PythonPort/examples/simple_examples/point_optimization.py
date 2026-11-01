@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Compare local, sequential, and population searches on formula-based example problems.
 
 The module provides reusable Rosenbrock, Himmelblau, and weighted
 paraboloid problem definitions.
 It runs a local search, a pattern-search and local-refinement
 sequence, and a mixed-integer genetic algorithm.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Run a command in its own process tree and kill the whole tree when the caller is done.
 
 The test runner and the check runners start pytest, Nox, and static checkers through
@@ -13,9 +16,6 @@ kill-on-close limit, so Windows kills the tree if the runner itself exits abnorm
 On Portable Operating System Interface (POSIX) systems, the command starts a new session.
 Its children inherit the session's process group, and one signal to the group kills them.
 A descendant that deliberately leaves the group or job is outside this cleanup.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

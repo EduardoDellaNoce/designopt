@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Optimize component-family assignments and their shared continuous designs.
 
 A component family assigns each product variant to a group; each group shares one component
@@ -20,9 +23,6 @@ share one inner solution within a call.
 
 Neither route proves a global optimum: a bounded common-design search can miss a feasible group,
 and the default inner solver (SLSQP) is local.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

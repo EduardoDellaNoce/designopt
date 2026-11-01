@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Sample the main-thread Python stack and report where the wall time goes.
 
 ``run_all_tests.py --sample-profile PATH`` loads this module as a pytest plugin. A background
@@ -41,9 +44,6 @@ gap to the stack that it sees, usually the caller of that C call. Recursion coun
 once per sample. Other threads and child processes are not sampled. The totals describe cost;
 they set no pass or fail limit. For exact call counts, use a deterministic profiler such as
 ``cProfile``, which adds a fixed cost to every call.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Read bounded Excel workbook data into design and measure matrices.
 
 The reader validates archive metadata and worksheet coordinates before it loads cell rows.
@@ -5,9 +8,6 @@ Coordinate checks limit rectangular expansion even when worksheet dimension meta
 absent or incorrect.
 OpenPyXL and safe XML (Extensible Markup Language) parsing are optional dependencies loaded
 when workbook operations need them.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

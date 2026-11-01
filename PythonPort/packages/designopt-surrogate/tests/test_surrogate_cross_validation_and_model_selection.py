@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test cross-validation folds, weights, predictor counts, and model-selection losses.
 
 Affine responses give exact held-out predictions. Literal fold assignments and weights
 give hand-calculated weighted means and losses.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

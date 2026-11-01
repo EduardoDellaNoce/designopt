@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check objective and constraint loggers, their retention limits, and reset behavior.
 
 Each logger instance records its own calls, values, and evaluated row count.
 A retention limit discards earlier calls but keeps the count of every evaluated row.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

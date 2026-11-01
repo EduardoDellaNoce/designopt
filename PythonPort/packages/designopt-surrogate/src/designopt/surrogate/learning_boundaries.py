@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Validate learning inputs, normalize mapping outputs, and apply the shared round rules.
 
 The module preserves absent measures as None and pairs available measures with design rows.
@@ -10,9 +13,6 @@ The same rule decides which completed round is the final round.
 ``LearningStopReason`` names the rule that stopped a run.
 
 Finiteness means values contain neither NaN (not a number) nor infinity.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

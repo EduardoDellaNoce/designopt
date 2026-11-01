@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Calculate binary classification diagnostics without a machine-learning dependency.
 
 The module compares expected and predicted labels to form four confusion-matrix categories:
@@ -10,9 +13,6 @@ sum of true-positive and false-positive counts. A count sum that is not finite r
 that names the metric. The Matthews correlation coefficient of
 ``classification_evaluation_metrics`` uses the counts divided by their total, so weighted
 counts cannot overflow its product of four sums.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

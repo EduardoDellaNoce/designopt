@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Construct finite, axis-aligned boxes and classify design points.
 
 Each dimension has an inclusive lower and upper bound. Equal bounds fix that dimension.
@@ -20,9 +23,6 @@ A query point far outside a box can still give a unit coordinate that is not fin
 raises ValueError that names the sample and the dimension. Box.measure raises ValueError
 when the final measure exceeds the float64 range. Box.lengths returns an infinite side
 length when upper - lower overflows.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

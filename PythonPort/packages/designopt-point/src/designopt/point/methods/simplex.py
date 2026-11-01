@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Solve linear programs with Python dense two-phase simplex and retain every completed pivot.
 
 The solver accepts affine (linear terms plus a constant) coefficients, constraint rows, and
@@ -67,9 +70,6 @@ True
 >>> final_pivot = result.history[-1]
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

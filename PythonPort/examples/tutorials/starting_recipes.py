@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Solve a constrained point problem or search a design region with explicit work limits.
 
 The recipes check each result with independent formula-based or sampled evidence.
@@ -6,9 +9,6 @@ Designs and responses are dimensionless; physical models must preserve consisten
 
 Agg is Matplotlib's image-rendering implementation for runs without a display.
 The MPLBACKEND environment setting selects it before plotting imports.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

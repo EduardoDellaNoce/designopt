@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check X-Ray rendering options, violation colors, render plans, and status-text wrapping.
 
 Domain plotting options reach the drawn artists. A bad design takes the color of its worst
 violated requirement. The render plan records the bytes of the canvas pixel buffer.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

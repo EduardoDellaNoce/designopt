@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check X-Ray controller creation, retained failures, asynchronous startup, and closure.
 
 The controller requires a domain with at least one design variable. A model failure leaves a
 usable controller and keeps the original exception as its last error. Window closure shuts down
 the background job service, which runs model work on a worker thread.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

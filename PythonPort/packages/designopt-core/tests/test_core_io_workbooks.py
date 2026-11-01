@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check input limits, bounded Excel Open XML (XLSX) workbook reading, and model data records.
 
 A workbook is a ZIP archive of Extensible Markup Language (XML) members. The reader checks
 the archive and the worksheet XML against ``InputLimits`` before it loads cells. Tiny real
 workbooks and rewritten XML members supply the controlled inputs.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

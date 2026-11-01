@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check that fitted surrogate models compose with the core mapping and the SSO evaluators.
 
 A surrogate model from designopt.surrogate predicts measures. designopt.core wraps it as a
@@ -5,9 +8,6 @@ mapping, and designopt.sso converts the predictions into normalized deficits. Th
 response is y = 2x, so its normalized deficits have independent analytic values. The fast-forward
 evaluator rejects extrapolated designs outside a trusted range built from the model's training
 rows.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

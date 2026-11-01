@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Generate design samples within a box using an explicit random generator.
 
 Methods include uniform, Latin-hypercube, full-factorial, and hybrid hit-and-run sampling. A
@@ -12,9 +15,6 @@ Each random sampler requires the keyword ``rng``: a NumPy ``Generator``, an inte
 None. ``numpy.random.default_rng`` converts the value into the generator of the call. A
 Generator is used directly, an integer seed creates a new seeded generator, and None draws fresh
 operating-system entropy. No sampler uses NumPy's global generator.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Construct convex hulls and classify points by facets or linear programming.
 
 A facet is a hull boundary face. Facet construction requires points spanning every coordinate
 direction. Linear programming tests barycentric weights: nonnegative point weights that sum to
 one. This also supports lower-dimensional convex sets.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

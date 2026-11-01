@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check figure formatting, legends, static export, and rotating 3-D animation export.
 
 Exports write through staged files, so a failure keeps prior output bytes. Tests use a
 noninteractive backend, read the written files back, and close every figure they create.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

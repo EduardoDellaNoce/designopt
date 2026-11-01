@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check trust-region and limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) optimization.
 
 Analytic quadratic steps compare predicted and actual objective reduction.
@@ -9,9 +12,6 @@ A narrow box and infinite bounds check the shared projected-gradient stationarit
 outward infinite bounds of the local methods.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from collections.abc import Callable

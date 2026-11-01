@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Select samples by distance, estimate label boundaries, and search along bounded rays.
 
 The functions use fixed metric parameters from one reference population, so block size does
 not change distance comparisons. Nearest opposite-class samples approximate boundaries. A
 predicate is a function returning true or false for region membership. Line searches find two
 steps with different membership states, then narrow the interval between them.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

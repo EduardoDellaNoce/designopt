@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Tutorial 06: minimize one design objective and retain the search history.
 
 Steepest descent follows the negative gradient and uses a line search to select accepted steps.
 The known minimum ``[1, -2]`` with objective zero is the analytic reference.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

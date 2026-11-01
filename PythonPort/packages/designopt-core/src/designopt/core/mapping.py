@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Map design samples to system measures through mapping objects that can be combined.
 
 Mappings can call functions, use predictive models, restore fixed variables, or build functional
@@ -5,9 +8,6 @@ design variables. Each result keeps one response row per design. Combining mappi
 design transformations before system evaluation. Each transformation preserves the
 design/response row pairing. ``coerce_mapping_result`` converts every mapping result with one
 contract, which all DesignOpt packages share.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Run selected DesignOpt Python behavior tests.
 
 The runner starts pytest in a separate process (a subprocess) with private temporary folders.
@@ -21,9 +24,6 @@ Optional coverage reports measure the
 exercised source without a pass or fail threshold. ``--sample-profile`` samples the Python
 stack of the test process and writes where the time goes (see ``tooling.sampling_profile``).
 While it samples, the requested interpreter switch interval is 0.1 ms instead of 5 ms.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

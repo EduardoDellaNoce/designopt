@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check declared build inputs and useful documentation diagnostics.
 
 The checks discover current workspace projects. Publication checks also inspect source
 licenses. Repository rules stay separate from numerical and other product behavior tests.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

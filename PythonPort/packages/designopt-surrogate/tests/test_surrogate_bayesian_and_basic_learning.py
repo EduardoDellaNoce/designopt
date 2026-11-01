@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test Bayesian uncertainty learning and basic acquisition-ranked active learning.
 
 Bayesian learning selects, for each output, the design with the largest predicted
 uncertainty. Basic learning ranks sampled candidates by an acquisition score.
 Controlled models, samplers, and optimizers give analytic selections.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

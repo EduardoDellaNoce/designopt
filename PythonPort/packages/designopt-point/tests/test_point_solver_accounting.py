@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check evaluation counts, hard budgets, stop callbacks, and history retention across solvers.
 
 Independent callback counters include initial evaluations, derivative probes, and final checks.
@@ -15,9 +18,6 @@ Callbacks see every iteration. Retained history keeps stride checkpoints and the
 Final feasibility uses each configured constraint residual and its tolerance.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

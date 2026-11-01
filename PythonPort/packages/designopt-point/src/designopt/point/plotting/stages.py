@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Draw the recorded stages of population optimization algorithms.
 
 Differential evolution panels show donors, trials, and survivors.
@@ -5,9 +8,6 @@ Genetic algorithm panels show parents, offspring, mutation, and survivor selecti
 Particle swarm panels show positions, personal and global best positions, and velocities.
 The shared layout projects retained algorithm evidence onto pairs of design coordinates.
 ``plot_population_progress`` selects these panels with its ``stage`` option.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

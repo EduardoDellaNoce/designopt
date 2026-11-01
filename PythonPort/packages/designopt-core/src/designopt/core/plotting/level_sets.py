@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Extract level-set triangles of a gridded score with marching tetrahedra.
 
 Subdivide each grid cube, interpolate crossed edges, and order the resulting planar polygons.
@@ -6,9 +9,6 @@ The surrogate boundary plots and the solution space candidate-region plots share
 A level set contains the points where a score equals one value. In three dimensions, this
 set is a surface, called an isosurface. Marching tetrahedra splits each grid cube into
 four-corner solids and interpolates the edges that cross the level.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

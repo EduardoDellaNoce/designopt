@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check Nelder-Mead, covariance matrix adaptation, pattern search, and sampling optimization.
 
 Covariance matrix adaptation evolution strategy (CMA-ES) samples a Gaussian search distribution.
@@ -8,9 +11,6 @@ Evaluation budgets and retention limits must keep the actual work and terminatio
 The final feasibility verdict uses the constraint values observed with the accepted objective value.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from collections.abc import Callable

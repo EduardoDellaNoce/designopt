@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check X-Ray sliders, checkboxes, bound dragging, and programmatic record setters.
 
 Each control edits the domain records. A rejected edit must leave every record unchanged, and
 a control must edit only the record that it shows. Mouse gestures use canvas events at data
 coordinates, so the tests do not depend on pixel positions.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

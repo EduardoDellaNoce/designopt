@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Analyze pin-jointed trusses with the direct-stiffness method.
 
 The solver returns nodal displacements, support reactions, tension-positive axial forces,
@@ -11,9 +14,6 @@ matrix entries instead of the complete dense matrix.
 
 Supported input domain: ordinary engineering magnitudes in double precision. Formulas are written
 in their plain form. A response that is not finite raises ValueError that names the quantity.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

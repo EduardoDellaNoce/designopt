@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Draw optimization results and recorded algorithm steps with Matplotlib.
 
 Import public plot functions and option records from ``designopt.point.plotting``.
@@ -17,9 +20,6 @@ callbacks.
 
 A surrogate is a model fitted to recorded observations.
 Acquisition is the score used to select the next evaluation.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from .animation import (

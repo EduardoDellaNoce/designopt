@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test active-learning snapshot retention and final checkpoints in every trainer.
 
 A snapshot is an independent saved copy of model state or of selected model parameters,
@@ -6,9 +9,6 @@ updates that keep one. The cadence counts completed updates. The final update ca
 one as the final checkpoint. A round without an update keeps none.
 The controlled models change in place during updates, so a saved design matrix that
 keeps its earlier rows proves an independent copy.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

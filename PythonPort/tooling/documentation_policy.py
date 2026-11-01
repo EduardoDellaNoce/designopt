@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check local links, heading fragments, and text encoding in Python documentation.
 
 These source consistency rules run in the local static-policy session.
 The documentation is the authored Markdown in the workspace, such as READMEs and changelogs.
 Links and heading fragments follow the GitLab rendering of repository Markdown, because the
 repository is hosted on GitLab (gitlab.lrz.de).
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check workbook-configured car-crash projections, box optimization, and failure signals.
 
 The X-Ray session example reads a car-crash problem from a workbook, evaluates every requested
@@ -5,9 +8,6 @@ projection without a display, and can optimize the solution box and export its e
 Crash formulas give the expected deficits. A failed model run must raise its own error.
 Optimization is slow, so it runs in the dedicated slow-test group. The X-Ray application tests
 check the export files.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

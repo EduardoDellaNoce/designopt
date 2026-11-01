@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Format individual figures and export graphics in portable formats.
 
 The functions apply text, size, legend, and view controls to caller-supplied objects.
 Temporary output files preserve completed destinations when rendering fails. Saved property
 values restore views after animation or export.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

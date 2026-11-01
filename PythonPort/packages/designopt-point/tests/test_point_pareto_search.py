@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check nondominated sorting, Pareto archives, and Pareto-search workflow policies.
 
 Literal objective rows define Pareto front ranks independently of the ranking implementation.
@@ -5,9 +8,6 @@ Crowding distance measures normalized objective gaps between neighboring front m
 A capped archive removes the most crowded member. Feasible-start recovery keeps its own phase.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

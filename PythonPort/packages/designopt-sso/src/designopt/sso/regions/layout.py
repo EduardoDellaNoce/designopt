@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Map local component coordinates to full design vectors.
 
 Each component has ordered zero-based column indices. Layout validation rejects overlapping or
 invalid indices.
 Complete layouts cover every design variable. Explicit partial layouts leave uncovered columns
 unavailable.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

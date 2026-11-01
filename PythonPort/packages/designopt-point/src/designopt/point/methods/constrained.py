@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Evaluate derivatives and qualify results for constrained local solvers.
 
 The helpers take one bounded design point, its objective, and its inequality and equality
@@ -46,9 +49,6 @@ the constraints.
   convergence evidence, so the claimed CONVERGED status becomes ``MAX_EVALUATIONS``.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

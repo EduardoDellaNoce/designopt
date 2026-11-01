@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Compute regression errors and quality measures for each response output.
 
 ``regression_metrics`` compares observed responses with predictions and returns one value per
@@ -13,9 +16,6 @@ RMSE, R-squared, explained variance, and the residual standard deviation use the
 A residual, the maximum error, a centered residual, or a centered observation that is not finite
 raises ValueError that names it. ``regression_metrics`` states the remaining limits, for
 example MSE = RMSE**2 can be +inf.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

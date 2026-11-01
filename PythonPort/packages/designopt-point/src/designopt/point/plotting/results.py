@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Draw result dashboards, objective contours, and Pareto fronts from recorded results.
 
 Dashboards combine recorded designs and objective values with optional callback evaluations.
@@ -5,9 +8,6 @@ Display limits and normalization can use observed data when problem bounds are i
 Pareto plots show designs whose objective vectors are not dominated by other archived designs.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

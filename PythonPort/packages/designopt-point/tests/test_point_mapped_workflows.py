@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check optimization of mapped quantities of interest and requirement performance scores.
 
 Controlled solvers use literal candidate sequences with known best designs.
@@ -7,9 +10,6 @@ Objective and constraint consumers share the latest response without retaining r
 Only an identical request reuses that response; noisy mode never reuses it.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
