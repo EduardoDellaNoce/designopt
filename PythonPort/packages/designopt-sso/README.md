@@ -356,7 +356,9 @@ Corner pruning first removes same-direction cuts that another cut contains (exac
 The detailed corner proof then checks cell interiors and boundary faces in an anchor partition.
 Membership is constant within each partition piece, so one representative suffices for each piece, and the proof is exact.
 It removes, in input order, each cut whose removed representatives another retained cut also removes.
-If the partition has more than `redundancy_maximum_cells` representatives (default 100000), the proof retains every cut presented to it.
+If the partition exceeds `redundancy_maximum_cells` representatives (default 100000), a local proof uses overlapping retained cuts.
+`redundancy_neighbor_count`, default 24, bounds that subset; zero disables the local proof.
+Failure to prove coverage keeps the cut. A proof that removes a cut preserves the current region.
 The proof classifies the representatives in fixed internal batches of 16384, which changes only time and memory.
 Planar pruning first keeps the strictest of the cuts whose unit normals in unit-domain coordinates are bitwise equal; nearly parallel cuts are not grouped, because a narrow strip between them can be necessary.
 Detailed pruning then keeps a cut unless the other cuts imply it with at least `redundancy_margin`, default 1e-6 domain fractions: a non-redundancy witness is a point of the bounds that satisfies every other cut and projects below this cut's threshold plus the margin.
@@ -365,12 +367,23 @@ A bounded linear program finds such a witness or shows that none exists, so plan
 `prune_planar_cuts` returns the witnesses, and a planar region keeps them. A later check solves linear programs only for new cuts and for cuts whose witness a new cut excludes.
 Planar and corner regions run the detailed check only in an update that adds cuts, because only new cuts can make earlier cuts redundant there.
 An update without cuts, such as the evidence refresh before trimming, and a growth step with `check_redundant_trimming_growth` apply only the cheap rule: equal normals for planar cuts, anchor dominance for corner cuts.
-Each of these pruning events of a region with at least two cuts counts toward `check_redundancy_cadence` (default 1 for planar and 10 for corner regions).
+Each update that adds cuts to a region with at least two cuts counts toward `check_redundancy_cadence` (default 5 for planar and 10 for corner regions).
 Pruning never changes membership at that moment. A covered cut that stays until the next proof still moves at later growth and still adds its anchor to the evidence, so the cadence can change later iterations.
 Finite evidence alone cannot certify either kind of geometric redundancy.
 Corner `detach_tolerance` is a separate optional anchor-alignment operation.
 Positive values can change geometry; the default zero disables alignment.
 The tolerance scales the inside-evidence spans of the region that an update or growth starts from.
+
+Corner membership and growth use `membership_box`, the envelope before corner removal.
+`sampling_box` is a tighter box that contains the retained region. Sampling and measure estimates use it.
+An exact face search finds each bound when its slice fits `sampling_box_maximum_points`, default 100000.
+A stopped face keeps a wider safe bound. This changes seeded sample paths without changing membership.
+
+Planar and corner regions accept `shape_definition`: `"none"`, `"extremes"`, or `"extremes-and-anchors"`, ignoring letter case.
+It selects the boundary rows supplied as shape evidence without model evaluations.
+Planar regions default to `"none"`; corner regions default to `"extremes-and-anchors"`.
+Shape evidence can preserve a larger region and costs context-sampling work. Its benefit depends on the problem.
+Changing this option changes the search path and can change solution quality.
 
 ### Sampling inside regions
 
@@ -456,6 +469,9 @@ A planar mask uses the same plane test as membership. The applied region keeps t
 If the selected cut cannot be applied, the next-ranked component competes.
 Box and hull regions refit their geometry to the kept rows, so component trimming applies each of their proposals to a separate trial copy before it ranks the proposal.
 A built-in box region reports the exact trial membership with `trial_membership` instead, so its proposals are ranked without a trial copy.
+A fitted hull skips its restriction fit only when supplied labels override every prior inside coordinate.
+It then fits exactly the same inside coordinates as the final update. Other hull trials retain the full fit.
+This narrower shortcut needs no assumed bound on floating-point facet errors.
 A cut's region measures (`CutDiagnostics.component_measure` and `total_measure`) are computed only when a ranking reads them.
 The default rankings use only sample counts, so mask ranking builds no trial region and computes no Monte Carlo measure.
 A ranking that reads a measure builds the trial copy of that proposal.
@@ -463,9 +479,11 @@ Let a component have d variables and m cuts.
 A planar trial copy skips the detailed redundancy check, so it can keep cuts that the check would remove as redundant by at least its margin.
 Such cuts exclude no point, so the trial copy has the same membership and ranks the proposal like a fully checked copy.
 A box trial copy has the box of the full refit, so its membership and measure are exact.
-Each planar trial copy solves 2d bounded linear programs for its proposal box.
+Planar proposal bounds reuse stored optimal points. A new cut needs a new linear program only when it removes a bound's point.
 The selected cut is applied with the detailed check that `check_redundancy_cadence` schedules.
-The default `check_redundancy_cadence=1` runs that check at every update that adds cuts. A larger cadence saves linear programs, but stale redundant cuts then move during growth and can change later iterations.
+The default `check_redundancy_cadence=5` runs that check every fifth update that adds cuts.
+This cheaper policy can change later geometry and solution quality because retained redundant cuts still move during growth.
+Set `check_redundancy_cadence=1` for the earlier, more thorough policy.
 The check reuses the stored witnesses, so it usually solves linear programs only for the new cut and the cuts whose witness it excludes.
 Trimming time grows with the rejected rows, the proposals for each row, and the retained cuts.
 
@@ -486,6 +504,9 @@ If an iteration rolls back, it retains evidence from the accepted candidate.
 
 Component shape rows supply boundary evidence without new model evaluations.
 `ADVANCED` handles each component separately and fills its complement from designs inside the current component regions.
+The uncapped built-in sampler draws all contexts in one call, with an independent context row for every shape row.
+Rows do not share a context. Unused components need no draw. Custom or capped samplers retain per-component calls.
+Pooling preserves each row's distribution but changes random draws and seeded search paths.
 `SIMPLE` combines components' shape coordinates in shared rows.
 It separates inside and outside definitions and uses the largest component row count in each group.
 Missing local coordinates are sampled uniformly from the proposal box and need not lie inside their region.
@@ -500,6 +521,9 @@ An anchor group is the set of passes, one per order, that share one anchor choic
 `FULL` also tries each initially inside viable anchor.
 Box trimming does not rerun an anchored pass when the unanchored pass for the same order kept that anchor.
 Such a pass gives the same box, so it counts as completed and every result is unchanged (see `trim_box`).
+Component trimming replays the unchanged prefix under the built-in cost and component selectors.
+It resumes at the first step that removes the anchor, or reuses the completed pass when the anchor survives.
+Custom selectors run complete passes because they can depend on their call history.
 `REDUCED` uses one rule for boxes and components: after each anchor group, the anchors that the group's best pass retains become covered.
 The group's best pass uses the rule that selects the returned result: the box ranking, or the configured `optimal_choice` for components.
 The current anchor is also marked processed, and the search continues with the first uncovered anchor until every anchor is covered.
@@ -641,6 +665,10 @@ The reasons have this priority:
 5. `work-limit` or `geometry-unavailable` (Python only): a work budget or unavailable geometry stopped the run, or a trimming search was incomplete.
 6. `evaluation-limit`, `consolidation-evaluation-limit`, and `exploration-evaluation-limit`: the total cap and the phase caps (see [Convergence and stopping](#convergence-and-stopping)).
 7. `iteration-limit`: no other reason applies.
+
+If the final attempted convergence comparison is unavailable, component results also record `geometry-incomplete`.
+It replaces a lone `iteration-limit` as the first reason; stronger stop facts keep priority.
+Fixed-iteration runs do not claim an incomplete comparison merely because no convergence comparison was requested.
 
 A default run has no cap and fixed iterations, so it reports `consolidation-complete` when its last consolidation batch is pure and `iteration-limit` otherwise.
 `no-valid-sample` means that the returned region has no supporting evaluated evidence: a consolidation batch had no row that is both acceptable and useful, or, after final leanness, the returned region keeps no acceptable and useful evaluated row of the latest accepted evidence.

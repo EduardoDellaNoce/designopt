@@ -364,7 +364,7 @@ def _with_geometric_labels[R: (PlanarRegion, CornerRemovalRegion)](
     sampling_bounds: Box | None,
     redundancy_check_count: int,
     *,
-    include_anchors: bool = True,
+    shape_definition: str = "extremes-and-anchors",
 ) -> R:
     """Return a cut region whose evidence labels come from its own geometric membership.
 
@@ -384,8 +384,10 @@ def _with_geometric_labels[R: (PlanarRegion, CornerRemovalRegion)](
         Explicit envelope of the result. ``None`` uses the box of the in-domain inside rows.
     redundancy_check_count : int
         Completed pruning events since the last detailed redundancy check.
-    include_anchors : bool, default=True
-        Also mark rows equal to a cut anchor as shape rows.
+    shape_definition : str, default="extremes-and-anchors"
+        ``none`` marks no shape row. ``extremes`` marks coordinate extrema of all and inside
+        evidence. ``extremes-and-anchors`` also marks rows equal to a cut anchor. The region
+        constructor validates and normalizes this setting.
 
     Returns
     -------
@@ -423,8 +425,15 @@ def _with_geometric_labels[R: (PlanarRegion, CornerRemovalRegion)](
     labels = provisional.classify(evidence).is_inside
     if sampling_bounds is None and not np.any(labels):
         raise ValueError("cut region needs an envelope or inside evidence")
-    shape = _shape_definition(
-        evidence, labels, [cut.anchor for cut in cuts], include_anchors=include_anchors
+    shape = (
+        np.zeros(evidence.shape[0], dtype=bool)
+        if shape_definition == "none"
+        else _shape_definition(
+            evidence,
+            labels,
+            [cut.anchor for cut in cuts],
+            include_anchors=shape_definition == "extremes-and-anchors",
+        )
     )
     # The labels read only the envelope, not the planar proposal box. The result computes that
     # box (up to 2 * dimension linear programs) at its first use.

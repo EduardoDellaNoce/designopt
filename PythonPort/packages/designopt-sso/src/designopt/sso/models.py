@@ -1134,6 +1134,11 @@ class SsoTerminationReason(StrEnum):
        phase it does not name the run.
     9. ``iteration-limit``: no other reason applies.
 
+    ``geometry-incomplete`` records that the last attempted exploration convergence
+    comparison was unavailable. It follows the other reasons, except that it precedes a lone
+    ``iteration-limit``. Thus the first reason remains the primary status. A diagnostic-only
+    comparison under fixed iterations does not set this reason.
+
     A phase admits a scheduled batch only when the whole batch fits every remaining cap, so
     up to one batch minus one row of a cap can stay unused. The row count alone then does
     not show that the cap stopped the work; the refusal fact does.
@@ -1148,6 +1153,7 @@ class SsoTerminationReason(StrEnum):
     EVALUATION_LIMIT = "evaluation-limit"
     CONSOLIDATION_EVALUATION_LIMIT = "consolidation-evaluation-limit"
     EXPLORATION_EVALUATION_LIMIT = "exploration-evaluation-limit"
+    GEOMETRY_INCOMPLETE = "geometry-incomplete"
     ITERATION_LIMIT = "iteration-limit"
 
 

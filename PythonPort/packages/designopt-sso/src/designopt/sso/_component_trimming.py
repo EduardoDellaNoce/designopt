@@ -20,7 +20,7 @@ from typing import Protocol, cast
 
 import numpy as np
 
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
+from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
 
 from ._component_regions import _numeric_region_measure, _require_trimming_capabilities
 from ._sample_contracts import _trim_inputs
@@ -915,6 +915,41 @@ class _TrimWork:
         return TrimmingTimings(self.propose_seconds, self.rank_seconds, self.apply_seconds)
 
 
+@dataclass(slots=True)
+class _PassReplay:
+    """Keep the unanchored pass states needed to resume a later anchored pass.
+
+    ``exit_step`` has one entry per sample and component. Its value is the first removal
+    step that excludes the row, or the number of steps when the row stays. ``states``
+    stores immutable region references, selected cuts, and retained diagnostics before
+    each step. These records let an anchored pass reuse the prefix that keeps its anchor.
+    """
+
+    exit_step: IntArray
+    states: list[
+        tuple[
+            tuple[CandidateRegion, ...],
+            tuple[object | None, ...],
+            tuple[CutDiagnostics, ...],
+        ]
+    ] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class _ProposalCache:
+    """Reuse exact-mask proposals only for the same region and identical numerical inputs.
+
+    ``entries`` maps region identity, component, target, membership, and protected rows to
+    removal masks and payloads. ``regions`` retains the objects so their identities cannot
+    be recycled during the search. Nonexact proposals are never stored.
+    """
+
+    entries: dict[tuple[int, int, int, bytes, bytes], tuple[BoolArray, tuple[object, ...]]] = field(
+        default_factory=dict
+    )
+    regions: dict[int, CandidateRegion] = field(default_factory=dict)
+
+
 def _product_measures(
     component: int, region: CandidateRegion, current: Sequence[CandidateRegion]
 ) -> tuple[float, float]:
@@ -1103,6 +1138,10 @@ def _component_trim_pass(
     cut_cost: CutCostStrategy,
     component_choice: ComponentChoiceStrategy,
     work: _TrimWork,
+    local_points: Sequence[FloatArray],
+    replay: _PassReplay | None = None,
+    record_replay: bool = False,
+    proposal_cache: _ProposalCache | None = None,
 ) -> tuple[ComponentTrimResult, BoolArray]:
     """Trim one ordered set of rejected rows while protecting viable evidence.
 
@@ -1131,6 +1170,15 @@ def _component_trim_pass(
         Rankings within each component and across competing component proposals.
     work : _TrimWork
         Shared completed-work counters and unavailable evidence.
+    local_points : Sequence[FloatArray]
+        Component-coordinate blocks, extracted once for the complete search.
+    replay : _PassReplay or None
+        Unanchored states for this order. An anchored pass resumes where it first lost
+        its anchor. ``None`` runs every step.
+    record_replay : bool, default=False
+        Record this unanchored pass in ``replay`` for later anchored passes.
+    proposal_cache : _ProposalCache or None
+        Optional cache of exact-mask proposals for identical inputs and region objects.
 
     Returns
     -------
@@ -1184,26 +1232,56 @@ def _component_trim_pass(
     combined_inside = np.all(inside_component, axis=1)
     selected_cuts: list[object | None] = [None] * len(regions)
     selected_diagnostics: list[CutDiagnostics] = []
-    for remove_index in column:
+    first_step = 0
+    if replay is not None and anchor is not None:
+        first_step = int(np.min(replay.exit_step[anchor]))
+        replay_regions, replay_cuts, replay_diagnostics = replay.states[first_step]
+        current = list(replay_regions)
+        selected_cuts = list(replay_cuts)
+        selected_diagnostics = list(replay_diagnostics)
+        inside_component &= replay.exit_step >= first_step
+        combined_inside = np.all(inside_component, axis=1)
+    for step in range(first_step, column.size):
+        if record_replay and replay is not None:
+            replay.states.append(
+                (tuple(current), tuple(selected_cuts), tuple(selected_diagnostics))
+            )
+        remove_index = column[step]
         if not combined_inside[remove_index]:
             continue
         # Each offer holds a component, its best cut, diagnostics, labels, and whether the cut
         # keeps the anchor.
         component_proposals: list[tuple[int, object, CutDiagnostics, BoolArray, bool]] = []
         regions_before = tuple(current)
-        for component, (region, indices) in enumerate(zip(current, layout.indices, strict=True)):
-            local = points[:, indices]
+        for component, (region, local) in enumerate(zip(current, local_points, strict=True)):
             exact_masks = bool(getattr(region, "exact_proposal_masks", False))
             trial_membership = getattr(region, "trial_membership", None)
             start = perf_counter()
             try:
-                removal_masks, payloads = _region_removal_proposals(
-                    region,
-                    local,
-                    inside_component[:, component],
-                    combined_inside & viable,
-                    int(remove_index),
-                )
+                key = None
+                stored = None
+                if exact_masks and proposal_cache is not None:
+                    key = (
+                        id(region),
+                        component,
+                        int(remove_index),
+                        inside_component[:, component].tobytes(),
+                        (combined_inside & viable).tobytes(),
+                    )
+                    stored = proposal_cache.entries.get(key)
+                if stored is None:
+                    removal_masks, payloads = _region_removal_proposals(
+                        region,
+                        local,
+                        inside_component[:, component],
+                        combined_inside & viable,
+                        int(remove_index),
+                    )
+                    if key is not None and proposal_cache is not None:
+                        proposal_cache.entries[key] = removal_masks, payloads
+                        proposal_cache.regions[id(region)] = region
+                else:
+                    removal_masks, payloads = stored
             except (TrimmingGeometryUnavailableError, GeometryUnavailableError) as error:
                 work.propose_seconds += perf_counter() - start
                 # Preserve this component. Other components can still offer
@@ -1298,7 +1376,7 @@ def _component_trim_pass(
             # diagnostics then describe the region that the pass keeps. If its geometry is
             # unavailable, the reason is recorded and the next-ranked component competes,
             # as it does when an unavailable trial leaves the ranking.
-            local = points[:, layout.indices[proposal_component]]
+            local = local_points[proposal_component]
             start = perf_counter()
             applied = _apply_region_trimming(
                 current[proposal_component], local, proposal_labels, (proposal_cut,), work=work
@@ -1326,10 +1404,15 @@ def _component_trim_pass(
                 _ = retained.viable_volume
                 selected_diagnostics.append(retained)
             current[proposal_component] = applied
+            if record_replay and replay is not None:
+                leaving = inside_component[:, proposal_component] & ~proposal_inside
+                replay.exit_step[leaving, proposal_component] = step
             inside_component[:, proposal_component] = proposal_inside
             combined_inside &= proposal_inside
             selected_cuts[proposal_component] = proposal_cut
             break
+    if record_replay and replay is not None:
+        replay.states.append((tuple(current), tuple(selected_cuts), tuple(selected_diagnostics)))
     candidate = ComponentTrimResult(
         tuple(current),
         np.asarray([_numeric_region_measure(region) for region in current], dtype=float),
@@ -1431,6 +1514,13 @@ def trim_components(
     Box trimming uses the same REDUCED rule. It meets the contract that every viable anchor
     occurs in at least one examined pass.
 
+    With the built-in cut and component rankings, an anchored pass reuses the unanchored
+    prefix up to the first step that removes its anchor. Earlier choices keep the anchor
+    and therefore stay admissible and preferred. An anchor that stays reuses the complete
+    pass. Custom rankings run every step, since they can depend on call order. Exact-mask
+    proposals with identical inputs and the same region object can also be reused. Selected
+    regions and cut histories stay the same. Work counters describe the work actually run.
+
     ``VolumeInsideViable`` criteria, in ``cut_cost``, ``component_choice``, or the pass
     chooser, rank the sample estimate of the viable volume that the full product keeps: the
     bounding box of the retained viable rows times the fraction of rows inside that box that
@@ -1502,6 +1592,24 @@ def trim_components(
     # Anchors covered by the best pass of an earlier group, or already processed.
     covered = np.zeros(anchors.size, dtype=bool)
     chooser = optimal_choice or choose_component_trim_result
+    keep_replay = (
+        cut_cost is preserve_viable_cut_cost
+        and component_choice is balanced_component_choice
+        and passes is not TrimmingPasses.SINGLE
+        and anchors.size > 0
+        and (maximum_passes is None or maximum_passes > removal.shape[1])
+    )
+    replays = (
+        [
+            _PassReplay(np.full(initial_component_inside.shape, removal.shape[0], dtype=np.int64))
+            for _ in range(removal.shape[1])
+        ]
+        if keep_replay
+        else []
+    )
+    proposal_cache = (
+        _ProposalCache() if removal.shape[1] > 1 or passes is not TrimmingPasses.SINGLE else None
+    )
 
     def prefers(incumbent: ComponentTrimResult | None, candidate: ComponentTrimResult) -> bool:
         """Apply the pass chooser and require a Boolean answer.
@@ -1529,7 +1637,7 @@ def trim_components(
     while True:
         group_best: ComponentTrimResult | None = None
         group_best_inside: BoolArray | None = None
-        for column in removal.T:
+        for order_index, column in enumerate(removal.T):
             if maximum_passes is not None and pass_count >= maximum_passes:
                 search_complete = False
                 break
@@ -1545,6 +1653,10 @@ def trim_components(
                 cut_cost=cut_cost,
                 component_choice=component_choice,
                 work=work,
+                local_points=local_points,
+                replay=replays[order_index] if keep_replay else None,
+                record_replay=keep_replay and anchor is None,
+                proposal_cache=proposal_cache,
             )
             pass_count += 1
             # The group's best pass uses the rule that selects the returned result.

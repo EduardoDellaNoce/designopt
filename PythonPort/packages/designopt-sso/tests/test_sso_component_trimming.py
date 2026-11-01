@@ -42,6 +42,7 @@ from designopt.sso import (
     RegionDefinition,
     RegionQuery,
     TrimmingPasses,
+    balanced_component_choice,
     choose_component_trim_result,
     component_trimming_leanness,
     preserve_viable_cut_cost,
@@ -54,6 +55,62 @@ from designopt.sso.regions.base import TrimmingGeometryUnavailableError
 
 _UNIT_REGION = PlanarRegion(Box(np.zeros(1), np.ones(1)))
 _UNIT_LAYOUT = ComponentLayout((np.array([0]),), 1)
+
+
+@pytest.mark.parametrize("pass_cap", [None, 3, 8])
+def test_anchored_replay_preserves_complete_pass_choices(pass_cap: int | None) -> None:
+    """Keep the regions and cut history of independent anchored passes.
+
+    Parameters
+    ----------
+    pass_cap : int or None
+        Stop after this many passes, or search every anchor and order.
+
+    Returns
+    -------
+    None
+        Assertions protect the selected geometry, anchor coverage, and retained cut
+        consequences when an anchored pass reuses an unanchored prefix.
+    """
+    samples = np.random.default_rng(21).uniform(0, 1, (15, 2))
+    viable = np.arange(15) < 5
+    excluded = np.flatnonzero(~viable)
+    order = np.column_stack((excluded, excluded[::-1]))
+    regions = (PlanarRegion(Box([0], [1])), PlanarRegion(Box([0], [1])))
+    layout = ComponentLayout(([0], [1]), 2)
+    controls = ComponentTrimmingControls(maximum_passes=pass_cap)
+    optimized = trim_components(
+        samples,
+        viable,
+        order,
+        regions,
+        layout,
+        passes=TrimmingPasses.FULL,
+        controls=controls,
+    )
+    # Wrappers retain the mathematical rankings and request independent pass execution.
+    reference = trim_components(
+        samples,
+        viable,
+        order,
+        regions,
+        layout,
+        passes=TrimmingPasses.FULL,
+        controls=controls,
+        cut_cost=lambda diagnostic: preserve_viable_cut_cost(diagnostic),
+        component_choice=lambda diagnostic: balanced_component_choice(diagnostic),
+    )
+    np.testing.assert_array_equal(
+        _inside(optimized.regions, layout, samples), _inside(reference.regions, layout, samples)
+    )
+    np.testing.assert_array_equal(optimized.component_measure, reference.component_measure)
+    assert optimized.passes_completed == reference.passes_completed
+    assert optimized.search_complete == reference.search_complete
+    assert len(optimized.diagnostics) == len(reference.diagnostics)
+    for actual, expected in zip(optimized.diagnostics, reference.diagnostics, strict=True):
+        assert actual.component_index == expected.component_index
+        assert actual.viable_inside == expected.viable_inside
+        assert actual.excluded_inside == expected.excluded_inside
 
 
 def _inside(

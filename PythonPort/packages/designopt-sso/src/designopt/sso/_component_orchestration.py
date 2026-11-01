@@ -899,6 +899,9 @@ def optimize_components(
     work_stop_reason: SsoTerminationReason | None = None
     incomplete_trim_reason: SsoTerminationReason | None = None
     exploration_converged = False
+    # Keep the latest attempted convergence comparison. Diagnostic-only comparisons and
+    # fixed iteration runs do not supply a failed convergence certificate.
+    geometry_incomplete = False
     # Purity of the last evaluated consolidation batch met consolidation_purity.
     consolidation_purity_satisfied = False
     invalid_sample_stopped_run = False
@@ -1059,7 +1062,7 @@ def optimize_components(
             ):
                 raise ValueError("candidate_sampler samples must lie within design_space")
             sampling_box_before = _combined_sampling_box(before_regions, component_layout)
-            if any(
+            if candidate_sampler is not sample_individual_feasible and any(
                 not np.all(region.classify(samples[:, indices]).is_inside)
                 for region, indices in zip(before_regions, component_layout.indices, strict=True)
             ):
@@ -1378,6 +1381,8 @@ def optimize_components(
                 and (can_converge or config.save_geometry_change)
                 else ()
             )
+            if can_converge and geometry_evidence:
+                geometry_incomplete = any(not item.complete for item in geometry_evidence)
             converged = _component_converged(
                 phase=phase,
                 performed_trim=performed_trim
@@ -1543,6 +1548,7 @@ def optimize_components(
         total_cap_refused=total_cap_refused,
         exploration_cap_refused=phase_cap_refused[OptimizationPhase.EXPLORATION],
         consolidation_cap_refused=phase_cap_refused[OptimizationPhase.CONSOLIDATION],
+        geometry_incomplete=geometry_incomplete,
     )
     termination_reason = termination_reasons[0]
     if (

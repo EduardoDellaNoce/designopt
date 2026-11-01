@@ -261,7 +261,7 @@ def _corner_faces(region: CandidateRegion, policy: GeometryWorkPolicy) -> FloatA
     ``O(F log F)`` for ``F`` face rows. Limits are compared after ``precision_digits`` rounding.
     """
     maximum_cells = policy.maximum_cells
-    box = region.sampling_box
+    box = region.membership_box if isinstance(region, CornerRemovalRegion) else region.sampling_box
     domain = region.bounds
     dimension = domain.dimension
     lower, upper = domain.unit_coordinates(box.as_array())
@@ -755,7 +755,7 @@ def geometry_is_subset(
         axes = _corner_partition_axes(
             proposed.bounds,
             (*proposed.cuts, *container.cuts),
-            np.vstack((proposed.sampling_box.as_array(), container.sampling_box.as_array())),
+            np.vstack((proposed.membership_box.as_array(), container.membership_box.as_array())),
         )
         if int(np.prod([axis.size for axis in axes], dtype=object)) > policy.maximum_cells:
             raise GeometryUnavailableError(

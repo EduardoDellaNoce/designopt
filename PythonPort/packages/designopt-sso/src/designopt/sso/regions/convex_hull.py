@@ -849,6 +849,54 @@ class ConvexHullRegion(ImmutableArrayRecord):
             )
         return self.generated(points, labels)
 
+    def trial_membership(self, samples: ArrayLike, is_inside: ArrayLike) -> BoolArray | None:
+        """Return exact trial membership when the evidence merge adds no inside coordinates.
+
+        Parameters
+        ----------
+        samples : array-like, shape (n_samples, dimension)
+            Finite local trial rows in the domain coordinates.
+        is_inside : array-like, shape (n_samples,)
+            Binary trial labels. Later repeated rows override earlier rows.
+
+        Returns
+        -------
+        BoolArray or None
+            Membership of each trial row after trimming, or None when the shortcut cannot
+            prove that its single fit has exactly the final fit's inside coordinates.
+
+        Notes
+        -----
+        A mixed-label update first fits the new inside rows to restrict prior inside evidence.
+        It then fits the merged inside rows. When every prior inside row occurs in the new
+        rows, the new labels override all of them. The sorted unique inside coordinates of the
+        final fit then depend only on the new rows. Fit those coordinates once and classify
+        the original rows. This uses the same floating-point hull fit and tolerance as a full
+        trial. It assumes no bound on errors in the facet normals. A pending box contributes
+        its corners as prior evidence and must pass the same test. Other cases keep the full
+        trial path. The selected proposal still receives the ordinary full update.
+        """
+        if type(self) is not ConvexHullRegion:
+            return None
+        points = _points(samples, self.bounds.dimension)
+        labels = _binary_labels(is_inside, points.shape[0])
+        if not np.any(labels) or not np.any(~labels) or not np.all(self.bounds.contains(points)):
+            return None
+        prior = self._with_pending_box_evidence()
+        if prior.definition is not None:
+            for row in prior.definition.samples[prior.definition.is_inside]:
+                if not np.any(np.all(points == row, axis=1)):
+                    return None
+        _, last = np.unique(points[::-1], axis=0, return_index=True)
+        indices = points.shape[0] - 1 - last
+        merged_points, merged_labels = points[indices], labels[indices]
+        fit_scale = (
+            self.bounds.lengths if self.normalize_variables else np.ones(self.bounds.dimension)
+        )
+        if not _spans_every_coordinate(merged_points[merged_labels], fit_scale):
+            return None
+        return self.generated(merged_points, merged_labels).classify(points).is_inside
+
     def expanded(self, growth_rate: float) -> ConvexHullRegion:
         """Move hull vertices outward, clip to bounds, and refit the hull.
 

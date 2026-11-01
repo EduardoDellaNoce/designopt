@@ -44,3 +44,19 @@ The [README](README.md) states the method, the options, the result signals, and 
   CSV classifications now distinguish `Valid`, `Bad`, `PhysicallyInfeasible`, and `Rejected`; `is_valid` records the full valid-design rule.
 - Rename `XRayWorkPlan.numeric_channel_layout` to `numeric_array_layout`.
 - Explain the different fractions used for optimizer box measures, trimming candidates, and final leanness.
+
+### Runtime and stored-data follow-up
+
+- Add planar and corner `shape_definition` choices. Planar defaults to `none`; corner keeps `extremes-and-anchors`.
+  Change planar detailed-check cadence from 1 to 5. Both choices can change seeded searches and region quality.
+  Set the earlier options explicitly for the earlier policy.
+- Reuse feasible planar coordinate optima, derive shifted-plane masks from one deficit pass, and defer rank tests until vertex feasibility.
+  Tighten corner sampling bounds with a bounded face search while retaining the membership envelope.
+  Add `sampling_box_maximum_points=100000` and `redundancy_neighbor_count=24`; an incomplete proof keeps safe geometry.
+  Detailed-check cadence advances only when an update adds cuts.
+  Hull trials skip a redundant fit only when their final inside coordinates are provably identical.
+- Replay anchored component trimming from its unanchored prefix under built-in selectors.
+  Reuse exact-mask proposals for equal inputs. Custom selectors retain complete passes.
+  Pool independent shape contexts for the uncapped built-in sampler; custom and capped samplers retain their per-component calls.
+- Add `geometry-incomplete` when an attempted final convergence comparison is unavailable.
+  Stronger termination reasons retain priority, and `termination_reason` remains the first recorded reason.
