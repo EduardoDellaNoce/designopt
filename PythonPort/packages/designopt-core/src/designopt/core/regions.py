@@ -1,9 +1,9 @@
 """Select samples by distance, estimate label boundaries, and search along bounded rays.
 
-Use fixed metric parameters from one reference population so block size does not change distance
-comparisons. Nearest opposite-class samples approximate boundaries. A predicate is a function
-returning true or false for region membership. Line searches find two steps with different
-membership states, then narrow the interval between them.
+The functions use fixed metric parameters from one reference population, so block size does
+not change distance comparisons. Nearest opposite-class samples approximate boundaries. A
+predicate is a function returning true or false for region membership. Line searches find two
+steps with different membership states, then narrow the interval between them.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -76,8 +76,8 @@ def closest_points_with_different_labels(
     Raises
     ------
     ValueError
-        If samples are not finite, labels are not one Boolean per row,
-        ``maximum_pairwise_distances`` is not a positive integer or None, or the metric
+        If samples are not finite or labels are not one Boolean per row. Also if
+        ``maximum_pairwise_distances`` is not a positive integer or None. Also if the metric
         settings are invalid, singular, or ill-conditioned, as for
         :func:`prepare_distance_metric`.
     TypeError
@@ -87,7 +87,7 @@ def closest_points_with_different_labels(
 
     Notes
     -----
-    The block size changes memory use, not the result: each block uses the same fixed metric
+    The block size changes memory use, not the result. Each block uses the same fixed metric
     parameters, and running minima keep the nearest point found so far. A tie keeps the
     point with the lower index.
     """
@@ -166,7 +166,8 @@ def boundary_samples(
 ) -> BoolArray:
     """Estimate a class boundary by selecting nearest opposite-class samples under several metrics.
 
-    Return the union of those selections to include different geometric notions of proximity.
+    The function returns the union of those selections, so the estimate includes different
+    geometric notions of proximity.
 
     Parameters
     ----------
@@ -276,8 +277,8 @@ def prepare_distance_metric(
 ) -> tuple[str, dict[str, object]]:
     """Prepare distance parameters from one pooled reference population.
 
-    Estimate variances or covariance once so later blocks use the same metric. Singular,
-    nonfinite, or ill-conditioned statistics raise ``ValueError``; the function never
+    The function estimates variances or covariance once, so later blocks use the same metric.
+    Singular, nonfinite, or ill-conditioned statistics raise ``ValueError``. The function never
     replaces the metric.
 
     Variance measures squared spread along one coordinate. Covariance also measures how
@@ -329,15 +330,20 @@ def prepare_distance_metric(
     participating in a selection operation. The variance and covariance use the unbiased
     ``n - 1`` divisor. Fewer than two rows give a zero estimate, which counts as singular.
 
-    A covariance or a supplied ``VI`` passes the matrix test when it is finite, symmetric
-    within ``100 * spacing(max|matrix|)``, has a Cholesky factorization, and has a reciprocal
-    1-norm condition number ``1 / cond(matrix, 1)`` above ``100 * eps``. The Cholesky
-    factorization exists exactly for a symmetric positive-definite matrix. A nonsingular
-    matrix can still be ill-conditioned: with a reciprocal condition near ``1e-14``, its
-    inverse has a large relative error, so Mahalanobis distances along the weak direction are
-    dominated by rounding. The test rejects such a metric instead of returning a weakly
-    founded ranking. A matrix and its inverse have the same condition number, so the test
-    applies equally to a covariance and to ``VI``.
+    A covariance or a supplied ``VI`` passes the matrix test when all of these hold:
+
+    - It is finite.
+    - It is symmetric within ``100 * spacing(max|matrix|)``.
+    - It has a Cholesky factorization, which exists exactly for a symmetric positive-definite
+      matrix.
+    - Its reciprocal 1-norm condition number ``1 / cond(matrix, 1)`` is above ``100 * eps``,
+      where ``eps`` is the machine epsilon.
+
+    A nonsingular matrix can still be ill-conditioned. With a reciprocal condition near
+    ``1e-14``, its inverse has a large relative error, so Mahalanobis distances along the weak
+    direction are dominated by rounding. The test rejects such a metric instead of returning a
+    weakly founded ranking. A matrix and its inverse have the same condition number, so the
+    test applies equally to a covariance and to ``VI``.
 
     Each statistic belongs to one metric, so the function forwards ``V`` and ``VI`` only to
     their own metric. One shared option mapping then stays valid for a list of metrics, as in
@@ -414,14 +420,15 @@ def _positive_definite_failure(matrix: FloatArray) -> str:
     Returns
     -------
     str
-        Empty when the matrix is finite, symmetric within ``100 * spacing(max|matrix|)``,
-        positive definite (a Cholesky factorization exists), and has a reciprocal 1-norm
-        condition number above ``100 * eps``. Otherwise a short reason for the error message.
+        Empty when the matrix passes all of these tests. It is finite, symmetric within
+        ``100 * spacing(max|matrix|)``, and positive definite (a Cholesky factorization
+        exists). Its reciprocal 1-norm condition number is above ``100 * eps``. Otherwise
+        the string is a short reason for the error message.
 
     Notes
     -----
-    The reciprocal 1-norm condition number is ``1 / cond(matrix, 1)``. A matrix without
-    rows has nothing to test.
+    The function computes the reciprocal 1-norm condition number as ``1 / cond(matrix, 1)``.
+    A matrix without rows has nothing to test.
     """
     if matrix.shape[0] == 0:
         return ""
@@ -473,9 +480,9 @@ def select_max_distance(
         cosine is undefined; disable normalization when the original origin is meaningful.
     metric, distance_options : optional
         SciPy distance name and keyword arguments. When standardized Euclidean or
-        Mahalanobis parameters are omitted, they are computed once from the pooled reference
-        rows and all query rows, then held fixed throughout selection, which chooses the
-        farthest available row at each step. A singular pooled estimate raises. Only
+        Mahalanobis parameters are omitted, the function computes them once from the pooled
+        reference rows and all query rows. It holds them fixed throughout selection, which
+        chooses the farthest available row at each step. A singular pooled estimate raises. Only
         ``"seuclidean"`` uses ``V`` and only ``"mahalanobis"`` uses ``VI``.
 
     Returns
@@ -555,9 +562,9 @@ def sort_min_distance(
 ) -> tuple[IntArray, FloatArray]:
     """Order samples along a nearest-neighbor path with the smallest longest segment.
 
-    From each tested starting row, build a path that repeatedly moves to the nearest unvisited
-    sample. Each path visits every sample once. Return the path whose longest segment is
-    shortest.
+    From each tested starting row, the function builds a path that repeatedly moves to the
+    nearest unvisited sample. Each path visits every sample once. The function returns the
+    path whose longest segment is shortest.
 
     Choosing the nearest available row at each step is a greedy rule: it uses the current choice
     without planning future segments. Comparing the tested starts improves this heuristic but
@@ -663,8 +670,9 @@ def region_limit_line_search(
 ) -> tuple[FloatArray, FloatArray | None]:
     """Search bounded rays for an interval with different membership states at its endpoints.
 
-    Find two steps with different membership states, then refine their interval.
-    Return the initial-state endpoint first and the changed-state endpoint second.
+    The function finds two steps with different membership states, then refines their
+    interval. It returns the initial-state endpoint first and the changed-state endpoint
+    second.
 
     The predicate is a callback returning true or false for region membership. It receives all
     candidate rows in one call, called vectorized evaluation.
@@ -693,23 +701,23 @@ def region_limit_line_search(
     -------
     inside_step : numpy.ndarray
         Refined endpoint retaining the initial predicate state.
-        If no sampled state change was found, return the box-boundary step.
+        If no sampled state change was found, this is the box-boundary step.
     outside_step : numpy.ndarray or None
         Refined endpoint with a changed state. Rows without a sampled change are NaN.
-        If ``region_criterion`` is absent, return ``None``.
+        If ``region_criterion`` is absent, this is ``None``.
 
     Raises
     ------
     TypeError
         If ``first_search`` is not a string.
     ValueError
-        If the point and direction shapes disagree with the design space, a point or
-        direction is not finite, an initial point lies outside the design space,
-        ``max_iterations`` is not positive, ``first_search`` names no strategy, ``tolerance``
-        is not positive and finite, or the criterion does not return one Boolean per sample.
-        Also if a distance to a box face along a nonzero direction component, a box-boundary
-        step, or a ray point ``initial + step * direction`` is not finite. Rescale the
-        coordinates or the direction in that case.
+        If the point and direction shapes disagree with the design space, or a point or
+        direction is not finite. Also if an initial point lies outside the design space.
+        Also if ``max_iterations`` is not positive or ``first_search`` names no strategy.
+        Also if ``tolerance`` is not positive and finite, or the criterion does not return one
+        Boolean per sample. Also if a distance to a box face along a nonzero direction
+        component, a box-boundary step, or a ray point ``initial + step * direction`` is not
+        finite. Rescale the coordinates or the direction in that case.
 
     Notes
     -----

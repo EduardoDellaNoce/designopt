@@ -1,15 +1,15 @@
 """Calculate binary classification diagnostics without a machine-learning dependency.
 
-Compare expected and predicted labels to form four confusion-matrix categories: true/false
-positive and true/false negative. True means the prediction matches the expected class. Positive
-is the class labeled one or true. Metrics combine their counts into ratios.
+The module compares expected and predicted labels to form four confusion-matrix categories:
+true/false positive and true/false negative. True means the prediction matches the expected
+class. Positive is the class labeled one or true. Metrics combine their counts into ratios.
 
 Supported numeric domain: ordinary nonnegative counts in double precision, such as sample counts.
 The ratios use their plain form. For example, precision is the true-positive count divided by the
 sum of true-positive and false-positive counts. A count sum that is not finite raises ValueError
 that names the metric. The Matthews correlation coefficient of
 ``classification_evaluation_metrics`` uses the counts divided by their total, so weighted
-weighted counts cannot overflow its product of four sums.
+counts cannot overflow its product of four sums.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -328,7 +328,7 @@ def classification_evaluation_metrics(
     """Calculate nine metrics from four counts or four classification membership arrays.
 
     Membership arrays reduce along the sample axis. Each ratio metric divides two count sums.
-    The function returns the nine metrics in a fixed order.
+    The function returns the nine outputs listed under Returns, in that order.
 
     Parameters
     ----------
@@ -360,19 +360,24 @@ def classification_evaluation_metrics(
     -----
     Four scalar nonnegative counts produce scalar metrics. Four identically shaped binary arrays
     are reduced along their first axis, preserving one metric value per remaining test column.
-    With tp, tn, fp, and fn the true/false positive and negative counts, accuracy is
-    (tp + tn)/(tp + tn + fp + fn), precision is tp/(tp + fp), recall is tp/(tp + fn),
-    specificity is tn/(tn + fp), and the F1 score is 2*tp/(2*tp + fp + fn).
+    With tp, tn, fp, and fn the true/false positive and negative counts:
+
+    - accuracy is (tp + tn)/(tp + tn + fp + fn);
+    - precision is tp/(tp + fp);
+    - recall is tp/(tp + fn);
+    - specificity is tn/(tn + fp);
+    - the F1 score is 2*tp/(2*tp + fp + fn).
+
     Scaling all counts by the same positive factor leaves these ratios unchanged. A zero
     denominator returns NaN, because the metric then has no participating samples.
 
-    The MCC is ``(tp*tn - fp*fn)/sqrt((tp + fp)*(tp + fn)*(tn + fp)*(tn + fn))``, the
+    The MCC is ``(tp*tn - fp*fn)/sqrt((tp + fp)*(tp + fn)*(tn + fp)*(tn + fn))``. It is the
     correlation coefficient of the actual and the predicted labels: +1 for a perfect
     prediction, 0 for a prediction no better than chance, and -1 for a reversed one. The
     function evaluates it with the confusion proportions, the counts divided by the total
-    ``tp + tn + fp + fn``. The total cancels in the ratio. Each proportion lies
-    in ``[0, 1]``, so the product of the four marginal sums cannot overflow for large weighted
-    counts, and the square root of each marginal sum is taken before the product. Balanced
+    ``tp + tn + fp + fn``. The total cancels in the ratio. Each proportion lies in ``[0, 1]``,
+    so the product of the four marginal sums cannot overflow for large weighted counts. The
+    function takes the square root of each marginal sum before the product. Balanced
     accuracy and the MCC summarize imbalanced labels: a classifier that predicts only the
     majority class can have a high accuracy, but its balanced accuracy is 0.5.
     """

@@ -42,7 +42,7 @@ class RequirementSpace(StrEnum):
     """Define how performance and physical feasibility determine acceptance and usefulness.
 
     The four spaces correspond to the toolbox's ``Omega0`` through ``Omega3`` conventions. An
-    enum is an enumeration: a named set of permitted values. Use :meth:`parse` for named members
+    enum is an enumeration: a named set of permitted values. :meth:`parse` accepts named members
     or their case-insensitive string values.
     """
 
@@ -123,15 +123,16 @@ class DesignEvaluation(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate deficit matrices and store independent, read-only copies.
 
-        No input arguments. Read ``performance_deficit``, ``physical_feasibility_deficit``,
-        and opaque ``metadata`` from this record's initializer.
+        No input arguments. The method reads ``performance_deficit``,
+        ``physical_feasibility_deficit``, and opaque ``metadata`` from this record's
+        initializer.
 
         Returns
         -------
         None
-            Store real ``float64`` matrices of shapes ``(n_samples, n_performance)`` and
-            ``(n_samples, n_physical)`` in place. Unequal row counts or NaN raise ``ValueError``.
-            Metadata remains borrowed.
+            The method stores real ``float64`` matrices of shapes ``(n_samples, n_performance)``
+            and ``(n_samples, n_physical)`` in place. Unequal row counts or NaN raise
+            ``ValueError``. Metadata remains borrowed.
 
         Notes
         -----
@@ -365,17 +366,17 @@ class DeficitConversionPolicy(ImmutableArrayRecord):
     normalization_factor : array_like, optional
         Positive finite divisors, or NaN for automatic limit-based factors.
     weight : array_like, default=1.0
-        Positive finite common limit weights. Multiply positive normalized differences by
-        these weights. Divide nonpositive normalized differences by these weights.
+        Positive finite common limit weights. The conversion multiplies positive normalized
+        differences by these weights and divides nonpositive normalized differences by them.
     weight_lower_limit, weight_upper_limit : array_like or None, optional
         Direction-specific weights overriding ``weight``.
     normalize_with_measure : bool, default=False
-        Permit observed statistics in automatic normalization. For comparable batches,
+        If True, automatic normalization may use observed statistics. For comparable batches,
         retain the factors returned from a reference batch and create a policy with those
         explicit factors before converting other batches.
     reject_positive_infinity : bool, default=False
-        Give a deficit of ``+inf`` to every measure of ``+inf``, whatever the limits of its
-        column. Use it when ``+inf`` marks a design that the model rejected. See
+        If True, every measure of ``+inf`` gets a deficit of ``+inf``, whatever the limits of
+        its column. Use it when ``+inf`` marks a design that the model rejected. See
         :func:`measure_to_deficit`.
 
     Raises
@@ -383,21 +384,21 @@ class DeficitConversionPolicy(ImmutableArrayRecord):
     TypeError
         If ``normalize_with_measure`` or ``reject_positive_infinity`` is not Boolean.
     ValueError
-        If finite limits are reversed, a lower limit is ``+inf`` or an upper limit is ``-inf``,
-        two settings with more than one entry have different entry counts, factors are
-        invalid, or weights are not positive and finite. The messages are those of
-        :func:`measure_to_deficit`.
+        If finite limits are reversed, or a lower limit is ``+inf`` or an upper limit is
+        ``-inf``. Also if two settings with more than one entry have different entry counts.
+        Also if factors are invalid or weights are not positive and finite. The messages are
+        those of :func:`measure_to_deficit`.
 
     Notes
     -----
     A positive normalized difference violates a limit. A nonpositive difference satisfies it.
-    For difference ``d`` and weight ``w``, use ``w*d`` when ``d > 0`` and ``d/w`` otherwise.
-    The larger weighted lower/upper difference determines the deficit.
+    For difference ``d`` and weight ``w``, the weighted difference is ``w*d`` when ``d > 0``
+    and ``d/w`` otherwise. The larger weighted lower/upper difference determines the deficit.
     Increasing a weight raises violations and moves satisfying margins toward zero.
     Positive weights preserve feasibility signs in exact arithmetic.
     They can change rankings and the controlling limit.
 
-    The policy validates its settings once, at construction, and keeps them in prepared form:
+    The policy validates its settings once, at construction. It keeps them in prepared form:
     absent limits as infinities, and one entry per measure column, or one entry for every
     column when all settings are scalars. Without ``normalize_with_measure``, the automatic
     factors depend on the limits only, so the policy computes them once too.
@@ -422,14 +423,15 @@ class DeficitConversionPolicy(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate conversion settings and prepare their reusable representation.
 
-        No input arguments. Read the limit, normalization, weight, and Boolean fields documented
-        by :class:`DeficitConversionPolicy`.
+        No input arguments. The method reads the limit, normalization, weight, and Boolean
+        fields documented by :class:`DeficitConversionPolicy`.
 
         Returns
         -------
         None
-            Store prepared settings in ``_settings`` and snapshot supported configuration values.
-            Invalid limits, factors, weights, widths, or switches raise the constructor errors.
+            The method stores prepared settings in ``_settings`` and snapshots supported
+            configuration values. Invalid limits, factors, weights, widths, or switches raise
+            the constructor errors.
 
         Notes
         -----
@@ -486,9 +488,9 @@ class DeficitConversionPolicy(ImmutableArrayRecord):
         Raises
         ------
         ValueError
-            If the measures contain NaN or are not a real matrix, a setting with more than one
-            entry does not have one entry per measure column, or a deficit is not representable,
-            with the messages of :func:`measure_to_deficit`.
+            If the measures contain NaN or are not a real matrix. Also if a setting with more
+            than one entry does not have one entry per measure column. Also if a deficit is not
+            representable. The messages are those of :func:`measure_to_deficit`.
         """
         values = as_samples(measure, name="measure", finite=False)
         if np.any(np.isnan(values)):
@@ -537,14 +539,15 @@ class DeficitScoringPolicy(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate scorers and retain independent copies of supported option values.
 
-        No input arguments. Read ``deficit_weight``, ``score_good``, ``score_bad``, and their
-        option collections from this policy.
+        No input arguments. The method reads ``deficit_weight``, ``score_good``, ``score_bad``,
+        and their option collections from this policy.
 
         Returns
         -------
         None
-            Snapshot supported settings in place. Invalid scorer modes or nonpositive or
-            nonfinite weights raise ``ValueError``. Invalid option types raise ``TypeError``.
+            The method snapshots supported settings in place. Invalid scorer modes or
+            nonpositive or nonfinite weights raise ``ValueError``. Invalid option types raise
+            ``TypeError``.
 
         Notes
         -----
@@ -595,8 +598,8 @@ def measure_normalization_factor(
 ) -> FloatArray:
     """Calculate one positive normalization factor per measure column.
 
-    Use limit-based scales first. Optional observation-based scales and a final value of one
-    cover missing or unusable scales.
+    The function uses limit-based scales first. Optional observation-based scales and a final
+    value of one cover missing or unusable scales.
 
     Parameters
     ----------
@@ -623,12 +626,12 @@ def measure_normalization_factor(
 
     Notes
     -----
-    Use this fallback order: finite limit span, absolute upper limit, absolute
-    lower limit, then optional observation statistics. The observation statistics are the range
-    and absolute mean, in that order. If all scales are unusable, use one. Empty batches
-    preserve their declared measure width. Skip observation statistics because those batches
-    contain no observations. Observed statistics ignore nonfinite response signals because they
-    do not describe a physical scale.
+    The fallback order is the finite limit span, the absolute upper limit, the absolute lower
+    limit, then optional observation statistics. The observation statistics are the range
+    and absolute mean, in that order. If all scales are unusable, the factor is one. Empty
+    batches preserve their declared measure width and skip observation statistics, because
+    they contain no observations. Observed statistics ignore nonfinite response signals because
+    they do not describe a physical scale.
     """
 
     values = as_samples(measure, name="measure", finite=False)
@@ -696,14 +699,13 @@ def measure_to_deficit(
 ) -> tuple[FloatArray, FloatArray]:
     """Convert each measure to a weighted deficit relative to its limits.
 
-    Normalize each active limit difference, apply sign-dependent weights, and select the larger
-    weighted difference. Positive deficits violate a limit.
+    The function normalizes each active limit difference, applies sign-dependent weights, and
+    selects the larger weighted difference. Positive deficits violate a limit.
 
     Per-measure vectors match the final axis of the measure matrix and apply to every sample
     row. NumPy performs this shape expansion during arithmetic, called broadcasting. A row shape
     (1, n_measures) has a sample axis of length one, called a singleton dimension. NumPy can
     broadcast that row over all samples without storing repeated input rows.
-    compatible arithmetic shape expansion implicit expansion.
 
     Parameters
     ----------
@@ -718,16 +720,17 @@ def measure_to_deficit(
         Positive factor per measure. NaN entries are computed with
         :func:`measure_normalization_factor`.
     weight : array_like, default=1.0
-        Positive finite scalar or per-measure weight used for both limits. Multiply positive
-        normalized differences by this weight. Divide nonpositive differences by this weight.
+        Positive finite scalar or per-measure weight used for both limits. The conversion
+        multiplies positive normalized differences by this weight and divides nonpositive
+        differences by it.
     weight_lower_limit, weight_upper_limit : array_like, optional
         Direction-specific weights overriding ``weight``.
     normalize_with_measure : bool, default=False
-        Permit observed statistics when an automatic factor cannot be derived from the
-        limits.
+        If True, observed statistics may supply an automatic factor that the limits cannot
+        give.
     reject_positive_infinity : bool, default=False
-        Give a deficit of ``+inf`` to every measure of ``+inf``, whatever the limits of its
-        column. The default treats ``+inf`` like any other measure value.
+        If True, every measure of ``+inf`` gets a deficit of ``+inf``, whatever the limits of
+        its column. The default treats ``+inf`` like any other measure value.
 
     Returns
     -------
@@ -742,11 +745,11 @@ def measure_to_deficit(
     TypeError
         If ``normalize_with_measure`` or ``reject_positive_infinity`` is not Boolean.
     ValueError
-        If measures contain NaN, shapes are incompatible, limits are reversed, a lower limit
-        is ``+inf`` or an upper limit is ``-inf``, factors are invalid, or weights are not
-        positive and finite. A deficit that is not finite for a finite observation and a
-        finite active limit also raises. The module docstring states the supported numeric
-        domain.
+        If measures contain NaN, shapes are incompatible, or limits are reversed. Also if a
+        lower limit is ``+inf`` or an upper limit is ``-inf``. Also if factors are invalid or
+        weights are not positive and finite. A deficit that is not finite for a finite
+        observation and a finite active limit also raises. The module docstring states the
+        supported numeric domain.
 
     Notes
     -----
@@ -760,8 +763,8 @@ def measure_to_deficit(
     For a lower limit, the normalized difference is ``d = (lower_limit - measure) / factor``.
     For an upper limit, it is ``d = (measure - upper_limit) / factor``.
     Here ``factor`` is the positive normalization factor for that measure.
-    Weight each difference as ``w*d`` when ``d > 0`` and ``d/w`` otherwise.
-    Select the larger weighted lower/upper difference.
+    Each difference is weighted as ``w*d`` when ``d > 0`` and ``d/w`` otherwise.
+    The deficit is the larger weighted lower/upper difference.
 
     Increasing a weight raises violations and moves satisfying margins toward zero.
     Positive weights preserve feasibility signs in exact arithmetic.
@@ -769,18 +772,17 @@ def measure_to_deficit(
     For example, normalized differences -2 and 2 with weight 2 become -1 and 4.
 
     Empty batches are valid and return an empty deficit matrix with the same column count plus
-    one validated normalization factor per measure. Skip inactive limits before subtraction,
-    so matching infinities cannot create NaN. Both inactive limits yield a negative-infinity
-    deficit.
+    one validated normalization factor per measure. The function skips inactive limits before
+    subtraction, so matching infinities cannot create NaN. Both inactive limits yield a
+    negative-infinity deficit.
 
     By default, the limits alone decide the deficit of an infinite measure. A measure of
     ``+inf`` therefore satisfies a lower-only limit, and a column without active limits gives
-    ``-inf``. A model can also return
-    ``+inf`` to signal that it rejected a design, for example after a failed physical
-    evaluation. That signal must reject the design in every column, including columns
-    without an active upper limit. ``reject_positive_infinity=True`` applies this rule: every
-    measure of ``+inf`` gives a deficit of ``+inf``, so
-    :attr:`DesignEvaluation.model_rejected` reports the design.
+    ``-inf``. A model can also return ``+inf`` to signal that it rejected a design, for
+    example after a failed physical evaluation. That signal must reject the design in every
+    column, including columns without an active upper limit.
+    ``reject_positive_infinity=True`` applies this rule: every measure of ``+inf`` gives a
+    deficit of ``+inf``, so :attr:`DesignEvaluation.model_rejected` reports the design.
     """
 
     if not isinstance(normalize_with_measure, bool):
@@ -965,9 +967,9 @@ def _deficit_settings(
 ) -> _DeficitSettings:
     """Validate and expand the settings of one measure-to-deficit conversion.
 
-    Expand every setting to one entry per measure column, replace absent limits by
-    infinities, and reject restrictive infinite and reversed limits. Without
-    ``normalize_with_measure``, compute the automatic factors from the limits. The caller
+    The function expands every setting to one entry per measure column, replaces absent limits
+    by infinities, and rejects restrictive infinite and reversed limits. Without
+    ``normalize_with_measure``, it computes the automatic factors from the limits. The caller
     validates the factors and weights first, with :func:`_validate_factors_and_weights`.
 
     Parameters
@@ -980,9 +982,9 @@ def _deficit_settings(
         Whether automatic factors may use observed statistics. Then they stay NaN until
         :meth:`_DeficitSettings.convert` sees the measures.
     width : int or None
-        Measure column count. ``None`` infers it from the used settings: the largest entry
-        count of a setting with more than one entry, or one entry for every column when all
-        settings are scalars.
+        Measure column count. ``None`` infers it from the used settings. The width is the
+        largest entry count of a setting with more than one entry, or one entry for every
+        column when all settings are scalars.
 
     Returns
     -------
@@ -992,8 +994,9 @@ def _deficit_settings(
     Raises
     ------
     ValueError
-        With the messages of :func:`measure_to_deficit`: a setting with another entry count, a
-        lower limit of ``+inf`` or an upper limit of ``-inf``, or reversed finite limits.
+        If a setting has another entry count or finite limits are reversed. Also if a lower
+        limit is ``+inf`` or an upper limit is ``-inf``. The messages are those of
+        :func:`measure_to_deficit`.
 
     Notes
     -----
@@ -1054,9 +1057,9 @@ def _deficit_settings(
 def finite_solver_residuals(measure_deficit: object, deficit_weight: object = 1.0) -> FloatArray:
     """Adapt signed requirement deficits to finite solver inequality residuals.
 
-    Replace negative infinity with -1 and positive infinity with +1, then apply the weights.
-    Keep ordinary finite deficits unchanged before weighting. This translation is solver data;
-    retain the original deficits as engineering evidence.
+    The function replaces negative infinity with -1 and positive infinity with +1, then
+    applies the weights. It keeps ordinary finite deficits unchanged before weighting. This
+    translation is solver data; retain the original deficits as engineering evidence.
 
     Parameters
     ----------
@@ -1162,10 +1165,11 @@ def deficit_to_label_score(
     Notes
     -----
     An option mapping gives the scorer Python keyword arguments. An option sequence gives it
-    positional arguments. When no options are supplied, call the scorer with the two documented
-    arguments. Inactive-requirement markers let a custom good scorer omit unconstrained
-    requirements. Custom bad scorers receive only violations because satisfying margins must
-    not offset a violated requirement. Labels remain determined by the original deficits.
+    positional arguments. When no options are supplied, the function calls the scorer with the
+    two documented arguments. Inactive-requirement markers let a custom good scorer omit
+    unconstrained requirements. Custom bad scorers receive only violations because satisfying
+    margins must not offset a violated requirement. Labels remain determined by the original
+    deficits.
 
     The default good score is ``-prod(|d_i| ** e_i)`` over the active requirements of a row,
     a negative weighted geometric mean of the margins ``|d_i|``. The exponents ``e_i`` are the
@@ -1424,10 +1428,9 @@ def _invoke_score(
 ) -> object:
     """Call a custom scorer with positional or keyword options.
 
-    If options are ``None``, add no arguments. Expand dictionary-like mappings by keyword name
-    and ordered sequences by position. This supports both keyword options and
-    ordered option cells. The caller has already rejected other option types with
-    :func:`_validate_scoring_configuration`.
+    If options are ``None``, the function adds no arguments. It expands dictionary-like
+    mappings by keyword name and ordered sequences by position. The caller has already
+    rejected other option types with :func:`_validate_scoring_configuration`.
 
     Parameters
     ----------

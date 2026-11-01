@@ -1124,8 +1124,9 @@ def test_clone_keeps_the_response_and_captured_inputs_of_parameter_containers(
     -----
     Each container gives the gain 20, so the design x = 1 has the response 20.
 
-    A clone that rebuilt the dictionary subclass as a plain dictionary would return 2, also when the
-    subclass is an element of an object array or of a structured-array field. A plain tuple has no
+    A clone that rebuilt the dictionary subclass as a plain dictionary would return 2. The same
+    holds when the subclass is an element of an object array or of a structured-array field. A
+    plain tuple has no
     ``gain`` field. A capture of the clone must equal a capture of the original, so a result
     computed on the clone is not reported as stale.
 

@@ -52,8 +52,8 @@ def staged_output_files(
 ) -> Iterator[tuple[Path, ...]]:
     """Stage outputs in temporary files and replace the destinations on a normal block exit.
 
-    Back up existing destinations before replacement. Restore prior contents if a handled
-    replacement fails.
+    The context manager backs up existing destinations before replacement. It restores prior
+    contents if a handled replacement fails.
 
     An object that manages entry and exit from a with block is a context manager. This context
     manager owns temporary files: it creates them and attempts to remove them during exit,

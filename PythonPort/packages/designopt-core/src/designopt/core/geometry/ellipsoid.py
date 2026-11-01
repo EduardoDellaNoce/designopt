@@ -1,13 +1,13 @@
 """Construct rotated ellipses and ellipsoids and test point membership.
 
-Rotate each centered point into the principal-axis frame. Divide each coordinate by its
-semi-axis length. The sum of squared normalized coordinates is at most one for points inside the
-ellipsoid.
+The functions rotate each centered point into the principal-axis frame and divide each
+coordinate by its semi-axis length. The sum of squared normalized coordinates is at most one
+for points inside the ellipsoid.
 
 Supported numeric domain: ordinary engineering magnitudes in double precision.
 The radius uses the plain formula sum(((x - center) @ rotation / semi_axes)**2).
 It does not rescale coordinates, offsets, or squares that leave the float64 range.
-Outside the domain, a local check raises ValueError that names the quantity:
+Outside the domain, a local check raises ValueError that names the quantity. The quantity is
 a squared normalized radius or a quadratic_form matrix that is not finite, or an inverse
 squared semi-axis that underflows to zero.
 
@@ -67,14 +67,15 @@ class Ellipsoid(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate ellipsoid geometry and store independent, read-only array copies.
 
-        No input arguments. Read ``center``, ``semi_axes``, and ``rotation`` from this record.
+        No input arguments. The method reads ``center``, ``semi_axes``, and ``rotation`` from
+        this record.
 
         Returns
         -------
         None
-            Store finite real center and semi-axis vectors of length ``dimension``, plus a
-            finite ``(dimension, dimension)`` rotation matrix. Invalid geometry raises
-            ``ValueError``.
+            The method stores finite real center and semi-axis vectors of length
+            ``dimension``, plus a finite ``(dimension, dimension)`` rotation matrix. Invalid
+            geometry raises ``ValueError``.
 
         Notes
         -----
@@ -147,7 +148,8 @@ class Ellipsoid(ImmutableArrayRecord):
     def normalized_radius_squared(self, samples: object) -> FloatArray:
         """Return the squared normalized radius for each sample.
 
-        Compute in the principal-axis frame. This does not need the quadratic-form matrix.
+        The method computes in the principal-axis frame, so it does not need the
+        quadratic-form matrix.
 
         The principal axes are perpendicular directions aligned with the ellipsoid. Centering,
         rotating, and scaling each point is an affine transformation that maps its boundary to
@@ -266,8 +268,8 @@ def ellipsoid_3d(
 ) -> Ellipsoid:
     """Construct a three-dimensional ellipsoid with rotation ``Rz @ Ry @ Rx``.
 
-    Apply the x, y, and z rotations in that order to map local coordinates into world
-    coordinates.
+    The rotation applies the x, y, and z rotations in that order to map local coordinates
+    into world coordinates.
 
     Parameters
     ----------

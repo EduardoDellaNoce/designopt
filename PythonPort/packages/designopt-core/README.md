@@ -3,31 +3,34 @@
 `designopt-core` provides shared DesignOpt algorithms and data interfaces.
 An interface specifies the accepted inputs, callable methods, and returned values.
 A callable is a function or object that accepts a parentheses call.
-Classes can provide the required methods without a shared parent class; this is structural typing.
-Install and version this component independently. Import it through `designopt.core`.
+Classes can provide the required methods without a shared parent class. This is structural typing.
+This component has its own installation and version. Import it through `designopt.core`.
 
-After publication, install it with `python -m pip install designopt-core`.
-From the source workspace, use `uv sync --package designopt-core`.
-To install the complete family, use `designopt`.
-That distribution includes X-Ray and optional workbook and color-palette support.
+Installation:
+
+- After publication, install it with `python -m pip install designopt-core`.
+- From the source workspace, run `uv sync --package designopt-core`.
+- To install the complete family, install `designopt`.
+  That distribution includes X-Ray and optional workbook and color-palette support.
+
 See the [workspace documentation](../../README.md) for development and release procedures.
 
 ## Conventions
 
-Core arrays use sample-major shapes: each row represents one sample, and each column one variable or response.
-Indices are zero-based: the first index is 0.
-`designopt.core.arrays` holds the shared array aliases `FloatArray`, `BoolArray`, and `IntArray` and the conversion helpers.
-`designopt.core.arrays.as_integer_array` checks original values before integer conversion.
-This prevents fractional truncation and integer overflow from changing indices.
-`designopt.core.validation.validate_integer` checks one integer control, such as a count, a work limit, or a seed.
-It accepts a Python or NumPy integer and returns a built-in `int`.
-A value of the wrong type, such as a Boolean, a float, or text, raises `TypeError`.
-An integer below the required minimum raises `ValueError`.
-Converting inputs to a required numeric representation is coercion.
-Real-valued validators reject complex data before coercion can discard imaginary components.
-A supplied function invoked by another function is a callback.
-An adapter changes a callback's calling or result convention to match an interface.
-Unavailable or unprocessed information is `None`. Numeric zero is a processed value.
+- Core arrays use sample-major shapes. Each row represents one sample, and each column one variable or response.
+- Indices are zero-based: the first index is 0.
+- `designopt.core.arrays` holds the shared array aliases `FloatArray`, `BoolArray`, and `IntArray` and the conversion helpers.
+  `designopt.core.arrays.as_integer_array` checks original values before integer conversion.
+  This prevents fractional truncation and integer overflow from changing indices.
+- `designopt.core.validation.validate_integer` checks one integer control, such as a count, a work limit, or a seed.
+  It accepts a Python or NumPy integer and returns a built-in `int`.
+  A value of the wrong type, such as a Boolean, a float, or text, raises `TypeError`.
+  An integer below the required minimum raises `ValueError`.
+- Converting inputs to a required numeric representation is coercion.
+  Real-valued validators reject complex data before coercion can discard imaginary components.
+- A supplied function that another function invokes is a callback.
+  An adapter changes the calling or result convention of a callback to match an interface.
+- Unavailable or unprocessed information is `None`. Numeric zero is a processed value.
 
 ## Requirements, deficits, and scores
 
@@ -44,9 +47,10 @@ It applies each positive weight `w` to the corresponding normalized limit differ
 It uses `w*d` when `d > 0` and `d/w` otherwise, then selects the larger weighted lower/upper difference.
 For weight 2, differences -2 and 2 become -1 and 4.
 Increasing a weight raises violations and moves satisfying margins toward zero.
-Positive weights preserve feasibility signs in exact arithmetic. Rankings and the controlling limit can change.
+Positive weights preserve the sign of satisfaction in exact arithmetic. Rankings and the controlling limit can change.
 An absent limit is NaN, `-inf` for a lower limit, or `+inf` for an upper limit.
-A lower limit of `+inf` or an upper limit of `-inf` admits no measure. It is a configuration error, so `measure_to_deficit` raises `ValueError`.
+A lower limit of `+inf` or an upper limit of `-inf` admits no measure.
+This is a configuration error, so `measure_to_deficit` raises `ValueError`.
 It does not label every design as rejected by the model.
 
 `deficit_to_label_score` turns deficit rows into labels and ranking scores.
@@ -67,39 +71,57 @@ print(label, score)  # [ True] [-6.]
 
 The third requirement is inactive, so only the first two margins count.
 Their geometric weights normalize to one half each, and `sqrt(3 * 12) = 6`.
-Scaling all geometric weights by the same positive factor leaves the score unchanged because their relative weights stay equal.
-Geometric weights are normalized over active requirements in each row.
-Every built-in good scorer returns `-1` when all requirements are inactive or the row has no requirements.
-A `(2, 0)` deficit matrix therefore gives two good labels and two scores of `-1`.
-Violation norms use absolute weights and stable reductions to preserve representable extreme magnitudes.
-The violations `[6e200, 8e200]` give a bad label and the norm `1e201`.
-Custom good and bad scorers can replace the defaults. Labels always come from the deficits, not from a score's sign.
+Scaling all geometric weights by the same positive factor leaves the score unchanged, because their relative weights stay equal.
+Geometric weights are normalized over the active requirements in each row.
+Edge cases of the built-in scorers:
 
-Requirement scoring treats negative-infinity deficits as inactive requirements.
-Raw negative infinity satisfies an upper-only requirement; a finite lower limit rejects it.
-By default, raw positive infinity satisfies a lower-only requirement, and a column without active limits gives `-inf`.
-A model can also return `+inf` to reject a design. `reject_positive_infinity=True` on `measure_to_deficit` or `DeficitConversionPolicy` serves this case: every raw `+inf` measure then gives a `+inf` deficit, whatever the limits.
-The `designopt.sso` mapping evaluator and the surrogate uncertainty validators set it.
-Mapping results preserve signed infinity but reject NaN.
-Positive infinity explicitly rejects the affected requirement group and receives a false label and positive-infinity score.
-`DesignEvaluation.model_rejected` combines explicit rejection from both deficit groups.
-Surrogate predictions remain finite; numerical prediction failures cannot become structural rejection signals.
-`finite_solver_residuals` supplies a finite solver view while raw evaluations retain the original signals.
-Adapters must also keep an unweighted rejection inequality and independently qualify the returned raw model result.
+- Every built-in good scorer returns `-1` when all requirements are inactive or the row has no requirements.
+  A `(2, 0)` deficit matrix therefore gives two good labels and two scores of `-1`.
+- Violation norms use absolute weights and stable reductions to preserve representable extreme magnitudes.
+  The violations `[6e200, 8e200]` give a bad label and the norm `1e201`.
+- Custom good and bad scorers can replace the defaults.
+  Labels always come from the deficits, not from the sign of a score.
+
+### Infinite values and model rejection
+
+- Requirement scoring treats negative-infinity deficits as inactive requirements.
+- Raw negative infinity satisfies an upper-only requirement. A finite lower limit rejects it.
+- By default, raw positive infinity satisfies a lower-only requirement, and a column without active limits gives `-inf`.
+- A model can also return `+inf` to reject a design.
+  `reject_positive_infinity=True` on `measure_to_deficit` or `DeficitConversionPolicy` serves this case.
+  Every raw `+inf` measure then gives a `+inf` deficit, whatever the limits.
+  The `designopt.sso` mapping evaluator and the surrogate uncertainty validators set it.
+- Mapping results preserve signed infinity but reject NaN.
+- Positive infinity explicitly rejects the affected requirement group.
+  The group receives a false label and a positive-infinity score.
+- `DesignEvaluation.model_rejected` combines explicit rejection from both deficit groups.
+- Surrogate predictions remain finite.
+  Numerical prediction failures cannot become structural rejection signals.
+- `finite_solver_residuals` supplies a finite solver view while raw evaluations retain the original signals.
+  Adapters must also keep an unweighted rejection inequality and independently qualify the returned raw model result.
 
 ### Normalization and reusable policies
 
 `measure_normalization_factor` returns one positive factor per measure column.
-An explicit factor takes precedence. Otherwise, the order is the finite limit span, the absolute upper limit, and the absolute lower limit.
-With `normalize_with_measure=True`, the observed range and then the absolute mean follow.
-Use this switch for a fixed data set only. The `designopt.sso` evaluators do not offer it, because batch statistics would make the deficit of a design depend on the other rows of its batch.
-The final fallback is one. Observed statistics ignore nonfinite response signals.
+The factor comes from the first available source in this order:
+
+1. an explicit factor;
+2. the finite limit span;
+3. the absolute upper limit;
+4. the absolute lower limit;
+5. with `normalize_with_measure=True`, the observed range and then the absolute mean;
+6. one.
+
+Observed statistics ignore nonfinite response signals.
+Use `normalize_with_measure=True` for a fixed data set only.
+The `designopt.sso` evaluators do not offer it, because batch statistics would make the deficit of a design depend on the other rows of its batch.
 Positive scaling changes deficit magnitude without changing its satisfaction sign.
 
 `DeficitConversionPolicy` stores limits, normalization factors, and directional weights for `measure_to_deficit`.
 `DeficitScoringPolicy` stores ranking weights, good and bad scorers, and their options for `deficit_to_label_score`.
 These conversion weights are separate from the scoring weights.
 Both policies store independent copies of their values.
+
 Observed statistics change from batch to batch.
 To compare batches on one scale, derive the factors once from a chosen reference batch.
 Then pass those factors explicitly in a `DeficitConversionPolicy` for the later batches.
@@ -177,24 +199,37 @@ Each function has its own parameter payload, and metadata from both calls is ret
 `transform_design_data` converts full bounds, an initial design, and component indices to the free-variable representation.
 `SurrogateMapping` presents fitted surrogate models as a mapping and retains each model's prediction details.
 `performance_trusted_range` and `feasibility_trusted_range` restrict each model to a `(2, n)` design box `[lower; upper]`.
-A design outside the box never reaches that model; it gets `+inf` in every measure column, and `SurrogateMappingMetadata` marks it in a skipped-prediction mask.
-The class documentation gives the recipe for the box of the training rows that meet every requirement. The box screens prediction range; it does not certify accuracy.
-`CallableMapping` and `SurrogateMapping` are frozen: a field cannot be reassigned after construction, so the construction checks hold for every call.
-They do not copy supplied functions, models, or parameter objects. A change to such a mutable object changes later responses.
+
+- A design outside the box never reaches that model.
+  It gets `+inf` in every measure column, and `SurrogateMappingMetadata` marks it in a skipped-prediction mask.
+- The class documentation gives the recipe for the box of the training rows that meet every requirement.
+- The box screens the prediction range. It does not certify accuracy.
+
+`CallableMapping` and `SurrogateMapping` are frozen.
+A field cannot be reassigned after construction, so the construction checks hold for every call.
+They do not copy supplied functions, models, or parameter objects.
+A change to such a mutable object changes later responses.
 
 `ContinuousVariableMapping.from_design_spaces` describes functional variables, such as a stiffness profile along a bar.
 It expands functional bounds, initial values, and component indices over a configurable number of free interpolation nodes.
-Two or more free nodes are equally spaced and include both location bounds. One free node lies at the domain midpoint.
-Location bounds must be finite with lower <= upper. An equal-endpoint location domain accepts only one free node, which lies at that endpoint.
-Interpolation estimates values between support locations. Extrapolation evaluates beyond the outer support locations.
-The default interpolator is the shape-preserving piecewise cubic Hermite interpolating polynomial (PCHIP), with extrapolation.
-One support point gives a constant function. `interpolator_factory` and `interpolation_options` replace the default.
-Fixed interpolation constraints replace free nodes at the same locations.
-Bounds, initial values, and component indices then describe the remaining free values.
-Repeated fixed constraints with equal values merge. Conflicting values at the same location are rejected.
-A fully fixed functional variable exposes zero free values and still produces a callable interpolation function.
-This keeps the function available while removing independent values that cannot change.
-`ContinuousVariableMapping.from_design_spaces` accepts `FunctionalDesignMapping` or a callable receiving functional designs.
+
+- Two or more free nodes are equally spaced and include both location bounds. One free node lies at the domain midpoint.
+- Location bounds must be finite with lower <= upper.
+  An equal-endpoint location domain accepts only one free node, which lies at that endpoint.
+- Interpolation estimates values between support locations. Extrapolation evaluates beyond the outer support locations.
+- The default interpolator is the shape-preserving piecewise cubic Hermite interpolating polynomial (PCHIP), with extrapolation.
+  One support point gives a constant function.
+  `interpolator_factory` and `interpolation_options` replace the default.
+
+Fixed interpolation constraints:
+
+- They replace free nodes at the same locations.
+  Bounds, initial values, and component indices then describe the remaining free values.
+- Repeated fixed constraints with equal values merge. Conflicting values at the same location are rejected.
+- A fully fixed functional variable exposes zero free values and still produces a callable interpolation function.
+  This keeps the function available while it removes independent values that cannot change.
+
+`ContinuousVariableMapping.from_design_spaces` accepts a `FunctionalDesignMapping` or a callable that receives functional designs.
 A `FunctionalDesignBatch` is a sequence of design rows.
 Each row is a tuple with one real-valued interpolation function per functional variable, instead of numeric values.
 Each supplied output must return one measure row per design.
@@ -213,60 +248,98 @@ print(ellipse.normalized_radius_squared([[0, 0], [2, 0]]))  # [0. 1.]
 
 The call form `(samples, parameter_vector)` is not accepted.
 
+### Boxes
+
 `Box.interpolate` maps unit coordinates to points between the bounds.
 For opposite-sign bounds, it uses the convex combination `(1 - u) * lower + u * upper`.
 This combination stays finite for any finite bounds, even when the full width `upper - lower` overflows.
-`Box.unit_coordinates` is its exact inverse. For opposite-sign bounds, it first divides the bounds and the point by `s = max(|lower|, |upper|)`: `(x/s - lower/s) / (upper/s - lower/s)`.
+
+`Box.unit_coordinates` is the exact inverse.
+For opposite-sign bounds, it first divides the bounds and the point by `s = max(|lower|, |upper|)`: `(x/s - lower/s) / (upper/s - lower/s)`.
+
 `grow_box` moves the faces by `growth_rate` in unit coordinates of the design space, clips them to `[0, 1]`, and maps them back.
+
 `box_measure(box, *, factor=1.0, weights=1.0, reference_box=None)` returns `factor * prod((length / reference_length) ** weight)`.
-It splits each side length into a binary fraction and an exponent, multiplies the fractions, and adds the exponents.
-Wide and thin sides, such as 1e-200 and 1e200, then compensate without an intermediate overflow or underflow.
-For ordinary boxes with unit weights, the result equals the plain product bit for bit. A weight other than one changes it at about 1e-15 relative.
+
+- It splits each side length into a binary fraction and an exponent, multiplies the fractions, and adds the exponents.
+- Wide and thin sides, such as 1e-200 and 1e200, then compensate without an intermediate overflow or underflow.
+- For ordinary boxes with unit weights, the result equals the plain product bit for bit.
+  A weight other than one changes it at about 1e-15 relative.
+
 `box_volumes(lower, upper, factors=1.0)` measures many boxes at once, one per row, with unit weights and no reference box.
 Each entry equals `box_measure` for that box bit for bit, because the same steps act on all rows together.
+
 `Box.contains(samples)` returns the inclusive membership of `Box.classify` without the violation scores.
-Scaling each unit coordinate and adding its lower bound forms an affine transformation.
-Per-coordinate bounds apply across sample rows through NumPy broadcasting, which expands compatible shapes during arithmetic.
-An axis with one entry is a singleton dimension; NumPy can expand it to match a longer compatible axis.
+
+Two NumPy terms apply to these functions:
+
+- Scaling each unit coordinate and adding its lower bound forms an affine transformation.
+- Per-coordinate bounds apply across sample rows through NumPy broadcasting, which expands compatible shapes during arithmetic.
+  An axis with one entry is a singleton dimension. NumPy can expand it to match a longer compatible axis.
+
+### Ellipsoids
+
 Ellipsoid membership uses local principal-axis coordinates divided by the corresponding semi-axis lengths.
 Principal axes are perpendicular directions aligned with the ellipsoid.
 Each semi-axis length runs from the center to the boundary.
-It does not require the explicit quadratic-form matrix.
+The method does not require the explicit quadratic-form matrix.
 The section "Supported numeric domain" states the radius and `quadratic_form` signals outside the domain.
+
+### Convex hulls
+
 A convex-hull facet is a boundary face.
 Facet construction requires points that span every coordinate direction.
-`ConvexPolytope` checks that each facet equation passes through its facet vertices and keeps every hull point inside,
-within a rounding allowance. Equations that fail a check raise `HullConsistencyError`, a `ValueError`.
-These checks are local. They do not detect a missing facet, which lets classification accept points beyond that facet.
-A caller that constructs `ConvexPolytope` directly must therefore supply the complete facet set, as `convex_hull` does.
-Qhull rounds each facet normal, so a nearly coplanar point can lie slightly outside the plane through the facet vertices.
-`convex_hull` therefore keeps the Qhull normal and sets the offset to `-max(points @ normal)`.
-Each plane then passes through the outermost point, and every point satisfies every facet inequality.
-Membership changes only for points within this rounding distance of a facet.
-`ConvexPolytope.classify` places each plane at the stored offset or at the outermost stored point, whichever lies farther out.
-It measures projections from a facet vertex, so a common translation of all coordinates does not change the rounding.
-Each facet deficit is the projection minus the plane position minus the facet tolerance.
-The score is the largest deficit, so a nonpositive score means inside for an inferred and an explicit tolerance alike.
-The inferred tolerance of a facet is `10 * spacing(max(|q - p| @ |n|, |n| @ ptp(points)))`, the rounding bound of its dot product.
-Each facet uses its own projected scale, so a long facet of an anisotropic hull does not relax the test of a short facet.
-`is_in_convex_hull_with_facet_normal` uses the same tolerance.
-Each projection adds its coordinate products in a fixed order, so a point gets the same rounded projection in every batch.
-`find_convex_hull_facet_normal_inside` also returns `facet_offsets`, which place each facet plane at the outermost input point.
-Pass them as `facet_offset` to `is_in_convex_hull_with_facet_normal`; every input point then classifies inside for any nonnegative tolerance.
-These offsets are at the rounding level for a valid hull.
-`ConvexPolytope.facet_deficits` returns the full sample-by-facet deficit matrix.
-With `compute_variant_score=True`, `is_in_convex_hull_with_facet_normal` scores that matrix with `variant_score_policy`, a `DeficitScoringPolicy` with weights and named or custom scorers; `None` selects `DeficitScoringPolicy()`.
-The labels do not change. The score then combines every facet instead of the closest one.
-A facet projection or tolerance that is not finite raises `ValueError`, for example when a query-to-facet difference overflows.
-An explicit `tolerance` returns labels also when the hull extent or `|q - p| @ |n|` overflows.
-`find_facet_reference_point_normal` divides each facet edge by its length before the rank test and the singular value decomposition.
-The rank test then measures the angles between the edges, so a valid facet with edge lengths 1e10 and 1e-10 is not degenerate.
-Facet centers and the hull center are computed as `sum(x / n)`, which stays finite for points near the float64 limit.
-`convex_hull` also raises `HullConsistencyError` when Qhull fails. For nearly degenerate points, the rounded normal
-can also leave a facet vertex farther inside its plane than the allowance.
-A caller that computes a hull from its own points can therefore report this error as unavailable geometry.
+
+Consistency checks of `ConvexPolytope`:
+
+- `ConvexPolytope` checks that each facet equation passes through its facet vertices and keeps every hull point inside, within a rounding allowance.
+  Equations that fail a check raise `HullConsistencyError`, a `ValueError`.
+- These checks are local. They do not detect a missing facet, which lets classification accept points beyond that facet.
+- A caller that constructs `ConvexPolytope` directly must therefore supply the complete facet set, as `convex_hull` does.
+
+Facet planes from `convex_hull`:
+
+- Qhull rounds each facet normal, so a nearly coplanar point can lie slightly outside the plane through the facet vertices.
+- `convex_hull` therefore keeps the Qhull normal and sets the offset to `-max(points @ normal)`.
+  Each plane then passes through the outermost point, and every point satisfies every facet inequality.
+- Membership changes only for points within this rounding distance of a facet.
+- `convex_hull` also raises `HullConsistencyError` when Qhull fails.
+  For nearly degenerate points, the rounded normal can also leave a facet vertex farther inside its plane than the allowance.
+  A caller that computes a hull from its own points can therefore report this error as unavailable geometry.
+
+Classification with `ConvexPolytope.classify`:
+
+- It places each plane at the stored offset or at the outermost stored point, whichever lies farther out.
+- It measures projections from a facet vertex, so a common translation of all coordinates does not change the rounding.
+- Each facet deficit is the projection minus the plane position minus the facet tolerance.
+- The score is the largest deficit, so a nonpositive score means inside for an inferred and an explicit tolerance alike.
+- The inferred tolerance of a facet is `10 * spacing(max(|q - p| @ |n|, |n| @ ptp(points)))`, the rounding bound of its dot product.
+  Each facet uses its own projected scale, so a long facet of an anisotropic hull does not relax the test of a short facet.
+- `is_in_convex_hull_with_facet_normal` uses the same tolerance.
+- Each projection adds its coordinate products in a fixed order, so a point gets the same rounded projection in every batch.
+- `ConvexPolytope.facet_deficits` returns the full sample-by-facet deficit matrix.
+
+Facet offsets and scores:
+
+- `find_convex_hull_facet_normal_inside` also returns `facet_offsets`, which place each facet plane at the outermost input point.
+  Pass them as `facet_offset` to `is_in_convex_hull_with_facet_normal`.
+  Every input point then classifies inside for any nonnegative tolerance.
+  These offsets are at the rounding level for a valid hull.
+- With `compute_variant_score=True`, `is_in_convex_hull_with_facet_normal` scores the deficit matrix with `variant_score_policy`.
+  This is a `DeficitScoringPolicy` with weights and named or custom scorers. `None` selects `DeficitScoringPolicy()`.
+  The labels do not change. The score then combines every facet instead of the closest one.
+
+Overflow and degenerate facets:
+
+- A facet projection or tolerance that is not finite raises `ValueError`, for example when a query-to-facet difference overflows.
+- Only an omitted tolerance needs the inferred tolerance.
+  An explicit `tolerance` returns labels also when the hull extent or `|q - p| @ |n|` overflows.
+- `find_facet_reference_point_normal` divides each facet edge by its length before the rank test and the singular value decomposition.
+  The rank test then measures the angles between the edges, so a valid facet with edge lengths 1e10 and 1e-10 is not degenerate.
+- Facet centers and the hull center are computed as `sum(x / n)`, which stays finite for points near the float64 limit.
+
 Linear-programming (LP) membership also supports segments, planes, and single-point hulls.
-The LP method tests whether nonnegative weights that sum to one can express each query as a convex combination.
+It tests whether nonnegative weights that sum to one can express each query as a convex combination.
 LP membership scores are `-1` for feasible, `1` for infeasible, and `NaN` for another solver status.
 A false membership label with `NaN` is inconclusive. It does not prove that the query is outside the hull.
 
@@ -274,39 +347,56 @@ A false membership label with `NaN` is inconclusive. It does not prove that the 
 
 Distance selection, boundary extraction, and path traversal estimate missing variances or covariance once from the pooled operation population.
 Variance measures squared spread along one coordinate. Covariance measures how coordinates vary together.
-Mahalanobis distance uses inverse covariance to account for their joint variation.
+Mahalanobis distance uses the inverse covariance to account for their joint variation.
 Reusing those parameters keeps distance comparisons consistent across rows, blocks, and selection steps.
-A singular, nonfinite, or ill-conditioned estimate raises `ValueError` that names the metric. Choose an explicit metric, such as `"euclidean"`, in that case.
-A singular matrix has an unresolved zero direction and no ordinary inverse.
-A covariance, and a supplied inverse covariance `VI`, must be finite and symmetric within `100 * spacing(max|matrix|)`.
-It must also have a Cholesky factorization, which exists exactly for a positive-definite matrix.
-Its reciprocal 1-norm condition number `1 / cond(matrix, 1)` must exceed `100 * eps`.
-A nonsingular but ill-conditioned covariance has an inverse with a large relative error, so distances along its weak direction would be dominated by rounding.
-Supplied variance and inverse-covariance arrays must pass validation. The functions do not repair invalid parameters.
-Every distance function forwards the variance `V` only to `"seuclidean"` and the inverse covariance `VI` only to `"mahalanobis"`; other metrics ignore them.
-`boundary_samples` can therefore accept one shared `distance_options` mapping for its default list of metrics.
-`designopt.core.regions.prepare_distance_metric` exposes the same pooled parameters to consumers that process one row or block at a time.
 
-Successful distance rankings use finite nonnegative distances.
-An undefined distance, such as a cosine distance to a zero vector, or an unrepresentable separation raises `DistanceMetricError`.
-The default `normalize_dimensions=True` translates and scales columns, which changes origin-sensitive geometry.
-For cosine distance, it can create a zero vector. Select `normalize_dimensions=False` when the original origin is meaningful.
-Rescale coordinates when their separation cannot be represented.
+Validation of variance and covariance:
+
+- A singular, nonfinite, or ill-conditioned estimate raises `ValueError` that names the metric.
+  In that case, choose an explicit metric, such as `"euclidean"`.
+  A singular matrix has an unresolved zero direction and no ordinary inverse.
+- A covariance, and a supplied inverse covariance `VI`, must be finite and symmetric within `100 * spacing(max|matrix|)`.
+- It must also have a Cholesky factorization, which exists exactly for a positive-definite matrix.
+- Its reciprocal 1-norm condition number `1 / cond(matrix, 1)` must exceed `100 * eps`.
+  A nonsingular but ill-conditioned covariance has an inverse with a large relative error.
+  Distances along its weak direction would then be dominated by rounding.
+- Supplied variance and inverse-covariance arrays must pass validation. The functions do not repair invalid parameters.
+
+Parameter forwarding:
+
+- Every distance function forwards the variance `V` only to `"seuclidean"` and the inverse covariance `VI` only to `"mahalanobis"`.
+  Other metrics ignore them.
+- `boundary_samples` can therefore accept one shared `distance_options` mapping for its default list of metrics.
+- `designopt.core.regions.prepare_distance_metric` exposes the same pooled parameters to consumers that process one row or block at a time.
+
+Distance rankings:
+
+- Successful distance rankings use finite nonnegative distances.
+- An undefined distance, such as a cosine distance to a zero vector, or an unrepresentable separation raises `DistanceMetricError`.
+- The default `normalize_dimensions=True` translates and scales columns, which changes origin-sensitive geometry.
+  For cosine distance, it can create a zero vector.
+  Select `normalize_dimensions=False` when the original origin is meaningful.
+- Rescale coordinates when their separation cannot be represented.
 
 `sort_min_distance` builds paths by repeatedly visiting the nearest unvisited row, a greedy rule.
-It tries every row as a start by default and returns the path with the smallest maximum segment.
-`n_initial_points` tries only that many leading rows. It saves work and can give a worse path.
-The result is always a permutation of all rows, and the first segment distance is zero.
-Comparing starts improves the heuristic but does not guarantee a globally optimal path.
+
+- It tries every row as a start by default and returns the path with the smallest maximum segment.
+- `n_initial_points` tries only that many leading rows. It saves work and can give a worse path.
+- The result is always a permutation of all rows, and the first segment distance is zero.
+- Comparing starts improves the heuristic but does not guarantee a globally optimal path.
 
 `region_limit_line_search` returns a sampled and refined bracket of different membership states along each bounded ray.
-The default `first_search="bracketing"` probes exponentially increasing steps before repeated interval halving, called bisection.
-Bracketing starts at the box-boundary step divided by `2**min(max_iterations, 52)`. Smaller steps are not resolvable relative to the boundary step.
-Bisection stops early when every midpoint equals one of its endpoints, because no further halving can change a bracket.
-The `"linear"` policy probes equally spaced steps; `"none"` probes only the box boundary before refinement.
-A distance to a box face, a box-boundary step, or a ray point that is not finite raises `ValueError`, for example for a direction of 1e-320.
-A nearest-boundary interpretation requires one membership transition along the ray.
-Multiple transitions or narrow intervals can fall between probes. No sampled change does not prove that no transition exists.
+
+- The default `first_search="bracketing"` probes exponentially increasing steps before repeated interval halving, called bisection.
+  The `"linear"` policy probes equally spaced steps. `"none"` probes only the box boundary before refinement.
+- Bracketing starts at the box-boundary step divided by `2**min(max_iterations, 52)`.
+  Smaller steps are not resolvable relative to the boundary step.
+- Bisection stops early when every midpoint equals one of its endpoints, because no further halving can change a bracket.
+- A distance to a box face, a box-boundary step, or a ray point that is not finite raises `ValueError`.
+  An example is a direction of 1e-320.
+- A nearest-boundary interpretation requires one membership transition along the ray.
+  Multiple transitions or narrow intervals can fall between probes.
+  No sampled change does not prove that no transition exists.
 
 ## Numerical differentiation
 
@@ -351,12 +441,17 @@ For example, the derivative of `sin` at `x = 1e3` has the error `3.4e-6` with th
 Set `typical_x` or `use_relative_step_size=False` for such coordinates.
 
 A small absolute step can disappear or round substantially at a large coordinate.
-Both functions check the stencil nodes `x + h * offsets` before calling the function.
-The nodes must be finite and distinct, and rounding may change each relative offset by at most `1e-6` of its size.
-The weights must satisfy their polynomial moment equations within `1e-6` of the summed term magnitudes.
+Both functions check the stencil nodes `x + h * offsets` before they call the function:
+
+- The nodes must be finite and distinct.
+  Rounding may change each relative offset by at most `1e-6` of its size.
+- The weights must satisfy their polynomial moment equations within `1e-6` of the summed term magnitudes.
+
 The section "Supported numeric domain" states the resulting `ValueError` signals.
-The checks detect loss from numeric representation. They cannot certify derivatives from noisy or poorly scaled callbacks.
-Every node with a nonzero weight is evaluated; only exactly zero weights are skipped, because a small weight at a far offset can carry polynomial exactness.
+The checks detect loss from numeric representation.
+They cannot certify derivatives from noisy or poorly scaled callbacks.
+Every node with a nonzero weight is evaluated.
+Only exactly zero weights are skipped, because a small weight at a far offset can carry polynomial exactness.
 
 ```python
 from designopt.core.numdiff import gradient, hessian
@@ -375,13 +470,17 @@ An absolute step fails for the first example, because `1e20 + h` rounds back to 
 Alternatively, differentiate a function of a dimensionless coordinate and convert the derivatives with the declared physical scale.
 
 `lower_bound` and `upper_bound` keep every evaluation point inside the domain of the callback.
-Each accepts `None` (unbounded), a scalar, or one value per dimension; the bounds must contain every design sample.
-Near a bound, the stencil of a coordinate shifts to the open side, its step shrinks until every node fits, and its weights are recomputed for the shifted offsets.
-More precisely, when an end of the stencil crosses a bound, the whole stencil shifts to the side with more room (ties use the upper side).
-In an interval narrower than the stencil both ends can cross; a shift toward the upper side at the upper bound would then leave no room for the step.
-Equal bounds fix a coordinate: it gets no probes, a zero gradient entry, and a zero Hessian row and column.
-`relative_points` and `step_sizes` of the result describe the requested stencil; `evaluation_points` records the fitted nodes.
-`gradient_from_function_values` reuses unbounded results, whose sample blocks share one stencil layout.
+
+- Each accepts `None` (unbounded), a scalar, or one value per dimension. The bounds must contain every design sample.
+- Near a bound, the stencil of a coordinate shifts to the open side.
+  Its step shrinks until every node fits, and its weights are recomputed for the shifted offsets.
+- More precisely, when an end of the stencil crosses a bound, the whole stencil shifts to the side with more room.
+  Ties use the upper side.
+- In an interval narrower than the stencil, both ends can cross.
+  A shift toward the upper side at the upper bound would then leave no room for the step.
+- Equal bounds fix a coordinate. It gets no probes, a zero gradient entry, and a zero Hessian row and column.
+- `relative_points` and `step_sizes` of the result describe the requested stencil. `evaluation_points` records the fitted nodes.
+- `gradient_from_function_values` reuses unbounded results, whose sample blocks share one stencil layout.
 The bounded point algorithms use their own relative-step stencils; see the
 [point README](../designopt-point/README.md#finite-difference-derivatives).
 
@@ -397,26 +496,46 @@ For timestamps stored more coarsely, for example rounded to milliseconds, pass t
 ## Sampling, grids, integration, and signals
 
 Each random sampler requires the keyword `rng`: a NumPy `Generator`, an integer seed, or `None`.
-`numpy.random.default_rng` converts it: a Generator is used directly, an integer seed creates a new seeded generator, and `None` draws fresh operating-system entropy.
-Their algorithms and random values follow the Python implementations.
+`numpy.random.default_rng` converts it.
+A Generator is used directly, an integer seed creates a new seeded generator, and `None` draws fresh operating-system entropy.
 Each generator retains state that determines later draws. Reusing its initial state reproduces its draws.
-`designopt.core.sampling` provides random, full-factorial, Latin-hypercube, and hit-and-run samplers.
-Latin-hypercube sampling uses SciPy optimization and candidate ranking.
-Each coordinate initially places one sample in each marginal interval, called a stratum.
-Randomized coordinate descent (`random-cd`) preserves those strata.
-Lloyd optimization and feasibility rejection can remove the final design's Latin property.
-SciPy's Latin-hypercube sampler does not draw from the supplied generator itself. It spawns a child generator from the generator's seed sequence, which changes the spawn count but not `rng.bit_generator.state`.
-Restoring only that bit state therefore does not replay a Latin-hypercube design. Pass a full copy of the generator made before the call with `copy_generator(rng)`, or the same integer seed again.
-`copy_generator` copies the seed sequence and the bit state with every supported NumPy version. `copy.deepcopy(rng)` keeps the seed sequence only with NumPy 2.0 and later; NumPy 1.26 gives the copy a new seed sequence.
-Some generators have no seed sequence: a Philox built with an explicit key, such as `Generator(Philox(key=42))`, and an MT19937 from legacy `RandomState` seeding.
-They cannot spawn children, so a Latin-hypercube call raises an error for them. `copy_generator` gives their copies no seed sequence too, so a copy fails in the same way and never spawns from fresh entropy.
-Another seed source, such as a user-defined `ISeedSequence`, makes `copy_generator` raise `TypeError`.
 
-Rejection sampling with `random_sample` and `latin_hypercube_sample` draws batches until the region criterion accepts `n_sample` rows.
-`max_iterations` bounds the batch count, so it bounds the criterion evaluations only in multiples of `n_sample`.
-The optional `max_proposals` bounds the proposed rows, and so the criterion evaluations, exactly. Each batch draws `min(n_sample, max_proposals - proposed)` rows.
-A spent budget raises `RuntimeError` with the message `proposal limit reached`. The default `None` sets no limit.
-`HitAndRunOptions.max_steps` is a hard chain-step budget. `point_hit_and_run_sample` raises `ValueError` before the chain starts when `burn_in_steps + n_sample * thinning_steps` exceeds it.
+`designopt.core.sampling` provides random, full-factorial, Latin-hypercube, and hit-and-run samplers.
+
+### Latin-hypercube sampling
+
+- Latin-hypercube sampling uses SciPy optimization and candidate ranking.
+- Each coordinate initially places one sample in each marginal interval, called a stratum.
+- Randomized coordinate descent (`random-cd`) preserves those strata.
+  Lloyd optimization and feasibility rejection can remove the Latin property of the final design.
+
+Replaying a Latin-hypercube design:
+
+- The Latin-hypercube sampler of SciPy does not draw from the supplied generator itself.
+  It spawns a child generator from the seed sequence of the generator.
+  This changes the spawn count but not `rng.bit_generator.state`.
+- Restoring only the bit state therefore does not replay a Latin-hypercube design.
+  Pass a full copy of the generator made before the call with `copy_generator(rng)`, or pass the same integer seed again.
+- `copy_generator` copies the seed sequence and the bit state with every supported NumPy version.
+  `copy.deepcopy(rng)` keeps the seed sequence only with NumPy 2.0 and later.
+  NumPy 1.26 gives the copy a new seed sequence.
+- Some generators have no seed sequence.
+  Examples are a Philox built with an explicit key, such as `Generator(Philox(key=42))`, and an MT19937 from legacy `RandomState` seeding.
+  They cannot spawn children, so a Latin-hypercube call raises an error for them.
+  `copy_generator` gives their copies no seed sequence too, so a copy fails in the same way and never spawns from fresh entropy.
+- Another seed source, such as a user-defined `ISeedSequence`, makes `copy_generator` raise `TypeError`.
+
+### Work limits of rejection and chain sampling
+
+- Rejection sampling with `random_sample` and `latin_hypercube_sample` draws batches until the region criterion accepts `n_sample` rows.
+- `max_iterations` bounds the batch count.
+  It bounds the criterion evaluations only in multiples of `n_sample`.
+- The optional `max_proposals` bounds the proposed rows, and so the criterion evaluations, exactly.
+  Each batch draws `min(n_sample, max_proposals - proposed)` rows.
+  A spent budget raises `RuntimeError` with the message `proposal limit reached`.
+  The default `None` sets no limit.
+- `HitAndRunOptions.max_steps` is a hard chain-step budget.
+  `point_hit_and_run_sample` raises `ValueError` before the chain starts when `burn_in_steps + n_sample * thinning_steps` exceeds it.
 
 `compute_design_space_grid_value` evaluates a callback on a structured grid with one to three free dimensions.
 NaN entries of `fixed_variables` mark free dimensions; finite entries fix the others.
@@ -437,23 +556,37 @@ An absent equality-constraint output keeps its coordinates without inventing equ
 `RungeKuttaMethod` selects forward Euler, Heun, midpoint, third-order, fourth-order, 3/8-rule, or fixed-step Dormand-Prince coefficients.
 Integration uses the supplied time intervals and an explicit Runge–Kutta coefficient table, without adaptive error control.
 The Dormand-Prince method therefore uses fixed steps and has no adaptive step-size control.
-For a single-time state query, `integrate_runge_kutta` returns the initial state without calling the derivative.
-To request validated auxiliary data at that time, set `evaluate_auxiliary_outputs=True`.
-For multiple times, the default `None` collects available auxiliary outputs and requires consistent output presence and shape.
-The value `False` returns states alone.
-Each stage state and the final update scale every tableau coefficient by the step `h` before it weights a stage derivative.
-Partial sums then stay near the size of the state change, so a large derivative over a short interval does not overflow.
+
+- For a single-time state query, `integrate_runge_kutta` returns the initial state without calling the derivative.
+  To request validated auxiliary data at that time, set `evaluate_auxiliary_outputs=True`.
+- For multiple times, the default `None` collects available auxiliary outputs and requires consistent output presence and shape.
+  The value `False` returns states alone.
+- Each stage state and the final update scale every tableau coefficient by the step `h` before it weights a stage derivative.
+  Partial sums then stay near the size of the state change, so a large derivative over a short interval does not overflow.
 
 `designopt.core.signal` provides a first-order low-pass filter, a low-pass filtered derivative, and Spencer smoothing.
-With the default `time_constant_policy="clamp"`, both filters use the time constant `max(filter_time_constant, largest sample interval)`, so a smaller requested value has no effect.
-This clamp keeps the weight of the previous output nonnegative. It so prevents a homogeneous transient, the part of the output set by the initial value, that alternates sign from sample to sample. For a constant input, such a transient makes the output alternate around the input.
-The trapezoidal recurrence is stable for every positive time constant; the clamp does not serve stability.
-`time_constant_policy="error"` raises `ValueError` instead of changing the requested constant.
-`initial_value` (low-pass filter) and `initial_derivative` (derivative filter) replace the default start: the first signal value and the derivative of the polynomial through the first samples.
-That startup derivative subtracts the first sample value before its weights apply, so a large constant offset does not distort it.
-`return_state=True` also returns a `FilterState` with the last output, signal value, time, and effective time constant.
-Pass it as `continuation` to filter the next chunk of the same signal: the call continues from the saved sample and keeps the saved time constant.
-A continued interval larger than that constant raises `ValueError`.
+
+Time constant:
+
+- With the default `time_constant_policy="clamp"`, both filters use the time constant `max(filter_time_constant, largest sample interval)`.
+  A smaller requested value therefore has no effect.
+- The clamp keeps the weight of the previous output nonnegative.
+  It so prevents a homogeneous transient that alternates sign from sample to sample.
+  A homogeneous transient is the part of the output set by the initial value.
+  For a constant input, such a transient makes the output alternate around the input.
+- The trapezoidal recurrence is stable for every positive time constant. The clamp does not serve stability.
+- `time_constant_policy="error"` raises `ValueError` instead of changing the requested constant.
+
+Start and continuation:
+
+- `initial_value` (low-pass filter) and `initial_derivative` (derivative filter) replace the default start.
+  The default start is the first signal value, or the derivative of the polynomial through the first samples.
+  That startup derivative subtracts the first sample value before its weights apply, so a large constant offset does not distort it.
+- `return_state=True` also returns a `FilterState` with the last output, signal value, time, and effective time constant.
+- Pass the state as `continuation` to filter the next chunk of the same signal.
+  The call continues from the saved sample and keeps the saved time constant.
+  A continued interval larger than that constant raises `ValueError`.
+
 Spencer smoothing preserves the first and last three values, including at the minimum supported length of nine.
 Its interior weights and polynomial edge filters smooth the remaining signal.
 
@@ -470,59 +603,82 @@ Fields declared opaque keep the caller's object and compare by identity.
 These records are unhashable: they cannot be dictionary keys or set members.
 Pickle round trips restore the read-only snapshots.
 A saved function reference does not prove that later imported code has the same behavior.
-Closures and external handles are not portable; archive values and their provenance explicitly.
+Closures and external handles are not portable. Archive values and their provenance explicitly.
+
+### Input limits
 
 `InputLimits` limits untrusted file input: file bytes, ZIP archive members and expansion, table extents, text length, and spreadsheet literals.
-Workbook readers, the spreadsheet literal parser, and the `designopt.sso` batch-table reader take one `InputLimits` object.
-Each reader applies the given limits as they are, including limits raised above the defaults.
-A reader rejects input that exceeds a limit before it creates the related data.
-These limits are input-security validation of untrusted files, not resource caps on the work.
-The readers keep `InputLimits` deliberately, because they parse untrusted files with OpenPyXL and `defusedxml`.
-The spreadsheet literal parser reads data values only, with its documented grammar.
-It never calls `eval`, so it runs no code from the input. Do not replace it with `eval`.
-Numerical and plotting functions take no input limits.
-Their method options, such as sample counts, iteration budgets, and grid sizes, set their work.
+
+- Workbook readers, the spreadsheet literal parser, and the `designopt.sso` batch-table reader take one `InputLimits` object.
+- Each reader applies the given limits as they are, including limits raised above the defaults.
+- A reader rejects input that exceeds a limit before it creates the related data.
+- These limits are input-security validation of untrusted files, not resource caps on the work.
+  The readers keep them deliberately, because they parse untrusted files with OpenPyXL and `defusedxml`.
+- The spreadsheet literal parser reads data values only, with its documented grammar.
+  It never calls `eval`, so it runs no code from the input. Do not replace it with `eval`.
+- Numerical and plotting functions take no input limits.
+  Their method options, such as sample counts, iteration budgets, and grid sizes, set their work.
 
 An Excel workbook is a ZIP archive of Extensible Markup Language (XML) files.
 The `io` extra, an optional dependency group, installs OpenPyXL and `defusedxml`.
-A workbook reader first checks the file size and the ZIP member metadata.
-It then parses the workbook, shared-string, and worksheet XML with `defusedxml` to check text lengths and cell extents.
-Only then does OpenPyXL load the workbook, in read-only mode.
-The limits reduce accidental or hostile resource exhaustion; they do not sandbox code.
-Treat a larger limit as a trusted-workload decision. Understand the data and the expected work before you raise one.
+A workbook reader works in these steps:
+
+1. It checks the file size and the ZIP member metadata.
+2. It parses the workbook, shared-string, and worksheet XML with `defusedxml` to check text lengths and cell extents.
+3. Only then does OpenPyXL load the workbook, in read-only mode.
+
+The limits reduce accidental or hostile resource exhaustion. They do not sandbox code.
+Treat a larger limit as a trusted-workload decision.
+Understand the data and the expected work before you raise one.
+
+### Staged output files
 
 `designopt.core.io.staged_output_files` writes outputs to temporary sibling files.
-A normal exit from its `with` block replaces every destination; an exception leaves the prior files untouched.
+A normal exit from its `with` block replaces every destination. An exception leaves the prior files untouched.
 A context manager controls setup and cleanup for a Python `with` block.
-It backs up existing files first and restores prior bytes if a handled replacement fails.
-It rejects overlapping paths, directories, and symbolic-link destinations.
-If recovery also fails, an exception group lists the retained backups for manual recovery.
-The contract does not provide process-crash recovery, reader isolation, or locks.
+
+- It backs up existing files first and restores prior bytes if a handled replacement fails.
+- It rejects overlapping paths, directories, and symbolic-link destinations.
+- If recovery also fails, an exception group lists the retained backups for manual recovery.
+- The contract does not provide process-crash recovery, reader isolation, or locks.
+
+### Figure export
+
 `save_figure`, `save_print_figure`, and `save_gif_video_3d_azimuth_rotation` use this contract for their output sets.
-Caller-supplied figures remain open.
-After a failed export, `save_print_figure` restores changed, readable, settable figure properties.
-Resolution is restored before physical size. Layout aliases restore the saved engine and its settings.
-It does not store a graphical window position, so supported window movement can remain.
-Rotation export restores the original camera view.
-Its GIF writer stores all frames before writing, so `maximum_frame_count` bounds memory use.
-Matplotlib's `savefig_options` override basic export defaults, including dots per inch (DPI).
-The export functions write no reopenable figure files and change no global graphics defaults. Export portable formats instead.
-These are renderer, content type, page layout, paper-position mode, EPS language level, EPS preview, EPS color space, and the `eps-b&w` format.
+
+- Caller-supplied figures remain open.
+- After a failed export, `save_print_figure` restores changed, readable, settable figure properties.
+  It restores the resolution before the physical size.
+  Layout aliases restore the saved engine and its settings.
+  It does not store a graphical window position, so supported window movement can remain.
+- Rotation export restores the original camera view.
+  Its GIF writer stores all frames before writing, so `maximum_frame_count` bounds memory use.
+- The `savefig_options` of Matplotlib override basic export defaults, including dots per inch (DPI).
+- The export functions write no reopenable figure files and change no global graphics defaults. Export portable formats instead.
+- `save_print_figure` does not offer print controls that Matplotlib cannot implement.
+  These are renderer, content type, page layout, paper-position mode, EPS language level, EPS preview, EPS color space, and the `eps-b&w` format.
+
+### Run archives
 
 `RunArchive` creates a unique results folder below `root/RESULTS`, copies selected input files, and can capture console output.
-Pass `results_folder=path` for a direct destination: `path/folder_name/timestamp`.
-An example can enable this option without copying source files by leaving `archive_files` empty.
-`RESULTS` and its category folder must be ordinary directories below the resolved root. A symbolic link or Windows junction at either level raises `ValueError` before anything is written through it.
-Archive requests are relative paths resolved inside the search roots; links that leave a root are rejected.
-An archive update also rejects destination collisions and any link or Windows reparse point inside the archived `Files` tree.
-A reparse point is a Windows filesystem redirection; a junction is one kind, which redirects a folder path.
-A file lock in the run folder lets only one process at a time replace the archived files of one run.
-Console capture replaces the standard output and standard error of the whole process, so captures run one at a time.
-Create archives below a trusted directory with access controls.
-An active instance cannot be entered again. After exit, the instance can be reused.
+
+- Pass `results_folder=path` for a direct destination: `path/folder_name/timestamp`.
+- An example can enable this option without copying source files by leaving `archive_files` empty.
+- `RESULTS` and its category folder must be ordinary directories below the resolved root.
+  A symbolic link or Windows junction at either level raises `ValueError` before anything is written through it.
+  A reparse point is a Windows filesystem redirection. A junction is one kind, which redirects a folder path.
+- Archive requests are relative paths resolved inside the search roots. Links that leave a root are rejected.
+- An archive update also rejects destination collisions and any link or Windows reparse point inside the archived `Files` tree.
+- A file lock in the run folder lets only one process at a time replace the archived files of one run.
+- Console capture replaces the standard output and standard error of the whole process, so captures run one at a time.
+- Create archives below a trusted directory with access controls.
+- An active instance cannot be entered again. After exit, the instance can be reused.
+
+### Plotting helpers
 
 `designopt.core.plotting.marching_tetrahedra(first, second, third, scores, level)` returns the triangles of a level set of a three-dimensional grid score, and `crosses_level(scores, level)` tests whether the grid scores reach the level.
-Marching tetrahedra splits each grid cube into six tetrahedra and interpolates linearly along the edges that cross the level, so the triangles lie exactly on the plane of an affine score.
+Marching tetrahedra splits each grid cube into six tetrahedra and interpolates linearly along the edges that cross the level.
+The triangles therefore lie exactly on the plane of an affine score.
 The surrogate boundary plots and the SSO candidate-region plots share these functions.
 
 `colormap_viridis` and `colormap_cmocean` return ordered red, green, and blue (RGB) rows with shape `(n_levels, 3)`, normalized to [0, 1].

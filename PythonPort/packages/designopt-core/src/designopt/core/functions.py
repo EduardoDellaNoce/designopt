@@ -1,7 +1,8 @@
 """Evaluate user functions with one design sample per array row.
 
-Call a function with the complete sample matrix or separately with each row. Validate returned
-row counts and finite values so outputs remain paired with their input samples.
+The module calls a function with the complete sample matrix or separately with each row. It
+validates returned row counts and finite values, so outputs remain paired with their input
+samples.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -25,9 +26,10 @@ def evaluate_samples(
 ) -> FloatArray:
     """Evaluate a function with the full design matrix or separately with each sample.
 
-    Adjust output shapes so each result row remains paired with its input design. Calling the
-    function once with all rows is vectorized evaluation; per-row evaluation calls it separately.
-    This interface does not require any particular implementation inside the supplied function.
+    The function adjusts output shapes, so each result row remains paired with its input
+    design. Calling the function once with all rows is vectorized evaluation; per-row
+    evaluation calls it separately. This interface does not require any particular
+    implementation inside the supplied function.
 
     The supplied function is a callback: this evaluator invokes it on the caller's behalf.
     Promoting a response vector to a column adds an axis of length one, called a singleton
@@ -59,9 +61,9 @@ def evaluate_samples(
     Raises
     ------
     ValueError
-        If the samples are invalid, the function returns a mismatched number of rows, any
-        returned value is nonfinite (NaN or infinite), or an empty per-row batch has no
-        declared output dimensions.
+        If the samples are invalid, or the function returns a mismatched number of rows. Also
+        if any returned value is nonfinite (NaN or infinite). Also if an empty per-row batch
+        has no declared output dimensions.
     TypeError
         If the function is not callable or vectorized is not Boolean.
 

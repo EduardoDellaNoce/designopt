@@ -1,8 +1,9 @@
 """Capture declared model inputs and preserve configured collaborator behavior.
 
-Copy supported configuration values, exclude undeclared runtime properties, and mark
-unknown executable state as unverifiable. Optional declarations identify inputs that affect
-results. Counters and caches therefore need not invalidate a model's own calculation.
+The module copies supported configuration values, excludes undeclared runtime properties,
+and marks unknown executable state as unverifiable. Optional declarations identify inputs
+that affect results. Counters and caches therefore need not invalidate a model's own
+calculation.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -57,15 +58,16 @@ def capture_configuration(value: object) -> ConfigurationCapture:
 
     Notes
     -----
-    Traverse supported containers and frozen value records. Never infer configuration
-    from arbitrary object properties. Array fingerprints avoid retaining another large
-    model array. Limit traversal to 4,096 values and 16 nested levels.
+    The function traverses supported containers and frozen value records. It never infers
+    configuration from arbitrary object properties. Array fingerprints avoid retaining
+    another large model array. Traversal is limited to 4,096 values and 16 nested levels.
     A complete declaration must exclude runtime counters and caches while including all
     result-affecting inputs. It cannot certify hidden state in nested callbacks.
-    Preserve concrete scalar, container, and frozen-record types in each description.
+    Each description preserves concrete scalar, container, and frozen-record types.
     Equal numerical values can select different model behavior when their types differ.
-    Preserve NaN sign and payload bits in ordinary floating-point scalar layouts. Wider
-    layouts can contain padding; their NaN evidence remains unverifiable.
+    Each description also preserves NaN sign and payload bits in ordinary floating-point
+    scalar layouts. Wider layouts can contain padding; their NaN evidence remains
+    unverifiable.
     Weak class tokens distinguish classes with the same module and qualified name. Tokens
     contain strings, retain no live classes, and support serialization. Their identity applies
     only within this process. Captures restored in another process remain unverifiable.
@@ -355,12 +357,17 @@ def _clone(value: object, depth: int) -> object:
     Returns
     -------
     object
-        Exact-class declared clone; a copied ``dict``, ``list``, ``tuple``,
-        ``MappingProxyType``, or core read-only mapping of the same concrete type; or an
-        independent read-only copy of a plain NumPy array. An object array (data type
-        ``object``) copies each element by these same rules, and a structured array that holds
-        objects copies each named field by these same rules. Every other value, including a
-        subclass of a supported container, is the same borrowed object.
+        One of these results:
+
+        - an exact-class declared clone;
+        - a copied ``dict``, ``list``, ``tuple``, ``MappingProxyType``, or core read-only
+          mapping of the same concrete type;
+        - an independent read-only copy of a plain NumPy array.
+
+        An object array (data type ``object``) copies each element by these same rules, and a
+        structured array that holds objects copies each named field by these same rules. Every
+        other value, including a subclass of a supported container, is the same borrowed
+        object.
 
     Raises
     ------

@@ -139,15 +139,15 @@ class MappingResult(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate optional measure matrices and store independent snapshots.
 
-        No input arguments. Read ``performance``, ``physical_feasibility``, and opaque
-        ``metadata`` from this record.
+        No input arguments. The method reads ``performance``, ``physical_feasibility``, and
+        opaque ``metadata`` from this record.
 
         Returns
         -------
         None
-            Keep absent groups as ``None``. Store supplied groups as read-only real matrices
-            with a shared sample count. Invalid ranks, NaN, or unequal row counts raise
-            ``ValueError``. Metadata remains the original object.
+            The method keeps absent groups as ``None`` and stores supplied groups as read-only
+            real matrices with a shared sample count. Invalid ranks, NaN, or unequal row counts
+            raise ``ValueError``. Metadata remains the original object.
 
         Notes
         -----
@@ -277,14 +277,15 @@ class CallableMapping:
     def __post_init__(self) -> None:
         """Validate callbacks and normalize parameter-mode names.
 
-        No input arguments. Read ``system_function``, optional ``feasibility_function``,
-        ``parameter_mode``, and optional ``feasibility_parameter_mode`` from this mapping.
+        No input arguments. The method reads ``system_function``, optional
+        ``feasibility_function``, ``parameter_mode``, and optional
+        ``feasibility_parameter_mode`` from this mapping.
 
         Returns
         -------
         None
-            Store accepted modes in lower case. Noncallable functions or nontext modes raise
-            ``TypeError``. Unknown modes raise ``ValueError``.
+            The method stores accepted modes in lower case. Noncallable functions or nontext
+            modes raise ``TypeError``. Unknown modes raise ``ValueError``.
 
         Notes
         -----
@@ -381,10 +382,10 @@ class CallableMapping:
             signals. Absent groups remain None. The metadata is the metadata of the converted
             system result: the third tuple entry or the record's metadata, or None for a bare
             array. When the separate feasibility function runs, the metadata is a
-            :class:`CallableMappingMetadata` that holds this system metadata and the auxiliary
-            output of the feasibility function, or None when it returns a bare array. When the
-            system function supplies the feasibility group, or no feasibility source is
-            configured, the converted system result is returned unchanged.
+            :class:`CallableMappingMetadata`. It holds this system metadata and the auxiliary
+            output of the feasibility function, or None when that function returns a bare
+            array. When the system function supplies the feasibility group, or no feasibility
+            source is configured, the converted system result is returned unchanged.
 
         Raises
         ------
@@ -505,8 +506,8 @@ def coerce_mapping_result(value: object, n_sample: int, *, finite: bool = False)
     -----
     Converting supported result forms to one required type is coercion. The shape checks keep
     each response row paired with the design that produced it. A bare array is the performance
-    group because a mapping always has that group first, as a single-output mapping
-    function does. A deficit record is rejected because deficits are not raw measures.
+    group, because a mapping always has that group first. A deficit record is rejected because
+    deficits are not raw measures.
     """
     if isinstance(value, MappingResult):
         for name, array in (
@@ -584,7 +585,7 @@ def _coerce_feasibility_result(
 def _repeat_default(
     value: object | None, n_sample: int, name: str, *, finite: bool = False
 ) -> FloatArray | None:
-    """Repeat a real default row without NaN. Preserve an absent default as ``None``.
+    """Repeat a real default row without NaN. An absent default stays ``None``.
 
     Parameters
     ----------
@@ -819,14 +820,15 @@ class SurrogateMapping:
     def __post_init__(self) -> None:
         """Validate trusted ranges and store independent, read-only range arrays.
 
-        No input arguments. Read optional ``performance_trusted_range`` and
+        No input arguments. The method reads optional ``performance_trusted_range`` and
         ``feasibility_trusted_range`` from this mapping.
 
         Returns
         -------
         None
-            Store each supplied range as a real ``(2, n_dimensions)`` matrix without NaN.
-            Invalid shapes or complex values raise ``ValueError``. Keep absent ranges as None.
+            The method stores each supplied range as a real ``(2, n_dimensions)`` matrix
+            without NaN. Invalid shapes or complex values raise ``ValueError``. Absent ranges
+            stay None.
 
         Notes
         -----
@@ -844,12 +846,12 @@ class SurrogateMapping:
 
         For each measure matrix with a model, the mapping runs four steps:
 
-        1. Mark the designs inside the trusted range of the model, or every design without a
-           range. This step uses only the design coordinates.
-        2. Predict the marked designs only. When none is marked, predict a zero-row query, so
-           that the model declares its measure width.
-        3. Require finite real predictions with one row per predicted design.
-        4. Give each design outside the range ``+inf`` in every measure column.
+        1. It marks the designs inside the trusted range of the model, or every design without
+           a range. This step uses only the design coordinates.
+        2. It predicts the marked designs only. When none is marked, it predicts a zero-row
+           query, so that the model declares its measure width.
+        3. It requires finite real predictions with one row per predicted design.
+        4. It gives each design outside the range ``+inf`` in every measure column.
 
         Parameters
         ----------
@@ -867,8 +869,9 @@ class SurrogateMapping:
         Raises
         ------
         ValueError
-            If prediction values are nonreal or nonfinite, row counts differ from the predicted
-            designs, or a trusted range does not have one column per design variable.
+            If prediction values are nonreal or nonfinite, or row counts differ from the
+            predicted designs. Also if a trusted range does not have one column per design
+            variable.
 
         Notes
         -----
@@ -1070,8 +1073,9 @@ class FixedVariableMapping:
     Raises
     ------
     ValueError
-        If ``n_dimension`` is not a positive integer, an index is not a nonnegative integer,
-        outside the design, or repeated, or the values are not finite with one per index.
+        If ``n_dimension`` is not a positive integer. Also if an index is not a nonnegative
+        integer, lies outside the design, or is repeated. Also if the values are not finite or
+        do not number one per index.
     """
 
     mapping: BottomUpMapping
@@ -1082,14 +1086,15 @@ class FixedVariableMapping:
     def __post_init__(self) -> None:
         """Validate the full design width and the fixed-variable indices and values.
 
-        No input arguments. Read ``n_dimension``, ``fixed_indices``, and ``fixed_values``
-        from this mapping. The underlying ``mapping`` remains borrowed.
+        No input arguments. The method reads ``n_dimension``, ``fixed_indices``, and
+        ``fixed_values`` from this mapping. The underlying ``mapping`` remains borrowed.
 
         Returns
         -------
         None
-            Store integer index and real value vectors of equal length. Invalid widths,
-            repeated or out-of-range indices, and nonfinite values raise ``ValueError``.
+            The method stores integer index and real value vectors of equal length. Invalid
+            widths, repeated or out-of-range indices, and nonfinite values raise
+            ``ValueError``.
 
         Notes
         -----
@@ -1425,9 +1430,9 @@ class ContinuousVariableMapping:
     Raises
     ------
     ValueError
-        If a parameter-point vector is not finite and strictly increasing, ``fixed_points``
-        has the wrong length or nonfinite entries, one location has contradictory fixed
-        values, or a variable has neither free nor fixed points.
+        If a parameter-point vector is not finite and strictly increasing. Also if
+        ``fixed_points`` has the wrong length or nonfinite entries. Also if one location has
+        contradictory fixed values, or a variable has neither free nor fixed points.
     """
 
     system_function: FunctionalDesignMapping | Callable[[FunctionalDesignBatch], object]
@@ -1441,22 +1446,23 @@ class ContinuousVariableMapping:
     def __post_init__(self) -> None:
         """Prepare free interpolation locations and consistent fixed support points.
 
-        No input arguments. Read ``parameter_points``, optional ``fixed_points``, and
-        ``interpolation_options`` from this mapping.
+        No input arguments. The method reads ``parameter_points``, optional ``fixed_points``,
+        and ``interpolation_options`` from this mapping.
 
         Returns
         -------
         None
-            Store finite real location vectors, fixed location/value pairs, and a copied
-            option dictionary. Invalid grids, missing support, or conflicting fixed values
-            raise ``ValueError``. No system response or interpolator is evaluated here.
+            The method stores finite real location vectors, fixed location/value pairs, and a
+            copied option dictionary. Invalid grids, missing support, or conflicting fixed
+            values raise ``ValueError``. No system response or interpolator is evaluated here.
 
         Notes
         -----
-        Free locations must increase strictly. Sort and merge equal fixed locations only when
-        their values agree exactly. Remove free locations covered by a fixed point, so one
-        location cannot expose two independent design values. Each variable must retain at
-        least one free or fixed point. An interpolator can impose further requirements.
+        Free locations must increase strictly. The method sorts and merges equal fixed
+        locations only when their values agree exactly. It removes free locations covered by a
+        fixed point, so one location cannot expose two independent design values. Each
+        variable must retain at least one free or fixed point. An interpolator can impose
+        further requirements.
         """
         points = tuple(as_vector(value, name="parameter_points") for value in self.parameter_points)
         if not points or any(np.any(np.diff(value) <= 0.0) for value in points):
@@ -1590,9 +1596,9 @@ class ContinuousVariableMapping:
         Parameters
         ----------
         system_function : FunctionalDesignMapping or callable
-            Evaluate a batch of functional designs. Each design is a tuple containing one
-            generated interpolation function per functional variable. Return one measure
-            row per design in each supplied output, as described by
+            Function that evaluates a batch of functional designs. Each design is a tuple
+            containing one generated interpolation function per functional variable. It
+            returns one measure row per design in each supplied output, as described by
             :class:`FunctionalDesignMapping`.
         base_variable_bounds : array_like
             Finite, ordered location bounds (lower <= upper) of shape ``(2,
@@ -1622,12 +1628,12 @@ class ContinuousVariableMapping:
         Raises
         ------
         ValueError
-            If a bound matrix does not have shape ``(2, n_functional_variables)``, the
-            location bounds are not finite and ordered, an equal-endpoint location domain
-            requests more than one free node, the value bounds are reversed or contain NaN,
-            the initial design lies outside the value bounds, a node count is not a positive
-            integer, the fixed points are invalid, or a component index lies outside the
-            functional variables.
+            If a bound matrix does not have shape ``(2, n_functional_variables)``. Also if the
+            location bounds are not finite and ordered. Also if an equal-endpoint location
+            domain requests more than one free node. Also if the value bounds are reversed or
+            contain NaN, or the initial design lies outside the value bounds. Also if a node
+            count is not a positive integer or the fixed points are invalid. Also if a
+            component index lies outside the functional variables.
 
         Notes
         -----

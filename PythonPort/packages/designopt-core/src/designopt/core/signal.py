@@ -6,9 +6,9 @@ the documented initial values and endpoint behavior. A :class:`FilterState` cont
 recurrence over a later chunk of the same signal.
 
 Supported numeric domain: ordinary engineering magnitudes in double precision. The filters use
-their plain formulas: each time ratio divides by the time
-constant first, and Spencer smoothing applies predivided weights. An output that is not finite
-raises ValueError that names its sample.
+their plain formulas. Each time ratio divides by the time constant first, and Spencer
+smoothing applies predivided weights. An output that is not finite raises ValueError that
+names its sample.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -67,14 +67,14 @@ class FilterState:
     def __post_init__(self) -> None:
         """Validate scalar fields needed to continue a filter recurrence.
 
-        No input arguments. Read ``value``, ``signal_value``, ``time``, and ``time_constant``
-        from this state record.
+        No input arguments. The method reads ``value``, ``signal_value``, ``time``, and
+        ``time_constant`` from this state record.
 
         Returns
         -------
         None
-            Store built-in finite real floats. Invalid scalars or a nonpositive time
-            constant raise ``ValueError``.
+            The method stores built-in finite real floats. Invalid scalars or a nonpositive
+            time constant raise ``ValueError``.
 
         Notes
         -----
@@ -194,7 +194,7 @@ def low_pass_filter_first_order(
     """Smooth a signal with a first-order low-pass filter.
 
     Implicit trapezoidal integration supports irregular sample times. By default, the filter
-    starts from the first signal value, and the effective time constant is the larger of
+    starts from the first signal value. The effective time constant is the larger of
     ``filter_time_constant`` and the largest sample interval, so a smaller requested value is
     replaced. Options set a known initial value, refuse a too-small time constant, or continue
     the recurrence of a previous signal chunk.
@@ -234,17 +234,17 @@ def low_pass_filter_first_order(
     TypeError
         If ``continuation`` is not a FilterState or None, or ``return_state`` is not Boolean.
     ValueError
-        If ``filter_time_constant`` is not positive and finite, the signal and times are
-        invalid, ``time_constant_policy`` is unknown, ``initial_value`` is not a finite real
-        scalar, the ``"error"`` policy rejects the requested constant, the continued times do
-        not advance or contain an interval larger than the saved constant, or a filtered value
-        is not finite.
+        If ``filter_time_constant`` is not positive and finite, or the signal and times are
+        invalid. Also if ``time_constant_policy`` is unknown, ``initial_value`` is not a finite
+        real scalar, or the ``"error"`` policy rejects the requested constant. Also if the
+        continued times do not advance or contain an interval larger than the saved constant.
+        Also if a filtered value is not finite.
 
     Notes
     -----
     The implicit trapezoidal recurrence solves ``tau * y' + y = signal`` from the initial
     value ``y[0]``. For a step ``h``, let ``r = (h / tau) / 2`` and ``w = r / (1 + r)``. Each
-    output is ``(1 - 2 * w) * y_previous + w * (signal + signal_previous)``, which equals
+    output is ``(1 - 2 * w) * y_previous + w * (signal + signal_previous)``. This equals
     ``((1 - r) * y_previous + r * (signal + signal_previous)) / (1 + r)``. The ratio divides
     by ``tau`` before halving, so the product ``2 * tau`` is never formed. That product can
     overflow to infinity and turn a finite ratio into zero.
@@ -258,9 +258,8 @@ def low_pass_filter_first_order(
     the recurrence stays bounded for every positive ``tau``. The clamp therefore prevents this
     sign alternation, not instability. The bound ``tau >= h`` is conservative, because
     ``tau >= h / 2`` already keeps the weight nonnegative. For example, on a grid with
-    bound. For example, on a grid with spacing 0.1, the requested constants 0.01 and 0.1 give
-    the same output. The ``"error"`` policy refuses this silent change of the filter
-    dynamics.
+    spacing 0.1, the requested constants 0.01 and 0.1 give the same output. The ``"error"``
+    policy refuses this silent change of the filter dynamics.
 
     A continuation prepends the saved sample to the new chunk and keeps the saved time
     constant, so the filter dynamics do not change between chunks. A new interval larger than
@@ -414,10 +413,10 @@ def derivative_with_low_pass_filter(
 ) -> FloatArray | tuple[FloatArray, FilterState]:
     """Calculate a filtered derivative of a sampled signal.
 
-    Estimate the initial derivative from actual sample coordinates, then integrate the
-    first-order derivative-filter equation with trapezoidal updates. Options set a known
-    initial derivative, refuse a too-small time constant, or continue the recurrence of a
-    previous signal chunk.
+    The function estimates the initial derivative from actual sample coordinates, then
+    integrates the first-order derivative-filter equation with trapezoidal updates. Options
+    set a known initial derivative, refuse a too-small time constant, or continue the
+    recurrence of a previous signal chunk.
 
     The initial evaluation coordinates form a finite-difference stencil: the points whose
     weighted values approximate a derivative. Using their actual locations preserves the
@@ -460,12 +459,12 @@ def derivative_with_low_pass_filter(
     TypeError
         If ``continuation`` is not a FilterState or None, or ``return_state`` is not Boolean.
     ValueError
-        If ``startup_polynomial_degree`` is not a positive integer,
-        ``filter_time_constant`` is not positive and finite, the signal and times are invalid,
-        ``time_constant_policy`` is unknown, ``initial_derivative`` is not a finite real
-        scalar, the ``"error"`` policy rejects the requested constant, the continued times do
-        not advance or contain an interval larger than the saved constant, or a derivative is
-        not finite.
+        If ``startup_polynomial_degree`` is not a positive integer, or
+        ``filter_time_constant`` is not positive and finite. Also if the signal and times are
+        invalid, ``time_constant_policy`` is unknown, or ``initial_derivative`` is not a finite
+        real scalar. Also if the ``"error"`` policy rejects the requested constant. Also if the
+        continued times do not advance or contain an interval larger than the saved constant.
+        Also if a derivative is not finite.
 
     Notes
     -----
@@ -473,7 +472,6 @@ def derivative_with_low_pass_filter(
     their actual coordinates. Its weights sum to zero, so the first sample value is subtracted
     from the initial samples before the weights apply. This keeps the exact result and removes
     a large constant offset, which otherwise cancels with large rounding error.
-    ``polyfit`` of full degree on the same centered values gives the same polynomial.
 
     Subsequent values solve ``tau * d' + d = function'`` with an implicit trapezoidal
     recurrence and piecewise-linear function increments. For a step ``h``, let
@@ -483,8 +481,9 @@ def derivative_with_low_pass_filter(
     retains its constant derivative on irregular grids, subject to floating-point error. The
     weight ``(1 - r) / (1 + r)`` of the previous derivative uses the same clamp
     ``tau >= max(h)`` as :func:`low_pass_filter_first_order`. The clamp keeps this weight at
-    or above ``1/3`` and so prevents a homogeneous transient (the part set by the initial
-    derivative) that alternates sign from sample to sample; it is not needed for stability.
+    or above ``1/3``. It thereby prevents a homogeneous transient (the part set by the initial
+    derivative) that alternates sign from sample to sample. The clamp is not needed for
+    stability.
 
     A continuation prepends the saved sample to the new chunk and keeps the saved time
     constant, as in :func:`low_pass_filter_first_order`. Derivatives that leave the float64
@@ -538,7 +537,8 @@ def derivative_with_low_pass_filter(
 def spencer_smoothing(signal_values: object) -> FloatArray:
     """Smooth a signal with Spencer's 15-point rule and Savitzky--Golay edge filters.
 
-    Preserve the first and last three samples. The edge filters use quadratic polynomial fits.
+    The function preserves the first and last three samples. The edge filters use quadratic
+    polynomial fits.
 
     Parameters
     ----------
@@ -568,9 +568,8 @@ def spencer_smoothing(signal_values: object) -> FloatArray:
     Each rule is one dot product of a predivided weight vector with the individual samples:
     ``[-3, 12, 17, 12, -3] / 35`` at the edges and ``[-3, -6, -5, 3, 21, 46, 67, 74, 67, 46,
     21, 3, -5, -6, -3] / 320`` in the interior. This is the textbook form of the filter. The
-    weights of each rule sum to one, so every
-    partial sum stays near the size of the samples; integer weights applied before the final
-    division could overflow for large finite samples.
+    weights of each rule sum to one, so every partial sum stays near the size of the samples.
+    Integer weights applied before the final division could overflow for large finite samples.
     """
 
     signal = as_vector(signal_values, name="signal_values")
@@ -723,9 +722,9 @@ def _select_time_constant(
 
     Notes
     -----
-    A continuation keeps the saved
-    constant, because the earlier chunks already used it, and the recurrence cannot revise
-    that history. A larger interval therefore raises instead of changing the constant.
+    A continuation keeps the saved constant, because the earlier chunks already used it, and
+    the recurrence cannot revise that history. A larger interval therefore raises instead of
+    changing the constant.
     """
     if policy not in ("clamp", "error"):
         raise ValueError("time_constant_policy must be 'clamp' or 'error'")

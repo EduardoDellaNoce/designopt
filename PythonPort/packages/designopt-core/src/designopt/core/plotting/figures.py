@@ -1,8 +1,8 @@
 """Format individual figures and export graphics in portable formats.
 
-Apply text, size, legend, and view controls to caller-supplied objects. Temporary output files
-preserve completed destinations when rendering fails. Saved property values restore views after
-animation or export.
+The functions apply text, size, legend, and view controls to caller-supplied objects.
+Temporary output files preserve completed destinations when rendering fails. Saved property
+values restore views after animation or export.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -53,8 +53,9 @@ def style_axes(axes: Axes, *, font_size: float = 11.0, grid: bool = True) -> Axe
 
     Notes
     -----
-    Set tick and x/y label sizes to ``font_size`` and the title size to ``font_size + 1``.
-    Apply the optional translucent grid (opacity 0.25) and resize existing legend text.
+    The function sets tick and x/y label sizes to ``font_size`` and the title size to
+    ``font_size + 1``. It applies the optional translucent grid (opacity 0.25) and resizes
+    existing legend text.
     """
     axes.tick_params(labelsize=font_size)
     axes.xaxis.label.set_fontsize(font_size)
@@ -180,8 +181,8 @@ def format_figure_text(
         Returns
         -------
         None
-            Modify ``text`` in place. Read the selected interpreter and minimum-size policy
-            from the enclosing formatting call.
+            The method modifies ``text`` in place. It reads the selected interpreter and
+            minimum-size policy from the enclosing formatting call.
         """
         text.set_fontsize(max(float(text.get_fontsize()), size) if use_minimum_font_size else size)
         text.set_parse_math(normalized_interpreter != "none")
@@ -214,7 +215,8 @@ def legend_valid(
 ) -> Legend | None:
     """Create a legend from attached graphics objects (Matplotlib artists) with nonempty labels.
 
-    Discard absent or removed graphics objects so the legend represents visible entries.
+    The function discards absent or removed graphics objects, so the legend represents
+    visible entries.
 
     Parameters
     ----------
@@ -237,8 +239,9 @@ def legend_valid(
 
     Notes
     -----
-    Omit detached artists, ``None`` artists, and empty labels; a detached artist no longer
-    belongs to a figure. Pass ``legend_options`` to :meth:`matplotlib.axes.Axes.legend`.
+    The function omits detached artists, ``None`` artists, and empty labels. A detached artist
+    no longer belongs to a figure. It passes ``legend_options`` to
+    :meth:`matplotlib.axes.Axes.legend`.
     """
 
     if len(handles) != len(labels):
@@ -380,7 +383,7 @@ def save_figure(
 ) -> tuple[Path, ...]:
     """Save a caller-supplied figure in one or more portable formats.
 
-    Render every format to temporary files before replacing any destination.
+    The function renders every format to temporary files before replacing any destination.
     A handled rendering failure preserves prior destinations.
 
     Parameters
@@ -461,10 +464,11 @@ def save_print_figure(
     eps_bounding_box: str = "tight",
     figure_options: Mapping[str, object] | None = None,
 ) -> tuple[Path, ...]:
-    """Save a figure using a portable set of export controls.
+    """Save a figure using a portable set of print controls.
 
-    Validate controls before changing the figure. Successful exports retain the selected
-    figure settings. A failed export restores the figure settings; the Notes give the details.
+    The function validates controls before changing the figure. Successful exports retain the
+    selected figure settings. A failed export restores the figure settings; the Notes give the
+    details.
 
     Parameters
     ----------
@@ -513,9 +517,9 @@ def save_print_figure(
     -----
     Print controls for renderer, content type, page layout, paper-position mode,
     EPS language level, EPS preview, EPS color space, and black-and-white EPS output
-    (``eps-b&w``) have no counterpart in the Matplotlib export interface, so this function does
-    not offer them. For grayscale EPS output, give the artists gray colors and request
-    ``"eps"``. Matplotlib format, DPI, bounding-box and EPS orientation controls affect the
+    (``eps-b&w``) have no counterpart in the Matplotlib export interface. This function
+    therefore does not offer them. For grayscale EPS output, give the artists gray colors and
+    request ``"eps"``. Matplotlib format, DPI, bounding-box and EPS orientation controls affect the
     exported file. Reopenable figure files and Enhanced Metafile (EMF) saved files are intentionally
     not created.
 
@@ -701,8 +705,9 @@ def save_gif_video_3d_azimuth_rotation(
 ) -> Path | tuple[Path, ...]:
     """Save one full azimuth rotation of a 3-D axes as an animated image, a video, or both.
 
-    The animated image uses the Graphics Interchange Format (GIF). Capture successive camera
-    views within the frame limit. Restore the caller's view after success or failure.
+    The animated image uses the Graphics Interchange Format (GIF). The function captures
+    successive camera views within the frame limit and restores the caller's view after
+    success or failure.
 
     Parameters
     ----------
@@ -752,9 +757,9 @@ def save_gif_video_3d_azimuth_rotation(
     :func:`designopt.core.io.outputs.staged_output_files`.
 
     The frame count is ``round(duration * frames_per_second)``. Frame ``k`` uses azimuth
-    ``start + 360 * k / frame_count`` degrees, so the last frame stops one step before the
-    start view and a looping animation does not repeat a frame. The view keeps the original
-    roll and vertical axis.
+    ``start + 360 * k / frame_count`` degrees. The last frame therefore stops one step before
+    the start view, and a looping animation does not repeat a frame. The view keeps the
+    original roll and vertical axis.
 
     The GIF option names are case-insensitive. ``LoopCount`` (or
     ``loop``) sets the repeat count, and an infinite count becomes 0, which loops forever.

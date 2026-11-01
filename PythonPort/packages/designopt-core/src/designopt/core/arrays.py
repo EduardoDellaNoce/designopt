@@ -169,9 +169,9 @@ def _immutable_values_equal(left: object, right: object) -> bool:
 
     Notes
     -----
-    Array equality returns one Boolean per element. Compare all array entries explicitly to
-    avoid treating that Boolean array as a single true/false value. Functions compare as the
-    same Python object, and corresponding NaNs compare as unavailable markers.
+    Array equality returns one Boolean per element. The function compares all array entries
+    explicitly, to avoid treating that Boolean array as a single true/false value. Functions
+    compare as the same Python object, and corresponding NaNs compare as unavailable markers.
     """
 
     if callable(left) or callable(right):
@@ -234,8 +234,8 @@ def snapshot_value(value: object) -> object:
     -------
     object
         Arrays become independent, read-only copies. Mappings become read-only mappings.
-        Sequences become tuples. Sets become frozensets, and bytearrays become bytes. Copy
-        nested supported containers recursively. Other objects, including supplied
+        Sequences become tuples. Sets become frozensets, and bytearrays become bytes. Nested
+        supported containers are copied recursively. Other objects, including supplied
         functions, retain their identity.
 
     Notes
@@ -333,14 +333,16 @@ class ImmutableArrayRecord:
     def __post_init__(self) -> None:
         """After validation, copy each declared record field and its nested supported values.
 
-        No input arguments. Read the fields of this dataclass instance after its initializer
-        or subclass validation finishes. A dataclass field is a named value in a record class.
+        No input arguments. The method reads the fields of this dataclass instance after its
+        initializer or subclass validation finishes. A dataclass field is a named value in a
+        record class.
 
         Returns
         -------
         None
-            Replace supported field values with independent, read-only snapshots in place.
-            Fields with metadata ``{"immutable": "opaque"}`` retain their original objects.
+            The method replaces supported field values with independent, read-only snapshots
+            in place. Fields with metadata ``{"immutable": "opaque"}`` retain their original
+            objects.
 
         Notes
         -----
@@ -486,7 +488,7 @@ def as_float_array(value: object, *, name: str, ndim: int | None = None) -> Floa
     Notes
     -----
     Complex entries in object arrays and complex values with zero imaginary components are also
-    rejected, because a silent drop of the imaginary part would change the data. Real object
+    rejected. A silent drop of the imaginary part would change the data. Real object
     arrays use NumPy's numeric conversion rules. Callers must reject NaN and infinity when
     their input rules require finite values.
     """
@@ -512,9 +514,9 @@ def as_integer_array(
 ) -> IntArray:
     """Check real integer values before converting them to signed 64-bit integers.
 
-    Conversion to a required type is type coercion. Validate the original values before
-    coercion, so fractional values cannot silently become different indices and large values
-    cannot overflow. NumPy may reuse existing int64 storage; the returned array is not
+    Conversion to a required type is type coercion. The function validates the original
+    values before coercion, so fractional values cannot silently become different indices and
+    large values cannot overflow. NumPy may reuse existing int64 storage; the returned array is not
     guaranteed to be an independent copy.
 
     Parameters
@@ -636,7 +638,7 @@ def as_output_group(value: object, n_sample: int, *, name: str, finite: bool = F
     An empty vector holds no value for any design, so its only consistent meaning is "no
     columns". The request supplies its row count. This rule is tested first, so ``[]`` has the
     same meaning for one design and for an empty batch. The orientation rules keep each row
-    paired with its design: a vector becomes a column only when its length equals the request
+    paired with its design. A vector becomes a column only when its length equals the request
     size, and a row only for one design. Signed infinities stay unless ``finite=True``; they
     are engineering response signals, while NaN is malformed data.
     """
@@ -733,9 +735,10 @@ def expand_row(value: object, size: int, *, name: str) -> FloatArray:
 
     Notes
     -----
-    Repeat scalars and single-entry arrays ``size`` times. Otherwise, require a one- or
-    two-dimensional value with exactly ``size`` entries. Flatten it in NumPy's default row-major
-    order: finish each row before starting the next row. An axis with one entry is a singleton
+    The function repeats scalars and single-entry arrays ``size`` times. Otherwise, it
+    requires a one- or two-dimensional value with exactly ``size`` entries. It flattens the
+    value in NumPy's default row-major order: each row finishes before the next row starts.
+    An axis with one entry is a singleton
     dimension. The returned vector can share input storage through a NumPy view. Writes through
     that view can change the input. Before changing it, make an independent copy.
     """

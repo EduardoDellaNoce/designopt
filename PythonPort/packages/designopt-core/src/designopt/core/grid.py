@@ -101,8 +101,7 @@ def compute_design_space_grid_value(
         output. Constraints return separate inequality and equality grids; an absent or
         zero-column equality group gives coordinates only. With two or three free dimensions,
         the grid axes follow ``numpy.meshgrid`` ``"xy"`` indexing. The first axis runs along
-        does: the first axis runs along the second free dimension and the second axis along
-        the first free dimension.
+        the second free dimension, and the second axis runs along the first free dimension.
     data : DesignSpaceGridData
         Flattened evaluated points, raw outputs with one sample per row, and metadata. The
         rows follow the flattened grid order.

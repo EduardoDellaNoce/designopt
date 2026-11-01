@@ -969,7 +969,7 @@ def test_error_logger_preserves_the_owned_identifier() -> None:
     Notes
     -----
     The raised ConsoleLoggingError and stream output must both contain the failure marker; the
-    exception also retains the colon-delimited identifier.
+    exception also retains the identifier in its ``diagnostic_identifier`` attribute.
 
     Regression: Logged errors must retain their owned identifier and formatted message.
     """

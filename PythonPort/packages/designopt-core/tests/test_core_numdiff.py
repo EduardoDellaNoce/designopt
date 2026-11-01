@@ -1115,7 +1115,8 @@ def test_large_constant_signal_has_zero_derivatives() -> None:
     Notes
     -----
     Without the subtraction of the value at each derivative sample, seven-point second-derivative
-    weights give up to about 3e-9 for a constant of 1e6, above the tolerance 1e-12.
+    weights give up to about 3e-9 for a constant of 1e6. This error is above the tolerance
+    1e-12.
 
     Regression: Constant signal offsets must not produce spurious second derivatives.
     """

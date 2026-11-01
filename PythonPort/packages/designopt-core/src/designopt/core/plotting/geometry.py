@@ -1,8 +1,8 @@
 """Plot convex hulls, circles, ellipses, ellipsoids, and shaded line intervals.
 
-Return Matplotlib graphics objects, called artists, attached to the supplied axes. Resolution
-controls determine the number of sampled vertices or surface points. Parametric coordinates and
-rotation matrices preserve the geometry during plotting.
+The functions return Matplotlib graphics objects, called artists, attached to the supplied
+axes. Resolution controls determine the number of sampled vertices or surface points.
+Parametric coordinates and rotation matrices preserve the geometry during plotting.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

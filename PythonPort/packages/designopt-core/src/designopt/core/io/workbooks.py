@@ -1,7 +1,8 @@
 """Read bounded Excel workbook data into design and measure matrices.
 
-Validate archive metadata and worksheet coordinates before loading cell rows. Coordinate checks
-limit rectangular expansion even when worksheet dimension metadata is absent or incorrect.
+The reader validates archive metadata and worksheet coordinates before it loads cell rows.
+Coordinate checks limit rectangular expansion even when worksheet dimension metadata is
+absent or incorrect.
 OpenPyXL and safe XML (Extensible Markup Language) parsing are optional dependencies loaded
 when workbook operations need them.
 
@@ -68,7 +69,8 @@ class _Workbook(Protocol):
     def close(self) -> None:
         """Release the workbook and its backing archive, if present.
 
-        No input arguments. Read resource ownership from the implementing workbook instance.
+        No input arguments. The method reads resource ownership from the implementing workbook
+        instance.
 
         Returns
         -------
@@ -112,15 +114,16 @@ class WorkbookModelData(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate sample matrices and require one name per column.
 
-        No input arguments. Read ``design_samples``, ``measure_samples``,
+        No input arguments. The method reads ``design_samples``, ``measure_samples``,
         ``design_variable_names``, and ``measure_names`` from this record.
 
         Returns
         -------
         None
-            Store independent, read-only real matrices of shapes ``(n_samples, n_design)``
-            and ``(n_samples, n_measure)``, with corresponding name tuples. Invalid ranks,
-            complex data, unequal row counts, or name-count mismatches raise ``ValueError``.
+            The method stores independent, read-only real matrices of shapes
+            ``(n_samples, n_design)`` and ``(n_samples, n_measure)``, with corresponding name
+            tuples. Invalid ranks, complex data, unequal row counts, or name-count mismatches
+            raise ``ValueError``.
 
         Notes
         -----
@@ -172,9 +175,10 @@ def read_workbook_model_data(
     limits : InputLimits or None, optional
         File, archive, worksheet, and cell-text limits. ``None`` selects ``InputLimits()``.
     workbook_loader : callable or None, optional
-        Load a workbook with the keyword arguments ``filename``, ``read_only=True``, and
-        ``data_only=True``. Return an object exposing ``worksheets`` and ``close()``.
-        The reader closes that object after success or failure. ``None`` uses OpenPyXL.
+        Function that loads a workbook with the keyword arguments ``filename``,
+        ``read_only=True``, and ``data_only=True``. It returns an object exposing
+        ``worksheets`` and ``close()``. The reader closes that object after success or
+        failure. ``None`` uses OpenPyXL.
 
     Returns
     -------
@@ -195,13 +199,17 @@ def read_workbook_model_data(
     -----
     In one-sheet mode, ``quantity_columns`` contains unique measure-column indices starting at
     zero for the first column; all remaining columns are design variables. With two sheets, the
-    first sheet contains designs and the second measures. Every cell is converted independently
-    to ``float``: real numbers keep their value, Python Booleans become 1.0 or 0.0, numeric text
-    is parsed by Python ``float`` (including ``inf`` and ``nan``), and complex, unparseable, or
-    empty cells become ``NaN``. Trailing wholly blank rows are removed, and short rows are padded
-    with ``NaN``.
+    first sheet contains designs and the second measures. Every cell is converted
+    independently to ``float``:
 
-    Without a supplied loader, import OpenPyXL only when this function is called. Install the
+    - real numbers keep their value;
+    - Python Booleans become 1.0 or 0.0;
+    - numeric text is parsed by Python ``float`` (including ``inf`` and ``nan``);
+    - complex, unparseable, or empty cells become ``NaN``.
+
+    Trailing wholly blank rows are removed, and short rows are padded with ``NaN``.
+
+    Without a supplied loader, the function imports OpenPyXL only when it is called. Install the
     ``designopt-core[io]`` extra to enable it. A supplied loader controls workbook creation at
     the file-reading boundary. Existing files still receive archive and coordinate checks.
 
@@ -483,8 +491,8 @@ def _xml_coordinate(value: str, limits: InputLimits) -> tuple[int, int]:
 
     Notes
     -----
-    Decode column letters as a base-26 positional value. Check bounds during decoding, before
-    constructing a rectangular worksheet or an arbitrarily large row integer.
+    The function decodes column letters as a base-26 positional value. It checks bounds during
+    decoding, before constructing a rectangular worksheet or an arbitrarily large row integer.
     """
     match = re.fullmatch(r"([A-Za-z]+)([1-9][0-9]*)", value)
     if match is None:
@@ -586,9 +594,9 @@ def preflight_workbook_worksheets(
     TypeError
         If ``limits`` is not an :class:`InputLimits`.
     ValueError
-        If archive or XML (Extensible Markup Language) metadata are invalid, a configured
-        limit is exceeded, or a numeric formula cell has a nonempty cached value that is not
-        a finite number.
+        If archive or XML (Extensible Markup Language) metadata are invalid, or a configured
+        limit is exceeded. Also if a numeric formula cell has a nonempty cached value that is
+        not a finite number.
     ImportError
         If the optional safe XML parser from ``designopt-core[io]`` is absent.
     OSError
@@ -596,10 +604,10 @@ def preflight_workbook_worksheets(
 
     Notes
     -----
-    Stream text entries before OpenPyXL creates its shared-string table or cell objects.
-    XML parsing still uses the archive byte limits. Phonetic annotations are excluded because
-    they do not form the resolved cell value. The bounded row iterator checks resolved values
-    again after loading.
+    The function streams text entries before OpenPyXL creates its shared-string table or cell
+    objects. XML parsing still uses the archive byte limits. Phonetic annotations are excluded
+    because they do not form the resolved cell value. The bounded row iterator checks resolved
+    values again after loading.
     """
     if not isinstance(limits, InputLimits):
         raise TypeError("limits must be InputLimits")
@@ -951,7 +959,7 @@ def _read_numeric_sheet(
 
 
 def _cell_to_float(value: object, *, maximum_text_length: int) -> float:
-    """Convert a cell to a floating-point value. Return NaN when the value cannot be parsed.
+    """Convert a cell to a floating-point value. NaN results when the value cannot be parsed.
 
     Converting an accepted cell value to the required numeric type is coercion. A failed
     conversion produces the unavailable-value marker NaN, meaning not-a-number.

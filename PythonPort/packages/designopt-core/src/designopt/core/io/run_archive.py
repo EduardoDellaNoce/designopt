@@ -258,9 +258,10 @@ class ConsoleLogging:
 
     Notes
     -----
-    Compare the configured severity threshold with each message severity before emitting it.
-    The selected Python logger also applies its own filters. Explicit streams receive the
-    formatted message directly. The error method raises even when emission is disabled.
+    The object compares the configured severity threshold with each message severity before
+    emitting it. The selected Python logger also applies its own filters. Explicit streams
+    receive the formatted message directly. The error method raises even when emission is
+    disabled.
     """
 
     severity_level_names = ("ALL", "TRACE", "DEBUG", "INFO", "WARN", "ERROR", "OFF")
@@ -437,8 +438,8 @@ class ConsoleLogging:
         Returns
         -------
         None
-            Emit an enabled warning message through :meth:`_emit`; otherwise do nothing.
-            This method logs a message; it does not use Python warning filters.
+            The method emits an enabled warning message through :meth:`_emit`; otherwise it
+            does nothing. It logs a message; it does not use Python warning filters.
 
         Notes
         -----
@@ -470,7 +471,8 @@ class ConsoleLogging:
         Returns
         -------
         None
-            No normal return. Raise ``ConsoleLoggingError`` even when error emission is disabled.
+            No normal return. The method raises ``ConsoleLoggingError`` even when error emission
+            is disabled.
 
         Raises
         ------
@@ -513,7 +515,7 @@ def _split_diagnostic_identifier(
     -------
     message, args, identifier : tuple
         When ``message`` is a colon-delimited identifier such as ``"pkg:id"`` and ``args``
-        starts with text, the second argument becomes the message, the rest become the
+        starts with text, the second argument becomes the message. The rest become the
         formatting arguments, and ``message`` becomes the identifier. Otherwise the inputs
         are returned unchanged with identifier None.
     """
@@ -798,10 +800,10 @@ def save_diary_files(
 
     Notes
     -----
-    Use the returned object as a context manager. This gives Python callers the same
-    result-folder and console-diary lifetime as the ``with`` block, while keeping
-    responsibility for closing streams and handlers explicit. Standard output, standard error,
-    and records sent to the configured logger are retained until the context exits.
+    Use the returned object as a context manager. This ties the result folder and the console
+    diary to the lifetime of the ``with`` block and keeps responsibility for closing streams
+    and handlers explicit. Standard output, standard error, and records sent to the configured
+    logger are retained until the context exits.
     """
 
     return RunArchive(
@@ -934,17 +936,18 @@ def create_run_directory(
 
     Notes
     -----
-    Returns ``root/RESULTS/folder_name/timestamp`` by default. An explicit results folder
+    The function returns ``root/RESULTS/folder_name/timestamp`` by default. An explicit results
+    folder
     gives ``results_folder/folder_name/timestamp``. Existing timestamps receive ``_001``,
     ``_002``, and subsequent collision suffixes.
 
     The root is resolved first and created if it is missing, so a link in the root path is
     accepted. An explicit results folder is resolved in the same way. Each later level is
-    checked and then created or reused one at a time. A level
-    that is a symbolic link or a Windows junction, a directory redirection, raises
-    ``ValueError`` before anything is written through it, also when the link target is
-    missing. This keeps every created directory inside the resolved root. It also matches
-    the cleanup rule of a failed :class:`RunArchive` entry, which checks its recorded parent.
+    checked and then created or reused one at a time. A level that is a symbolic link or a
+    Windows junction (a directory redirection) raises ``ValueError``. It does so before
+    anything is written through it, also when the link target is missing. This keeps every
+    created directory inside the resolved root. It also matches the cleanup rule of a failed
+    :class:`RunArchive` entry, which checks its recorded parent.
     """
 
     _validate_folder_name(folder_name)
@@ -1013,10 +1016,11 @@ def archive_files(
 
     Notes
     -----
-    Accept only relative names that remain inside the selected directory. Search folders are
-    tried in order, and the first folder that contains the file supplies it. A missing file
-    produces a logged warning and no destination path. ``shutil.copy2`` preserves source
-    metadata. Copy the prior archive and additions to a temporary tree before replacing Files.
+    The function accepts only relative names that remain inside the selected directory. Search
+    folders are tried in order, and the first folder that contains the file supplies it. A
+    missing file produces a logged warning and no destination path. ``shutil.copy2`` preserves
+    source metadata. The function copies the prior archive and additions to a temporary tree
+    before replacing ``Files``.
     The lock serializes updates so concurrent additions cannot replace each other's state.
     Stored stage and backup trees permit recovery when the next update follows an interruption.
     """
@@ -1063,8 +1067,9 @@ def _archive_files_transaction(
     Notes
     -----
     The lock permits only one update at a time. Temporary copies retain prior files for
-    recovery. Validate all requested destinations before copying. After a failed replacement,
-    restore the prior Files tree; a cleanup failure after commit emits a warning.
+    recovery. The function validates all requested destinations before copying. After a failed
+    replacement, it restores the prior ``Files`` tree. A cleanup failure after commit emits a
+    warning.
     """
     resolved_run_directory = run_directory.resolve(strict=True)
     archive_directory = run_directory / "Files"
@@ -1286,21 +1291,21 @@ def _validate_archive_lock_file(path: Path, stream: BinaryIO) -> None:
     Returns
     -------
     None
-        Return when the path and stream identify the same regular file with one hard link.
-        The file and stream remain unchanged.
+        The call returns only when the path and stream identify the same regular file with one
+        hard link. The file and stream remain unchanged.
 
     Raises
     ------
     ValueError
-        If the path is a symbolic link, a Windows path redirection (reparse point), not a
-        regular file, a file with more than one hard link, or a different file than the
+        If the path is a symbolic link or a Windows path redirection (reparse point). Also if
+        it is not a regular file, has more than one hard link, or is a different file than the
         opened stream.
 
     Notes
     -----
-    A link could redirect the lock to a file outside the run directory, and a second hard
-    link could let another path share the same lock state. Both would break the guarantee
-    that one lock file serializes one archive.
+    A link could redirect the lock to a file outside the run directory. A second hard link
+    could let another path share the same lock state. Both would break the guarantee that one
+    lock file serializes one archive.
     """
     metadata = path.lstat()
     descriptor_metadata = os.fstat(stream.fileno())

@@ -158,10 +158,10 @@ def _local_facet_projections(
 
     The projection adds the coordinate products ``d_i * n_i`` one coordinate at a time, in
     coordinate order. A matrix product can choose its summation order from the array size,
-    for example in blocked kernels, so its rounding can depend on the other rows of the call.
-    The fixed order makes each rounded projection a property of its own query row and facet.
-    A stored point therefore gets the same projection when it defines a plane position and
-    when it is classified later, in any batch.
+    for example in blocked kernels. Its rounding can then depend on the other rows of the
+    call. The fixed order makes each rounded projection a property of its own query row and
+    facet. A stored point therefore gets the same projection when it defines a plane position
+    and when it is classified later, in any batch.
 
     The loop runs over the coordinates only. Each pass multiplies and adds for every query row
     and facet at once, which is vectorization: one NumPy operation replaces a Python loop over
@@ -170,22 +170,20 @@ def _local_facet_projections(
     the NumPy sum along the coordinate axis. That sum adds contiguous values pairwise but adds
     strided values one after another, so its rounding depends on the memory layout. The
     products are therefore stored in row-major (C) order first. The allowance then does not
-    depend on the layout of the queries, references, or normals. Query rows are processed in
-    blocks of about 65,536 differences; a block always holds at least one query row, so one row
-    with more facet-coordinate differences forms its own block. The block bounds the temporary
-    memory and stays in a typical processor cache, so the repeated passes over the coordinates
-    read cached data. A nonfinite value is reported at the first facet in facet order, as a loop
-    over facets would report it.
+    depend on the layout of the queries, references, or normals. The function processes query
+    rows in blocks of about 65,536 differences. A block always holds at least one query row,
+    so one row with more facet-coordinate differences forms its own block. The block bounds the
+    temporary memory and stays in a typical processor cache, so the repeated passes over the
+    coordinates read cached data. A nonfinite value is reported at the first facet in facet
+    order, as a loop over facets would report it.
 
     Supported numeric domain: ordinary engineering magnitudes in double precision. A
     difference ``q - p`` that overflows gives an infinite or NaN projection. The function then
     raises instead of returning a NaN score and a false label. The allowance can be infinite or
-    NaN while the projection is finite: ``|q - p| @ |n|`` can overflow, and an infinite hull
+    NaN while the projection is finite. ``|q - p| @ |n|`` can overflow, and an infinite hull
     width times a zero normal component gives NaN. Only the automatic tolerance uses the
     allowance. A caller with an explicit tolerance therefore passes ``None``, and its finite
     deficit gives a correct label.
-    ``is_in_convex_hull_with_facet_normal``, which checks the automatic tolerance only when
-    ``Tolerance`` is empty.
     """
 
     n_queries, n_dimensions = queries.shape
@@ -240,8 +238,8 @@ def _require_finite_projections(projections: FloatArray, tolerances: FloatArray 
     Returns
     -------
     None
-        Return when projections and any supplied allowances are finite.
-        No array is changed. Otherwise raise the first ordered diagnostic below.
+        The call returns only when projections and any supplied allowances are finite.
+        No array is changed. Otherwise it raises the first ordered diagnostic below.
 
     Raises
     ------
@@ -253,7 +251,7 @@ def _require_finite_projections(projections: FloatArray, tolerances: FloatArray 
     Notes
     -----
     This is the report order of a loop over facets that checks each facet's projections and
-    then its allowances, so the diagnostic does not depend on the vectorized evaluation.
+    then its allowances. The diagnostic therefore does not depend on the vectorized evaluation.
     """
 
     projection_failed = ~np.isfinite(projections)
@@ -335,12 +333,12 @@ class ConvexPolytope(ImmutableArrayRecord):
 
     Classification measures each facet projection from the facet's first vertex. These local
     differences keep the rounding independent of a common translation of all coordinates. The
-    classification plane lies at the larger of two outward projections from that vertex: the
-    position of the stored plane, ``-(vertex @ normal + offset)``, and the largest projection
-    of a stored point. Every stored point therefore classifies inside by construction, also with
-    zero tolerance and in any batch, because each projection adds its coordinate products in a
-    fixed order. The two positions differ by at most the allowance, because the checks above
-    bound both residuals.
+    classification plane lies at the larger of two outward projections from that vertex. The
+    first is the position of the stored plane, ``-(vertex @ normal + offset)``. The second is
+    the largest projection of a stored point. Every stored point therefore classifies inside
+    by construction, also with zero tolerance and in any batch, because each projection adds
+    its coordinate products in a fixed order. The two positions differ by at most the
+    allowance, because the checks above bound both residuals.
 
     The checks are local: each facet plane must pass through its own vertices and keep every
     stored point inside. A facet set with a missing facet passes these checks, because each
@@ -361,14 +359,14 @@ class ConvexPolytope(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate hull data and place classification planes before copying the arrays.
 
-        No input arguments. Read ``points``, ``facets``, ``equations``, and ``measure``
-        from this hull record.
+        No input arguments. The method reads ``points``, ``facets``, ``equations``, and
+        ``measure`` from this hull record.
 
         Returns
         -------
         None
-            Store independent, read-only points ``(n_points, dimension)``, facet indices
-            ``(n_facets, dimension)``, equations ``(n_facets, dimension + 1)``, and one
+            The method stores independent, read-only points ``(n_points, dimension)``, facet
+            indices ``(n_facets, dimension)``, equations ``(n_facets, dimension + 1)``, and one
             classification-plane projection per facet.
 
         Raises
@@ -471,11 +469,11 @@ class ConvexPolytope(ImmutableArrayRecord):
     ) -> FloatArray:
         """Return the tolerance-adjusted deficit of every sample at every facet.
 
-        For each facet, subtract its first vertex and take the dot product with its outward
-        normal, perpendicular to that face. Then subtract the projection of the classification
-        plane, described in the class notes. For a unit normal, the result is the signed
-        outward distance from the plane. Nonunit normals scale it by their length. Subtract the
-        facet tolerance to get the facet deficit.
+        For each facet, the method subtracts its first vertex and takes the dot product with
+        its outward normal, perpendicular to that face. It then subtracts the projection of the
+        classification plane, described in the class notes. For a unit normal, the result is
+        the signed outward distance from the plane. Nonunit normals scale it by their length.
+        The method subtracts the facet tolerance to get the facet deficit.
 
         Parameters
         ----------
@@ -533,8 +531,8 @@ class ConvexPolytope(ImmutableArrayRecord):
     ) -> tuple[BoolArray, FloatArray]:
         """Classify sample points by their signed facet projections.
 
-        Compute the facet deficits of :meth:`facet_deficits`. A point lies inside when every
-        facet deficit is zero or negative.
+        The method computes the facet deficits of :meth:`facet_deficits`. A point lies inside
+        when every facet deficit is zero or negative.
 
         Parameters
         ----------
@@ -701,8 +699,8 @@ def compute_convex_hull(points: object) -> tuple[IntArray, float]:
 
     Notes
     -----
-    This entry point returns the facets and the measure as a tuple. Index zero
-    selects the first point.
+    This entry point returns a plain tuple with the facet indices and the measure of the hull
+    that :func:`convex_hull` builds. Index zero selects the first point.
     """
 
     hull = convex_hull(points)
@@ -727,8 +725,8 @@ def find_facet_reference_point_normal(
         Index matrix starting at zero for the first vertex with exactly ``n_dimensions``
         vertices per facet.
     face_point_preference : {"center", "vertex"}, default="center"
-        Use each facet centroid (mean vertex position) or its first indexed vertex as
-        reference point.
+        Whether the reference point is each facet centroid (mean vertex position) or its
+        first indexed vertex.
 
     Returns
     -------
@@ -739,8 +737,8 @@ def find_facet_reference_point_normal(
     Raises
     ------
     ValueError
-        If indices or the reference preference are invalid, a facet is degenerate, an edge
-        is zero or not finite, or a reference point or normal is not finite.
+        If indices or the reference preference are invalid, or a facet is degenerate. Also if
+        an edge is zero or not finite, or a reference point or normal is not finite.
 
     Notes
     -----
@@ -755,7 +753,6 @@ def find_facet_reference_point_normal(
     Each edge is divided by its largest absolute entry before its Euclidean norm is taken.
     The scaled entries lie in ``[-1, 1]``, so the squares cannot overflow or underflow, and an
     edge of length 1e200 or 1e-200 gets a unit direction.
-    function, whose ``vecnorm`` returns finite norms for such edges.
 
     The facet center is ``sum(x / n)`` over the ``n`` facet vertices. Dividing before summing
     keeps the center finite for vertices near the float64 limit, where ``sum(x) / n`` can
@@ -819,7 +816,8 @@ def find_convex_hull_facet_normal_inside(
 ) -> tuple[FloatArray, FloatArray, IntArray, float, FloatArray]:
     """Construct a hull and return its facet reference points and inward unit normals.
 
-    Also return the facet offsets that place each facet plane at the outermost input point.
+    The function also returns the facet offsets that place each facet plane at the outermost
+    input point.
 
     Parameters
     ----------
@@ -847,9 +845,10 @@ def find_convex_hull_facet_normal_inside(
 
     Notes
     -----
-    The mean of full-dimensional hull generators lies inside their convex hull. Compare
-    each facet normal with the vector from that mean to the facet reference. Reverse
-    outward-pointing normals so nonnegative projections identify the inward half-space.
+    The mean of full-dimensional hull generators lies inside their convex hull. The function
+    compares each facet normal with the vector from that mean to the facet reference. It
+    reverses outward-pointing normals, so nonnegative projections identify the inward
+    half-space.
     The mean is computed as ``sum(x / n)``, so it stays finite for points near the float64
     limit.
 
@@ -933,14 +932,13 @@ def is_in_convex_hull_with_facet_normal(
     TypeError
         If ``variant_score_policy`` is neither ``DeficitScoringPolicy`` nor ``None``.
     ValueError
-        If the arrays are not finite, the facet matrices differ in shape, the query width
-        differs, ``tolerance`` is negative or not finite, ``facet_offset`` is not one
-        nonnegative finite value per facet, or a facet projection is not finite. With an
-        omitted tolerance, also if the rounding allowance of a facet projection is not finite;
-        an explicit tolerance does not use that allowance. This
-        error replaces a NaN score and a false label for a query-to-facet
-        difference that overflows. The variant policy also raises ``ValueError`` for invalid
-        weights or scorer results.
+        If the arrays are not finite, the facet matrices differ in shape, or the query width
+        differs. Also if ``tolerance`` is negative or not finite, or ``facet_offset`` is not
+        one nonnegative finite value per facet. Also if a facet projection is not finite. This
+        error replaces a NaN score and a false label for a query-to-facet difference that
+        overflows. With an omitted tolerance, also if the rounding allowance of a facet
+        projection is not finite; an explicit tolerance does not use that allowance. The
+        variant policy also raises ``ValueError`` for invalid weights or scorer results.
 
     Notes
     -----

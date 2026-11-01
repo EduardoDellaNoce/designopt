@@ -4,8 +4,8 @@ Each dimension has an inclusive lower and upper bound. Equal bounds fix that dim
 Normalized violations compare distances with side lengths.
 
 Supported numeric domain: every finite box. The maps between physical and unit
-coordinates, the growth, and the measure act on any finite bounds, also when the side length
-upper - lower of opposite-sign bounds overflows. The forms are:
+coordinates, the growth, and the measure act on any finite bounds. This holds also when the
+side length upper - lower of opposite-sign bounds overflows. The forms are:
 
 - Box.interpolate forms the convex combination (1 - u) * lower + u * upper for opposite-sign
   bounds.
@@ -13,7 +13,7 @@ upper - lower of opposite-sign bounds overflows. The forms are:
   before the subtraction: (x/s - lower/s) / (upper/s - lower/s).
 - grow_box moves the faces in unit coordinates of the design space and interpolates back.
 - box_measure splits each side length into a binary fraction and an exponent, multiplies the
-  fractions, and adds the exponents, so wide and thin sides compensate without an
+  fractions, and adds the exponents. Wide and thin sides then compensate without an
   intermediate overflow or underflow.
 
 A query point far outside a box can still give a unit coordinate that is not finite. This
@@ -72,13 +72,13 @@ class Box(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate bound vectors and store independent, read-only copies.
 
-        No input arguments. Read ``lower`` and ``upper`` supplied to this box.
+        No input arguments. The method reads ``lower`` and ``upper`` supplied to this box.
 
         Returns
         -------
         None
-            Store finite real ``float64`` vectors of equal length. Invalid vectors or any
-            ``lower > upper`` pair raise ``ValueError``.
+            The method stores finite real ``float64`` vectors of equal length. Invalid vectors
+            or any ``lower > upper`` pair raise ``ValueError``.
 
         Notes
         -----
@@ -294,7 +294,7 @@ class Box(ImmutableArrayRecord):
         -----
         Dimensions whose bounds have the same sign use ``(x - lower) / (upper - lower)``; their
         side length cannot overflow. Opposite-sign dimensions first divide the bounds and the
-        point by ``s = max(|lower|, |upper|)``:
+        point by ``s = max(|lower|, |upper|)``. The map is then
         ``(x / s - lower / s) / (upper / s - lower / s)``. The scaled width lies in ``(0, 2]``,
         so finite bounds such as ``-1e308`` and ``1e308`` do not give an infinite width. This
         form is the exact counterpart of the convex combination in :meth:`interpolate`.
@@ -393,7 +393,7 @@ def points_in_box(samples: object, box: Box) -> tuple[BoolArray, FloatArray]:
     Raises
     ------
     ValueError
-        If the sample width does not match, or if :meth:`Box.unit_coordinates` raises for a
+        If the sample width does not match. Also if :meth:`Box.unit_coordinates` raises for a
         point so far outside the box that its unit coordinate is not finite.
     """
 
@@ -436,13 +436,13 @@ def bounding_boxes(samples: object, labels: object | None = None) -> tuple[Box, 
         Coordinate-wise extrema of included samples.
     relaxed : Box
         Each strict face extended to the nearest excluded point whose other coordinates
-        project inside the strict box; data extrema are used when no such point exists.
+        project inside the strict box. Data extrema are used when no such point exists.
 
     Raises
     ------
     ValueError
-        If the samples are not a finite nonempty matrix with at least one column, the labels
-        are not one Boolean per row, or no sample is included.
+        If the samples are not a finite nonempty matrix with at least one column. Also if the
+        labels are not one Boolean per row, or no sample is included.
     """
 
     points = as_samples(samples)
@@ -487,9 +487,9 @@ def grow_box(box: Box, design_space: Box, growth_rate: float) -> Box:
     """Expand a box by a fraction of the containing design-space widths.
 
     Each face moves outward by ``growth_rate`` times the design-space side length of its
-    dimension, independently for both faces. Replace any proposed bound outside the containing
-    interval with that interval's nearest endpoint. This operation is clipping. It keeps the
-    expanded box inside the design space.
+    dimension, independently for both faces. The function replaces any proposed bound outside
+    the containing interval with that interval's nearest endpoint. This operation is clipping.
+    It keeps the expanded box inside the design space.
 
     Parameters
     ----------
@@ -517,15 +517,15 @@ def grow_box(box: Box, design_space: Box, growth_rate: float) -> Box:
     -----
     The growth runs in unit coordinates of ``design_space``, where every side length is one:
 
-    1. Map the box bounds to unit coordinates with :meth:`Box.unit_coordinates`.
-    2. Subtract ``growth_rate`` from the lower bounds and add it to the upper bounds.
-    3. Clip the unit bounds to ``[0, 1]``.
-    4. Map back with :meth:`Box.interpolate` and clip to the physical design-space bounds.
+    1. The function maps the box bounds to unit coordinates with :meth:`Box.unit_coordinates`.
+    2. It subtracts ``growth_rate`` from the lower bounds and adds it to the upper bounds.
+    3. It clips the unit bounds to ``[0, 1]``.
+    4. It maps back with :meth:`Box.interpolate` and clips to the physical design-space bounds.
 
     A face that moves by ``growth_rate`` in unit coordinates moves by ``growth_rate`` times
-    the design-space side length in physical coordinates, so every variable grows by the same
-    relative amount. Both maps act on any finite bounds, so a design space whose side length
-    ``upper - lower`` overflows is valid.
+    the design-space side length in physical coordinates. Every variable therefore grows by
+    the same relative amount. Both maps act on any finite bounds, so a design space whose
+    side length ``upper - lower`` overflows is valid.
     """
 
     if box.dimension != design_space.dimension:
@@ -589,9 +589,10 @@ def box_measure(
     TypeError
         If ``box`` or ``reference_box`` is not a :class:`Box`.
     ValueError
-        If ``factor`` is negative or not finite, a weight is not positive and finite, the
-        weights do not broadcast to one value per dimension, ``reference_box`` has another
-        dimension or a zero side length, or a weighted binary exponent is not finite.
+        If ``factor`` is negative or not finite, or a weight is not positive and finite. Also
+        if the weights do not broadcast to one value per dimension. Also if ``reference_box``
+        has another dimension or a zero side length, or a weighted binary exponent is not
+        finite.
 
     Notes
     -----
@@ -606,8 +607,8 @@ def box_measure(
     sequential plain product ``factor * length_0 * length_1 * ...`` bit for bit.
 
     A side length of opposite-sign bounds can overflow. Its bounds are then first divided by
-    ``s = max(|lower|, |upper|)``: ``length = (upper / s - lower / s) * s``, and the factor
-    ``s`` joins the binary split. A weight other than one acts on the exponent:
+    ``s = max(|lower|, |upper|)``. The length is ``(upper / s - lower / s) * s``, and the
+    factor ``s`` joins the binary split. A weight other than one acts on the exponent:
     ``w * (log2(f) + e)`` splits into an integer part and a fraction ``2**(fractional part)``.
     This step changes the result at about 1e-15 relative to the plain power. A reference
     length divides the fraction and subtracts its exponent. Fixed reference scaling changes
@@ -695,7 +696,7 @@ def box_volumes(lower: object, upper: object, factors: object = 1.0) -> FloatArr
     Notes
     -----
     Box trimming measures every boundary move of one removal sample with this function. The
-    loop runs over the dimensions in the order of :func:`box_measure`, and every operation acts
+    loop runs over the dimensions in the order of :func:`box_measure`. Every operation acts
     on all boxes at once, so the arithmetic and its rounding are the same as box by box. A
     result below the normal float64 range uses :func:`math.ldexp`, as :func:`box_measure` does,
     because NumPy ``ldexp`` can round such a result differently.

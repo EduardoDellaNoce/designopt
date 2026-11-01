@@ -1,8 +1,8 @@
 """Select, rename, and flatten mapping fields without executing their values.
 
-Return references to selected values. Apply explicit policies when a field is missing or two
-fields share a destination name. Separating field selection from value evaluation prevents
-supplied functions from running during configuration extraction.
+The functions return references to selected values. They apply explicit policies when a
+field is missing or two fields share a destination name. Separating field selection from
+value evaluation prevents supplied functions from running during configuration extraction.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

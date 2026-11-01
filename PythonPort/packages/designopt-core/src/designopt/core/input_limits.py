@@ -63,7 +63,7 @@ class InputLimits:
     reader keeps. Literal limits bound the recursion and the values that one parsed cell makes.
     These limits do not bound memory that a third-party parser uses inside one admitted value.
     They are input validation of untrusted files, not caps on the work of a method, and they do
-    not sandbox code. Treat a larger limit as a decision to trust that workload.
+    not sandbox code. Raising a limit is a decision to trust that workload.
     """
 
     maximum_file_bytes: int = 50 * 1024 * 1024
@@ -80,13 +80,15 @@ class InputLimits:
     def __post_init__(self) -> None:
         """Require positive integer limits and a positive, finite compression ratio.
 
-        No input arguments. Read the limit fields supplied to :class:`InputLimits`.
+        No input arguments. The method reads the limit fields supplied to
+        :class:`InputLimits`.
 
         Returns
         -------
         None
-            Keep validated scalar fields unchanged. Boolean limits and non-integer count
-            limits raise ``TypeError``. Nonpositive or nonfinite limits raise ``ValueError``.
+            The method keeps validated scalar fields unchanged. Boolean limits and
+            non-integer count limits raise ``TypeError``. Nonpositive or nonfinite limits
+            raise ``ValueError``.
 
         Notes
         -----
