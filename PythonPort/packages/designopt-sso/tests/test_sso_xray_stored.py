@@ -33,8 +33,9 @@ from designopt.sso.xray import (
 def _stored_domain() -> XRayDomain:
     """Return four named observations with unequal selective panel counts.
 
-    No inputs. Return a three-variable domain with finite design rows, direct performance
-    and physical measures, and a narrow solution box. The last performance row is rejected.
+    The function takes no inputs. The domain has three variables, finite design rows, direct
+    performance and physical measures, and a narrow solution box. The last performance row is
+    rejected.
     """
     return XRayDomain(
         variables=tuple(DesignVariable(name, 0, 1, 0.4, 0.6) for name in ("x", "y", "z")),

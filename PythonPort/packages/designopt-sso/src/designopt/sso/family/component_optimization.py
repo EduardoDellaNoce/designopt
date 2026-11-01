@@ -4,8 +4,8 @@ A component family assigns each product variant to a group; each group shares on
 design. The family problem is nested:
 
 - the outer, discrete problem chooses the assignment;
-- the inner, continuous problem chooses one design block per group that lies in every member's
-  region and satisfies the user constraints, at minimum family cost.
+- the inner, continuous problem chooses one design block per group at minimum family cost;
+  each block lies in every member's region and satisfies the user constraints.
 
 :func:`optimize_component_product_family_exhaustive` solves the inner problem for every requested
 assignment. :func:`optimize_component_product_family_metaheuristic` lets an integer metaheuristic,
@@ -89,11 +89,11 @@ def component_product_family_constraints(
 ) -> FloatArray:
     """Return the region-score and user-constraint columns of component-family designs.
 
-    Split each design row into one block per assignment group. Report the membership-signed
-    cumulative score of each block for its members (see :func:`component_cumulative_score`),
-    then each block's user inequality residuals. A score is at most zero exactly when every
-    member region accepts the block, so a ranking score cannot hide a membership rejection.
-    These are the per-group inequality columns that the cost workflows give the solver, before
+    The function splits each design row into one block per assignment group. It reports the
+    membership-signed cumulative score of each block for its members (see
+    :func:`component_cumulative_score`), then each block's user inequality residuals. A score
+    is at most zero exactly when every member region accepts the block, so a ranking score
+    cannot hide a membership rejection. These are the per-group inequality columns that the
     cost workflows give the solver, before the complete-family inequalities.
 
     Parameters
@@ -186,18 +186,25 @@ def optimize_component_product_family_exhaustive(
 
     For each assignment, in order:
 
-    1. Reuse the result of an equivalent labeling processed earlier in this call.
-    2. Without supplied bounds, prepare each group. A certified-infeasible group intersection
-       makes the assignment unavailable without a solve. Otherwise the group bounds are its
-       common bounds (declared bounds and membership boxes, see :func:`common_bounds`), and the
-       start block is the verified common-design witness when one is found, else the midpoint of
-       those bounds. A search miss therefore does not skip the cost solve.
-    3. Run the continuous optimizer, then verify the start and the proposal with the raw values:
-       exact bounds, every group block in all of its members' regions, inequality residuals (the
-       signed cumulative scores, the per-group residuals, and the complete-family inequalities)
-       at most ``feasibility_tolerance``, absolute complete-family equalities at most
-       ``feasibility_tolerance``, and a finite recomputed cost. The proposal replaces the start
-       only for a strictly lower recomputed cost.
+    1. The function reuses the result of an equivalent labeling processed earlier in this
+       call.
+    2. Without supplied bounds, the function prepares each group. A certified-infeasible group
+       intersection makes the assignment unavailable without a solve. Otherwise the group
+       bounds are its common bounds (declared bounds and membership boxes, see
+       :func:`common_bounds`). The start block is the verified common-design witness when one
+       is found, else the midpoint of those bounds. A search miss therefore does not skip the
+       cost solve.
+    3. The function runs the continuous optimizer. It then verifies the start and the proposal
+       with the raw values. A point passes when it meets all of these checks:
+
+       * exact bounds;
+       * every group block in all of its members' regions;
+       * inequality residuals (the signed cumulative scores, the per-group residuals, and the
+         complete-family inequalities) at most ``feasibility_tolerance``;
+       * absolute complete-family equalities at most ``feasibility_tolerance``;
+       * a finite recomputed cost.
+
+       The proposal replaces the start only for a strictly lower recomputed cost.
 
     Exhaustive means traversal of the requested discrete assignments. It certifies neither a global
     optimum nor the infeasibility of rejected groups.
@@ -240,10 +247,10 @@ def optimize_component_product_family_exhaustive(
         Witness search of step 2: ``None`` for the default :func:`find_common_design`, its
         options, or a caller-supplied finder. The built-in search inherits ``constraint_function``,
         ``constraint_options``, ``use_variant_score``, and ``feasibility_tolerance``. Options that
-        set those constraint or score fields raise ValueError, and so do options whose
+        set those constraint or score fields raise ValueError. Options whose
         ``feasibility_tolerance`` differs from both the default ``1e-6`` and the family
-        ``feasibility_tolerance``: one family run decides feasibility with one tolerance. The
-        built-in search therefore uses the family tolerance.
+        ``feasibility_tolerance`` also raise ValueError. One family run decides feasibility
+        with one tolerance.
     evaluation_budget : int | None, default=None
         Maximum number of processed assignments, checked before each assignment. Every processed
         assignment is retained. ``0`` returns an empty partial result. ``None`` means no limit.
@@ -255,10 +262,11 @@ def optimize_component_product_family_exhaustive(
     Returns
     -------
     ExhaustiveFamilyResult
-        Candidates with their verification evidence, diagnostics, ``complete``, ``stop_reason``
-        (``"completed"`` after the full traversal, ``"cancelled"`` or ``"evaluation-budget"``
-        after a stop), and the conclusive subset answers of the
-        preparation. ``best`` returns the lowest-cost candidate with a design.
+        Candidates with their verification evidence, diagnostics, ``complete``, ``stop_reason``,
+        and the conclusive subset answers of the preparation. The ``stop_reason`` is
+        ``"completed"`` after the full traversal and ``"cancelled"`` or
+        ``"evaluation-budget"`` after a stop. ``best`` returns the lowest-cost candidate with a
+        design.
 
     Raises
     ------
@@ -359,11 +367,11 @@ def optimize_component_product_family_metaheuristic(
     answer within the call. The objective of a proposal is the verified cost of its continuous
     subproblem, as in :func:`optimize_component_product_family_exhaustive`. A group without a
     common-design witness gives the proposal positive infinity without a cost solve. A later
-    proposal of the same assignment searches again. Finally, the
-    selected assignment is solved (or read from this call's memo) and returned.
+    proposal of the same assignment searches again. Finally, the selected assignment is
+    solved (or read from this call's memo) and returned.
 
-    Without ``metaheuristic``, the built-in genetic algorithm runs with the workflow defaults
-    of ten candidates and one hundred generations. A metaheuristic finds useful assignments within
+    Without ``metaheuristic``, the built-in genetic algorithm runs with its default options of
+    ten candidates and one hundred generations. A metaheuristic finds useful assignments within
     finite work; it does not certify the best assignment.
 
     Parameters
@@ -451,9 +459,9 @@ def optimize_component_product_family_metaheuristic(
         Returns
         -------
         float
-            Cost of the verified subproblem for the decoded assignment. Reuse the
-            assignment problem's evaluation/cache contract; this callback does not
-            turn a failed subproblem into a feasible design.
+            Cost of the verified subproblem for the decoded assignment. The callback reuses
+            the assignment problem's evaluation and cache contract. It does not turn a failed
+            subproblem into a feasible design.
         """
         return problem.optimize(_assignment_from_labels(values, len(regions), lower, upper)).cost
 
@@ -573,8 +581,8 @@ class _ComponentFamilyProblem:
         ------
         ValueError
             If the witness-search options set their own constraints, variant-score rule, or a
-            tolerance that conflicts with the family tolerance, the tolerance is invalid, or the
-            region dimensions differ.
+            tolerance that conflicts with the family tolerance. If the tolerance is invalid.
+            If the region dimensions differ.
         TypeError
             If ``common_design`` has an unsupported form or a region is invalid.
         """
@@ -644,13 +652,13 @@ class _ComponentFamilyProblem:
             midpoint of a group without one), or the bound midpoint with prepared bounds.
         solve_after_search_miss : bool, default=False, keyword-only
             Whether a group whose witness search missed still receives a cost solve, starting
-            from the midpoint of its common bounds. The exhaustive route sets it; the
+            from the midpoint of its common bounds. The exhaustive route sets it. The
             metaheuristic keeps the rule that a failed group search costs infinity.
 
         Returns
         -------
         SubproblemResult
-            Verified design and its finite cost with the verification evidence, or
+            Verified design and its finite cost with the verification evidence. The result has
             ``design=None`` and ``cost=inf`` when a group is certified infeasible, a search miss
             ends the preparation, or no checked point passes.
 

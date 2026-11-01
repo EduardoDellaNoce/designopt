@@ -182,9 +182,10 @@ def _common_metric_fields(
     Returns
     -------
     dict[str, Any]
-        Keyword arguments of the run-metrics record: phase labels and indices, counts,
-        cumulative evaluations, purity, raw and normalized measures, change ratios, growth
-        rates, and per-stage and cumulative times. Every series has one entry per record.
+        Keyword arguments of the run-metrics record. They hold phase labels and indices,
+        counts, cumulative evaluations, purity, raw and normalized measures, change ratios,
+        growth rates, and per-stage and cumulative times. Every series has one entry per
+        record.
     """
     phases = tuple(item.phase for item in records)
     evaluations = np.asarray([item.number_evaluated_samples for item in records], dtype=int)

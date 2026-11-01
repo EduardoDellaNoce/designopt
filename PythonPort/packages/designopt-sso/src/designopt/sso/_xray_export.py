@@ -392,8 +392,8 @@ def _export_npz(session: XRaySession, filename: str | Path) -> Path:
 def _optimization_arrays(session: XRaySession) -> dict[str, object]:
     """Return the archive arrays of the accepted optimization.
 
-    Include the candidate box, the iteration count, the options, the completion, the work
-    plan, the generator state, and the per-iteration diagnostics.
+    The arrays include the candidate box, the iteration count, the options, the completion,
+    the work plan, the generator state, and the per-iteration diagnostics.
 
     Parameters
     ----------
@@ -408,8 +408,8 @@ def _optimization_arrays(session: XRaySession) -> dict[str, object]:
     Notes
     -----
     A diagnostic that is unavailable in some iterations is stored as floats with NaN plus
-    a separate ``*_available`` mask, because NaN alone cannot distinguish absence from a
-    computed NaN.
+    a separate ``*_available`` mask. NaN alone cannot distinguish absence from a computed
+    NaN.
     """
     optimization = session.optimization
     if optimization is None:

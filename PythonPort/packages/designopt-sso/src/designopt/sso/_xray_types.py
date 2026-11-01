@@ -192,9 +192,9 @@ class XRayWorkPlan:
         and the check runs before any sample is drawn. This is the one admission rule of
         projection work, the default ``maximum_total_samples`` of
         :func:`designopt.sso.plotting.evaluate_selective_projection`. The rule belongs to the
-        projection request, not to the configuration: a domain accepts a larger
-        configuration, so that its settings can change in any order, and the request
-        rejects it. Select fewer pairs or fewer samples per pair for a larger study.
+        projection request, not to the configuration. A domain accepts a larger
+        configuration, so that its settings can change in any order. The request then
+        rejects it. A request above the limit needs fewer pairs or fewer samples per pair.
 
         Stored observations require no sampling or model evaluation, so this work cap
         does not apply. Retaining more rows can still raise ``MemoryError``.
@@ -246,7 +246,8 @@ class XRayOptimizationWorkPlan:
 
         No call-time inputs.
 
-        Read the optimization work counts and ``hard_deadline_enforced`` from this record.
+        The method reads the optimization work counts and ``hard_deadline_enforced`` from this
+        record.
         Counts are nonnegative non-Boolean integers; the deadline flag is Boolean.
         Positive ``evaluation_count`` requires positive ``largest_batch_size``. These are planning
         limits, not evidence of completed optimization work.
@@ -284,8 +285,8 @@ class XRayOptimizationWorkPlan:
 def _validated_evaluator(value: object | None) -> Evaluator | None:
     """Return the evaluator when it has an accepted interface.
 
-    Accept None, a callable, or an object with an ``evaluate`` or ``response`` method.
-    This structural check does not call the evaluator.
+    The function accepts None, a callable, or an object with an ``evaluate`` or ``response``
+    method. This structural check does not call the evaluator.
 
     Parameters
     ----------
@@ -373,7 +374,8 @@ class DesignVariable:
 
         No call-time inputs.
 
-        Read ``name``, ``lower``, ``upper``, ``box_lower``, ``box_upper``, and ``display_name``.
+        The method reads ``name``, ``lower``, ``upper``, ``box_lower``, ``box_upper``, and
+        ``display_name``.
         The name must be nonempty. All four bounds must be finite real scalars. The outer
         interval has positive width and contains the closed solution interval, which may have
         zero width. An empty display name uses the variable name.
@@ -447,7 +449,8 @@ class QuantityOfInterest:
 
         No call-time inputs.
 
-        Read ``name``, ``lower``, ``upper``, ``active``, ``violation_color``, and ``display_name``.
+        The method reads ``name``, ``lower``, ``upper``, ``active``, ``violation_color``, and
+        ``display_name``.
         The nonempty name identifies the output. Limits are ordered real scalars; infinities
         allow one-sided requirements, but NaN is invalid. The active flag is Boolean. The
         red, green, and blue color values form a finite length-three vector in [0, 1]. An empty
@@ -509,7 +512,7 @@ class DesignParameter:
 
         No call-time inputs.
 
-        Read ``name``, ``value``, and ``display_name`` from this record.
+        The method reads ``name``, ``value``, and ``display_name`` from this record.
         The name must be nonempty and the parameter value must be finite. An empty display
         name uses the parameter name. Converting to float gives the mapping one numeric form.
 

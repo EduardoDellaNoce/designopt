@@ -123,7 +123,8 @@ class XRaySampleData(ImmutableArrayRecord):
 def _column_names(names: Sequence[str], width: int, *, required: bool = False) -> tuple[str, ...]:
     """Validate unique nonempty names for ``width`` columns, or allow initial omission.
 
-    Return an immutable tuple. ``required`` rejects omitted names during alignment.
+    The function returns an immutable tuple. ``required`` rejects omitted names during
+    alignment.
     """
     normalized = tuple(names)
     if not normalized and not required:

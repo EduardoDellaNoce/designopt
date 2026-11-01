@@ -124,8 +124,8 @@ class BoxTrimmingControls:
 
         No call-time inputs.
 
-        Read ``maximum_passes`` from the trimming controls. A supplied cap must be a
-        positive non-Boolean integer. None leaves repeated passes uncapped. The check does
+        The method reads ``maximum_passes`` from the trimming controls. A supplied cap must be
+        a positive non-Boolean integer. None leaves repeated passes uncapped. The check does
         not run trimming or assert that any pass improves the box.
 
         Returns
@@ -254,9 +254,8 @@ def box_measure_volume(
 
     Notes
     -----
-    A weight other than one
-    acts on the binary exponent of each side length, which changes a weighted volume at
-    about 1e-15 relative to the plain power.
+    A weight other than one acts on the binary exponent of each side length. This changes a
+    weighted volume at about 1e-15 relative to the plain power.
     """
 
     if not np.isfinite(fraction_useful) or not 0 <= fraction_useful <= 1:
@@ -504,8 +503,8 @@ def _best_boundary_move(
     """Return the best boundary move that excludes one removal sample, or ``None``.
 
     In each dimension, the lower face can move up and the upper face down to the removal
-    sample. With ``slack`` below one and a viable inside sample on the retained side, the new
-    face lies between the removal sample and the nearest such sample:
+    sample. Take ``slack`` below one and a viable inside sample on the retained side. The
+    new face then lies between the removal sample and the nearest such sample:
     ``remove * slack + nearest * (1 - slack)``. This weighted average is linear interpolation.
     A move must keep ``anchor`` inside and must not cross the opposite face. The allowed moves
     are ranked as :func:`_is_better_box_trim` ranks them, and the first best move in dimension
@@ -665,7 +664,7 @@ def trim_box(
     passes : TrimmingPasses, default=TrimmingPasses.FULL
         SINGLE tries all orders without an anchor. FULL also tries each viable
         anchor initially inside the box. REDUCED marks as covered the anchors that the
-        best pass of each anchor group retains, accumulates the marks over the groups, and
+        best pass of each anchor group retains. It accumulates the marks over the groups and
         continues with the first uncovered anchor (see :class:`TrimmingPasses`). The group's
         best pass uses the ranking that selects the result. Fewer passes save work
         but can select different geometry; FULL does not enumerate all possible cuts.
@@ -913,12 +912,12 @@ def make_box_lean(
 
     With ``slack < 1``, a move is skipped when ``closest`` equals the nearest coordinate of
     any inside row on the remaining side. While the removal row is inside, that nearest
-    coordinate is the removal coordinate, so the move is skipped when a kept row shares the
+    coordinate is the removal coordinate. The move is then skipped when a kept row shares the
     removal coordinate or no kept row lies on the remaining side. The new bound would then
     equal the removal coordinate. Bounds are inclusive, so such a move cannot exclude the
-    removal row; it could only shrink the interval, for example to zero width, which destroys
-    volume and later growth and sampling domains. Continuous uniform samples almost never tie; fixed
-    variables, grid samplers, and discrete designs do.
+    removal row. It could only shrink the interval, for example to zero width, which destroys
+    volume and later growth and sampling domains. Continuous uniform samples almost never
+    tie; fixed variables, grid samplers, and discrete designs do.
 
     The function tests whether a removal row is inside only before the first move of that
     row. After a move has excluded the row, the nearest inside row on the remaining side is
@@ -1101,10 +1100,11 @@ def _trim_box_candidate(
 ) -> tuple[BoxTrimResult, _BoxTrimTimes]:
     """Apply configured trimming and optional per-iteration leanness.
 
-    A rollback keeps the current box without trimming. Otherwise order the nonacceptable
-    samples for removal, call the trimmer on the grown box, and check that the trimmed box
-    lies inside it. With ``LeannessPolicy.ALWAYS``, then remove boundaries that no useful
-    sample supports, and measure the lean box with its useful fraction.
+    A rollback keeps the current box without trimming. Otherwise the function orders the
+    nonacceptable samples for removal, calls the trimmer on the grown box, and checks that
+    the trimmed box lies inside it. With ``LeannessPolicy.ALWAYS``, it then removes
+    boundaries that no useful sample supports and measures the lean box with its useful
+    fraction.
 
     Parameters
     ----------
@@ -1222,11 +1222,11 @@ def _apply_box_leanness(
 ) -> tuple[Box, float, _BoxTrimTimes]:
     """Apply per-iteration leanness to one box and measure the lean box.
 
-    Order the rows that are not useful from low to high score, remove the boundaries that
-    no acceptable and useful row supports (:func:`make_box_lean`), and measure the lean box
-    with the useful fraction of the rows still inside it. Both the trimming path and a
-    consolidation batch that meets ``consolidation_purity`` call this function under
-    ``LeannessPolicy.ALWAYS``, so purity skips trimming, not leanness.
+    The function orders the rows that are not useful from low to high score. It removes the
+    boundaries that no acceptable and useful row supports (:func:`make_box_lean`). It then
+    measures the lean box with the useful fraction of the rows still inside it. Both the
+    trimming path and a consolidation batch that meets ``consolidation_purity`` call this
+    function under ``LeannessPolicy.ALWAYS``, so purity skips trimming, not leanness.
 
     Parameters
     ----------
@@ -1285,9 +1285,10 @@ def _apply_box_leanness(
 def _box_geometry_change(prior: Box, current: Box, domain: Box, options: BoxSsoOptions) -> float:
     """Return the exploration convergence metric between two accepted boxes.
 
-    Without ``BoxSsoOptions.geometry_change``, return the largest endpoint change in unit
-    coordinates of the design space: ``max(abs(unit(prior) - unit(current)))`` over both
-    bounds of every variable. Otherwise return ``options.geometry_change(prior, current)``.
+    Without ``BoxSsoOptions.geometry_change``, the metric is the largest endpoint change in
+    unit coordinates of the design space: ``max(abs(unit(prior) - unit(current)))`` over both
+    bounds of every variable. Otherwise the metric is ``options.geometry_change(prior,
+    current)``.
 
     Parameters
     ----------
@@ -1312,8 +1313,8 @@ def _box_geometry_change(prior: Box, current: Box, domain: Box, options: BoxSsoO
     -----
     The default metric divides each endpoint change by the design-space width of its variable,
     so one tolerance applies to variables with different units. A custom metric can state
-    convergence in problem terms, for example a relative volume change. Extra settings use a
-    closure or :func:`functools.partial`.
+    convergence in problem terms, for example a relative volume change. A custom metric passes
+    extra settings through a closure or :func:`functools.partial`.
     """
     if options.geometry_change is None:
         return float(
@@ -1454,7 +1455,7 @@ def optimize_box(
         :func:`designopt.core.coerce_evaluation`.
     initial_box : Box or array-like
         Initial viable design or hyperrectangle.  A point has shape ``(n_variables,)``. A
-        shape ``(2, n_variables)`` with lower and upper bounds in the rows.
+        two-row array has shape ``(2, n_variables)`` with lower and upper bounds in the rows.
     design_space : Box
         Outer domain that bounds exploration.
     options : BoxSsoOptions, optional
@@ -1495,8 +1496,8 @@ def optimize_box(
     An iteration with no acceptable, useful, or jointly acceptable/useful
     point rolls back to the previous candidate. During adaptive exploration,
     purity below ``minimum_purity_reset`` also retains prior geometry.
-    Each exploration batch then updates the growth rate once: a rollback reduces it, and
-    an accepted batch adapts it from purity and the normalized geometric volumes of the
+    Each exploration batch then updates the growth rate once. A rollback reduces it. An
+    accepted batch adapts it from purity and the normalized geometric volumes of the
     grown and accepted boxes (see :class:`GrowthRateUpdate`).
     Optional leanness removes unsupported boundaries without changing the
     retained useful sample set. After final leanness, the run checks that the returned box
@@ -1505,11 +1506,10 @@ def optimize_box(
     evidence does not certify requirements throughout the returned box.
 
     The result keeps every triggered stopping reason in ``termination_reasons``, in the
-    :class:`SsoTerminationReason` priority, and
-    ``termination_reason`` is the first one. For example, a final consolidation batch that
-    meets ``consolidation_purity`` reports ``consolidation-complete`` also with fixed
-    consolidation iterations, and a cap that refuses the first batch reports ``not-run``
-    with ``evaluation-limit`` second.
+    :class:`SsoTerminationReason` priority, and ``termination_reason`` is the first one.
+    For example, a final consolidation batch that meets ``consolidation_purity`` reports
+    ``consolidation-complete`` also with fixed consolidation iterations. A cap that refuses
+    the first batch reports ``not-run`` with ``evaluation-limit`` second.
     """
 
     config = BoxSsoOptions() if options is None else options
@@ -1869,9 +1869,8 @@ def postprocess_box(result: BoxOptimizationResult) -> BoxRunMetrics:
     The fractions differ because trimming ranks cuts, while the optimizer measures the
     useful part of the solution space.
 
-    Change ratios divide each iteration by its predecessor with a zero
-    predecessor for the first iteration, so the leading entry is ``inf`` (or
-    ``nan`` for a zero measure).
+    Change ratios divide each iteration by its predecessor. The first iteration has a zero
+    predecessor, so the leading entry is ``inf`` (or ``nan`` for a zero measure).
     """
 
     records = result.iterations

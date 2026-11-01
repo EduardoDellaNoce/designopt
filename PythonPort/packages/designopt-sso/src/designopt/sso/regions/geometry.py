@@ -121,9 +121,11 @@ def _sorted_rows(values: FloatArray, precision_digits: int) -> FloatArray:
 def _box_description(region: CandidateRegion) -> Box | None:
     """Return the box that a box-kind region is exactly, or ``None`` for other geometry.
 
-    Three built-in regions classify by one box alone: a bounding-box region (its box, or the
-    domain without one), an unfitted convex hull (its pending box, or the domain when it is
-    uninitialized), and a planar region without cuts (its envelope).
+    Three built-in regions classify by one box alone:
+
+    - a bounding-box region (its box, or the domain without one);
+    - an unfitted convex hull (its pending box, or the domain when it is uninitialized);
+    - a planar region without cuts (its envelope).
 
     Parameters
     ----------
@@ -254,8 +256,8 @@ def _corner_faces(region: CandidateRegion, policy: GeometryWorkPolicy) -> FloatA
     pass per coordinate (:func:`_merge_touching_faces`). Before its pass, each limit of a
     coordinate is one partition interval or one partition knot, so the limits on one line
     do not overlap. A pass forms unions of rows with equal limits in every earlier coordinate.
-    If two unions touched in an earlier coordinate, their source rows at the start of the
-    merged interval would also touch there, and the earlier pass would have joined them.
+    Suppose two unions touched in an earlier coordinate. Their source rows at the start of
+    the merged interval would also touch there, and the earlier pass would have joined them.
     One pass per coordinate therefore gives the same rows as repeated pairwise merging that
     always joins the first touching pair in the lowest coordinate. Each pass costs one sort,
     ``O(F log F)`` for ``F`` face rows. Limits are compared after ``precision_digits`` rounding.
@@ -400,9 +402,9 @@ def _convex_vertices(region: CandidateRegion, policy: GeometryWorkPolicy) -> Flo
     Convex sets are determined by their vertices. Redundant points can be removed without
     changing the represented set. A box-kind region (see :func:`_box_description`), such as an
     unfitted hull or a planar region without cuts, enters as the corners of its box. A box with
-    ``k`` positive-width coordinates has ``2**k`` distinct corners; ``maximum_cells`` limits
-    that count. A planar region with cuts and without
-    evidence reconstructs its envelope with its cuts.
+    ``k`` positive-width coordinates has ``2**k`` distinct corners, and ``maximum_cells``
+    limits that count. A planar region with cuts and without evidence reconstructs its
+    envelope with its cuts.
     The rank check uses NumPy's singular-value tolerance. Qhull, the convex-hull library that
     SciPy calls, uses its own roundoff estimate. A nearly flat vertex set can pass the rank
     check and still make Qhull report a flat initial simplex. The canonical vertex set is then
@@ -572,8 +574,8 @@ def geometry_change(
     Two boxes use the largest corresponding endpoint difference. A box is a bounding-box
     region, an unfitted hull, or a planar region without cuts.
     Other convex sets use symmetric L-infinity Hausdorff distance. Two corner-removal regions
-    compare canonical exposed-face arrays. Return one if their array shapes or
-    face-axis columns differ. Otherwise return the largest difference between
+    compare canonical exposed-face arrays. The function returns one if their array shapes or
+    face-axis columns differ. Otherwise it returns the largest difference between
     corresponding face coordinates. Empty matching arrays return zero.
     Unsupported analytical/custom geometry raises rather than certifying
     convergence.
@@ -583,12 +585,14 @@ def geometry_change(
     point in the other set. The corner face rule is a representation-based
     surrogate, not an explicit connectivity test or a Hausdorff calculation.
     Matching row counts and axes do not establish matching face connections.
+
     Every description path, box endpoints, convex vertices, and corner faces, rounds to
     ``policy.precision_digits`` decimal places, default twelve, in normalized domain
     coordinates. Equal sets therefore compare as zero in every path, and a movement below
     about half a unit of that last digit can round to zero. The paths differ in metric only.
     A box compared with a hull or a planar region uses the convex distance, so equal sets in
     different representations also compare as zero.
+
     Positive configured membership tolerance on cut or fitted-hull geometry is
     unavailable. The nominal boundary does not represent that accepted set.
     The optional linear-program budget applies to the whole comparison.
@@ -704,6 +708,7 @@ def geometry_is_subset(
     Corner comparisons check every cell and face in the common axis partition,
     within the explicit point-work cap. Mixed corner/convex containment raises an error instead of
     making an unproved containment claim.
+
     Positive configured membership tolerance on cut or fitted-hull geometry
     raises GeometryUnavailableError. Default and explicit zero tolerance use
     nominal geometry. Empty proposed convex geometry is contained in any

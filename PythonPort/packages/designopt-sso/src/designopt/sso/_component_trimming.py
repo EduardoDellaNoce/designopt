@@ -79,8 +79,8 @@ class ComponentTrimResult(ImmutableArrayRecord):
         the pass chooser. ``None`` when the producer did not compute it, for example a custom
         trimmer.
     timings : TrimmingTimings | None
-        Seconds of the propose, rank, and apply steps over all passes, or ``None`` when the
-        producer did not measure them, for example a custom trimmer.
+        Seconds of the propose, rank, and apply steps over all passes. The value is ``None``
+        when the producer did not measure them, for example a custom trimmer.
     """
 
     regions: tuple[CandidateRegion, ...]
@@ -136,8 +136,9 @@ class CutDiagnostics(ImmutableArrayRecord):
         component, so a row already outside the component gives no credit.
     viable_volume_source : float, callable, or None, default=None
         Sample estimate of the viable volume that the full proposed product keeps (see
-        :func:`_viable_box_volume`), or a function without arguments that returns it. The
-        first read of ``viable_volume`` calls the function once and keeps its value.
+        :func:`_viable_box_volume`). It can also be a function without arguments that
+        returns the estimate. The first read of ``viable_volume`` calls the function once
+        and keeps its value.
         ``None`` marks an unavailable estimate.
     component_measure : float
         Read-only geometric measure of the proposed component region after this cut.
@@ -252,7 +253,7 @@ class ComponentChoiceStrategy(Protocol):
     """Rank the best proposals from different components."""
 
     def __call__(self, diagnostic: CutDiagnostics) -> tuple[float, ...]:
-        """Rank one component cut proposal. Prefer larger values.
+        """Rank one component cut proposal. Larger values are preferred.
 
         Parameters
         ----------
@@ -311,8 +312,9 @@ class ComponentTrimmingControls:
         Positive cap on evaluated order/anchor passes. A capped search keeps its best
         candidate and reports ``search_complete=False``. ``None`` sets no cap.
     retain_diagnostics : bool, default=True
-        Retain the selected cut history. Memory grows with the number of selected
-        cuts. Final populations and work counters are available when history is omitted.
+        Whether the trimmer retains the selected cut history. Memory grows with the number
+        of selected cuts. Final populations and work counters are available when history is
+        omitted.
 
     Raises
     ------
@@ -330,7 +332,7 @@ class ComponentTrimmingControls:
 
         No call-time inputs.
 
-        Read ``maximum_passes`` and ``retain_diagnostics`` from this record.
+        The method reads ``maximum_passes`` and ``retain_diagnostics`` from this record.
         The pass cap is a positive non-Boolean integer or None. The retention flag is Boolean.
         None leaves the pass count uncapped; it does not change the pass chooser.
 
@@ -356,9 +358,10 @@ _DEFAULT_TRIMMING_CONTROLS = ComponentTrimmingControls()
 def _viable_box_volume(samples: FloatArray, retained_viable: BoolArray) -> float:
     """Return the sample estimate of the viable volume that a candidate keeps.
 
-    Build the bounding box of the retained viable rows: the coordinate-wise minimum and
-    maximum of those rows. Multiply the box volume by the fraction of all sampled rows inside
-    that box that are retained viable rows. Return zero when no viable row is retained.
+    The function builds the bounding box of the retained viable rows: the coordinate-wise
+    minimum and maximum of those rows. It multiplies the box volume by the fraction of all
+    sampled rows inside that box that are retained viable rows. It returns zero when no
+    viable row is retained.
 
     Parameters
     ----------
@@ -398,22 +401,23 @@ def _diagnostic_ranking(
 ) -> tuple[float, ...]:
     """Convert named and custom criteria to ranks where larger values are preferred.
 
-    Named criteria are costs to minimize. Each named criterion maps to a count or estimate
-    whose larger value is better and whose order matches the cost order. For example,
+    Each named criterion maps to a count or estimate whose larger value is better. A name
+    describes a cost to minimize, and its rank orders cuts as that cost does. For example,
     ``"NumberInsideExclude"`` ranks by excluded rows removed, which orders cuts as the cost
-    "excluded rows still inside" does. A custom criterion returns a cost, which is
-    negated. Names ignore case, underscores, and hyphens. Only the requested criteria are
-    read, so a lazily estimated value costs nothing when no criterion reads it.
+    "excluded rows still inside" does. A custom criterion returns a cost to minimize, and the
+    function negates it. Names ignore case, underscores, and hyphens. Only the requested
+    criteria are read, so a lazily estimated value costs nothing when no criterion reads it.
 
     Parameters
     ----------
     diagnostic : CutDiagnostics
         Consequences of one candidate cut.
     selection_criteria : Sequence[SelectionCriterion]
-        Nonempty ordered criteria: ``"NumberInsideViable"``, ``"NumberViable"``,
-        ``"NumberInsideExclude"``, ``"NumberExclude"``, ``"NumberInsideNotExclude"``,
-        ``"VolumeInsideViable"`` (the viable-volume estimate of the full proposed product,
-        :attr:`CutDiagnostics.viable_volume`), or a function that returns one finite cost.
+        Nonempty ordered criteria. Each criterion is a name or a function. The names are
+        ``"NumberInsideViable"``, ``"NumberViable"``, ``"NumberInsideExclude"``,
+        ``"NumberExclude"``, ``"NumberInsideNotExclude"``, and ``"VolumeInsideViable"``. The
+        last name ranks by the viable-volume estimate of the full proposed product,
+        :attr:`CutDiagnostics.viable_volume`. A function returns one finite cost.
 
     Returns
     -------
@@ -423,8 +427,9 @@ def _diagnostic_ranking(
     Raises
     ------
     ValueError
-        If the criteria are empty, a name is unknown, a custom cost is not one finite value,
-        or ``"VolumeInsideViable"`` is requested for a diagnostic without the estimate.
+        If the criteria are empty or a name is unknown. If a custom cost is not one finite
+        value. If ``"VolumeInsideViable"`` is requested for a diagnostic without the
+        estimate.
     """
 
     def viable_volume() -> float:
@@ -435,8 +440,8 @@ def _diagnostic_ranking(
         Returns
         -------
         float
-            The enclosing diagnostic's viable-volume estimate. Raise ValueError if it
-            is None, because this ranking rule requires a volume estimate.
+            The enclosing diagnostic's viable-volume estimate. If it is None, the function
+            raises ValueError, because this ranking rule requires a volume estimate.
         """
         value = diagnostic.viable_volume
         if value is None:
@@ -486,9 +491,9 @@ def preserve_viable_cut_cost(
     diagnostic : CutDiagnostics
         Consequences of one candidate cut.
     selection_criteria : sequence of str or callable, optional
-        Named criteria or scalar custom costs.  Custom costs
-        are negated because named criteria are costs while returned rankings
-        prefer larger ranks.
+        Named criteria, such as ``"NumberInsideExclude"``, or scalar custom costs. A custom
+        cost is smaller-is-better, while returned rankings prefer larger ranks. The function
+        therefore negates custom costs.
 
     Returns
     -------
@@ -564,8 +569,8 @@ def choose_component_trim_result(
     Lexicographic ranking compares entries in order and uses the first unequal entry.
     An exact tie keeps the incumbent.
 
-    The default criteria keep the most viable rows inside the product, then
-    leave the fewest excluded rows inside, then keep the most nonexcluded rows inside.
+    The default criteria first keep the most viable rows inside the product. They then leave
+    the fewest excluded rows inside and keep the most nonexcluded rows inside.
     :func:`trim_components` uses this rule when ``optimal_choice`` is ``None``.
 
     Every supplied pass takes part, also a pass whose product contains no sampled row. The
@@ -581,12 +586,12 @@ def choose_component_trim_result(
     candidate : ComponentTrimResult
         Candidate result being compared with the best result so far.
     selection_criteria : Sequence[SelectionCriterion]
-        Ordered criterion names or custom functions. The names, compared without
-        letter case, underscores, or hyphens, are ``NumberInsideViable`` (viable rows inside,
-        more is better), ``NumberInsideExclude`` (excluded rows inside, fewer is better),
-        ``NumberInsideNotExclude`` (nonexcluded rows inside, more is better), and
-        ``VolumeInsideViable`` (sample estimate of the viable volume that the product keeps,
-        ``ComponentTrimResult.viable_volume``, larger is better).
+        Ordered criterion names or custom functions. Names compare without letter case,
+        underscores, or hyphens. ``NumberInsideViable`` counts viable rows inside; more is
+        better. ``NumberInsideExclude`` counts excluded rows inside; fewer is better.
+        ``NumberInsideNotExclude`` counts nonexcluded rows inside; more is better.
+        ``VolumeInsideViable`` is the sample estimate of the viable volume that the product
+        keeps, ``ComponentTrimResult.viable_volume``; larger is better.
         A custom function receives one ``ComponentTrimResult`` and returns one finite cost;
         a smaller cost is better.
 
@@ -598,17 +603,17 @@ def choose_component_trim_result(
     Raises
     ------
     ValueError
-        If the criteria are empty or unknown, a custom cost is not one finite value, or a
+        If the criteria are empty or unknown. If a custom cost is not one finite value. If a
         compared result lacks ``final_viable_inside``, ``residual_exclusions``, or
-        ``final_nonexcluded_inside``, or lacks ``viable_volume`` for ``VolumeInsideViable``.
+        ``final_nonexcluded_inside``. If a compared result lacks ``viable_volume`` for
+        ``VolumeInsideViable``.
 
     Notes
     -----
-    ``VolumeInsideViable`` multiplies the volume of the bounding box of the retained viable
-    rows by the fraction of sampled rows inside that box that are retained viable rows. The
-    criterion therefore ranks viable evidence, not the region measure: a large region with a
-    single viable row has a zero estimate. Larger estimates rank first, as a cost
-    with the opposite sign.
+    ``VolumeInsideViable`` multiplies two factors. The first is the volume of the bounding
+    box of the retained viable rows. The second is the fraction of sampled rows inside that
+    box that are retained viable rows. The criterion therefore ranks viable evidence, not
+    the region measure: a large region with a single viable row has a zero estimate.
     """
 
     def ranking(result: ComponentTrimResult) -> tuple[float, ...]:
@@ -724,7 +729,7 @@ def _region_removal_proposals(
     -------
     removal, payloads : tuple
         Boolean matrix with one column per payload, aligned with all input rows.
-        Return no columns when the target is outside or no kept row is inside.
+        The matrix has no columns when the target is outside or no kept row is inside.
 
     Raises
     ------
@@ -735,8 +740,8 @@ def _region_removal_proposals(
     -----
     The region sees every currently inside row, including unprotected rows.
     These rows can define feasible cut directions and geometric support.
-    Expand its local masks back to the shared batch before comparing components.
-    Keep only proposals that actually remove the requested row.
+    The function expands the local masks back to the shared batch before components are
+    compared. It keeps only proposals that actually remove the requested row.
     """
     local_rows = np.flatnonzero(inside_component)
     local_keep = keep[local_rows]
@@ -814,7 +819,7 @@ def _refresh_region_evidence(
     local_points: Sequence[FloatArray],
     initial_inside: BoolArray,
 ) -> tuple[CandidateRegion, ...]:
-    """Update region data before ranking. Preserve each supplied row's initial membership.
+    """Update region data before ranking while preserving each supplied row's membership.
 
     An update with empty supporting data is accepted only when its geometry is representable,
     its outer domain is unchanged, and it preserves every supplied row's initial
@@ -1087,8 +1092,12 @@ def _measure_on_demand(
         -------
         tuple[float, float]
             Finite nonnegative component measure and unchecked full-region product.
-            Build trial geometry lazily. Raise TrimmingGeometryUnavailableError when
-            reconstruction returns None.
+            The function builds the trial geometry lazily.
+
+        Raises
+        ------
+        TrimmingGeometryUnavailableError
+            If reconstruction returns None.
         """
         region = trial()
         if region is None:
@@ -1159,8 +1168,8 @@ def _component_trim_pass(
         Rows whose joint component membership must be protected.
     exclude : BoolArray
         Rows listed in any removal order of the call, with one entry per sample. Every pass
-        counts exclusions against this one mask, so passes with different
-        orders are compared on the same rows.
+        counts exclusions against this one mask, so passes with different orders are
+        compared on the same rows.
     column : numpy.ndarray
         Ordered zero-based indices of rejected rows to process.
     regions : sequence of CandidateRegion
@@ -1194,44 +1203,52 @@ def _component_trim_pass(
 
     Notes
     -----
-    At each rejected row, choose the best available safe cut before continuing.
+    At each rejected row, the pass chooses the best available safe cut before it continues.
     This is greedy selection; it does not search every combination of cuts.
 
-    The anchor is a search heuristic that diversifies passes; the primary job of a pass is to
-    exclude the observed unacceptable rows. A proposal violates the anchor when it removes the
-    anchor from the membership of its component. Each component keeps its best proposal that
-    keeps the anchor and, separately, its best violating proposal; it offers the violating
-    one only when it has no anchor-keeping proposal. Across components, the anchor-keeping
-    offers compete first; the violating offers compete only when no anchor-keeping offer can
-    be applied. Under this anchor relaxation, ineligible proposals take part
-    only when every proposal is ineligible. Without it, a strict pass could keep a known
-    unacceptable row inside the product and still win the complete-pass selection. The
+    **Anchor.** The anchor is a search heuristic that diversifies passes. The primary job of
+    a pass is to exclude the observed unacceptable rows. A proposal violates the anchor when
+    it removes the anchor from the membership of its component. Each component keeps its
+    best proposal that keeps the anchor and, separately, its best violating proposal. It
+    offers the violating one only when it has no anchor-keeping proposal. Across components,
+    the anchor-keeping offers compete first. The violating offers compete only when no
+    anchor-keeping offer can be applied. Under this anchor relaxation, ineligible proposals
+    take part only when every proposal is ineligible. Without it, a strict pass could keep a
+    known unacceptable row inside the product and still win the complete-pass selection. The
     anchor's coverage is then left to other passes.
-    An exact ranking tie keeps the first tied proposal of a component, in the region's proposal
-    order, and the first tied component in layout order. Equal rankings mean equal observed
-    sample consequences, so this first-tie rule needs no geometric reconstruction. The proposal
-    order is deterministic for given inputs, so the choice is repeatable.
-    Region-owned proposals retain each component's mathematical membership rule.
-    A region with exact proposal masks (``exact_proposal_masks``, true for planar regions and for
-    corner regions without anchor detachment) removes from the current members exactly the rows
-    of a proposal's mask. Its proposals are ranked on their masks, without a trial region.
-    Other regions can refit their geometry, so each proposal is ranked on a trial copy,
-    ``apply_trimming(..., trial=True)``. A region whose ``trial_membership`` gives the exact trial
-    membership, such as the built-in box region, is ranked on that membership; its trial copy is
-    built only when a ranking reads a measure. In all cases the selected cut is then applied in
-    full; the kept membership and diagnostics describe that applied region. A mask and the applied
-    membership can differ only for a row within rounding of the new boundary.
-    A cut's region measures are computed only when a ranking reads them (see
+
+    **Ties.** An exact ranking tie keeps the first tied proposal of a component, in the
+    region's proposal order, and the first tied component in layout order. Equal rankings
+    mean equal observed sample consequences, so this first-tie rule needs no geometric
+    reconstruction. The proposal order is deterministic for given inputs, so the choice is
+    repeatable.
+
+    **Ranking a proposal.** Region-owned proposals retain each component's mathematical
+    membership rule. A region with exact proposal masks removes from the current members
+    exactly the rows of a proposal's mask. Its attribute ``exact_proposal_masks`` is true for
+    planar regions and for corner regions without anchor detachment. The pass ranks such
+    proposals on their masks, without a trial region. Other regions can refit their
+    geometry, so the pass ranks each proposal on a trial copy, ``apply_trimming(...,
+    trial=True)``. Some regions, such as the built-in box region, give the exact trial
+    membership through ``trial_membership``. The pass ranks those proposals on that
+    membership and builds the trial copy only when a ranking reads a measure. In all cases
+    the pass then applies the selected cut in full. The kept membership and diagnostics
+    describe that applied region. A mask and the applied membership can differ only for a
+    row within rounding of the new boundary.
+
+    **Measures.** A cut's region measures are computed only when a ranking reads them (see
     :class:`CutDiagnostics`). The default rankings use only counts, so mask ranking builds no
     region. A ranking that reads a measure builds the trial copy of that proposal.
-    Planar trial copies skip the detailed redundancy check, which removes most linear programs
-    from the search. They can keep cuts that the detailed check would remove as redundant by at
-    least its margin (default 1e-6). Such cuts exclude no point, so the trial copy has the same
-    membership and ranks a proposal like a fully checked copy.
-    Built-in box trial copies keep the box of the full refit but skip its evidence record, so they
-    rank a proposal exactly.
-    Unavailable proposals retain safe work and prevent a completion certificate.
-    Candidate counters remain available when detailed cut history is disabled.
+
+    **Trial copies.** Planar trial copies skip the detailed redundancy check, which removes
+    most linear programs from the search. They can keep cuts that the detailed check would
+    remove as redundant by at least its margin (default 1e-6). Such cuts exclude no point, so
+    the trial copy has the same membership and ranks a proposal like a fully checked copy.
+    Built-in box trial copies keep the box of the full refit but skip its evidence record, so
+    they rank a proposal exactly.
+
+    **Unavailable geometry.** Unavailable proposals retain safe work and prevent a completion
+    certificate. Candidate counters remain available when detailed cut history is disabled.
     """
     current = list(regions)
     inside_component = initial_component_inside.copy()
@@ -1471,8 +1488,8 @@ def trim_components(
     cut_cost, component_choice : callable
         Each receives one ``CutDiagnostics`` and returns a nonempty finite ranking tuple, with
         larger values preferred.
-        Use ``cut_cost`` within a component and ``component_choice`` between its best proposal and
-        other components' proposals.
+        The function uses ``cut_cost`` within a component and ``component_choice`` between its
+        best proposal and other components' proposals.
         Each region proposes and applies its own geometry using its stored configuration.
     optimal_choice : callable or None
         ``optimal_choice(incumbent, candidate)`` returns whether a pass should replace the current
@@ -1484,8 +1501,8 @@ def trim_components(
     passes : TrimmingPasses, default=TrimmingPasses.REDUCED
         SINGLE tries all supplied orders without an anchor. FULL then repeats those orders for every
         viable anchor.
-        REDUCED marks as covered the anchors that the best pass of each anchor group retains,
-        accumulates the marks over the groups, and continues with the first uncovered anchor
+        REDUCED marks as covered the anchors that the best pass of each anchor group retains.
+        It accumulates the marks over the groups and continues with the first uncovered anchor
         (see :class:`TrimmingPasses`). The group's best pass is chosen with the configured
         ``optimal_choice``, the rule that selects the returned result.
     controls : ComponentTrimmingControls, default=ComponentTrimmingControls()
@@ -1504,10 +1521,10 @@ def trim_components(
         If ``controls`` is not ``ComponentTrimmingControls``, or ``optimal_choice`` returns a
         value that is not Boolean.
     ValueError
-        If samples, labels, or orders are invalid, ``passes`` is a string that names no
-        ``TrimmingPasses`` value, the region and component counts differ, a region lacks the
-        trimming methods, or a ranking strategy returns an empty tuple or a value that is not
-        finite.
+        If samples, labels, or orders are invalid. If ``passes`` is a string that names no
+        ``TrimmingPasses`` value. If the region and component counts differ. If a region lacks
+        the trimming methods. If a ranking strategy returns an empty tuple or a value that is
+        not finite.
 
     Notes
     -----
@@ -1529,10 +1546,10 @@ def trim_components(
     proposals with identical inputs and the same region object can also be reused. Selected
     regions and cut histories stay the same. Work counters describe the work actually run.
 
-    ``VolumeInsideViable`` criteria, in ``cut_cost``, ``component_choice``, or the pass
-    chooser, rank the sample estimate of the viable volume that the full product keeps: the
-    bounding box of the retained viable rows times the fraction of rows inside that box that
-    are retained viable rows.
+    ``VolumeInsideViable`` criteria rank the sample estimate of the viable volume that the
+    full product keeps. The criteria can appear in ``cut_cost``, ``component_choice``, or the
+    pass chooser. The estimate is the bounding box of the retained viable rows times the
+    fraction of rows inside that box that are retained viable rows.
 
     Unavailable proposal or individual-trial arithmetic retains the affected component and records
     trimming_geometry_evidence. Other proposals and requested passes still run.
@@ -1632,8 +1649,8 @@ def trim_components(
         Returns
         -------
         bool
-            True when the configured chooser prefers candidate. Accept Python or NumPy
-            Boolean answers; raise TypeError for other types.
+            True when the configured chooser prefers candidate. The function accepts Python
+            or NumPy Boolean answers and raises TypeError for other types.
         """
         answer = chooser(incumbent, candidate)
         if not isinstance(answer, (bool, np.bool_)):
@@ -1727,8 +1744,7 @@ def _select_leanness_removal(
 ) -> tuple[BoolArray, BoolArray]:
     """Select the candidate removals that are useful and preserve kept samples.
 
-    A candidate removal is
-    performed only when it removes at least one sample outside
+    A candidate is performed only when it removes at least one sample outside
     ``inside_all_keep`` and removes no sample inside it.
 
     Parameters
@@ -1765,17 +1781,19 @@ def component_trimming_leanness(
     Returns a region tuple in component order.  ``component_indices`` may be a
     validated layout or a sequence of zero-based index arrays.
 
-    Protect kept samples that initially belong to every component.
-    Offer each rejected sample still inside the product to every component in turn.
-    Consider individual cuts that remove non-kept rows and preserve all protected kept rows.
-    Attempt to combine the safe cuts. If their combined geometry is unavailable, loses a protected
-    row, or retains the rejected target, apply the first individually safe trial instead.
-    The accepted geometry can therefore remove fewer rows than the union of proposed removal masks.
-    If no safe cut exists, leave that component unchanged for the rejected sample.
+    The function protects kept samples that initially belong to every component.
+    It offers each rejected sample still inside the product to every component in turn.
+    It considers individual cuts that remove non-kept rows and preserve all protected kept
+    rows. It then attempts to combine the safe cuts. If their combined geometry is
+    unavailable, loses a protected row, or retains the rejected target, the function applies
+    the first individually safe trial instead.
+    The accepted geometry can therefore remove fewer rows than the union of proposed removal
+    masks. If no safe cut exists, the function leaves that component unchanged for the
+    rejected sample.
 
     Individual safe cuts need not remain safe when their descriptions are combined or their
     sample-backed geometry is refitted.
-    Validate the combined region's actual membership before accepting it.
+    The function validates the combined region's actual membership before it accepts it.
     This preserves the kept-sample guarantee of component leanness trimming while removing
     unsupported geometry.
     The guarantee concerns evaluated protected samples; it does not certify performance of every
@@ -1786,11 +1804,10 @@ def component_trimming_leanness(
     samples : object
         Values with samples on the first axis.
     is_keep : object
-        One Boolean entry per sample. Retain rows whose entries are true.
+        One Boolean entry per sample. The function retains rows whose entries are true.
     order : object
         Zero-based sample-priority order used when computing leanness.  A
-        two-dimensional order uses its first column only; leanness takes a
-        single removal order.
+        two-dimensional order uses its first column only.
     component_indices : ComponentLayout | Sequence[object]
         Zero-based indices selecting entries from the corresponding array or component sequence.
     regions : Sequence[CandidateRegion]
@@ -1837,9 +1854,8 @@ def _component_leanness_pass(
 ) -> tuple[tuple[CandidateRegion, ...], tuple[CutDiagnostics, ...]]:
     """Run leanness trimming and report the regions plus per-cut diagnostics.
 
-    Implements :func:`component_trimming_leanness`; the public wrapper drops the
-    diagnostics and
-    skips the region-measure work needed to build them.
+    This function implements :func:`component_trimming_leanness`. The public wrapper drops
+    the diagnostics and skips the region-measure work needed to build them.
     The supplied work counter may include preceding trimming work; its counts
     then cover both stages.
     Unavailable proposal arithmetic preserves the affected component and records

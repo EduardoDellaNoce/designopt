@@ -696,9 +696,10 @@ def test_random_marker_criterion_assigns_every_violated_requirement() -> None:
 
     Notes
     -----
-    Both raw measures equal 2 and exceed their upper limit 1 by the same amount, so the worst
-    criterion would select the first quantity in every row. The seeded random criterion selects
-    each quantity for some of the 40 rows. The result records the criterion it used.
+    Both raw measures equal 2 and exceed their upper limit 1 by the same amount. The worst
+    criterion would therefore select the first quantity in every row. The seeded random
+    criterion selects each quantity for some of the 40 rows. The result records the
+    criterion it used.
 
     Regression: Prevent the random marker policy from always selecting the first tied violation.
     """
@@ -1448,8 +1449,8 @@ def test_projection_request_applies_the_total_sample_rule_before_any_evaluator_r
     Notes
     -----
     The total of 2,000,000 samples is the one admission rule, and the projection request applies
-    it. The domain accepts the larger configuration. One pair of 1,000,000
-    samples lies within the rule, although it is far above the former per-plot cap of 250,000.
+    it. The domain accepts the larger configuration. One pair of 1,000,000 samples lies
+    within the rule, although it is far above the former per-plot cap of 250,000.
 
     Regression: Reject oversized total projection work before evaluation, without a per-plot cap.
     """
@@ -1925,8 +1926,8 @@ def test_dictionary_subclass_parameters_keep_their_response_and_freshness() -> N
     Notes
     -----
     The stored gain 2 reads as 20 through the subclass, so the rows x = 0.25 and 0.75 have the
-    measures 5 and 15. A copy rebuilt as a plain dictionary would read 2, and its input record
-    would differ from the live inputs, so the session would reject its own result as stale.
+    measures 5 and 15. A copy rebuilt as a plain dictionary would read 2. Its input record
+    would then differ from the live inputs, and the session would reject its own result as stale.
 
     Regression: Domain snapshots flattening parameter subclasses and changing their model response.
     """

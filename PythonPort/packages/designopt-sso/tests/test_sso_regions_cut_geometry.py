@@ -667,8 +667,8 @@ def test_pending_region_can_ignore_its_envelope(
     -----
     Regression: Prevents pending envelopes from ignoring the query's bounding-box switch.
 
-    The query selects the domain when ``include_bounding_box`` is
-    false, also before any evidence exists.
+    When ``include_bounding_box`` is false, the query selects the domain. This holds also
+    before any evidence exists.
     """
     pending = region_type(Box([0.0], [1.0])).initialize_from_box(Box([0.4], [0.6]))
     assert not pending.classify([[0.2]]).is_inside[0]
@@ -908,8 +908,8 @@ def test_unavailable_hull_does_not_mean_empty_geometry() -> None:
     Regression: Prevents work-limited hulls from being reported as empty or unchanged.
 
     Unavailable change evidence reports no change value, so it cannot certify an unchanged
-    region. The cut x + y >= 1 makes the region convex geometry; an uncut region is a box,
-    which two comparisons describe by its endpoints without any reconstruction work.
+    region. The cut x + y >= 1 makes the region convex geometry. An uncut region is a box.
+    Two comparisons describe a box by its endpoints, without any reconstruction work.
     """
     region = _defined(Box([0, 0], [1, 1]), (PlanarCut([0.5, 0.5], [1.0, 1.0], [1.0, 1.0]),))
     result = region.convex_hull_evidence(maximum_candidates=1)
@@ -1175,7 +1175,7 @@ def test_stored_redundancy_witnesses_keep_the_cuts_of_a_full_check() -> None:
     Only an update that adds cuts runs the detailed check. A copy of x >= 0.2
     adds no constraint, but it runs the check, which stores one witness per cut. An evidence
     refresh without cuts keeps the redundant y <= 0.8. The new cut tightens the proposal box
-    to y <= 0.72, at the corner (0.68, 0.72), but every later update keeps the envelope of
+    to y <= 0.72, at the corner (0.68, 0.72). Every later update still keeps the envelope of
     ``checked``, the box [0.2, 0.8]^2 of its inside grid rows.
     """
     bounds, square, new = _cut_square()
@@ -1211,8 +1211,8 @@ def test_pruning_witnesses_prove_each_kept_cut_necessary() -> None:
     -----
     Regression: Prevents invalid witnesses from justifying retention of unnecessary cuts.
 
-    The violation of its own cut is the linear-program minimum: 0.2 for each square side,
-    0.15 for x + y <= 1.4 at (0.8, 0.75), and 0.4 for the new cut at (0.2, 1.0).
+    The violation of its own cut is the linear-program minimum. It is 0.2 for each square
+    side, 0.15 for x + y <= 1.4 at (0.8, 0.75), and 0.4 for the new cut at (0.2, 1.0).
     """
     bounds, square, new = _cut_square()
     cuts, witnesses = prune_planar_cuts((*square, new), bounds)
@@ -1868,7 +1868,7 @@ def test_boundary_limited_growth_keeps_rows_on_their_rays_and_outside_rows_fixed
     Regression: Prevents clipped growth rays or outside evidence from creating false boundary rows.
 
     The unit direction is (-0.4, -0.1) / sqrt(0.17). The face x = 0 is 0.1 / 0.9701 = 0.1031
-    away, so the row stops at (0, 0.4 - 0.1031 * 0.2425) = (0, 0.375) on its ray. The row
+    away. The row therefore stops at (0, 0.4 - 0.1031 * 0.2425) = (0, 0.375) on its ray. The row
     (1.5, 0.5) lies outside the domain; it stays unchanged and adds no row at (1, 0.5).
     """
     bounds = Box([0.0, 0.0], [1.0, 1.0])

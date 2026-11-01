@@ -537,8 +537,8 @@ def test_cap_that_refuses_the_first_batch_reports_not_run() -> None:
     Regression: Prevents an unfunded first batch from claiming that an optimization ran.
 
     The one-row cap cannot fund a two-row batch, so the run returns its seed without
-    evidence. The SsoTerminationReason priority puts not-run first, and termination_reasons
-    keeps the evaluation limit that stopped the work.
+    evidence. The SsoTerminationReason priority puts not-run first, and
+    termination_reasons keeps the evaluation limit that stopped the work.
     """
 
     def forbidden(samples: np.ndarray) -> Never:
@@ -728,11 +728,11 @@ def test_each_built_in_growth_policy_sets_the_second_exploration_rate(
     The initial box [1, 2]**2 grows by 0.125 of the domain width 4 to [0.5, 2.5]**2.
     Relative to the domain volume 16, the grown volume is Vg = 0.25 and the prior volume is
     Vp = 0.0625. Three of the four controlled rows have x0 <= 2, so purity is p = 0.75; the
-    default target is t = 0.7. The acceptable fraction of added volume is a = (Vg * p - Vp)
-    / (Vg - Vp) = 2 / 3; it does not depend on the volume unit. In d = 2 dimensions with the
-    minimum exponent m = 1, the exponent is e = d - (d - m) * a = 4 / 3. The second rate is
-    0.125 times the policy factor; every factor and rate lies inside the default clip
-    ranges.
+    default target is t = 0.7. The acceptable fraction of added volume is
+    a = (Vg * p - Vp) / (Vg - Vp) = 2 / 3. It does not depend on the volume unit.
+    In d = 2 dimensions with the minimum exponent m = 1, the exponent is
+    e = d - (d - m) * a = 4 / 3. The second rate is 0.125 times the policy factor.
+    Every factor and rate lies inside the default clip ranges.
     """
     result = optimize_box(
         lambda samples: DesignEvaluation(samples[:, :1] - 2.0, np.empty((len(samples), 0))),
@@ -862,9 +862,9 @@ def test_pure_consolidation_batch_still_applies_iteration_leanness() -> None:
     Regression: Prevents purity-based trim skipping from suppressing required iteration leanness.
 
     Every row has good performance, so purity is one and trimming is skipped. The first row
-    of each batch is physically infeasible, so it is not useful, and leanness moves the
-    lower bound halfway to the nearest kept row: (0.1 + 0.2) / 2 = 0.15 in the unit box,
-    then (0.235 + 0.32) / 2 = 0.2775 in the box [0.15, 1].
+    of each batch is physically infeasible, so it is not useful. Leanness moves the lower
+    bound halfway to the nearest kept row: (0.1 + 0.2) / 2 = 0.15 in the unit box, then
+    (0.235 + 0.32) / 2 = 0.2775 in the box [0.15, 1].
     """
 
     def evaluator(samples: np.ndarray) -> DesignEvaluation:

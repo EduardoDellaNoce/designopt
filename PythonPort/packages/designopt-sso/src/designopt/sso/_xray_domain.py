@@ -357,8 +357,8 @@ class XRayDomain:
         ``design_space`` and ``solution_box`` accept finite ``Box`` values or two-row
         bound matrices. Further keywords set ordinary domain options.
 
-        Return a validated ``XRayDomain`` with no model. The default design space extends
-        each observed range by 2 percent at each end. A constant column gets the half-width
+        The method returns a validated ``XRayDomain`` with no model. The default design space
+        extends each observed range by 2 percent at each end. A constant column gets the half-width
         ``max(abs(value), 1) / 2``, because a design space needs a nonzero width. Each end is
         scaled before the subtraction and the bounds stay finite, so a range wider than the
         largest float does not overflow. The default solution box equals that space. These
@@ -549,7 +549,7 @@ class XRayDomain:
         -------
         Box
             Outer finite bounds, one coordinate per variable in declaration order.
-            Raise RuntimeError if the domain has no variables.
+            The property raises RuntimeError if the domain has no variables.
         """
         self._require_variables()
         return Box(
@@ -567,7 +567,7 @@ class XRayDomain:
         -------
         Box
             Current finite solution bounds in variable order, contained in the design
-            space. Raise RuntimeError if the domain has no variables.
+            space. The property raises RuntimeError if the domain has no variables.
         """
         self._require_variables()
         return Box(
@@ -811,8 +811,8 @@ class XRayDomain:
     def _solution_variables(self, box: Box | ArrayLike) -> tuple[DesignVariable, ...]:
         """Return the variable records of a proposed solution box.
 
-        Reject a dimension mismatch or a bound outside the design space. The caller stores
-        the complete tuple, so a rejection changes nothing.
+        The method rejects a dimension mismatch or a bound outside the design space. The
+        caller stores the complete tuple, so a rejection changes nothing.
 
         Parameters
         ----------
@@ -956,8 +956,8 @@ class XRayDomain:
         Notes
         -----
         The rows are the pair count times the samples per pair. This total is the one
-        admission rule; the counts of variables, quantities, and pairs have no
-        separate limit. The rule belongs to the request, not to the configuration, so a
+        admission rule. The counts of variables, quantities, and pairs have no separate
+        limit. The rule belongs to the request, not to the configuration, so a
         configuration above it stays editable: for example, raise the samples first and
         select fewer pairs next. Python integers avoid overflow.
 
@@ -1238,9 +1238,9 @@ def _normalize_pairs(
 ) -> tuple[tuple[int, int], ...]:
     """Return validated zero-based projection pairs in their supplied order.
 
-    Accept index pairs, name pairs, or mappings with a ``DesignVariableName`` pair. ``None``
-    or an empty input selects every two-variable combination. A pair needs two distinct
-    in-range variables; a repeated ordered pair is rejected.
+    The function accepts index pairs, name pairs, or mappings with a ``DesignVariableName``
+    pair. ``None`` or an empty input selects every two-variable combination. A pair needs two
+    distinct in-range variables; a repeated ordered pair is rejected.
 
     Parameters
     ----------
@@ -1312,7 +1312,7 @@ def _normalize_pairs(
 def _mapping_value(mapping: Mapping[str, object], *names: str, default: object = "") -> object:
     """Return the value of the first matching field name, compared without case or punctuation.
 
-    Return ``default`` when no name matches.
+    The function returns ``default`` when no name matches.
 
     Parameters
     ----------
@@ -1591,8 +1591,8 @@ def _optional_text(value: object) -> str | None:
 def _name_value_mapping(value: object, name: str) -> Mapping[str, object]:
     """Return options as a read-only mapping copy with text keys.
 
-    Accept a mapping, a sequence of two-element name-value rows, or an alternating
-    name-value sequence. A later duplicate name replaces an earlier one.
+    The function accepts a mapping, a sequence of two-element name-value rows, or an
+    alternating name-value sequence. A later duplicate name replaces an earlier one.
 
     Parameters
     ----------
@@ -1694,9 +1694,9 @@ def _matplotlib_options(
     options : Mapping[str, object]
         Option values keyed by CamelCase or Python names.
     target : {"scatter", "line", "other"}
-        Matplotlib object that draws the option group: ``Axes.scatter`` for the sample
-        classes, ``Line2D`` for bound and box lines, and ``"other"`` for text, legends, and
-        patches.
+        Matplotlib object that draws the option group. ``"scatter"`` means ``Axes.scatter``
+        for the sample classes. ``"line"`` means ``Line2D`` for bound and box lines.
+        ``"other"`` means text, legends, and patches.
 
     Returns
     -------

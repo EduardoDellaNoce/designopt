@@ -31,7 +31,7 @@ class PlanarTrimmingOptions:
 
     These settings choose reference rows, displacement limits, and the proposal-count budget.
     Each reference direction can define a different retained half-space.
-    Keep labels supply preferred evidence, not a guarantee that every row survives.
+    The keep labels supply preferred evidence, not a guarantee that every row survives.
     Inspect the returned removal masks before selecting a proposal.
 
     Parameters
@@ -78,11 +78,11 @@ class PlanarTrimmingOptions:
 
         No call-time inputs.
 
-        Read ``reference_designs``, ``trimming_slack``, ``maximum_candidates``, Boolean
-        proposal flags, and optional tolerance. Normalize the selector to a documented
-        reference mode. Slack lies in [0, 1], a supplied candidate cap is positive, and
-        a supplied tolerance is finite and nonnegative. These settings select proposals;
-        construction does not evaluate their retained-region measures.
+        The method reads ``reference_designs``, ``trimming_slack``, ``maximum_candidates``,
+        Boolean proposal flags, and optional tolerance. It normalizes the selector to a
+        documented reference mode. Slack lies in [0, 1], a supplied candidate cap is
+        positive, and a supplied tolerance is finite and nonnegative. These settings select
+        proposals; construction does not evaluate their retained-region measures.
 
         Returns
         -------
@@ -161,10 +161,10 @@ class CornerTrimmingOptions:
 
         No call-time inputs.
 
-        Read ``corners_to_test``, ``trimming_slack``, optional ``maximum_candidates``, and
-        Boolean proposal flags. Normalize the selector to all or away. Slack lies in
-        [0, 1] and a supplied candidate cap is positive. The controls define which
-        corner cuts to consider without changing membership evidence.
+        The method reads ``corners_to_test``, ``trimming_slack``, optional
+        ``maximum_candidates``, and Boolean proposal flags. It normalizes the selector to all
+        or away. Slack lies in [0, 1] and a supplied candidate cap is positive. The controls
+        define which corner cuts to consider without changing membership evidence.
 
         Returns
         -------

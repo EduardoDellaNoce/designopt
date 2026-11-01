@@ -182,8 +182,7 @@ def _face_shape_rows(samples: FloatArray, box: Box) -> BoolArray:
     A row can support a face only when its other coordinates lie inside the box.
     This projection prevents an unrelated corner point from setting a face's evidence.
     The projection test uses inclusive coordinate comparisons only. It needs no normalized
-    violation scores, so a far row cannot raise
-    the score-range error of :meth:`Box.classify`.
+    violation scores, so a far row cannot raise the score-range error of :meth:`Box.classify`.
     The first row at the smallest distance wins an exact tie, as in a stable distance sort.
     Geometric face distances alone select the rows; membership labels do not.
     """
@@ -226,7 +225,8 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         Retained region data. ``None`` means the region has not been generated.
     sampling_box_slack : float
         Interpolation fraction in [0, 1], default zero. With definition evidence,
-        interpolate toward its relaxed box. Without evidence, use outer bounds.
+        the region interpolates toward its relaxed box. Without evidence, it uses the outer
+        bounds.
         This changes sampling proposals, not candidate membership.
     trimming_options : PlanarTrimmingOptions
         Read-only validated removal-proposal settings owned by this region.
@@ -243,10 +243,11 @@ class BoundingBoxRegion(ImmutableArrayRecord):
 
         No call-time inputs.
 
-        Read domain bounds, definition evidence, trimming controls, slack, and optional box.
-        Require matching dimensions, PlanarTrimmingOptions, and slack in [0, 1]. A supplied
-        box must lie inside the domain. The box may be absent before reconstruction.
-        Read-only storage protects retained coordinates without constructing new evidence.
+        The method reads the domain bounds, definition evidence, trimming controls, slack, and
+        optional box. It requires matching dimensions, PlanarTrimmingOptions, and slack in
+        [0, 1]. A supplied box must lie inside the domain. The box may be absent before
+        reconstruction. Read-only storage protects retained coordinates without constructing
+        new evidence.
 
         Returns
         -------
@@ -325,9 +326,9 @@ class BoundingBoxRegion(ImmutableArrayRecord):
 
         No call-time inputs.
 
-        Without definition evidence or without a fitted ``box``, return the outer ``bounds``.
-        Otherwise return the relaxed evidence box of :func:`_definition_boxes`, clipped to
-        ``bounds`` and enlarged where needed to contain the fitted ``box``.
+        Without definition evidence or without a fitted ``box``, the property returns the outer
+        ``bounds``. Otherwise it returns the relaxed evidence box of :func:`_definition_boxes`,
+        clipped to ``bounds`` and enlarged where needed to contain the fitted ``box``.
 
         Returns
         -------
@@ -336,12 +337,12 @@ class BoundingBoxRegion(ImmutableArrayRecord):
 
         Notes
         -----
-        The relaxed box reaches
-        from the inside evidence to the nearest outside evidence, so a grid over it shows the
-        region and the nearby excluded evidence. An uninitialized region accepts the whole
-        domain, so it uses ``bounds``. A fitted box is the box of its inside evidence, so the
-        enlargement changes nothing for a region made by :meth:`fit`. It keeps the whole
-        region visible when a caller constructs a box that its evidence does not span.
+        The relaxed box reaches from the inside evidence to the nearest outside evidence, so a
+        grid over it shows the region and the nearby excluded evidence. An uninitialized region
+        accepts the whole domain, so it uses ``bounds``. A fitted box is the box of its inside
+        evidence, so the enlargement changes nothing for a region made by :meth:`fit`. It keeps
+        the whole region visible when a caller constructs a box that its evidence does not
+        span.
         """
         if self.definition is None or self.box is None:
             return self.bounds
@@ -359,7 +360,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         Returns
         -------
         float | None
-            Geometric measure. If unavailable, return ``None``.
+            Geometric measure, or ``None`` if unavailable.
         """
         return None if self.box is None else self.box.measure
 
@@ -405,7 +406,6 @@ class BoundingBoxRegion(ImmutableArrayRecord):
             Fraction in [0, 1], default zero. Zero uses the fitted box; one uses
             the relaxed evidence box. Outside projected evidence or data extrema
             set its faces, so one need not reach the outer design bounds.
-
         trimming_options : PlanarTrimmingOptions | None
             Owned proposal settings; None selects the default read-only record.
 
@@ -493,10 +493,10 @@ class BoundingBoxRegion(ImmutableArrayRecord):
     def trial_membership(self, samples: ArrayLike, is_inside: ArrayLike) -> BoolArray | None:
         """Return the membership of a trimming trial without building the trial region.
 
-        For mixed labels, return the membership of ``samples`` in the box that
-        ``apply_trimming(samples, is_inside, ...)`` would fit. Return ``None`` when the labels
-        are not mixed, when the region is a subclass that can change the fit, or when
-        :func:`_mixed_update` cannot prove the box; the caller then builds the trial.
+        For mixed labels, the method returns the membership of ``samples`` in the box that
+        ``apply_trimming(samples, is_inside, ...)`` would fit. It returns ``None`` in three
+        cases. The labels are not mixed. The region is a subclass that can change the fit. Or
+        :func:`_mixed_update` cannot prove the box. The caller then builds the trial.
 
         Parameters
         ----------
@@ -671,10 +671,10 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         A mixed-label update also restricts prior inside evidence through the new fitted box.
         Component trimming ranks each proposal on a trial copy and then applies the selected
         proposal in full, so the retained region always carries its complete evidence.
-        A built-in trial copy with mixed labels takes its box from the new rows alone when
-        :func:`_mixed_update` proves that the merge keeps that box and no bound is zero; the
-        merge reorders the rows, so a zero bound could keep the other sign of zero there. Its
-        cost then does not grow with the retained evidence.
+        A built-in trial copy with mixed labels takes its box from the new rows alone. This
+        happens when :func:`_mixed_update` proves that the merge keeps that box and no bound
+        is zero. The merge reorders the rows, so a zero bound could keep the other sign of
+        zero there. The cost of the trial copy then does not grow with the retained evidence.
         """
         if trial and type(self) is BoundingBoxRegion:
             new_points = _points(samples, self.bounds.dimension)

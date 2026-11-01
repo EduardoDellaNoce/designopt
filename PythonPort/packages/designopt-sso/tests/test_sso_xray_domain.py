@@ -1033,9 +1033,9 @@ def test_raw_function_mapping_receives_parameters_and_masks_inactive_quantities(
     Notes
     -----
     The mapping returns 3 and 5. Against upper limit four, division by four gives -0.25 and
-    0.25. After disabling the requirement, the raw response 102 still has the deficit (102 - 4)
-    / 4 = 24.5 in ``limit_evaluator``, and the optimizer evaluator ``effective_evaluator`` gives
-    the neutral deficit negative infinity.
+    0.25. After disabling the requirement, the raw response 102 still has the deficit
+    (102 - 4) / 4 = 24.5 in ``limit_evaluator``. The optimizer evaluator
+    ``effective_evaluator`` gives the neutral deficit negative infinity.
 
     Regression: Keep parameters and raw margins when inactive requirements are masked.
     """

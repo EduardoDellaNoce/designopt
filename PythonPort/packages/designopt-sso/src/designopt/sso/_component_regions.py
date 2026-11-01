@@ -217,7 +217,7 @@ class ShapeSamplingControls:
 
         No call-time inputs.
 
-        Read ``candidate_sampler`` and ``candidate_controls`` from this record.
+        The method reads ``candidate_sampler`` and ``candidate_controls`` from this record.
         The sampler must be callable. The controls must be a SamplingControls record.
         Validation checks collaborator types without calling the sampler.
 

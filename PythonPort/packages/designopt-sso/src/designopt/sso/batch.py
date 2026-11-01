@@ -103,7 +103,7 @@ class BatchCase(ImmutableArrayRecord):
 
         No call-time inputs.
 
-        Read ``id``, ``reference_id``, and ``options`` from this case.
+        The method reads ``id``, ``reference_id``, and ``options`` from this case.
         The case identifier is nonempty text. The reference identifier is text and may be
         empty. Options form a mapping with string keys. Independent read-only copies keep
         caller changes from changing the recorded case.
@@ -242,10 +242,11 @@ class BatchSsoRun(ImmutableArrayRecord):
 class CaseLimitsWarning(UserWarning):
     """Warn that batch case limits changed what a case executes.
 
-    Batch SSO issues this warning when :class:`BatchCaseLimits` changes the executed
-    options of at least one case, and again when the limits make two cases with different
-    declared options execute equal options. Equal executed options cannot show the effect of
-    the declared difference, so a comparison of those cases needs care.
+    Batch SSO issues this warning in two situations. In the first, :class:`BatchCaseLimits`
+    changes the executed options of at least one case. In the second, the limits make two
+    cases with different declared options execute equal options. Equal executed options
+    cannot show the effect of the declared difference, so a comparison of those cases needs
+    care.
     """
 
 
@@ -253,17 +254,18 @@ class CaseLimitsWarning(UserWarning):
 class BatchCaseLimits:
     """Common limits on the executed options of every batch case.
 
-    The limits reduce the work of a whole batch study, for example a quick tutorial run,
-    while they keep the declared ratios between the sample counts of the cases. They take
+    The limits reduce the work of a whole batch study, for example a quick tutorial run.
+    They keep the declared ratios between the sample counts of the cases. They take
     precedence over the fixed and the case options. ``None`` sets no limit.
 
     Attributes
     ----------
     sample_count : int or None, default=None
-        Positive integer. Every phase sample count of every case, each entry of the
-        exploration and consolidation schedules, is multiplied by one common factor,
-        ``min(1, sample_count / largest)``, rounded down, and kept at least one. ``largest``
-        is the largest phase sample count over all cases and phases.
+        Positive integer. The limit multiplies every phase sample count of every case by one
+        common factor. A phase sample count is each entry of the exploration and
+        consolidation schedules. The factor is ``min(1, sample_count / largest)``. The
+        product is rounded down and kept at least one. ``largest`` is the largest phase
+        sample count over all cases and phases.
     maximum_iterations : int or None, default=None
         Nonnegative integer cap on each resolved phase iteration limit.
     maximum_function_evaluations : int or None, default=None
@@ -291,7 +293,8 @@ class BatchCaseLimits:
 
         No call-time inputs.
 
-        Read ``sample_count``, ``maximum_iterations``, and ``maximum_function_evaluations``.
+        The method reads ``sample_count``, ``maximum_iterations``, and
+        ``maximum_function_evaluations``.
         Each limit may be None. Otherwise sample count is a positive non-Boolean integer;
         iteration and function-evaluation caps are nonnegative non-Boolean integers.
         None leaves the corresponding case-table limit unspecified.
@@ -718,7 +721,7 @@ def batch_sso_stochastic_analysis(
     design_space_lower, design_space_upper : array-like, shape (n_variables,)
         Full design-domain bounds.
     component_layout : ComponentLayout or None
-        Select component SSO with a layout; otherwise select box SSO.
+        A layout selects component SSO; otherwise the function runs box SSO.
     fixed_options : mapping or None
         Options applied before each case's nonblank overrides.
     evaluator_factory : callable or None
@@ -726,7 +729,7 @@ def batch_sso_stochastic_analysis(
     box_optimizer, component_optimizer : callable
         Optimizers for the selected box or component workflow.
     box_postprocessor, component_postprocessor : callable
-        Convert full optimization results into scientific metric summaries.
+        Functions that convert full optimization results into scientific metric summaries.
     input_limits : InputLimits or None
         Limits for input comma-separated values (CSV) or workbook tables.
     rng : numpy.random.Generator | int | None
@@ -1266,8 +1269,8 @@ def sso_stochastic_options(
     Raises
     ------
     ValueError
-        If ``solution_space_type`` is not ``"box"`` or ``"component"``, an option name is
-        unknown, configured function options set a value that the workflow passes, or an
+        If ``solution_space_type`` is not ``"box"`` or ``"component"``. If an option name is
+        unknown. If configured function options set a value that the workflow passes. If an
         option validator rejects a value.
     TypeError
         If options are given for a value that cannot be called, or an option validator
@@ -1556,11 +1559,12 @@ def _apply_case_limits(
 ) -> list[BoxSsoOptions | ComponentSsoOptions]:
     """Apply common batch case limits and warn when they change or equalize cases.
 
-    Resolve every case first (:func:`_resolved_case_options`). Then apply the limits of
-    :class:`BatchCaseLimits`: one sample factor ``min(1, sample_count / largest)`` over every
-    phase schedule entry of every case, rounded down and at least one; a cap on each phase
-    iteration limit; and a cap on the total evaluation cap. Options are validated again when
-    they are rebuilt.
+    The function resolves every case first (:func:`_resolved_case_options`). It then applies
+    the limits of :class:`BatchCaseLimits`. The sample limit is one factor,
+    ``min(1, sample_count / largest)``, applied to every phase schedule entry of every case,
+    rounded down and at least one. The iteration limit caps each phase iteration limit. The
+    evaluation limit caps the total evaluation cap. Options are validated again when they
+    are rebuilt.
 
     Parameters
     ----------
@@ -1585,7 +1589,7 @@ def _apply_case_limits(
     Notes
     -----
     One factor for the whole batch keeps the ratios between the declared sample counts
-    before rounding; a factor per case would make every case equal in size. The number of
+    before rounding. A factor per case would make every case equal in size. The number of
     samples ``number_samples`` scales with the same factor, so the executed options state
     the limited values everywhere. Evaluation caps never change the iteration limits, so the
     iteration cap and the evaluation cap act independently.
@@ -1724,14 +1728,14 @@ def iter_batch_sso_stochastic_analysis(
         An integer seed reproduces the starts across invocations. None draws fresh
         operating-system entropy once for the whole batch.
     retain_optimization_results : bool, default=True
-        Include each full optimization trace. Explicit ``False`` retains final
-        spaces and metrics while yielding ``None`` for the trace. Optimization
+        If true, each record includes the full optimization trace. Explicit ``False``
+        retains final spaces and metrics while yielding ``None`` for the trace. Optimization
         and postprocessing still use complete evidence and unchanged options.
     case_limits : BatchCaseLimits or None, default=None
-        Common limits on the executed options of every case: one ratio-preserving sample
-        factor, a cap on each phase iteration limit, and a cap on the total evaluation cap.
-        The limits take precedence over the fixed and case options. ``None`` applies no
-        limit.
+        Common limits on the executed options of every case. They are one ratio-preserving
+        sample factor, a cap on each phase iteration limit, and a cap on the total
+        evaluation cap. The limits take precedence over the fixed and case options. ``None``
+        applies no limit.
 
     Yields
     -------

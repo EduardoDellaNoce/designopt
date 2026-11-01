@@ -62,8 +62,8 @@ def planar_deficits(
     -----
     The allowance covers the rounding error of the pair's differences, products, and sum.
     For ``d`` coordinates, that error is at most about ``(d + 1) * eps / 2`` times
-    ``|a - x| @ |w|``, so ten epsilons cover up to 19 coordinates.
-    An on-plane point, such as the cut anchor itself, therefore stays inside.
+    ``|a - x| @ |w|``. Ten epsilons therefore cover up to 19 coordinates.
+    An on-plane point, such as the cut anchor itself, then stays inside.
     The equivalent threshold form ``a @ w - x @ w`` rounds two dot products separately.
     Its error follows ``|a|`` and ``|x|`` instead of their difference, so it can exclude
     the anchor. Other query rows and domain widths cannot change a pair's allowance.

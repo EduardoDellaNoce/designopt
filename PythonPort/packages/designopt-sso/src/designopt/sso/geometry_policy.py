@@ -74,8 +74,8 @@ class GeometryWorkPolicy:
     Parameters
     ----------
     maximum_cells : int, default=100000
-        Positive hard cap on a geometry comparison's cell enumeration: corner partition cells
-        and points, and the corners of a box compared with convex geometry.
+        Positive hard cap on a geometry comparison's cell enumeration. The cells are corner
+        partition cells and points, and the corners of a box compared with convex geometry.
     maximum_linear_programs : int | None, default=None
         Optional cap on the total convex-distance solves for one comparison.
         A symmetric comparison counts both directed solves.
@@ -111,10 +111,11 @@ class GeometryWorkPolicy:
 
         No call-time inputs.
 
-        Read ``maximum_cells``, ``maximum_combinations``, ``maximum_linear_programs``, and
-        ``precision_digits``. Required caps are positive non-Boolean integers. The solve cap
-        may be None. Precision is a non-Boolean integer from 0 through 15. These controls
-        limit certification work without turning unavailable geometry into zero change.
+        The method reads ``maximum_cells``, ``maximum_combinations``,
+        ``maximum_linear_programs``, and ``precision_digits``. Required caps are positive
+        non-Boolean integers. The solve cap may be None. Precision is a non-Boolean integer
+        from 0 through 15. These controls limit certification work without turning unavailable
+        geometry into zero change.
 
         Returns
         -------

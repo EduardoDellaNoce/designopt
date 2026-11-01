@@ -920,15 +920,15 @@ def test_scaled_witness_metrics_use_the_spread_of_the_stored_witnesses(
     Regression: Prevents query batches from changing stored-witness scaling statistics.
 
     This is an anisotropic case: the spread differs between the A-space axes. The four
-    witnesses spread 0.41
-    along the first A axis and 0.057 along the second. From the query A = (0.5, 0.5), the
-    witness (0.5, 0.58) is 0.08 away and the witness (0.6, 0.5) is 0.1 away, so Euclidean
-    distance selects the late value 0.1. Scaled by the witness spread, these distances are
-    1.40 and 0.24 standard deviations (Mahalanobis: 1.91 and 0.33), so both scaled metrics
-    select 0.9. The other batch rows (0.4, 0) and (0.7, 1) widen the second-axis spread. If
-    the statistics came from the batch and the witnesses together, the scaled distances
-    would be about 0.27 and 0.33 (Mahalanobis: 0.30 and 0.35), and the scaled metrics would
-    also select 0.1.
+    witnesses spread 0.41 along the first A axis and 0.057 along the second. From the
+    query A = (0.5, 0.5), the witness (0.5, 0.58) is 0.08 away, and the witness (0.6, 0.5)
+    is 0.1 away. Euclidean distance therefore selects the late value 0.1.
+
+    Scaled by the witness spread, these distances are 1.40 and 0.24 standard deviations
+    (Mahalanobis: 1.91 and 0.33), so both scaled metrics select 0.9. The other batch rows
+    (0.4, 0) and (0.7, 1) widen the second-axis spread. Suppose the statistics came from
+    the batch and the witnesses together. The scaled distances would then be about 0.27
+    and 0.33 (Mahalanobis: 0.30 and 0.35), and the scaled metrics would also select 0.1.
     """
     witnesses = np.array([[0.5, 0.58, 0.1], [0.6, 0.5, 0.9], [1.0, 0.55, 0.5], [0.0, 0.45, 0.3]])
     result = CompensationEvaluator(

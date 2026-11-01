@@ -594,7 +594,7 @@ class GrowthRateUpdate(StrEnum):
     ``SKIPPED_UNAVAILABLE_MEASURE``
         The batch was accepted, but the measured size increase is NaN, so the added volume
         has no value. This happens when a size is NaN or both sizes overflowed to infinity.
-        test ``isnan(measureGrown-measurePrevious)``.
+        The test is ``isnan(measure_grown - measure_previous)``.
     ``SKIPPED_NO_MEASURED_INCREASE``
         The batch was accepted, but the grown size does not exceed the previous size.
 
@@ -604,8 +604,8 @@ class GrowthRateUpdate(StrEnum):
     increase, the acceptable fraction of the added volume is undefined. Skipping the update
     and naming the reason is more truthful than switching to another formula. A Monte Carlo
     component measure can make a small true increase look nonpositive; the record then shows
-    the skip. Sizes are finite in ordinary use. A grown component product that overflows to
-    infinity while the previous size is finite also leaves the fraction undefined; the default
+    the skip. Sizes are finite in ordinary use. A grown component product can overflow to
+    infinity while the previous size is finite. The fraction is then also undefined. The default
     policies return NaN for it, and the run raises ``ValueError``.
     """
 
@@ -658,8 +658,7 @@ class TrimmingPasses(StrEnum):
     retain it. The search continues with the first uncovered anchor, in sample
     order, and stops when every anchor is covered. The covered set accumulates
     over all groups. Box and component trimming use this one rule. It meets the
-    does. It meets the contract that every viable anchor occurs in at least one
-    examined pass.
+    contract that every viable anchor occurs in at least one examined pass.
 
     Fewer passes reduce work but can select different geometry. FULL covers
     the requested orders and anchors, not every possible sequence of cuts.
@@ -1004,9 +1003,9 @@ class ComponentIterationRecord(SsoIterationRecord):
         ``timings.leanness``.
     geometry_evidence : tuple[GeometryEvidence, ...]
         Boundary comparisons in component order. Empty means not processed. The comparison
-        runs for an accepted exploration batch that can converge (convergence enabled, a
-        completed trim, and purity at least ``exploration_purity``), and for every accepted
-        exploration batch when ``save_geometry_change`` is True.
+        runs for an accepted exploration batch that can converge. Such a batch has convergence
+        enabled, a completed trim, and purity at least ``exploration_purity``. The comparison
+        also runs for every accepted exploration batch when ``save_geometry_change`` is True.
         Unavailable changes are ``None`` and cannot certify convergence.
     trimming_geometry_evidence : tuple[GeometryEvidence, ...]
         Reasons trimming or leanness could not represent requested geometry.
@@ -1060,15 +1059,16 @@ class SsoOptimizationResult(ImmutableArrayRecord):
         ``Generator``. Assign ``dict(initial_rng_state)`` to the ``state`` of a new bit
         generator of the recorded type and pass ``numpy.random.Generator(bit_generator)`` as
         ``rng`` to replay the run with the same inputs. The replay is exact only when every
-        draw comes from that bit state. A sampler that spawns a child generator, such as a
-        SciPy quasi-Monte Carlo sampler, draws from the seed sequence, which the bit state
-        does not record; replay such a run with a full copy of the generator made before the
-        call, ``designopt.core.sampling.copy_generator(rng)``, or with the same integer seed.
+        draw comes from that bit state. A sampler can spawn a child generator, as a SciPy
+        quasi-Monte Carlo sampler does. Such a sampler draws from the seed sequence, which the
+        bit state does not record. To replay such a run, pass a full copy of the generator made
+        before the call, ``designopt.core.sampling.copy_generator(rng)``, or pass the same
+        integer seed.
     iterations : tuple[SsoIterationRecord, ...]
         Chronological read-only optimization iteration records.
     has_useful_retained_evidence : bool, default=False
         True when the returned region, after final leanness, still contains at least one
-        evaluated row of the latest accepted evidence that is acceptable and useful. Such a
+        acceptable and useful evaluated row of the latest accepted evidence. Such a
         row is a witness. Box runs test the latest accepted batch; component runs test the
         latest trimming evidence without padding and shape rows, inside every returned
         component region. False when no witness remains or no batch was accepted. A run that
@@ -1098,17 +1098,17 @@ class SsoTerminationReason(StrEnum):
     listed in that order:
 
     1. ``not-run``: the run evaluated no batch, so it returns its seed without evidence.
-       This also holds when an evaluation cap refused the first batch or a work limit
-       stopped the run before its first evaluation; the stopping cause then follows in
-       ``termination_reasons``.
-    2. ``no-valid-sample``: the returned region has no supporting evaluated evidence. Two
-       facts give it: a consolidation sample had no row that is both acceptable and useful,
-       which stops the run; or the run evaluated a batch, and after final leanness the
-       returned region keeps no acceptable and useful row of the latest accepted evidence
-       (``has_useful_retained_evidence`` is False). A convergence or limit status would
-       overstate a region without evidence. If no sampled design was acceptable in any
-       iteration, a warning also asks the caller to check the initial design; an
-       infeasible initial design typically causes this.
+       This also holds when an evaluation cap refused the first batch. It also holds when a
+       work limit stopped the run before its first evaluation. The stopping cause then
+       follows in ``termination_reasons``.
+    2. ``no-valid-sample``: the returned region has no supporting evaluated evidence. Either
+       of two facts gives this reason. A consolidation sample had no row that is both
+       acceptable and useful, which stops the run. Or the run evaluated a batch, and after
+       final leanness the returned region keeps no acceptable and useful row of the latest
+       accepted evidence (``has_useful_retained_evidence`` is False). A convergence or limit
+       status would overstate a region without evidence. If no sampled design was acceptable
+       in any iteration, a warning also asks the caller to check the initial design. A
+       physically infeasible initial design typically causes this.
     3. ``consolidation-complete``: the last evaluated consolidation batch met
        ``consolidation_purity``. This is a sampled purity certificate of the final region,
        not a convergence of its geometry. It holds also with fixed consolidation
@@ -1121,7 +1121,7 @@ class SsoTerminationReason(StrEnum):
        trimming search was incomplete. ``geometry-unavailable`` means that requested growth,
        trimming, or leanness arithmetic could not preserve representable geometry; safe
        available work is retained. The reason that stopped the run comes first. An
-       incomplete trim does not stop a run, but a complete search could have changed the
+       incomplete trim does not stop a run. A complete search could have changed the
        returned geometry, so these reasons precede every evaluation and iteration limit. An
        unavailable trimming search cannot certify convergence.
     6. ``evaluation-limit``: the run total reached ``maximum_function_evaluations``, or
@@ -1140,9 +1140,9 @@ class SsoTerminationReason(StrEnum):
     ``iteration-limit``. Thus the first reason remains the primary status. A diagnostic-only
     comparison under fixed iterations does not set this reason.
 
-    A phase admits a scheduled batch only when the whole batch fits every remaining cap, so
-    up to one batch minus one row of a cap can stay unused. The row count alone then does
-    not show that the cap stopped the work; the refusal fact does.
+    A phase admits a scheduled batch only when the whole batch fits every remaining cap.
+    Therefore up to one batch minus one row of a cap can stay unused. The row count alone
+    then does not show that the cap stopped the work; the refusal fact does.
     """
 
     NOT_RUN = "not-run"
@@ -1173,9 +1173,8 @@ class BoxOptimizationResult(SsoOptimizationResult):
         ``termination_reasons``.
     termination_reasons : tuple[SsoTerminationReason, ...]
         Every triggered stopping reason in the :class:`SsoTerminationReason` priority order.
-        It keeps the stopping cause visible when
-        a higher reason wins, for example the cap that refused the first batch of a
-        ``not-run`` result.
+        It keeps the stopping cause visible when a higher reason wins, for example the cap
+        that refused the first batch of a ``not-run`` result.
     final_measure : float | None
         Returned geometry measured with useful fraction one, after leanness.
         ``None`` means unavailable; sampled objectives remain in the trace.
@@ -1296,7 +1295,8 @@ class CommonSsoOptions:
     growth_adaptation : GrowthAdaptationStrategy or None
         Custom factor function called with clipped purity, target purity,
         design dimension, and estimated acceptable fraction of added volume.
-        ``None`` selects volume-model adaptation. Return a finite nonnegative factor.
+        ``None`` selects volume-model adaptation. The function must return a finite nonnegative
+        factor.
     maximum_iterations : int or None, default=None
         Optional total of the exploration and consolidation iteration limits. ``None``
         uses a total of 40. The total only allocates the phase limits that are not given:
@@ -1304,7 +1304,7 @@ class CommonSsoOptions:
         Evaluation caps never change the iteration limits.
     maximum_function_evaluations : int, optional
         Hard cap on the evaluated sample rows of the run. A phase admits a scheduled batch
-        only when the whole batch fits every remaining evaluation cap; otherwise that phase
+        only when the whole batch fits every remaining evaluation cap. Otherwise that phase
         stops, and ``evaluation-limit`` joins the result's ``termination_reasons`` (see
         :class:`SsoTerminationReason` for its priority). An iteration is never partially
         sampled, so up to one batch minus one row of a cap can stay unused. Exploration can
@@ -1366,10 +1366,11 @@ class CommonSsoOptions:
         comparisons change no decision. Component comparisons can solve linear programs or
         build corner partitions, so they can cost time.
     logging_level : int, str, or None, default="info"
-        Lowest severity of the progress records that the run writes. Give a standard
-        :mod:`logging` severity, such as ``logging.INFO`` (20), or its case-insensitive
-        name, such as ``"debug"``, ``"info"``, ``"warning"``, or ``"error"``. ``None`` and
-        ``"off"`` disable every record, including warnings. See Notes.
+        Lowest severity of the progress records that the run writes. The option accepts a
+        standard :mod:`logging` severity, such as ``logging.INFO`` (20), or its
+        case-insensitive name, such as ``"debug"``, ``"info"``, ``"warning"``, or
+        ``"error"``. ``None`` and ``"off"`` disable every record, including warnings. See
+        Notes.
 
     Notes
     -----
@@ -1410,8 +1411,8 @@ class CommonSsoOptions:
        gives the other phase no iteration.
 
     One general precedence rule is easier to apply than a special case for iteration
-    totals, so a total that disagrees with explicit phase limits does not raise. Read the
-    executed limits from :meth:`phase_iterations`.
+    totals, so a total that disagrees with explicit phase limits does not raise. The method
+    :meth:`phase_iterations` returns the executed limits.
 
     Evaluation caps only cap: they never set or change an iteration limit, so a large cap
     cannot raise the iteration count. A phase stops when its next scheduled batch does not
@@ -1430,15 +1431,21 @@ class CommonSsoOptions:
     ``designopt.sso.component`` logger while it works. Each iteration writes its label counts
     at DEBUG after it labels its sample, and its purity and measure at INFO after it records
     the iteration. An iteration that a limit stops before it is recorded writes no INFO record.
-    WARNING records report three conditions: an iteration that keeps the prior geometry
-    because its sample is unsuitable for trimming; a run that ends with an invalid sample
-    after no iteration found an acceptable design; and, in component runs only, a candidate
-    or shape sampler that raises ``SamplingLimitError``. The sampler-cap check before
-    sampling stops a component run without a record. ``logging_level`` is a
-    severity threshold: the run writes a record only when the record severity is at least the
-    threshold. A severity is the importance number of a record in :mod:`logging`, so this
-    option uses the standard integers and names, as ``designopt.surrogate`` does. The threshold
-    only selects records. It does not change any search decision or result.
+
+    WARNING records report three conditions:
+
+    1. An iteration keeps the prior geometry because its sample is unsuitable for trimming.
+    2. A run ends with an invalid sample after no iteration found an acceptable design.
+    3. In component runs only, a candidate or shape sampler raises ``SamplingLimitError``.
+
+    The sampler-cap check before sampling stops a component run without a record.
+
+    ``logging_level`` is a severity threshold: the run writes a record only when the record
+    severity is at least the threshold. A severity is the importance number of a record in
+    :mod:`logging`, so this option uses the standard integers and names, as
+    ``designopt.surrogate`` does. The threshold only selects records. It does not change any
+    search decision or result.
+
     The library adds no log handlers, which follows the :mod:`logging` convention for
     libraries. The application therefore decides what is displayed: the logger level and the
     handlers still filter each written record. By default, Python displays only WARNING and
@@ -1496,13 +1503,14 @@ class CommonSsoOptions:
 
         No call-time inputs.
 
-        Read shared solution space optimization controls from this record. Scoring
-        settings have their policy types. Growth rates and factors are
+        The method reads the shared solution space optimization controls from this record.
+        Scoring settings have their policy types. Growth rates and factors are
         finite and nonnegative; ordered minima cannot exceed maxima. Purity and
         accepted-fraction thresholds lie in [0, 1], with stricter adaptive-growth
         endpoints. Optional work caps are nonnegative integers; trimming caps are
-        positive when supplied. Validate Boolean flags, logging, and positive sample
-        schedules. Normalize enum choices and schedules before any model evaluation.
+        positive when supplied. The method also validates Boolean flags, logging, and positive
+        sample schedules. It normalizes enum choices and schedules before any model
+        evaluation.
 
         Returns
         -------
@@ -1668,9 +1676,9 @@ class CommonSsoOptions:
             ``maximum_iterations``: two explicit phase limits are used as given. Otherwise,
             the total iteration limit (40 for ``None``) allocates each missing limit, and
             one explicit limit leaves ``max(0, total - explicit limit)`` to the other phase.
-            Evaluation caps do not take part: they only stop a phase whose next whole batch
-            does not fit, so ``maximum_iterations`` and ``maximum_function_evaluations`` can
-            be given together, for example at most 40 iterations and at most 1000 rows.
+            Evaluation caps do not take part. They only stop a phase whose next whole batch
+            does not fit. Thus ``maximum_iterations`` and ``maximum_function_evaluations``
+            can be given together, for example at most 40 iterations and at most 1000 rows.
         """
         exploration = self.maximum_exploration_iterations
         consolidation = self.maximum_consolidation_iterations
@@ -1770,10 +1778,10 @@ class BoxSsoOptions(CommonSsoOptions):
 
         No call-time inputs.
 
-        Read box-optimization controls from this record. Validate counts, schedules,
-        flags, callbacks, and stopping tolerances in their class
-        domains. Normalize enum choices and immutable schedules before optimization starts.
-        These checks validate configuration, not the feasibility of an optimized box.
+        The method reads the box-optimization controls from this record. It validates counts,
+        schedules, flags, callbacks, and stopping tolerances in their class domains. It
+        normalizes enum choices and immutable schedules before optimization starts.
+        These checks validate configuration, not the physical feasibility of an optimized box.
 
         Returns
         -------
@@ -1841,13 +1849,13 @@ class ComponentSsoOptions(CommonSsoOptions):
         Whether consolidation shape samples are intermediate viable anchors.
         Shape rows never protect per-iteration or final leanness.
     shape_type : ShapeType | None
-        If supplied, override both phase choices. ``None`` preserves their
+        A supplied value overrides both phase choices. ``None`` preserves their
         separate settings. See :class:`ShapeType` for construction and work tradeoffs.
     shape_type_exploration : ShapeType, default=ShapeType.ADVANCED
-        Construct each component's shape evidence with complements inside the
+        The mode constructs each component's shape evidence with complements inside the
         other component regions. This can require more sampling work.
     shape_type_consolidation : ShapeType, default=ShapeType.SIMPLE
-        Combine component shape coordinates in shared rows. Fill missing local
+        The mode combines component shape coordinates in shared rows. It fills missing local
         coordinates from the proposal box. Changed evidence can change trimmed geometry.
     reuse_previous_samples : bool
         Whether retained samples from the prior iteration are reused.
@@ -1893,8 +1901,8 @@ class ComponentSsoOptions(CommonSsoOptions):
         comparison rounding precision, used for convergence, repeatable trimming ties, and
         custom-result containment.
     save_trimming_diagnostics : bool, default=False
-        Retain one cut description per applied trimming and leanness cut in each
-        iteration record. Memory grows with the number of applied cuts and the
+        If true, each iteration record keeps one cut description per applied trimming and
+        leanness cut. Memory grows with the number of applied cuts and the
         size of their geometry. Small work/completion counters remain available
         when history is omitted.
     """
@@ -1933,10 +1941,10 @@ class ComponentSsoOptions(CommonSsoOptions):
 
         No call-time inputs.
 
-        Read component-optimization controls from this record. Validate padding schedules,
-        proposal caps, Boolean flags, factories, and shape modes. Normalize factory
-        collections and enum choices. These checks keep sampler controls consistent; they
-        do not certify that rejection sampling can fill a requested sample.
+        The method reads the component-optimization controls from this record. It validates
+        padding schedules, proposal caps, Boolean flags, factories, and shape modes. It
+        normalizes factory collections and enum choices. These checks keep sampler controls
+        consistent; they do not certify that rejection sampling can fill a requested sample.
 
         Returns
         -------
@@ -2151,9 +2159,8 @@ class BoxRunMetrics(ImmutableArrayRecord):
     function, normalized measures and change ratios are dimensionless, and all time series
     are in seconds. Per-design-variable series have shape ``(n_iterations, n_variables)``.
 
-    Change ratios divide each iteration by its predecessor, with a zero
-    predecessor for the first iteration; the first entry is therefore
-    ``inf`` (or ``nan`` for a zero measure).
+    Change ratios divide each iteration by its predecessor. The first iteration has a zero
+    predecessor. The first entry is therefore ``inf`` (or ``nan`` for a zero measure).
 
     Attributes
     ----------
@@ -2326,9 +2333,9 @@ class ComponentRunMetrics(BoxRunMetrics):
 
     Notes
     -----
-    ``measure_before_trim``/``measure_after_trim`` and their normalized and
-    ratio counterparts inherited from :class:`BoxRunMetrics` are the total
-    (all-component) series; the total measures are normalized by the volume
+    ``measure_before_trim`` and ``measure_after_trim`` are the total (all-component)
+    series, as are their normalized and ratio counterparts inherited from
+    :class:`BoxRunMetrics`. The total measures are normalized by the volume of the full
     design space.
     """
 

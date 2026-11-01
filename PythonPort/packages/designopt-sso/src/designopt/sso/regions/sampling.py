@@ -155,8 +155,9 @@ class SamplingLimitError(RuntimeError):
         Returns
         -------
         None
-            No return value. Store the supplied counts and reason unchanged. The
-            sampler owns their consistency; constructing this error does not run sampling.
+            The constructor returns no value. It stores the supplied counts and reason
+            unchanged. The sampler owns their consistency; constructing this error does not
+            run sampling.
         """
         super().__init__(message)
         self.attempted_count = attempted_count
@@ -231,10 +232,10 @@ class SamplingControls:
     -----
     Component SSO applies one pre-check to every sampler. It stops with ``work-limit``
     before the sampler call when ``number_samples * n_components`` exceeds
-    ``maximum_evaluations``. Both rejection samplers need at least that many membership tests:
-    each accepted complete design passed one test per component, and independent sampling
-    accepts ``number_samples`` local rows in every component. The rule does not depend on how
-    the sampler is wrapped.
+    ``maximum_evaluations``. Both rejection samplers need at least that many membership tests.
+    Each accepted complete design passed one test per component. Independent sampling accepts
+    ``number_samples`` local rows in every component. The rule does not depend on how the
+    sampler is wrapped.
     """
 
     maximum_evaluations: int | None = None
@@ -245,10 +246,11 @@ class SamplingControls:
 
         No call-time inputs.
 
-        Read ``maximum_evaluations`` and ``maximum_padding`` from this record.
+        The method reads ``maximum_evaluations`` and ``maximum_padding`` from this record.
         A supplied evaluation cap is a positive integer; a supplied padding cap is a
-        nonnegative integer. None leaves that cap disabled. Normalize valid values to
-        integers; construction neither generates proposals nor consumes these budgets.
+        nonnegative integer. None leaves that cap disabled. The method normalizes valid
+        values to integers. Construction neither generates proposals nor consumes these
+        budgets.
 
         Returns
         -------
@@ -408,8 +410,8 @@ def sample_all_feasible(
 ) -> SamplingResult:
     """Rejection-sample complete designs feasible in every component region.
 
-    Draw proposals from component boxes and keep only designs inside every component region. This is
-    rejection sampling.
+    The function draws proposals from component boxes and keeps only designs inside every
+    component region. This is rejection sampling.
     With uniform proposals, conditioning on acceptance gives a uniform distribution over the
     retained region.
 
@@ -1206,9 +1208,10 @@ def _region_chord(
 
     Notes
     -----
-    First find each box-ray endpoint. If it is outside, bisect between it and the inside seed.
-    Keep the inside half after each membership query. For a nonconvex region, this search does not
-    enumerate every disconnected interval on the line. Each sampled proposal is checked again.
+    The search first finds each box-ray endpoint. If the endpoint is outside, it bisects
+    between the endpoint and the inside seed. It keeps the inside half after each membership
+    query. For a nonconvex region, this search does not enumerate every disconnected interval
+    on the line. Each sampled proposal is checked again.
     """
     if not np.any(direction) or np.any(~np.isfinite(direction)):
         raise ValueError("direction must be finite and nonzero")

@@ -7,8 +7,8 @@ Case ``reference_id`` values select the reference and test cases for comparisons
 
 Notes
 -----
-The comparison and sensitivity views are unmanaged ``matplotlib.figure.Figure`` objects:
-pyplot does not register them, so a large batch does not fill the pyplot figure list, and
+The comparison and sensitivity views are unmanaged ``matplotlib.figure.Figure`` objects.
+Pyplot does not register them, so a large batch does not fill the pyplot figure list.
 Python frees each one when the caller drops it. They need no closing. The per-run views of
 ``plot_batch_box_metrics`` and ``plot_batch_component_metrics`` come from
 ``plot_box_metrics`` and ``plot_component_metrics``, which create pyplot figures for
@@ -315,9 +315,10 @@ def _sensitivity_figures(
 
     For each reference case and each numeric option, the ``All`` figures plot the reference
     and every derived case with a numeric value of that option. The ``Individual`` figures
-    keep only derived cases that differ from the reference in that option alone, so they
-    show the effect of one option without the effects of the others. Each group plots the
-    final measure, the total evaluations, and the final purity against the option value.
+    keep only derived cases that differ from the reference in that option alone. They
+    therefore show the effect of one option without the effects of the others. Each group
+    plots the final measure, the total evaluations, and the final purity against the option
+    value.
 
     Parameters
     ----------

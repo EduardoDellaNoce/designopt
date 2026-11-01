@@ -34,7 +34,7 @@ class AnalyticalRegion(ImmutableArrayRecord):
     """Analytical candidate region for tests and demonstrations only.
 
     The score function receives a point matrix followed by ``score_parameters``.
-    Each row is one sample. Return one score per row. Nonpositive scores
+    Each row is one sample. The score function returns one score per row. Nonpositive scores
     are inside. The optional sampling box also constrains membership when
     ``consider_sampling_box`` is true.
     If this option is false, the score alone determines membership, including outside ``bounds``.
@@ -80,11 +80,12 @@ class AnalyticalRegion(ImmutableArrayRecord):
 
         No call-time inputs.
 
-        Read bounds, definition evidence, score parameters, and optional sampling bounds.
-        Require matching component dimensions and a Boolean sampling-box flag. Clip an
-        overlapping sampling box to the domain; reject a disjoint one. Store score
-        parameters and retained arrays independently. Membership remains the score callback
-        contract; construction does not sample or prove the analytical region nonempty.
+        The method reads bounds, definition evidence, score parameters, and optional sampling
+        bounds. It requires matching component dimensions and a Boolean sampling-box flag. It
+        clips an overlapping sampling box to the domain and rejects a disjoint one. It stores
+        score parameters and retained arrays independently. Membership remains the score
+        callback contract; construction does not sample or prove the analytical region
+        nonempty.
 
         Returns
         -------
@@ -191,7 +192,7 @@ class AnalyticalRegion(ImmutableArrayRecord):
         ------
         ValueError
             ``score_function`` returns a result that is not real and numeric, such as a complex
-            or text array, a score that is NaN, or not one score per sample. Positive and
+            or text array. A score is NaN. The result is not one score per sample. Positive and
             negative infinity are valid scores.
 
         Notes

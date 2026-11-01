@@ -77,7 +77,7 @@ class CliqueSelectionMethod(StrEnum):
 
     REPEAT_SEARCH tests every pairwise-eligible remaining subset, largest first.
     DEPTH_LEVEL builds one greedy clique, then replaces its last member by the next recorded
-    alternative at that depth, and drops the last member when a depth has no alternative left.
+    alternative at that depth. When a depth has no alternative left, it drops the last member.
     PURE_BACKTRACKING tests one greedy clique, then repeatedly removes its last-added member.
     AUTO selects one of them by the input variant count.
     """
@@ -106,9 +106,8 @@ class CliqueSearchOptions:
         Largest input variant count that AUTO assigns to depth-level search.
     evaluation_budget : int | None, default=None
         Maximum number of new common-design searches across the complete run. Pair, group,
-        ``EvaluationBudget``. Pair, group, and singleton searches count together; answers
-        reused within the run are free. The check runs before each new search. ``None`` means
-        no limit.
+        and singleton searches count together; answers reused within the run are free. The
+        check runs before each new search. ``None`` means no limit.
     cancellation : callable | None
         Predicate checked before each subset query and search.
 
@@ -131,10 +130,10 @@ class CliqueSearchOptions:
 
         No call-time inputs.
 
-        Read ``evaluation_budget``, optional ``cancellation``, ``method``, and the two
-        automatic search thresholds. Budget is a nonnegative integer or None; a
-        cancellation predicate is callable when supplied. Normalize the method enum.
-        Thresholds are positive integers, with repeat-search threshold no larger than
+        The method reads ``evaluation_budget``, optional ``cancellation``, ``method``, and the
+        two automatic search thresholds. Budget is a nonnegative integer or None; a
+        cancellation predicate is callable when supplied. The method normalizes the method
+        enum. Thresholds are positive integers, with repeat-search threshold no larger than
         the depth-level threshold. The limits bound search work without proving completeness.
 
         Returns
@@ -163,8 +162,8 @@ class CliqueSearchOptions:
         """Return the explicit method that AUTO selects for ``number_variants`` variants.
 
         Small problems use the exhaustive repeat search, medium problems the depth-level
-        search, and large problems pure backtracking, because the number of subsets tested
-        grows fastest for the most thorough method.
+        search, and large problems pure backtracking. The number of subsets tested grows
+        fastest for the most thorough method.
 
         Parameters
         ----------
@@ -220,7 +219,7 @@ class RandomGroupingOptions:
 
         No call-time inputs.
 
-        Read optional ``cancellation``, ``number_samples``, and
+        The method reads optional ``cancellation``, ``number_samples``, and
         ``maximum_sampling_attempts``. A supplied cancellation predicate is callable.
         Both counts are positive non-Boolean integers. Valid controls permit sampling;
         they do not prove a nonempty shared region or guarantee successful sampling.
@@ -275,19 +274,25 @@ def clique_compatible_groups(
 
     Steps:
 
-    1. Search every pair. Connect two variants by a witnessed edge (a verified pair witness) or an
-       unresolved edge (a search miss). A certified-infeasible pair gets no edge.
-    2. Select a verified group among the remaining variants with the chosen method.
-    3. Remove its members and repeat until no variant remains.
+    1. The function searches every pair. It connects two variants by a witnessed edge (a
+       verified pair witness) or an unresolved edge (a search miss). A certified-infeasible
+       pair gets no edge.
+    2. It selects a verified group among the remaining variants with the chosen method.
+    3. It removes the group members and repeats until no variant remains.
 
-    Repeat search uses no seed: it tests the pairwise-eligible remaining subsets, largest first
-    and lexically within one size, and accepts the first witnessed one. Depth-level search builds
-    one greedy clique and records the ordered candidates at each depth; after a failed search it
-    replaces the last member by the next recorded alternative at that depth, and when a depth has
-    no alternative left it drops the last member. Pure backtracking tests the greedy clique, then
-    removes the last-added member until a witness exists. Every greedy clique ranks candidates by
-    witnessed links to the clique, then by witnessed and eligible degree among all remaining
-    variants, then by index.
+    The methods differ in the subsets that they test:
+
+    - Repeat search uses no seed. It tests the pairwise-eligible remaining subsets, largest
+      first and lexically within one size, and accepts the first witnessed one.
+    - Depth-level search builds one greedy clique and records the ordered candidates at each
+      depth. After a failed search, it replaces the last member by the next recorded
+      alternative at that depth. When a depth has no alternative left, it drops the last
+      member.
+    - Pure backtracking tests the greedy clique, then removes the last-added member until a
+      witness exists.
+
+    Every greedy clique ranks candidates by witnessed links to the clique, then by witnessed
+    and eligible degree among all remaining variants, then by index.
 
     Parameters
     ----------
@@ -320,10 +325,12 @@ def clique_compatible_groups(
 
     Search work of one pass for ``n`` remaining variants: pure backtracking needs at most the
     clique size, depth-level search at most about ``n**2`` searches (every remaining variant at
-    every depth), and repeat search up to ``2**n - 1``. In exchange, repeat search returns the
-    largest subset that the common-design search can witness, while a seeded policy keeps its
-    seed even when a larger group without the seed exists. All policies commit each group before
-    they group the rest, so none proves a minimum group count.
+    every depth), and repeat search up to ``2**n - 1``.
+
+    In exchange, repeat search returns the largest subset that the common-design search can
+    witness. A seeded policy keeps its seed even when a larger group without the seed exists.
+    All policies commit each group before they group the rest, so none proves a minimum group
+    count.
     """
     started = perf_counter()
     settings = options or CliqueSearchOptions()
@@ -448,11 +455,11 @@ def _ordered_candidates(
 ) -> list[int]:
     """Rank the remaining variants that can extend a clique; with no clique, rank the seeds.
 
-    Keep the remaining variants outside the clique that connect to every member. Rank them by
-    witnessed links to the clique, then by witnessed degree and eligible degree among all
-    remaining variants, then by index. Every clique policy uses this one ranking, with the
-    remaining variants as the degree basis.
-    Unresolved edges stay eligible, because a search miss cannot exclude a pair.
+    The function keeps the remaining variants outside the clique that connect to every member.
+    It ranks them by witnessed links to the clique, then by witnessed degree and eligible
+    degree among all remaining variants, then by index. Every clique policy uses this one
+    ranking, with the remaining variants as the degree basis. Unresolved edges stay eligible,
+    because a search miss cannot exclude a pair.
 
     Parameters
     ----------
@@ -492,9 +499,9 @@ def _greedy_clique(
 ) -> tuple[list[int], list[list[int]]]:
     """Build a repeatable clique of pairwise-compatible variants and record each depth's choices.
 
-    Start with the best-ranked seed. At each depth, rank the variants that connect to every
-    current member with :func:`_ordered_candidates` and add the first one. Stop when no variant
-    can extend the clique.
+    The function starts with the best-ranked seed. At each depth, it ranks the variants that
+    connect to every current member with :func:`_ordered_candidates` and adds the first one.
+    It stops when no variant can extend the clique.
 
     Parameters
     ----------
@@ -506,8 +513,8 @@ def _greedy_clique(
     Returns
     -------
     tuple[list[int], list[list[int]]]
-        Clique members in the order they were added (the first member is the seed), and for
-        each added member the ordered candidates of its depth, the member first.
+        Clique members in the order they were added (the first member is the seed). For each
+        added member, the ordered candidates of its depth, the member first.
     """
     clique = [_ordered_candidates((), remaining, compatibility)[0]]
     alternatives: list[list[int]] = []
@@ -559,10 +566,10 @@ def _depth_level_clique(
 ) -> tuple[tuple[int, ...], CommonDesignResult]:
     """Search the greedy clique, replacing its last member by recorded alternatives at its depth.
 
-    Build the greedy clique and keep the ordered candidates of each depth. After a failed search,
-    replace the last member by the next recorded alternative at that depth. When a depth has no
-    alternative left, drop the last member and continue at the previous depth. The seed alone is
-    the last subset.
+    The function builds the greedy clique and keeps the ordered candidates of each depth. After
+    a failed search, it replaces the last member by the next recorded alternative at that
+    depth. When a depth has no alternative left, it drops the last member and continues at the
+    previous depth. The seed alone is the last subset.
 
     Parameters
     ----------
@@ -581,8 +588,8 @@ def _depth_level_clique(
     Notes
     -----
     Depth is the number of members already selected. Each failed search consumes one recorded
-    alternative or one depth, so one pass needs at most about ``n**2`` searches for ``n``
-    remaining variants, while testing every seed-preserving subset of a clique of size ``k``
+    alternative or one depth. One pass therefore needs at most about ``n**2`` searches for
+    ``n`` remaining variants. Testing every seed-preserving subset of a clique of size ``k``
     would need ``2**(k - 1)``. The alternatives at a depth connect to every member before that
     depth, so each tested subset is a clique of the compatibility graph.
     """
@@ -646,21 +653,23 @@ def random_compatible_groups(
 
     Steps:
 
-    1. Sample designs in the envelope of the remaining regions' proposal boxes (see
-       :func:`all_inclusive_bounds`) and classify them. A row outside a region's declared bounds
-       is not a member of that region, because it is not admissible for that product.
-    2. With ``constraint_function``, reject every sample whose physical inequality residual
-       exceeds ``feasibility_tolerance`` or is positive infinity: it loses all memberships
-       before coverage counting.
-    3. Among the rows inside the most regions, choose the most frequent membership pattern. Break
-       ties by the smallest ranking score of the pattern's best row, then by membership of the
-       earliest variant.
-    4. Take that pattern's row with the smallest ranking score as the group witness. The first
-       row breaks an equal-score tie. Remove the members and repeat.
+    1. The function samples designs in the envelope of the remaining regions' proposal boxes
+       (see :func:`all_inclusive_bounds`) and classifies them. A row outside a region's
+       declared bounds is not a member of that region, because it is not admissible for that
+       product.
+    2. With ``constraint_function``, it rejects every sample whose physical inequality
+       residual exceeds ``feasibility_tolerance`` or is positive infinity. Such a sample
+       loses all memberships before coverage counting.
+    3. Among the rows inside the most regions, it chooses the most frequent membership
+       pattern. It breaks ties by the smallest ranking score of the pattern's best row, then
+       by membership of the earliest variant.
+    4. It takes that pattern's row with the smallest ranking score as the group witness. The
+       first row breaks an equal-score tie. It then removes the members and repeats.
 
-    The ranking score of a row for a pattern is its largest member-region score with
-    ``sample_ranking="worst-case"``, or its membership-signed cumulative score over the member
-    regions (see :func:`component_cumulative_score`) with ``"cumulative"``.
+    The ranking score of a row for a pattern depends on ``sample_ranking``. With
+    ``"worst-case"``, it is the largest member-region score. With ``"cumulative"``, it is the
+    membership-signed cumulative score over the member regions (see
+    :func:`component_cumulative_score`).
 
     An attempt in which no sample lies in any region is repeated. A sample miss does not prove an
     empty intersection. The proposal boxes, usually ``sampling_box``, keep the envelope close to
@@ -692,7 +701,7 @@ def random_compatible_groups(
         Score that ranks rows for the witness and for the pattern tie-break. ``"cumulative"``
         uses the fixed default cumulative score: with the variant-score transform and unit
         weights, the negative geometric mean of the member margins. The function takes no
-        uses the same fixed definition; neither side takes ranking weights or scoring options.
+        ranking weights or scoring options.
     feasibility_tolerance : float, default=1e-6
         Absolute allowance of the physical inequality residuals.
 
@@ -895,13 +904,14 @@ def validate_component_commonality(
 ) -> CommonalityValidationResult:
     """Test commonality patterns level by level, from singletons upward, with subset pruning.
 
-    Start with every singleton. Search each pattern of the current level, then grow the patterns
-    that were not proven infeasible by one variant. Each explicit check is one common-design
-    search with one of three outcomes: a witness, a certified infeasibility, or an unresolved
-    search miss. A certified-infeasible pattern prunes all of its supersets, because adding
-    regions cannot enlarge an intersection; pruned patterns cost no check. An unresolved pattern
-    proves nothing: it is reported separately and still grows. A finite ``evaluation_budget``
-    stops the validation before the next explicit check and reports that pattern.
+    The function starts with every singleton. It searches each pattern of the current level,
+    then grows the patterns that were not proven infeasible by one variant. Each explicit check
+    is one common-design search with one of three outcomes: a witness, a certified
+    infeasibility, or an unresolved search miss. A certified-infeasible pattern prunes all of
+    its supersets, because adding regions cannot enlarge an intersection. Pruned patterns cost
+    no check. An unresolved pattern proves nothing: it is reported separately and still grows.
+    A finite ``evaluation_budget`` stops the validation before the next explicit check and
+    reports that pattern.
 
     Parameters
     ----------
@@ -911,15 +921,15 @@ def validate_component_commonality(
         Common-design search: ``None`` for the default, options, or a finder.
     evaluation_budget : int | None, default=None
         Maximum number of explicit pattern checks. Pruned patterns are free. ``None`` means
-        patterns are free. ``None`` means no limit.
+        no limit.
 
     Returns
     -------
     CommonalityValidationResult
-        Witnessed patterns with designs and bounds, certified-infeasible patterns, unresolved
-        patterns, the completion status (``complete``, ``stop_reason`` ``"completed"`` or
-        ``"evaluation-budget"``, ``number_evaluations``, ``number_pruned``, ``next_pattern``),
-        and the conclusive subset answers of this call.
+        Witnessed patterns with designs and bounds, certified-infeasible patterns, and
+        unresolved patterns. It also holds the completion status (``complete``,
+        ``stop_reason`` ``"completed"`` or ``"evaluation-budget"``, ``number_evaluations``,
+        ``number_pruned``, ``next_pattern``) and the conclusive subset answers of this call.
 
     Raises
     ------

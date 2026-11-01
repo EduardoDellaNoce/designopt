@@ -456,9 +456,7 @@ def test_invalid_conversion_settings_raise_before_any_mapping_work(
     Regression: Prevents invalid conversion settings from triggering mapping work.
 
     A configuration error must fail at construction, before any model work. The
-    ``MappingEvaluator`` validates its conversion settings with a zero-row
-    batch. The fast-forward evaluator applies the same check to its limits and deficit
-    options.
+    fast-forward evaluator applies the same check to its limits and deficit options.
     """
     calls: list[int] = []
 

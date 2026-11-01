@@ -1,7 +1,7 @@
 """Save batch and individual figures within selected output folders.
 
-Resolve requested formats before saving. Apply formatting before saving.
-If closing is requested, close figures after all requested saves succeed.
+The exporter resolves the requested file formats before it saves. Apply formatting before
+saving. If closing is requested, the exporter closes figures after all requested saves succeed.
 The shared exporter keeps output paths under the selected save folder.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -33,9 +33,8 @@ def _retain_figure(
 
     ``save_options`` may carry a ``"formats"`` entry (an iterable of format suffixes, or a
     single suffix string) requesting more than one saved file per figure. It defaults to
-    ``save_print_figure``. It defaults to ``("png",)`` and is not forwarded to
-    :meth:`Figure.savefig`. An iterable is a collection whose entries Python can read one at a
-    time.
+    ``("png",)`` and is not forwarded to :meth:`Figure.savefig`. An iterable is a collection
+    whose entries Python can read one at a time.
 
     Closing the figure releases its graphical resources. This is resource cleanup; only close when
     the caller requests it.

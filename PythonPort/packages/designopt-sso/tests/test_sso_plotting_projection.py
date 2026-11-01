@@ -1084,8 +1084,8 @@ class _RejectingEvaluator:
         Returns
         -------
         DesignEvaluation
-            Performance x - 0.5, replaced by +inf when x < 0.1 or y > 0.8, and physical y - 0.9,
-            each as one column per design.
+            Performance x - 0.5, replaced by +inf when x < 0.1 or y > 0.8. Physical measure
+            y - 0.9. Each is one column per design.
 
         Notes
         -----

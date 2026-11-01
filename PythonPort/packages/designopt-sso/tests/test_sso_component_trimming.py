@@ -1367,7 +1367,7 @@ def test_exact_pass_tie_keeps_the_first_pass() -> None:
 
     Notes
     -----
-    Order (2, 1) first removes (0.9, 0.3) with component 1 at 0.3 - 0.05 = 0.25; order (1, 2)
+    Order (2, 1) first removes (0.9, 0.3) with component 1 at 0.3 - 0.05 = 0.25. Order (1, 2)
     first removes (0.3, 0.9) with component 0 at 0.25. The pass rankings tie, so the first pass
     wins although the second has the smaller endpoint of the first variable.
 

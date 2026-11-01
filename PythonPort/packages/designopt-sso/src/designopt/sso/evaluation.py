@@ -162,13 +162,13 @@ class MeasureDeficitOptions(ImmutableArrayRecord):
     Notes
     -----
     Automatic scaling uses the first positive finite candidate: limit span, absolute upper limit,
-    then absolute lower limit. If every candidate fails, use one. These factors depend on the
-    requirement definition only, so a design gets the same deficit in every batch.
+    then absolute lower limit. If every candidate fails, the factor is one. These factors
+    depend on the requirement definition only, so a design gets the same deficit in every batch.
 
     This record has no observed-normalization switch. Observed fallbacks, the response range or
     absolute mean of the current batch, would make an evaluator deficit depend on the other rows
     of that batch. The same design would then get different deficits, labels, and rankings when
-    the batch membership or a chunk size changes; a one-row batch would keep only the sign of each
+    the batch membership or a chunk size changes. A one-row batch would keep only the sign of each
     margin. An unknown ``normalize_with_measure`` keyword raises ``TypeError``. When limits do not
     define a useful scale, supply explicit ``normalization_factor`` values instead, for example
     factors computed once by :func:`designopt.core.measure_normalization_factor` on a reference
@@ -224,14 +224,15 @@ class MappingEvaluator(ImmutableArrayRecord):
     """Evaluate a bottom-up mapping against performance and physical limits.
 
     A mapping object's ``response`` method and an ordinary function or callable object return
-    the forms that :func:`designopt.core.coerce_mapping_result` accepts: a ``MappingResult``,
-    a ``(performance[, physical[, metadata]])`` tuple, or a performance array. Wrap a function
-    in :class:`CallableMapping` explicitly when it needs parameters, a separate feasibility
-    function, or a default feasibility measure.
+    the forms that :func:`designopt.core.coerce_mapping_result` accepts. These forms are a
+    ``MappingResult``, a ``(performance[, physical[, metadata]])`` tuple, or a performance
+    array. Wrap a function in :class:`CallableMapping` explicitly when it needs parameters, a
+    separate feasibility function, or a default feasibility measure.
     A bottom-up mapping converts design coordinates into model quantities.
     The evaluator compares these raw quantities with limits to obtain signed requirement deficits.
-    Preserve signed-infinity response signals. A raw positive-infinity measure rejects its
-    affected requirement group even when both limits are inactive. Other rows remain usable.
+    The evaluator preserves signed-infinity response signals. A raw positive-infinity measure
+    rejects its affected requirement group even when both limits are inactive. Other rows
+    remain usable.
     Negative infinity is neutral for an upper-only requirement. NaN is malformed model data.
 
     Translating mapping outputs into the standard evaluation interface makes this object an adapter.
@@ -251,9 +252,10 @@ class MappingEvaluator(ImmutableArrayRecord):
     ------
     ValueError
         At construction, before any mapping work, when the limits, normalization factors, or
-        weights of a response group are invalid: for example a lower limit of ``+inf``, an upper
-        limit of ``-inf``, reversed finite limits, a zero normalization factor, a nonpositive
-        weight, or vector settings of different lengths. The mapping is never called then.
+        weights of a response group are invalid. Examples are a lower limit of ``+inf``, an
+        upper limit of ``-inf``, reversed finite limits, a zero normalization factor, a
+        nonpositive weight, or vector settings of different lengths. The mapping is never
+        called then.
 
     Notes
     -----
@@ -288,10 +290,10 @@ class MappingEvaluator(ImmutableArrayRecord):
         No call-time inputs.
 
         A configuration error must fail before model work: a mapping batch can be an expensive
-        simulation. Build one checked conversion per response group (see
+        simulation. The method builds one checked conversion per response group (see
         :func:`_deficit_conversion`). The core conversion checks the settings, so the
-        validation rules stay in one place.
-        :meth:`evaluate` still checks the measure width that the mapping returns.
+        validation rules stay in one place. :meth:`evaluate` still checks the measure width
+        that the mapping returns.
 
         Raises
         ------
@@ -352,7 +354,7 @@ class MappingEvaluator(ImmutableArrayRecord):
 
         Notes
         -----
-        Clone declared nested mappings and keep unknown collaborators borrowed.
+        The method clones declared nested mappings and keeps unknown collaborators borrowed.
         Reconstructing a custom subclass as this base class would discard its evaluation
         override, so subclasses must provide their own clone to become independent.
         """
@@ -406,9 +408,10 @@ class MappingEvaluator(ImmutableArrayRecord):
     def _mapping_response(self, samples: FloatArray) -> MappingResult:
         """Call the mapping object, or adapt a plain function through ``CallableMapping``.
 
-        Convert a ``response`` result with :func:`designopt.core.coerce_mapping_result`, the
-        same conversion that :class:`~designopt.core.CallableMapping` applies to a function
-        result. Both mapping forms therefore accept the same result forms.
+        The method converts a ``response`` result with
+        :func:`designopt.core.coerce_mapping_result`, the same conversion that
+        :class:`~designopt.core.CallableMapping` applies to a function result. Both mapping
+        forms therefore accept the same result forms.
 
         Parameters
         ----------
@@ -490,7 +493,7 @@ class FastForwardEvaluationMetadata(MappingEvaluationMetadata):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class FastForwardEvaluator(ImmutableArrayRecord):
-    """Evaluate independent fast-forward surrogate models.
+    """Evaluate independent surrogate models with fast-forward semantics.
 
     Unlike :class:`MappingEvaluator`, this adapter accepts default *deficits*
     when a model is absent. It can also restrict each model to a trusted design range.
@@ -571,10 +574,10 @@ class FastForwardEvaluator(ImmutableArrayRecord):
 
         No call-time inputs.
 
-        Check the trusted ranges, then build the base :class:`MappingEvaluator` of the
-        surrogate mapping once. Its construction checks the limits and deficit options of both
-        response groups, so an invalid setting fails here, before any prediction. The record is
-        frozen, so every evaluation uses the same base evaluator.
+        The method checks the trusted ranges, then builds the base :class:`MappingEvaluator`
+        of the surrogate mapping once. Its construction checks the limits and deficit options
+        of both response groups, so an invalid setting fails here, before any prediction. The
+        record is frozen, so every evaluation uses the same base evaluator.
 
         Returns
         -------
@@ -758,9 +761,8 @@ class MultiFidelityEvaluator:
     The evaluator always calls ``decision(samples, low_evaluation)`` with the evaluated
     design sample and the complete low-fidelity evaluation. The decision must return a
     Boolean mask of shape ``(n_samples,)``. The sample matrix precedes the low-fidelity
-    and result rules, in which the sample matrix precedes the low-fidelity deficits and
-    evaluation metadata, so that a decision may depend on the designs themselves and not
-    only on their deficits. A decision that uses only the evaluation still accepts the
+    evaluation in the call. A decision may therefore depend on the designs themselves and
+    not only on their deficits. A decision that uses only the evaluation still accepts the
     sample as its first argument, as :func:`score_threshold_decision` does. Bind decision
     options with ``functools.partial``. High-fidelity rows replace the corresponding
     low-fidelity rows without changing input order.
@@ -772,8 +774,8 @@ class MultiFidelityEvaluator:
     high fidelity, whatever the decision returns. ``+inf`` is the rejection signal of an
     evaluator: the row has no usable low-fidelity estimate, for example outside the trusted
     range of a :class:`FastForwardEvaluator`. Such a row gives no evidence about the system,
-    so the high-fidelity model decides it. This rule can add high-fidelity
-    model rows beyond the rows that the decision selects.
+    so the high-fidelity model decides it. This rule can add high-fidelity model rows beyond
+    the rows that the decision selects.
 
     Attributes
     ----------
@@ -909,7 +911,7 @@ def score_threshold_decision(
         Explicit evidence status from calibration. ``ObservedErrors`` requires
         its supplied score interval. ``None`` preserves ordinary threshold behavior.
     no_errors_observed_policy : {"conservative", "empirical"}, default="conservative"
-        Select all rows when calibration found no errors, or apply a separately
+        Selects all rows when calibration found no errors, or applies a separately
         supplied empirical interval. An unavailable interval never implies trust.
 
     Returns
@@ -1310,8 +1312,8 @@ class CompensationEvaluationMetadata(ImmutableArrayRecord):
     Early satisfactory completion and local solver starts do not certify a local or global minimum.
 
     ``None`` means that a field was not requested.  Requested fields keep a
-    correctly shaped empty array or tuple for an empty input batch, so disabled
-    retention stays distinct from retained empty data.
+    correctly shaped empty array or tuple for an empty input batch. This separates
+    disabled retention from retained empty data.
 
     Attributes
     ----------
@@ -1336,8 +1338,8 @@ class CompensationEvaluationMetadata(ImmutableArrayRecord):
         receives one row per call. Its own metadata describes any internal evaluations.
         Reusing a cached evaluation does not increase this count.
     final_evaluation_source : tuple[str, ...]
-        Selected evidence source per A-space row: ``"initial"`` for an evaluated start, or
-        ``"verified"`` for a solver result that the evaluator qualified with its own
+        Selected evidence source per A-space row. ``"initial"`` marks an evaluated start.
+        ``"verified"`` marks a solver result that the evaluator qualified with its own
         base-evaluator evidence. Every source is an actual base-evaluator result.
     """
 
@@ -1447,7 +1449,8 @@ def scipy_compensation_optimizer(
     scoring : CompensationScoring, optional
         Scoped performance and physical scoring policy used throughout the solve.
     noisy_repeats : bool, default=False
-        Disable exact-point cache reuse for explicitly noisy model evaluation.
+        If True, the function does not reuse exact-point cache entries. This suits explicitly
+        noisy model evaluation.
 
     Returns
     -------
@@ -1456,8 +1459,8 @@ def scipy_compensation_optimizer(
         ``optimizer_output``.
         The raw result retains termination evidence.
         A returned design alone does not certify feasibility or convergence.
-        If every B coordinate is fixed, return its evaluation without calling SciPy;
-        ``optimizer_output`` is ``None``.
+        If every B coordinate is fixed, the function returns its evaluation without calling
+        SciPy, and ``optimizer_output`` is ``None``.
 
     Notes
     -----
@@ -1616,7 +1619,8 @@ def _minimum_distance_path(
     number_initial_points : int or None, default=1
         Number of leading rows tried as path starts; ``None`` tries every row.
     normalize_dimensions : bool, default=True
-        Scale each nonconstant dimension to unit range before distance calls.
+        If True, the function scales each nonconstant dimension to unit range before
+        distance calls.
     metric : str or callable, default="euclidean"
         Metric accepted by :func:`scipy.spatial.distance.cdist`.
     distance_options : mapping, optional
@@ -1635,9 +1639,9 @@ def _minimum_distance_path(
     Raises
     ------
     ValueError
-        For nonempty ``samples``: if ``maximum_initial_points`` is not a positive integer,
-        ``number_initial_points`` is neither a positive integer nor ``None``, the number of
-        start rows exceeds ``maximum_initial_points``, or
+        For nonempty ``samples``, if ``maximum_initial_points`` is not a positive integer,
+        or ``number_initial_points`` is neither a positive integer nor ``None``. Also if
+        the number of start rows exceeds ``maximum_initial_points``, or
         :func:`designopt.core.regions.prepare_distance_metric` rejects the metric options,
         including singular or ill-conditioned pooled statistics.
     """
@@ -1752,11 +1756,12 @@ def _closest_witness_indices(
     large physical units then cannot dominate the distance, so "nearby" has the same meaning as
     in the A-space visit order. A fixed dimension has no interval to divide by. Every row,
     also a stored witness with another value there, gets the same coordinate, so the dimension
-    adds no distance. Any constant value there, for example one half, gives
-    The witnesses are the searched set, also called the reference
-    set. So the ``"seuclidean"`` and ``"mahalanobis"`` metrics estimate their variance or
-    covariance from the witnesses. The single query row has no
-    spread and cannot define these statistics.
+    adds no distance.
+
+    The witnesses are the searched set, also called the reference set. So the
+    ``"seuclidean"`` and ``"mahalanobis"`` metrics estimate their variance or covariance
+    from the witnesses. The single query row has no spread and cannot define these
+    statistics.
     """
 
     number_witnesses = witnesses.shape[0]
@@ -1798,17 +1803,19 @@ class CompensationEvaluator:
     ``accept_full_space_sample`` is enabled, and always returns one deficit row
     per input row in original order.
 
-    For each A design, construct B starts from the enabled sources in this order: nearby
-    witnesses, the current sample, the given start, the additional starts, then the B-space
-    center. Specific starts carry problem knowledge, so they come before the generic bound
-    center, which is the last fallback.
+    For each A design, the evaluator constructs B starts from the enabled sources in this
+    order: nearby witnesses, the current sample, the given start, the additional starts, then
+    the B-space center. Specific starts carry problem knowledge, so they come before the
+    generic bound center, which is the last fallback.
+
     By default, initial evaluation stops at the first satisfying, physically feasible start and
     skips solving, so the start order can decide the returned design.
-    Otherwise, rank evaluated starts by satisfaction of both requirement groups, physical
-    feasibility, then lower performance score.
-    Try at most ``maximum_optimizations`` solver starts for this A row.
-    Stop after the first solver result that meets performance and physical requirements.
-    Select the best examined initial or solver candidate using the same ranking.
+    Otherwise, the evaluator ranks evaluated starts by satisfaction of both requirement
+    groups, physical feasibility, then lower performance score.
+
+    The evaluator tries at most ``maximum_optimizations`` solver starts for this A row.
+    It stops after the first solver result that meets performance and physical requirements.
+    It selects the best examined initial or solver candidate using the same ranking.
     The returned deficits and ``optimal`` fields describe this selected evidence, not a certified
     local or global minimum.
     A returned violation means the search did not find satisfying compensation.
@@ -1818,8 +1825,8 @@ class CompensationEvaluator:
     A cached design that supplies a start is a witness. Witnesses are ranked by their A-space
     distance from the current A design. With ``a_space_normalize_dimensions``, the distance uses
     unit coordinates of one box per call, so a variable in large units cannot dominate it.
-    Re-evaluate each reused B design at the current fixed A design before deciding whether it
-    satisfies requirements.
+    The evaluator re-evaluates each reused B design at the current fixed A design before
+    deciding whether it satisfies requirements.
     Nearby solutions can be useful when compensation varies smoothly with A, but proximity does not
     prove satisfaction.
     Fewer nearby starts or solver starts can save work while changing the selected design and its
@@ -1827,9 +1834,9 @@ class CompensationEvaluator:
     Disabling the initial shortcut still permits early stopping after a solver result meets both
     requirement groups.
 
-    For each fixed A design, store model evaluations under their B-design input key. Reusing an
-    evaluation for an identical B design is memoization. This owned evidence covers multiple points
-    within that A row.
+    For each fixed A design, the evaluator stores model evaluations under their B-design input
+    key. Reusing an evaluation for an identical B design is memoization. This owned evidence
+    covers multiple points within that A row.
     The nearest-start store is a separate cache of candidate designs, not reusable evaluations at a
     changed A design. Witnesses found earlier in a call stay available to the later A rows of
     that call.
@@ -1845,14 +1852,15 @@ class CompensationEvaluator:
     a_space_mask : BoolArray
         Boolean full-design mask; true columns belong to caller-supplied A-space.
     design_space_lower : FloatArray
-        Finite vector with shape ``(n_variables,)`` or ``(n_b,)``. Use full-design order or
-        increasing B-column order.
+        Finite vector with shape ``(n_variables,)`` or ``(n_b,)``. The order is full-design
+        order or increasing B-column order.
         B-only bounds leave A-space bounds unavailable. Scalars do not broadcast across several B
         variables.
     design_space_upper : FloatArray
         Finite upper-bound vector with the same shape and coordinate scope as
         ``design_space_lower``.
-        Require lower bounds at or below upper bounds. Equal B endpoints fix that B coordinate.
+        Lower bounds must be at or below upper bounds. Equal B endpoints fix that B
+        coordinate.
     b_space_initial_design : FloatArray | None
         Optional initial vector for optimized B-space variables.  A full-design
         vector is accepted as well and is split by ``a_space_mask``, its A-space
@@ -1868,8 +1876,8 @@ class CompensationEvaluator:
     a_space_order_starts : int | None, default=1
         Number of leading A-space rows tried as nearest-neighbor path starts; ``None`` tries all
         within the cap.
-        Choose the tried greedy path with the smallest maximum segment. More starts add path work
-        and can change traversal.
+        The evaluator chooses the tried greedy path with the smallest maximum segment. More
+        starts add path work and can change traversal.
     maximum_a_space_path_starts : int
         Hard cap on path starting rows, including explicit all-start mode.
     a_space_normalize_dimensions : bool, default=True
@@ -1877,9 +1885,9 @@ class CompensationEvaluator:
         nearby-witness ranking. The visit order uses the observed range of the batch rows.
         The witness ranking uses one box per call: the declared A-space bounds when
         full-design bounds exist, otherwise the range of the batch rows and the initial cached
-        rows. A fixed dimension of that box, with equal bounds, maps to zero for every row,
-        also for a stored witness with another value there, so it adds no distance. False uses
-        physical coordinates.
+        rows. A fixed dimension of that box, with equal bounds, maps to zero for every row.
+        This holds also for a stored witness with another value there, so the dimension adds
+        no distance. False uses physical coordinates.
     a_space_distance_metric : str | Callable[[np.ndarray, np.ndarray], float]
         Distance metric accepted by ``scipy.spatial.distance.cdist``.
     a_space_distance_options : Mapping[str, object]
@@ -1887,15 +1895,15 @@ class CompensationEvaluator:
         to the coordinates that the distance uses, so to unit coordinates with normalization.
         A missing V or VI is estimated from the searched set. The visit order estimates it
         once from the normalized batch rows. The witness ranking estimates it for each A row
-        from the stored witnesses, which are its reference rows. A
-        singular, nonfinite, or ill-conditioned estimate raises ``ValueError``; supply V or VI,
-        or choose an explicit metric such as ``"euclidean"``, then. One stored witness needs no
-        distance, because it is the only candidate.
+        from the stored witnesses. A singular, nonfinite, or ill-conditioned estimate raises
+        ``ValueError``. Then supply V or VI, or choose an explicit metric such as
+        ``"euclidean"``. One stored witness needs no distance, because it is the only
+        candidate.
     accept_full_space_sample : bool
         Whether a sample spanning the full compensation space may be accepted.
     use_closest_evaluated : bool, default=True
-        Use B coordinates from nearby cached A/B designs as warm starts. Their deficits are
-        evaluated at the current A design.
+        Whether to use B coordinates from nearby cached A/B designs as warm starts. Their
+        deficits are evaluated at the current A design.
     use_sample_current : bool
         Whether the current sample is included among compensation candidates.
     use_given_initial : bool
@@ -1922,7 +1930,7 @@ class CompensationEvaluator:
         Whether selected bad or physically infeasible designs enter the nearest-design cache.
         A valid design meets both performance and physical feasibility requirements.
     append_new_closest : bool, default=False
-        Persist the updated nearest-start store in ``precomputed_optimal_sample``.
+        Whether to persist the updated nearest-start store in ``precomputed_optimal_sample``.
         Successful selected rows enter that store; ``include_invalid_in_closest`` also permits
         unsuccessful rows. After the call, repeatable mode removes repeated rows, and
         ``maximum_cached_designs`` then caps the persisted rows.
@@ -1961,9 +1969,10 @@ class CompensationEvaluator:
         The evaluator passes this policy to every optimizer as ``scoring``. It replaces a
         ``scoring`` value bound with ``functools.partial``.
     use_additional_initial : bool, default=True
-        Enable the additional-start source independently of the given start.
+        Whether to enable the additional-start source independently of the given start.
     noisy_repeats : bool, default=False
-        Retain repeated starts and disable built-in optimizer cache reuse.
+        If True, the evaluator retains repeated starts and disables built-in optimizer cache
+        reuse.
         The evaluator passes this setting to every optimizer as ``noisy_repeats``.
     maximum_cached_designs : int or None, default=None
         Maximum number of rows kept in the persisted nearest-start store between calls. The
@@ -2037,17 +2046,18 @@ class CompensationEvaluator:
 
         No call-time inputs.
 
-        Read compensation masks, bounds, starts, caching and optimization controls,
-        scoring and retention flags. The binary full-space mask must
+        The method reads compensation masks, bounds, starts, caching and optimization
+        controls, scoring and retention flags. The binary full-space mask must
         select at least one fixed A variable and one optimized B variable. Finite
         ordered bounds cover either full space or B-space. Optional initial designs
         are finite full-space or B-space vectors; additional starts are B-space rows,
-        and cached starts are full-space rows. Check every B start against its bounds.
+        and cached starts are full-space rows. The method checks every B start against
+        its bounds.
         Component indices are unique nonempty groups of valid full-space indices.
         Optional requirement widths contain two nonnegative integers. Cache caps
         are nonnegative integers or None; A-path start count and supplied ordering
-        start count are positive. Flags are Boolean. Copy option dictionaries and
-        reject optimizer options that duplicate scoring or noisy-repeat controls.
+        start count are positive. Flags are Boolean. The method copies option dictionaries
+        and rejects optimizer options that duplicate scoring or noisy-repeat controls.
         These checks keep start reuse and variable splitting consistent without
         evaluating or certifying a compensating design.
 
@@ -2250,8 +2260,8 @@ class CompensationEvaluator:
         No call-time inputs.
 
         Full-design variable indices are converted to their position among the
-        A-space variables; indices that belong to the optimized B-space are
-        dropped, as are components left without any A-space variable.
+        A-space variables. Indices that belong to the optimized B-space are
+        dropped. So are components left without any A-space variable.
 
         Returns
         -------
@@ -2328,8 +2338,8 @@ class CompensationEvaluator:
     def _evaluate_pair(self, a_space: FloatArray, b_space: FloatArray) -> DesignEvaluation:
         """Evaluate one assembled A/B pair as a single-row design batch.
 
-        Require the declared ``requirement_widths``, or else the widths of the first
-        evaluated pair, so every candidate ranks the same requirements.
+        The method requires the declared ``requirement_widths``, or else the widths of the
+        first evaluated pair, so every candidate ranks the same requirements.
 
         Parameters
         ----------
@@ -2425,7 +2435,8 @@ class CompensationEvaluator:
         A-space contains caller-fixed inputs. B-space contains variables adjusted to compensate for
         them.
         The default shortcut stops at the first satisfying, physically feasible initial B design.
-        Otherwise, rank evaluated starts and try the configured per-A-row number of solver starts.
+        Otherwise, the method ranks evaluated starts and tries the configured per-A-row number
+        of solver starts.
         A solver result meeting both requirement groups stops the remaining starts, even when the
         initial shortcut is disabled.
         Nearby cached solutions provide initial guesses because compensation may vary smoothly with

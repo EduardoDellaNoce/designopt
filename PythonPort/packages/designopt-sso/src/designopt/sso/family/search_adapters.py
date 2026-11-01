@@ -12,21 +12,26 @@ become finite placeholders: -1 for an inactive and +1 for a rejected signal. The
 and the equalities reach the solver unchanged. The placeholders guide the solver but prove
 nothing.
 
-After the solve, the workflow verifies two points with the raw values: the start design, called
-the incumbent, first, and the solver proposal, called the candidate, second. A point passes when
-it is a finite vector inside the exact bounds, lies in every required region, has inequality
-residuals at most ``feasibility_tolerance`` and absolute equality residuals at most
-``feasibility_tolerance``, and has a finite recomputed cost. The solver's reported cost is not
-evidence, so the workflow ignores it. The proposal replaces the start only for a strictly lower
-recomputed cost; equal costs keep the start. The evidence record names the returned point and
-the reason for each rejection.
+After the solve, the workflow verifies two points with the raw values. It verifies the start
+design, called the incumbent, first. It verifies the solver proposal, called the candidate,
+second. A point passes when it meets all of these conditions:
+
+- It is a finite vector inside the exact bounds.
+- It lies in every required region.
+- Its inequality residuals are at most ``feasibility_tolerance``.
+- Its absolute equality residuals are at most ``feasibility_tolerance``.
+- Its recomputed cost is finite.
+
+The solver's reported cost is not evidence, so the workflow ignores it. The proposal replaces
+the start only for a strictly lower recomputed cost. Equal costs keep the start. The evidence
+record names the returned point and the reason for each rejection.
 
 The feasibility tolerance is an absolute allowance. A local solver such as SLSQP stops on an
-active constraint within its own tolerance, often with a small positive residual, so a zero
-allowance rejects many valid proposals and silently returns the start. The default is
-``1e-6``. The allowance has a scale: for residuals in large units it is strict, for
-residuals in tiny units it is loose. Bounds have no
-allowance, so a returned design never lies outside its declared box.
+active constraint within its own tolerance, often with a small positive residual. A zero
+allowance therefore rejects many valid proposals and silently returns the start. The default
+is ``1e-6``. The allowance has a scale: for residuals in large units it is strict, for
+residuals in tiny units it is loose. Bounds have no allowance, so a returned design never
+lies outside its declared box.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -117,12 +122,12 @@ def scipy_bounded_optimizer(
 ) -> SubproblemResult:
     """Minimize a bounded continuous design with SciPy Sequential Least Squares Programming (SLSQP).
 
-    Run the bounded solver and reevaluate the objective at its proposed design. The
-    inequality residuals are negated for SciPy's nonnegative-feasible convention; equality
-    residuals pass to SciPy as ``{"type": "eq"}`` constraints. The result is a proposal: it can
-    violate constraints even when its cost is finite, and a failed solve keeps its design.
-    Family workflows verify it; direct callers must check bounds, constraints, and
-    ``result.output.success``.
+    The function runs the bounded solver and reevaluates the objective at its proposed design.
+    Inequality residuals, feasible at or below zero, are negated for SciPy's nonnegative-feasible convention.
+    Equality residuals pass to SciPy as ``{"type": "eq"}`` constraints. The result is a
+    proposal: it can violate constraints even when its cost is finite, and a failed solve
+    keeps its design. Family workflows verify it. Direct callers must check bounds,
+    constraints, and ``result.output.success``.
 
     SLSQP solves a sequence of local quadratic approximations with linearized constraints.
     It finds a local minimum, not a certified global minimum. Finite differences estimate
@@ -320,8 +325,8 @@ def _family_constraint_values(value: object) -> tuple[FloatArray, FloatArray]:
     """Return the inequality and equality residuals of a complete-family constraint value.
 
     The complete-family constraint function returns an inequality array, or an
-    ``(inequality, equality)`` tuple.
-    Inequalities are feasible at or below zero; equalities are feasible at zero.
+    ``(inequality, equality)`` tuple. Inequalities are feasible at or below zero. Equalities
+    are feasible at zero.
 
     Parameters
     ----------
@@ -355,8 +360,9 @@ def _family_constraint_values(value: object) -> tuple[FloatArray, FloatArray]:
 def _checked_objective(objective: ScalarObjective) -> ScalarObjective:
     """Return the raw objective with a check of each value that the solver receives.
 
-    The value reaches the solver unchanged, also positive infinity: a placeholder such as ``+1``
-    would tell the solver that a rejected design is cheap whenever real costs exceed one.
+    The value reaches the solver unchanged, also positive infinity. A placeholder such as
+    ``+1`` would tell the solver that a rejected design is cheap whenever real costs exceed
+    one.
 
     Parameters
     ----------
@@ -458,10 +464,10 @@ def _check_point(
 ) -> SubproblemCheck:
     """Apply the verification checks to one point in a fixed order and record the result.
 
-    The checks stop at the first failure: a design exists, the exact bounds, region membership,
-    finite equality residuals, inequalities at most ``feasibility_tolerance``, absolute
-    equalities at most ``feasibility_tolerance``, and a finite recomputed cost. The objective
-    runs only after every feasibility check.
+    The checks stop at the first failure. They run in this order: a design exists, the exact
+    bounds, region membership, finite equality residuals, inequalities at most
+    ``feasibility_tolerance``, absolute equalities at most ``feasibility_tolerance``, and a
+    finite recomputed cost. The objective runs only after every feasibility check.
 
     Parameters
     ----------
@@ -550,15 +556,15 @@ def _solve_bounded_subproblem(
 
     Steps:
 
-    1. Call the optimizer from the start design. It receives the raw objective, the inequality
-       residuals with finite placeholders (``-inf`` as ``-1``, ``+inf`` as ``+1``), the raw
-       equality residuals, and the expanded option mapping.
-    2. Check the start design (the incumbent) and then the proposal (the candidate) with the raw
-       values: the exact bounds, region membership, inequalities at most
+    1. The function calls the optimizer from the start design. The optimizer receives the raw
+       objective, the inequality residuals with finite placeholders (``-inf`` as ``-1``,
+       ``+inf`` as ``+1``), the raw equality residuals, and the expanded option mapping.
+    2. It checks the start design (the incumbent) and then the proposal (the candidate) with
+       the raw values: the exact bounds, region membership, inequalities at most
        ``feasibility_tolerance``, absolute equalities at most ``feasibility_tolerance``, and a
-       finite recomputed cost. The solver's reported cost is ignored.
-    3. Return the accepted start, unless the accepted proposal has a strictly lower recomputed
-       cost. Equal costs keep the start.
+       finite recomputed cost. It ignores the solver's reported cost.
+    3. It returns the accepted start, unless the accepted proposal has a strictly lower
+       recomputed cost. Equal costs keep the start.
 
     Parameters
     ----------

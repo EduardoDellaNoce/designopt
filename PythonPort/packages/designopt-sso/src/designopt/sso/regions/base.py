@@ -368,9 +368,10 @@ def _with_geometric_labels[R: (PlanarRegion, CornerRemovalRegion)](
 ) -> R:
     """Return a cut region whose evidence labels come from its own geometric membership.
 
-    Give ``region`` the new cuts, envelope, and cadence count. Classify every evidence row with
-    the default membership: the design bounds, the envelope, and the cuts. Store these labels
-    and the shape rows of :func:`_shape_definition` as the new definition.
+    The function gives ``region`` the new cuts, envelope, and cadence count. It classifies
+    every evidence row with the default membership: the design bounds, the envelope, and the
+    cuts. It stores these labels and the shape rows of :func:`_shape_definition` as the new
+    definition.
 
     Parameters
     ----------
@@ -471,9 +472,10 @@ class MeasureEstimate:
     certify an empty or a full box. The Wilson score intervals keep a positive width in these
     cases. Neither value proves feasibility or gives a guaranteed error bound. ``evaluations`` is
     zero on a cache hit. ``sample_count`` describes the estimate actually returned.
-    A region without cuts is exactly its envelope box, so its measure is exact: no sample is
-    drawn, ``sample_count`` and ``evaluations`` are zero, ``standard_error`` is zero,
-    ``accepted_count`` is ``None``, and both intervals have zero width.
+
+    A region without cuts is exactly its envelope box, so its measure is exact. The estimate
+    then draws no sample. ``sample_count`` and ``evaluations`` are zero, ``standard_error`` is
+    zero, ``accepted_count`` is ``None``, and both intervals have zero width.
 
     Attributes
     ----------
@@ -498,8 +500,8 @@ class MeasureEstimate:
     confidence_level : float
         Coverage requested for the intervals, strictly between zero and one.
     fraction_interval : tuple of float or None
-        Wilson score interval ``(lower, upper)`` of the inside fraction, within ``[0, 1]``;
-        ``(1.0, 1.0)`` for an exact measure; ``None`` for undefined geometry.
+        Wilson score interval ``(lower, upper)`` of the inside fraction, within ``[0, 1]``.
+        It is ``(1.0, 1.0)`` for an exact measure and ``None`` for undefined geometry.
     measure_interval : tuple of float or None
         ``fraction_interval`` multiplied by the proposal-box volume, in measure units;
         ``None`` for undefined geometry.
@@ -508,13 +510,13 @@ class MeasureEstimate:
     -----
     Each sampled row is a Bernoulli trial: inside or outside. With ``k`` inside rows of ``n``,
     the fraction is ``p = k / n``. The Wilson score interval inverts the normal approximation of
-    the score test. With ``z`` the normal quantile ``NormalDist().inv_cdf(0.5 + c / 2)`` for the
-    confidence level ``c``, its center is ``(p + z**2 / (2 n)) / (1 + z**2 / n)`` and its radius
-    is ``z * sqrt(p (1 - p) / n + z**2 / (4 n**2)) / (1 + z**2 / n)``. The interval is clipped to
-    ``[0, 1]``. Zero hits set the lower end to exactly zero and ``n`` hits set the upper end to
-    exactly one. The other end then stays
-    away from the observed fraction, for example ``z**2 / (n + z**2)`` for zero hits. The
-    finite-sample coverage of the interval is approximate.
+    the score test. Let ``z`` be the normal quantile ``NormalDist().inv_cdf(0.5 + c / 2)`` for
+    the confidence level ``c``. The center is ``(p + z**2 / (2 n)) / (1 + z**2 / n)``. The
+    radius is ``z * sqrt(p (1 - p) / n + z**2 / (4 n**2)) / (1 + z**2 / n)``. The interval is
+    clipped to ``[0, 1]``. Zero hits set the lower end to exactly zero and ``n`` hits set the
+    upper end to exactly one. The other end then stays away from the observed fraction, for
+    example ``z**2 / (n + z**2)`` for zero hits. The finite-sample coverage of the interval is
+    approximate.
     """
 
     value: float | None
@@ -572,8 +574,8 @@ def _estimate_measure(
 ) -> MeasureEstimate:
     """Estimate one read-only region without changing caller random number generator (RNG) state.
 
-    Count uniformly sampled points inside the region and multiply their fraction by proposal-box
-    volume. This is Monte Carlo estimation.
+    The function counts uniformly sampled points inside the region and multiplies their
+    fraction by proposal-box volume. This is Monte Carlo estimation.
     Reusing the saved estimate for an identical count and seed is memoization. A local generator
     isolates sampling from caller state.
 
@@ -917,8 +919,8 @@ class CandidateRegion(RegionQuery, Protocol):
         -----
         A box close to the region gives the same number of grid nodes a finer spacing near
         the region, so a plot resolves smaller features. A box that cuts the region would
-        hide part of it, so a class whose membership can extend past its evidence must use
-        a larger box, for example the domain.
+        hide part of it. A class whose membership can extend past its evidence must therefore
+        use a larger box, for example the domain.
         """
         ...
 
@@ -1001,7 +1003,7 @@ class TrimmableCandidateRegion(CandidateRegion, Protocol):
     removes from the current members exactly the rows of its mask, and that proposals do not
     depend on the cuts already applied. Component trimming then ranks proposals on their masks
     without building trial regions. A region without the attribute, or with False, is ranked
-    on trial copies; a region that refits its geometry, such as a box or a hull, can remove
+    on trial copies. A region that refits its geometry, such as a box or a hull, can remove
     other rows too.
 
     An optional method ``trial_membership(samples, is_inside)`` returns the exact membership of
@@ -1023,7 +1025,7 @@ class TrimmableCandidateRegion(CandidateRegion, Protocol):
         Self
             Separate read-only region with the same configuration. The representation decides
             whether initialization also constructs explicit geometry. Every built-in region
-            initialized from a box is that box until evidence arrives: its membership is the
+            initialized from a box is that box until evidence arrives. Its membership is the
             box and its measure is the box measure, zero for a flat box.
         """
         ...
@@ -1120,9 +1122,9 @@ class RegionDefinition(ImmutableArrayRecord):
 
         No call-time inputs.
 
-        Read ``samples``, ``is_inside``, and optional ``is_shape`` from the definition.
-        Samples are a finite real matrix with one row per point. Binary label vectors
-        have one entry per row. Missing shape labels use the inside labels. Read-only
+        The method reads ``samples``, ``is_inside``, and optional ``is_shape`` from the
+        definition. Samples are a finite real matrix with one row per point. Binary label
+        vectors have one entry per row. Missing shape labels use the inside labels. Read-only
         copies preserve the association between coordinates and classification evidence.
 
         Returns

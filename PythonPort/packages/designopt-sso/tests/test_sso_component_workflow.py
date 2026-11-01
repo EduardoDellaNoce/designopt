@@ -876,7 +876,7 @@ def test_unmeasurable_regions_keep_the_seed_and_report_work_limit() -> None:
     regions, so its rows are the acceptable seed (0, 0). They are witnesses inside the returned
     regions, so ``no-valid-sample`` does not apply (sso-search:SSO-16). The last consolidation
     batch is pure, so the ``SsoTerminationReason`` priority names ``consolidation-complete``
-    incomplete trims keep ``work-limit`` second, ahead of the iteration limit
+    first. The incomplete trims keep ``work-limit`` second, ahead of the iteration limit
     (sso-search:SSO-07).
 
     Regression: Unavailable trim measures replacing the seed or hiding work-limit evidence.
@@ -2071,7 +2071,7 @@ def test_sampler_exhaustion_ends_the_run_with_work_limit_and_keeps_completed_rec
     three proposals. The run keeps the completed record, and its sampler total also charges the
     three attempted proposals of the stopped iteration. The last evaluated consolidation batch
     was pure, so the ``SsoTerminationReason`` priority names ``consolidation-complete`` first.
-    sampler work limit that stopped the run follows.
+    The sampler work limit that stopped the run follows.
 
     Regression: Sampler exhaustion escaping the optimizer or erasing completed and attempted work.
     """

@@ -50,8 +50,8 @@ class SolutionSpacePurityEstimate(ImmutableArrayRecord):
         ``accepted_count / in_region_count`` in ``[0, 1]``, or ``None`` when no draw
         entered the region.
     purity_interval : tuple of float or None
-        ``(lower, upper)`` 95 percent Wilson score interval of the purity, clipped to
-        ``[0, 1]``, or ``None`` when no draw entered the region.
+        ``(lower, upper)`` 95 percent Wilson score interval of the purity. The interval is
+        clipped to ``[0, 1]``. It is ``None`` when no draw entered the region.
     """
 
     draw_count: int
@@ -80,11 +80,11 @@ def _wilson_interval(purity: float, count: int) -> tuple[float, float]:
 
     Notes
     -----
-    With ``z`` the 97.5 percent standard normal quantile and ``n`` trials, the center is
-    ``(p + z**2 / (2 n)) / (1 + z**2 / n)`` and the half width is
-    ``z * sqrt(p (1 - p) / n + z**2 / (4 n**2)) / (1 + z**2 / n)``. This is the Wilson score
-    interval. Unlike the normal approximation, it stays inside ``[0, 1]`` and keeps a
-    nonzero width when every trial passes (``p = 1``).
+    Let ``z`` be the 97.5 percent standard normal quantile and ``n`` the number of trials.
+    The center is ``(p + z**2 / (2 n)) / (1 + z**2 / n)``.
+    The half width is ``z * sqrt(p (1 - p) / n + z**2 / (4 n**2)) / (1 + z**2 / n)``.
+    This is the Wilson score interval. Unlike the normal approximation, it stays inside
+    ``[0, 1]`` and keeps a nonzero width when every trial passes (``p = 1``).
     """
     z_squared = _WILSON_Z**2
     denominator = 1 + z_squared / count
@@ -108,12 +108,12 @@ def estimate_solution_space_purity(
 ) -> SolutionSpacePurityEstimate | None:
     """Estimate requirement acceptance in a solution space with independent draws.
 
-    Draw ``sample_count`` designs uniformly from ``sampling_box``. Keep only the draws inside
-    the region: a box, or the Cartesian product of component regions. Evaluate the kept
-    draws once. Return the draw counts, the designs, their acceptance labels, the observed
-    purity, and a 95 percent Wilson score interval of the purity. Purity is the fraction of
-    in-region draws that meet every requirement. Use this function after SSO to check a
-    returned region with fresh samples that the optimizer did not see.
+    The function draws ``sample_count`` designs uniformly from ``sampling_box``. It keeps only
+    the draws inside the region: a box, or the Cartesian product of component regions. It
+    evaluates the kept draws once. It returns the draw counts, the designs, their acceptance
+    labels, the observed purity, and a 95 percent Wilson score interval of the purity. Purity
+    is the fraction of in-region draws that meet every requirement. Use this function after
+    SSO to check a returned region with fresh samples that the optimizer did not see.
 
     Input domain: ``sampling_box`` is a finite box of the full design space, and
     ``sample_count`` is a nonnegative integer. The output purity and interval bounds lie in
@@ -150,9 +150,9 @@ def estimate_solution_space_purity(
     Raises
     ------
     ValueError
-        If ``sample_count`` is not a nonnegative integer, ``region`` is a sequence without a
-        ``component_layout`` with one index group per region, a dimension disagrees, or the
-        evaluator result is not a valid evaluation (for example a NaN deficit).
+        If ``sample_count`` is not a nonnegative integer. If ``region`` is a sequence without
+        a ``component_layout`` with one index group per region. If a dimension disagrees. If
+        the evaluator result is not a valid evaluation (for example a NaN deficit).
     TypeError
         If ``region`` is neither a ``Box`` nor a sequence of candidate regions.
 

@@ -182,8 +182,8 @@ class XRaySession:
     def source_mode(self) -> Literal["model", "stored"]:
         """Return the source mode to which this session is bound.
 
-        No call-time inputs. Return ``"model"`` or ``"stored"``. The value changes only
-        when the session explicitly resets for a new domain, so a new window can detect
+        No call-time inputs. The value is ``"model"`` or ``"stored"``. It changes only
+        when the session explicitly resets for a new domain. A new window can therefore detect
         a source change even after its previous domain object was edited.
         """
         return "stored" if self._stored_source else "model"
@@ -483,8 +483,8 @@ class XRaySession:
             Returns
             -------
             None
-                No return value. Save the first layout and its planned retained bytes.
-                Raise ValueError when a later batch changes the schema.
+                No return value. The function saves the first layout and its planned retained
+                bytes. It raises ValueError when a later batch changes the schema.
             """
             nonlocal work_plan, array_schema
             if array_schema is not None:
@@ -734,9 +734,9 @@ class XRaySession:
     ) -> XRayOptimizationResult:
         """Optimize the solution box of a domain copy without changing the session.
 
-        Record the work plan, run :func:`designopt.sso.box.optimize_box` on the active
-        requirements of :meth:`XRayDomain.effective_evaluator`, and check that the proposed
-        box lies inside the design space. A declared input that changes during the
+        The method records the work plan and runs :func:`designopt.sso.box.optimize_box` on
+        the active requirements of :meth:`XRayDomain.effective_evaluator`. It then checks that
+        the proposed box lies inside the design space. A declared input that changes during the
         optimization rejects the result.
         Stored sessions instead trim the extent of valid observations with no model work.
 

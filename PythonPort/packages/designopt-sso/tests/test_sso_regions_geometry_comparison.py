@@ -355,8 +355,9 @@ def test_corner_faces_merge_along_the_in_plane_coordinates_in_order() -> None:
     Regression: Prevents face merging order from changing the canonical boundary representation.
 
     The merge joins the first in-plane coordinate, x, before y. The top face z = 2 therefore
-    gives x in [0, 1] with y in [0, 0.5], and x in [0, 0.5] with y in [0.5, 1], in
-    normalized coordinates.
+    gives two rows in normalized coordinates. One has x in [0, 1] with y in [0, 0.5]. The
+    other has x in [0, 0.5] with y in [0.5, 1]. The first column of each row holds the
+    zero-based axis 2.
     """
     domain = Box(np.zeros(3), np.full(3, 2.0))
     region = (

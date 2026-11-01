@@ -1,7 +1,7 @@
 """Find shared intervals and boxes and optimize box product families.
 
-When every variant's solution space is a box, sharing is exact: a group of boxes has a common
-design exactly when every coordinate interval intersection is nonempty, and that intersection is
+When every variant's solution space is a box, sharing is exact. A group of boxes has a common
+design exactly when every coordinate interval intersection is nonempty. That intersection is
 again a box. These functions therefore need no witness search.
 
 Interval arrays have shape ``(2, n_variants)`` and box arrays ``(2, n_dimensions, n_variants)``.
@@ -108,17 +108,17 @@ def interval_commonality(
 ) -> tuple[BoolArray, FloatArray]:
     """Decide which sharing patterns have a nonempty interval intersection.
 
-    For each pattern, the intersection runs from the largest selected lower bound to the smallest
-    selected upper bound; it is empty when the lower end exceeds the upper end. Patterns are tested
-    from fewest to most members. An empty intersection proves every superset empty too, so those
-    supersets are skipped.
+    For each pattern, the intersection runs from the largest selected lower bound to the
+    smallest selected upper bound. It is empty when the lower end exceeds the upper end.
+    Patterns are tested from fewest to most members. An empty intersection proves every
+    superset empty too, so those supersets are skipped.
 
     Parameters
     ----------
     intervals : FloatArray
         Finite ordered bounds with shape ``(2, n_variants)``.
     patterns : BoolArray | None
-        Pattern rows with one column per variant; ``None`` enumerates all ``2**n - 1`` nonempty
+        Pattern rows with one column per variant. ``None`` enumerates all ``2**n - 1`` nonempty
         patterns without an item cap, so memory grows as ``2**n``.
 
     Returns
@@ -161,8 +161,9 @@ def interval_commonality(
 def group_intervals(intervals: FloatArray) -> IntervalGrouping:
     """Group intervals with the fewest shared points, by the greedy stabbing rule.
 
-    Select the largest remaining lower endpoint and group all remaining intervals that contain it.
-    Repeat on the rest. Each group shares a stabbing point: a value inside all of its intervals.
+    The rule selects the largest remaining lower endpoint and groups all remaining intervals
+    that contain it. It repeats on the rest. Each group shares a stabbing point: a value inside
+    all of its intervals.
 
     Parameters
     ----------
@@ -214,14 +215,14 @@ def group_boxes(
 ) -> tuple[BoxGrouping, ...]:
     """Greedily group intersecting product boxes for each component.
 
-    Start each group with all remaining variants. Process the component coordinates in the given
-    order. In each coordinate, choose the largest lower endpoint among the selected boxes and drop
-    the boxes whose upper endpoint lies below it. The kept boxes form the group; remove them and
-    repeat. Each kept box contains every chosen endpoint, so the vector of chosen endpoints, a
-    stabbing point, lies in the group intersection. The reported shared box is that exact
-    intersection: the largest lower and the smallest upper bound of the kept boxes. In more than
-    one dimension this greedy rule does not guarantee the fewest groups, and the coordinate order
-    can change the grouping.
+    Each group starts with all remaining variants. The function processes the component
+    coordinates in the given order. In each coordinate, it chooses the largest lower endpoint
+    among the selected boxes and drops the boxes whose upper endpoint lies below it. The kept
+    boxes form the group. The function removes them and repeats. Each kept box contains every
+    chosen endpoint, so the vector of chosen endpoints, a stabbing point, lies in the group
+    intersection. The reported shared box is that exact intersection: the largest lower and
+    the smallest upper bound of the kept boxes. In more than one dimension this greedy rule
+    does not guarantee the fewest groups. The coordinate order can change the grouping.
 
     Parameters
     ----------
@@ -244,14 +245,15 @@ def group_boxes(
 
     Notes
     -----
-    For ``A = [0, 3] x [0, 3]``, ``B = [2, 3] x [0, 1]``, and ``C = [0, 1] x [2, 3]``,
-    coordinate order ``(0, 1)`` groups A with B first, and order ``(1, 0)`` groups A with C first.
+    Take ``A = [0, 3] x [0, 3]``, ``B = [2, 3] x [0, 1]``, and ``C = [0, 1] x [2, 3]``.
+    Coordinate order ``(0, 1)`` groups A with B first. Order ``(1, 0)`` groups A with C first.
     Both intersections are nonempty.
 
     A later coordinate can drop the box that set an earlier chosen endpoint. The chosen endpoint
-    is then larger than the lower bound of the intersection. For ``A = [0, 3] x [2, 3]``,
-    ``B = [2, 3] x [0, 1]``, and ``C = A``, the first coordinate chooses 2 from B, and the second
-    drops B. The group ``{A, C}`` therefore shares ``[0, 3] x [2, 3]``, not ``[2, 3] x [2, 3]``.
+    is then larger than the lower bound of the intersection. Take ``A = [0, 3] x [2, 3]``,
+    ``B = [2, 3] x [0, 1]``, and ``C = A``. The first coordinate chooses 2 from B, and the
+    second drops B. The group ``{A, C}`` therefore shares ``[0, 3] x [2, 3]``, not
+    ``[2, 3] x [2, 3]``.
     This function reports the intersection.
     """
     values = _box_array(boxes)
@@ -304,7 +306,7 @@ def box_commonality(
         Coordinate tuples of each component. ``None`` or empty makes each coordinate its own
         component.
     patterns : BoolArray | None
-        Pattern rows with one column per variant; ``None`` enumerates all ``2**n - 1`` nonempty
+        Pattern rows with one column per variant. ``None`` enumerates all ``2**n - 1`` nonempty
         patterns without an item cap, so memory grows as ``2**n``.
 
     Returns
@@ -362,14 +364,15 @@ def optimize_box_product_family_exhaustive(
 
     For each component and each assignment:
 
-    1. Intersect the member boxes of every group in the component coordinates. An empty
-       intersection makes the assignment unavailable without a solve.
-    2. Start at the supplied initial design, else at the midpoint of the group boxes, and optimize
-       the concatenated group design blocks.
-    3. Verify the start and the proposal with the raw values: exact bounds, inequality residuals
-       (the per-group and complete-family inequalities) at most ``feasibility_tolerance``,
-       absolute complete-family equalities at most ``feasibility_tolerance``, and a finite
-       recomputed cost. The proposal replaces the start only for a strictly lower recomputed cost.
+    1. The function intersects the member boxes of every group in the component coordinates. An
+       empty intersection makes the assignment unavailable without a solve.
+    2. It starts at the supplied initial design, else at the midpoint of the group boxes, and
+       optimizes the concatenated group design blocks.
+    3. It verifies the start and the proposal with the raw values. A point passes with exact
+       bounds, inequality residuals (the per-group and complete-family inequalities) at most
+       ``feasibility_tolerance``, absolute complete-family equalities at most
+       ``feasibility_tolerance``, and a finite recomputed cost. The proposal replaces the start
+       only for a strictly lower recomputed cost.
 
     Exhaustive means traversal of the requested assignments. Exact box intersections reject empty
     groups, but the default local SLSQP solver can miss a better design, so complete traversal does
@@ -425,8 +428,8 @@ def optimize_box_product_family_exhaustive(
     BoxExhaustiveResult
         Candidates, their verification evidence, and diagnostics per component. ``complete``
         describes the discrete traversal; ``stop_reason`` is ``"completed"``,
-        ``"evaluation-budget"``, or ``"cancelled"``. A stop also marks
-        every later component with that reason. ``best_by_component`` returns each component's
+        ``"evaluation-budget"``, or ``"cancelled"``. A stop also marks every later component
+        with that reason. ``best_by_component`` returns each component's
         lowest-cost candidate with a design.
 
     Raises
@@ -668,7 +671,8 @@ def _box_assignment_bounds(
     """Return the concatenated group box intersections of one assignment, or ``None`` if empty.
 
     The variants of one group share one design, so the design must lie in the intersection
-    of their boxes: the largest lower bound and the smallest upper bound in each coordinate.
+    of their boxes. The intersection runs from the largest lower bound to the smallest upper
+    bound in each coordinate.
 
     Parameters
     ----------
@@ -807,7 +811,6 @@ def _box_initial_design(value: ArrayLike, lower: FloatArray, upper: FloatArray) 
     ------
     ValueError
         If the start is not a finite vector of the bound width inside the bounds.
-        ``InvalidInitialDesign``.
     """
     start = as_float_array(value, name="initial design")
     if (
@@ -871,8 +874,8 @@ def _box_constraints(
         Returns
         -------
         ndarray of shape (dimension * n_groups,)
-            Float64 flattened coordinates in group order. Raise ValueError for a wrong
-            width. This helper checks width; it does not check finite values or feasibility.
+            Float64 flattened coordinates in group order. The helper raises ValueError for a
+            wrong width. It checks width only; it does not check finite values or feasibility.
         """
         values = np.asarray(design, dtype=np.float64).reshape(-1)
         if values.size != dimension * assignment.number_of_groups:
@@ -892,7 +895,7 @@ def _box_constraints(
         ndarray
             Flat raw inequality residuals: each group's physical constraints, followed
             by complete-family inequalities. Nonpositive values satisfy constraints.
-            Return an empty vector when neither callback supplies inequalities.
+            The vector is empty when neither callback supplies inequalities.
         """
         values = packed(design)
         parts: list[FloatArray] = []

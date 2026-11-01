@@ -1,7 +1,7 @@
 """Sample, evaluate, and classify two-variable projections for plots and X-Ray sessions.
 
-Evaluate projection samples in batches and label them with a performance active mask.
-Preserve sample alignment for normalized deficits and supported numeric metadata.
+The module evaluates projection samples in batches and labels them with a performance active
+mask. It preserves sample alignment for normalized deficits and supported numeric metadata.
 
 Notes
 -----
@@ -63,8 +63,8 @@ class QoiMaskEvaluator(ImmutableArrayRecord):
     Notes
     -----
     Columns correspond to declared quantities by position. Setting inactive deficits to
-    negative infinity removes their ordinary requirement violations. Preserve positive
-    infinity because it rejects an invalid model row independently of activation.
+    negative infinity removes their ordinary requirement violations. Positive infinity stays,
+    because it rejects an invalid model row independently of activation.
     The underlying evaluator remains caller owned. This adapter does not infer or change
     measure limits. The X-Ray optimizer uses it through
     :meth:`designopt.sso.xray.XRayDomain.effective_evaluator`, because the optimizer sees only
@@ -78,8 +78,8 @@ class QoiMaskEvaluator(ImmutableArrayRecord):
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
         """Return evaluation data with inactive performance columns disabled.
 
-        Evaluate the sample rows first. Preserve physical feasibility deficits and metadata.
-        Reject a mask that does not match the declared width.
+        The method evaluates the sample rows first. It preserves physical feasibility deficits
+        and metadata. It rejects a mask that does not match the declared width.
 
         Parameters
         ----------
@@ -101,8 +101,8 @@ class QoiMaskEvaluator(ImmutableArrayRecord):
 
         Notes
         -----
-        Copy performance deficits and set inactive finite positions to negative infinity.
-        Preserve positive-infinity rejection signals.
+        The method copies performance deficits and sets inactive finite positions to negative
+        infinity. Positive-infinity rejection signals stay unchanged.
         """
         result = evaluate(self.evaluator, samples)
         if self.active.size == 0:
@@ -126,10 +126,11 @@ def evaluate_projection_batches(
 ) -> DesignEvaluation:
     """Evaluate sample rows in bounded batches and combine aligned results.
 
-    Require consistent deficit widths and supported numeric metadata across batches. Check
-    cancellation before each batch.
-    Call admit_arrays with each validated numeric schema before retaining its arrays.
-    Return one aligned DesignEvaluation.
+    The function requires consistent deficit widths and supported numeric metadata across
+    batches. It checks cancellation before each batch. It calls ``admit_arrays`` with each
+    validated numeric schema before retaining its arrays. It returns one aligned
+    ``DesignEvaluation``.
+
     Performance measures, physical feasibility measures, prediction-range masks, and
     normalization factors have named arrays. Their schema specifies column count and
     element data type. Every array must align with sample rows.
@@ -162,30 +163,32 @@ def evaluate_projection_batches(
         the evaluator representation. Mapping metadata and data-class fields get read-only
         copies of the known numeric arrays. Other metadata objects are returned unchanged,
         so their arrays stay owned by the caller and can stay writable. With more than one
-        batch, the metadata is a dictionary of the concatenated known numeric arrays (new
-        arrays), ``chunk_lengths``, and ``batch_metadata``: a tuple with the normalized
-        metadata of each batch, in batch order. Each entry holds every evaluator field of its
-        batch, for example ``response_metadata`` or an uncertainty array.
+        batch, the metadata is a dictionary. It holds the concatenated known numeric arrays
+        (new arrays), ``chunk_lengths``, and ``batch_metadata``. ``batch_metadata`` is a tuple
+        with the normalized metadata of each batch, in batch order. Each entry holds every
+        evaluator field of its batch, for example ``response_metadata`` or an uncertainty
+        array.
 
     Raises
     ------
     ValueError
         If deficit widths, numeric array schemas, or array availability change between
-        batches, or if a numeric array is not real or does not align with the sample rows.
+        batches. Also if a numeric array is not real or does not align with the sample rows.
     XRayEvaluationCancelledError
         If ``cancel_requested`` returns True before a batch.
 
     Notes
     -----
-    Copy supported numeric arrays into read-only arrays. Broadcast normalization factors
-    to sample rows and store each prediction-range mask as one column.
-    Concatenate the known numeric arrays in sample order. Keep the complete metadata of
-    each batch in ``batch_metadata``, aligned with ``chunk_lengths``, because only the known
-    arrays have a defined concatenation rule. The retained evidence therefore does not
-    depend on the batch size.
-    If only one batch is evaluated, retain its metadata representation. Every row must be
-    evaluated independently: an evaluator whose result for one row depends on the other rows
-    of its batch can give results that depend on ``batch_size``.
+    The function copies supported numeric arrays into read-only arrays. It broadcasts
+    normalization factors to sample rows and stores each prediction-range mask as one column.
+    It concatenates the known numeric arrays in sample order. It keeps the complete metadata
+    of each batch in ``batch_metadata``, aligned with ``chunk_lengths``, because only the
+    known arrays have a defined concatenation rule. The retained evidence therefore does not
+    depend on the batch size. If only one batch is evaluated, it retains the metadata
+    representation of that batch.
+
+    Every row must be evaluated independently. An evaluator whose result for one row depends
+    on the other rows of its batch can give results that depend on ``batch_size``.
     """
     pieces: list[DesignEvaluation] = []
     raw: dict[str, list[np.ndarray | None]] = {name: [] for name in KNOWN_NUMERIC_ARRAYS}
@@ -328,10 +331,10 @@ def evaluate_projection_pair(
 ) -> ProjectionPairEvaluation:
     """Sample, evaluate, and classify one two-variable projection.
 
-    Sample the two ``pair`` coordinates over the design space and every other coordinate
-    inside the solution box. Evaluate the rows in batches of at most ``batch_size``.
-    Then label performance, physical feasibility, model rejection, and the performance
-    requirement that colors each bad row.
+    The function samples the two ``pair`` coordinates over the design space and every other
+    coordinate inside the solution box. It evaluates the rows in batches of at most
+    ``batch_size``. Then it labels performance, physical feasibility, model rejection, and
+    the performance requirement that colors each bad row.
 
     The default sampler draws uniform rows from ``rng``. A custom sampler is called as
     ``sampling_method(projection_box, number_samples, rng, **sampling_options)``. It must
@@ -378,16 +381,17 @@ def evaluate_projection_pair(
     Returns
     -------
     ProjectionPairEvaluation
-        Samples, combined evaluation with the raw deficits, scores, good-performance and
-        physical feasibility labels, one-based violated performance column (zero for none
-        or for a model-rejected row), model-rejection mask, and the validated performance
-        active mask.
+        Samples and the combined evaluation with the raw deficits. Then scores, and the
+        good-performance and physical feasibility labels. Then the one-based violated
+        performance column (zero for none or for a model-rejected row), the model-rejection
+        mask, and the validated performance active mask.
 
     Raises
     ------
     ValueError
         If a custom sampler returns a wrong shape, non-finite values, or rows outside the
-        projection box, or if the active mask is not a Boolean vector of the deficit width.
+        projection box. Also if the active mask is not a Boolean vector of the deficit
+        width.
     XRayEvaluationCancelledError
         If cancellation is requested before an evaluation batch.
 
@@ -624,8 +628,9 @@ def _raise_if_cancelled(cancel_requested: Callable[[], bool] | None) -> None:
 def _active_requirement_mask(value: object | None, size: int, name: str) -> BoolArray:
     """Validate one optional active-requirement mask.
 
-    ``None`` activates all ``size`` columns. Otherwise require a Boolean vector of length
-    ``size``. An integer 0/1 vector is rejected, so a mask cannot be confused with indices.
+    ``None`` activates all ``size`` columns. Otherwise the function requires a Boolean vector
+    of length ``size``. An integer 0/1 vector is rejected, so a mask cannot be confused with
+    indices.
 
     Parameters
     ----------

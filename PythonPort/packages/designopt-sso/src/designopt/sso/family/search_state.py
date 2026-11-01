@@ -28,8 +28,8 @@ type FamilyCostFunction = Callable[[FloatArray, AssignmentScheme], float]
 type VariantConstraint = Callable[..., object]
 type FamilyConstraint = Callable[..., object]
 type PatternKey = tuple[int, ...]
-# One completion vocabulary for the family searches: the run finished,
-# the evaluation budget stopped it, or the caller's cancellation predicate stopped it.
+# One completion vocabulary for the family searches: the run finished, the evaluation budget
+# stopped it, or the caller's cancellation predicate stopped it.
 type FamilyStopReason = Literal["completed", "evaluation-budget", "cancelled"]
 type CheckSource = Literal["candidate", "incumbent", "none"]
 type RejectionReason = Literal[
@@ -72,10 +72,13 @@ class SearchOutcome(Enum):
 class SubproblemCheck(ImmutableArrayRecord):
     """Verification record of one point of a bounded subproblem: the start or the proposal.
 
-    The checks run in a fixed order and stop at the first failure: a finite design of the bound
-    width, the exact bounds, region membership (when the subproblem has a membership check), the
-    nonlinear inequalities and equalities within the feasibility tolerance, and a finite
-    recomputed cost.
+    The checks run in a fixed order and stop at the first failure. The order is:
+
+    1. A finite design of the bound width.
+    2. The exact bounds.
+    3. Region membership, when the subproblem has a membership check.
+    4. The nonlinear inequalities and equalities, within the feasibility tolerance.
+    5. A finite recomputed cost.
 
     Attributes
     ----------
@@ -112,11 +115,11 @@ class SubproblemCheck(ImmutableArrayRecord):
 
         No call-time inputs.
 
-        Read ``accepted``, ``rejection_reason``, ``cost``, and optional ``design``,
-        ``inequality``, and ``equality`` arrays. An accepted check needs finite cost and
-        no rejection reason; a rejected check needs a documented reason. Flatten
-        provided arrays and store independent read-only copies. This checks report
-        consistency without reevaluating the candidate's constraints.
+        The method reads ``accepted``, ``rejection_reason``, ``cost``, and optional
+        ``design``, ``inequality``, and ``equality`` arrays. An accepted check needs finite
+        cost and no rejection reason; a rejected check needs a documented reason. The method
+        flattens provided arrays and stores independent read-only copies. These checks
+        report consistency without reevaluating the candidate's constraints.
 
         Returns
         -------
@@ -174,7 +177,7 @@ class SubproblemEvidence:
 
         No call-time inputs.
 
-        Read ``source`` and optional ``candidate`` and ``incumbent`` checks.
+        The method reads ``source`` and optional ``candidate`` and ``incumbent`` checks.
         Source is candidate, incumbent, or none. A selected source requires its
         corresponding accepted check. This prevents selection evidence from naming
         a rejected or absent candidate; it does not rerun feasibility verification.
@@ -198,8 +201,8 @@ class CommonDesignResult(ImmutableArrayRecord):
 
     A witness is one design verified inside every requested region. The bounds are the
     intersection of the declared design bounds and the membership boxes of the regions (see
-    :func:`~designopt.sso.family.common_design.common_bounds`): an outer envelope that contains
-    every admissible shared design, not a proof of membership.
+    :func:`~designopt.sso.family.common_design.common_bounds`). They form an outer envelope
+    that contains every admissible shared design. They are not a proof of membership.
 
     Attributes
     ----------
@@ -250,12 +253,13 @@ class CommonDesignResult(ImmutableArrayRecord):
 
         No call-time inputs.
 
-        Read ``evaluations``, ``feasible``, ``outcome``, optional ``design``, and optional
-        paired bounds. Evaluations are nonnegative. Infer an absent outcome from feasibility;
-        a supplied outcome must agree with it. Feasibility requires a finite design. Bounds
-        are ordered equal-width finite vectors and match a retained design. Store independent
-        read-only evidence. This validates representation; it does not establish the truth
-        of a caller-supplied infeasibility certificate.
+        The method reads ``evaluations``, ``feasible``, ``outcome``, optional ``design``, and
+        optional paired bounds. Evaluations are nonnegative. The method infers an absent
+        outcome from feasibility; a supplied outcome must agree with it. Feasibility requires
+        a finite design. Bounds are ordered equal-width finite vectors and match a retained
+        design. The method stores independent read-only evidence. This validates
+        representation; it does not establish the truth of a caller-supplied infeasibility
+        certificate.
 
         Returns
         -------
@@ -328,14 +332,14 @@ class CommonDesignResult(ImmutableArrayRecord):
 class SubproblemResult(ImmutableArrayRecord):
     """Result of one continuous bounded subproblem of a product-family search.
 
-    A family search solves one such subproblem per assignment, or per common-design refinement:
-    a bounded optimizer proposes the shared designs, and the workflow verifies the start and the
-    proposal. A solver returns this record as a proposal; its reported cost is not evidence, so
-    the workflow ignores it and recomputes the cost. The workflow returns this record with the
-    verified design, its recomputed cost, and the evidence. An unavailable design carries
-    infinite cost, so it cannot outrank a finite feasible candidate. Solver output stays the
-    caller's object and is not inspected. This record differs from the point-optimization
-    ``OptimizationResult`` of ``designopt.point``.
+    A family search solves one such subproblem per assignment, or per common-design refinement.
+    A bounded optimizer proposes the shared designs, and the workflow verifies the start and
+    the proposal. A solver returns this record as a proposal. Its reported cost is not
+    evidence, so the workflow ignores it and recomputes the cost. The workflow returns this
+    record with the verified design, its recomputed cost, and the evidence. An unavailable
+    design carries infinite cost, so it cannot outrank a finite feasible candidate. Solver
+    output stays the caller's object and is not inspected. This record differs from the
+    point-optimization ``OptimizationResult`` of ``designopt.point``.
 
     Attributes
     ----------
@@ -366,10 +370,10 @@ class SubproblemResult(ImmutableArrayRecord):
 
         No call-time inputs.
 
-        Read optional ``design`` and ``cost``. A supplied design is a finite vector;
-        cost cannot be NaN. Set cost to positive infinity when no design is retained.
-        Store independent read-only arrays. A retained design with infinite cost remains
-        representable; storage alone does not verify its feasibility.
+        The method reads optional ``design`` and ``cost``. A supplied design is a finite
+        vector; cost cannot be NaN. The method sets cost to positive infinity when no design
+        is retained. It stores independent read-only arrays. A retained design with infinite
+        cost remains representable; storage alone does not verify its feasibility.
 
         Returns
         -------
@@ -449,7 +453,7 @@ class SearchDiagnostics:
         Returns
         -------
         None
-            No return value. Raise FrozenInstanceError before assignment when this
+            No return value. The method raises FrozenInstanceError before assignment when this
             object is a read-only snapshot.
 
         Raises
@@ -475,7 +479,7 @@ class SearchDiagnostics:
         Returns
         -------
         None
-            No return value. Raise FrozenInstanceError before deletion when this
+            No return value. The method raises FrozenInstanceError before deletion when this
             object is a read-only snapshot, including deletion of its protection flag.
 
         Raises
@@ -783,7 +787,7 @@ class ExhaustiveFamilyResult:
         -------
         FamilyOptimizationCandidate
             First candidate with the minimum finite optimization cost among candidates
-            that retain a design. Raise ValueError if no candidate meets both conditions.
+            that retain a design.
 
         Raises
         ------
@@ -825,8 +829,7 @@ class BoxExhaustiveResult:
         -------
         tuple[FamilyOptimizationCandidate, ...]
             Lowest-cost finite candidate with a retained design for each component,
-            in component order. Return an empty tuple for no components. Raise
-            ValueError if any component has no eligible candidate.
+            in component order. The tuple is empty for no components.
 
         Raises
         ------
@@ -917,8 +920,8 @@ class CliqueGroupingResult(ImmutableArrayRecord):
 
         No call-time inputs.
 
-        Read covering assignments, unresolved variants, and completion evidence.
-        Normalize index collections and retain independent read-only arrays. Completion
+        The method reads covering assignments, unresolved variants, and completion evidence.
+        It normalizes index collections and retains independent read-only arrays. Completion
         depends on verified coverage; a bounded search miss leaves its variants unresolved.
 
         Returns

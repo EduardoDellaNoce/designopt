@@ -270,9 +270,9 @@ def test_reduced_coverage_comes_from_the_best_pass_of_each_anchor_group(
     Viable rows 0.1, 0.45, and 0.95 surround the rejected rows 0.2 and 0.6. The order (0.2, 0.6)
     ends at [0.775, 1] with measure 0.225 and retains 0.95. The order (0.6, 0.2) ends at [0.325,
     0.525] with measure 0.2 and retains 0.45. The first pass is the group's best pass, so only
-    0.95 is covered: REDUCED still runs the groups of anchors 0.1 and 0.45, two passes each, and
-    skips the group of 0.95. A union over both orders would also skip 0.45. FULL runs all four
-    groups. Both select the best pass [0.775, 1].
+    0.95 is covered. REDUCED still runs the groups of anchors 0.1 and 0.45, two passes each.
+    It skips the group of 0.95. A union over both orders would also skip 0.45. FULL runs all
+    four groups. Both select the best pass [0.775, 1].
 
     Regression: Prevent reduced search from covering anchors retained only by losing passes.
     """
@@ -400,8 +400,8 @@ def test_box_exact_tie_keeps_the_first_cut() -> None:
 
     Notes
     -----
-    The search tests the lower bound first, so the first-tie rule keeps the lower cut at 0.5 *
-    0.5 + 0.5 * 0.8 = 0.65, although the upper cut has the smaller endpoints.
+    The search tests the lower bound first, so the first-tie rule keeps the lower cut at
+    0.5 * 0.5 + 0.5 * 0.8 = 0.65. The upper cut has the smaller endpoints but loses the tie.
 
     Regression: Prevent exact cut ties from replacing the first valid proposal.
     """

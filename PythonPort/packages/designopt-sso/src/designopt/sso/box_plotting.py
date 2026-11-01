@@ -100,9 +100,9 @@ def plot_box(
     Raises
     ------
     ValueError
-        If ``box`` does not hold finite ordered lower and upper rows, ``dimensions`` is
-        empty or holds repeated or invalid indices, ``alpha`` lies outside ``[0, 1]``,
-        ``line_width`` is not finite and positive, or ``y_value`` is not a finite scalar.
+        If ``box`` does not hold finite ordered lower and upper rows. If ``dimensions`` is
+        empty or holds repeated or invalid indices. If ``alpha`` lies outside ``[0, 1]``.
+        If ``line_width`` is not finite and positive. If ``y_value`` is not a finite scalar.
     TypeError
         If a three-dimensional view is requested on axes without 3-D support.
     """
@@ -205,10 +205,10 @@ def plot_intervals(
 ) -> tuple[Artist, ...]:
     """Plot design intervals and their design-space ranges.
 
-    The single-box view can normalize each variable
-    independently, draw the design-space and interval verticals, connect both interval
-    boundaries, and annotate all four values. The multi-box view draws several boxes on
-    shared axes as a compact comparison. ``domain`` is shorthand for both design-space bounds.
+    The single-box view can normalize each variable independently, draw the design-space and
+    interval verticals, connect both interval boundaries, and annotate all four values. The
+    multi-box view draws several boxes on shared axes as a compact comparison. ``domain`` is
+    shorthand for both design-space bounds.
     A corridor is the pair of lines connecting lower and upper bounds across variables.
     These lines show how interval endpoints vary between variables. They do not add shaded area.
 
@@ -226,7 +226,7 @@ def plot_intervals(
         Legend labels, one per box, in the multi-box view. A single box
         labels its variables with ``variable_labels`` instead.
     normalize : bool
-        Scale displayed bounds by their design-space span.
+        Whether to scale displayed bounds by their design-space span.
     design_space_lower_bound : object | None
         Lower bound, broadcast according to the documented data shape.
     design_space_upper_bound : object | None
@@ -240,7 +240,7 @@ def plot_intervals(
     text_options : dict[str, Any] | None
         Matplotlib keyword options applied to interval annotations.
     plot_corridor : bool
-        Draw lines connecting the lower and upper interval endpoints across
+        Whether to draw lines connecting the lower and upper interval endpoints across
         variables in the single-box view.
     line_options : dict[str, Any] | None
         Matplotlib keyword options for the plotted lines.

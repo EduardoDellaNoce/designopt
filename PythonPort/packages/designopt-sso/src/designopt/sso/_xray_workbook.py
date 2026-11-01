@@ -1,6 +1,6 @@
 """Read and validate Box X-Ray workbooks and their color themes.
 
-Parse the five required worksheets into domain records and a runtime session.
+The module parses the five required worksheets into domain records and a runtime session.
 
 Notes
 -----
@@ -99,8 +99,8 @@ def _option_name(name: str) -> str:
     Parameters
     ----------
     name : str
-        Text of the ``Description`` cell: an ``XRayDomain`` option field name, such as
-        ``number_samples_per_plot``, or a workbook option name, such as
+        Text of the ``Description`` cell. It is an ``XRayDomain`` option field name, such as
+        ``number_samples_per_plot``. It can also be a workbook option name, such as
         ``Number of samples per plot``.
 
     Returns
@@ -139,15 +139,16 @@ def parse_xray_workbook(
 ) -> tuple[XRayDomain, XRaySession]:
     """Read a Box X-Ray five-sheet .xlsx workbook.
 
-    Return the validated domain and runtime session. Update supplied objects only after
-    the complete workbook validates.
-    Support explicit color text, packed Excel colors, and cell fills. The optional io
-    dependencies provide the reader; Excel automation is unnecessary.
+    The function returns the validated domain and runtime session. It updates supplied
+    objects only after the complete workbook validates.
+    It supports explicit color text, packed Excel colors, and cell fills. The optional
+    ``io`` dependencies provide the reader. Excel automation is unnecessary.
 
     Parameters
     ----------
     filename : str | Path
-        Path to the workbook described in Notes. Append ``.xlsx`` when the path has no suffix.
+        Path to the workbook described in Notes. The function appends ``.xlsx`` when the
+        path has no suffix.
         Numeric formula cells require usable results cached when the workbook was saved.
     domain_configuration : XRayDomain | None
         Existing domain to update after the complete workbook validates.
@@ -184,11 +185,11 @@ def parse_xray_workbook(
 
     Notes
     -----
-    Read the required sheets, construct a temporary XRayDomain, and validate its complete
-    configuration.
-    Retain supplied object identities while replacing validated fields. Reset
-    model-dependent runtime state and preserve its save directory.
-    If no evaluator override is supplied, retain the existing evaluator when an existing
+    The function reads the required sheets, constructs a temporary ``XRayDomain``, and
+    validates its complete configuration.
+    It retains supplied object identities while it replaces validated fields. It resets
+    model-dependent runtime state and preserves its save directory.
+    If no evaluator override is supplied, it retains the existing evaluator when an existing
     domain is given.
 
     Two limit objects apply before any worksheet data is created. ``input_limits`` bounds
@@ -197,7 +198,8 @@ def parse_xray_workbook(
     sheet count and the theme size, which only an Excel workbook has.
 
     Workbook schema
-        Require these five sheet names exactly. The first row contains column headers.
+        A workbook must have these five sheet names exactly. The first row contains column
+        headers.
         Every listed column must exist, including display metadata columns with blank cells.
 
         * ``Design Variables``: ``Variable Name``, ``Display Name``, ``Description``,
@@ -221,7 +223,8 @@ def parse_xray_workbook(
 
         Header matching ignores capitalization, spaces, and punctuation. It retains only
         lowercase ASCII letters and digits. Normalized headers must be unique.
-        Ignore fully blank rows and retain the order of other rows. Variable rows define
+        The reader ignores fully blank rows and retains the order of other rows. Variable
+        rows define
         design columns. Parameter rows define the constant parameter vector. Quantity rows
         define performance columns. At least one variable is required. The remaining sheets
         can contain only headers.
@@ -230,7 +233,7 @@ def parse_xray_workbook(
         required for populated parameter rows. Blank display names use the corresponding name.
         Blank descriptions, units, and violation text become empty text. Bounds use the same
         units as the corresponding design coordinate or raw performance measure.
-        Accept literal numbers and numeric text with comma decimal separators.
+        Numeric cells accept literal numbers and numeric text with comma decimal separators.
 
         Design-space bounds must be finite and ordered. A blank solution lower or upper bound
         selects the corresponding one-quarter or three-quarter point of the design interval.
@@ -239,19 +242,21 @@ def parse_xray_workbook(
         Imported quantities are active. These infinite limits leave the other side unchanged.
 
         Desired plot rows name two distinct variables. The first name selects the horizontal
-        axis; the second selects the vertical axis. Retain row order and orientation.
+        axis; the second selects the vertical axis. The function retains row order and
+        orientation.
         Reversed pairs remain distinct. With no pair rows, select every two-variable combination.
 
         Option descriptions use XRayDomain field names or accepted CamelCase option names.
         Nonempty values use bounded literal parsing. A blank value selects that field's domain
-        default. Ignore rows with blank descriptions. Reject repeated normalized option names.
+        default. The reader ignores rows with blank descriptions. Repeated normalized option
+        names raise ``ValueError``.
         Omitted options use new-domain defaults or retain supplied-domain configuration.
 
         Quantity colors prefer explicit color text or a three-component red-green-blue (RGB)
-        value in ``Color of points where violated``. Next, use the optional
+        value in ``Color of points where violated``. Next, the reader uses the optional
         ``Color of points where violated background`` packed Excel color column.
-        Otherwise, resolve the color cell's fill, including its theme and tint. Use red when
-        no color is available. RGB components must lie in [0, 1].
+        Otherwise, it resolves the color cell's fill, including its theme and tint. The color
+        is red when none is available. RGB components must lie in [0, 1].
 
     Examples
     --------
@@ -333,9 +338,9 @@ def _xlsx_path(
 ) -> Path:
     """Return the resolved path of an admitted .xlsx workbook.
 
-    Append .xlsx when no suffix is supplied. Reject another suffix, a missing file, a file
-    above ``limits.maximum_file_bytes``, and an archive that fails the archive checks. These
-    checks run before the workbook reader allocates worksheet data.
+    The function appends ``.xlsx`` when no suffix is supplied. It rejects another suffix, a
+    missing file, a file above ``limits.maximum_file_bytes``, and an archive that fails the
+    archive checks. These checks run before the workbook reader allocates worksheet data.
 
     Parameters
     ----------
@@ -385,10 +390,10 @@ def _validate_xlsx_archive(
 ) -> None:
     """Check the workbook archive metadata before any worksheet is opened.
 
-    Apply the shared member, expanded-size, and compression-ratio limits of ``limits``,
-    then the theme byte limit and the sheet limit of ``resource_limits``. The sheet limit
-    applies both to the declared sheets and to the worksheet members. A file that is not a
-    ZIP container raises ``ValueError``.
+    The function applies the shared member, expanded-size, and compression-ratio limits of
+    ``limits``. It then applies the theme byte limit and the sheet limit of
+    ``resource_limits``. The sheet limit applies both to the declared sheets and to the
+    worksheet members. A file that is not a ZIP container raises ``ValueError``.
 
     Parameters
     ----------
@@ -441,8 +446,8 @@ def _validate_xlsx_archive(
 def _validate_workbook_sheet_count(archive: ZipFile, maximum_sheets: int) -> None:
     """Count the sheets that ``xl/workbook.xml`` declares, without building a document tree.
 
-    Raise ``ValueError`` above ``maximum_sheets`` or for malformed metadata. Parsing needs
-    the defensive ``defusedxml`` dependency.
+    The function raises ``ValueError`` above ``maximum_sheets`` or for malformed metadata.
+    Parsing needs the defensive ``defusedxml`` dependency.
 
     Parameters
     ----------
@@ -481,7 +486,7 @@ def _validate_workbook_sheet_count(archive: ZipFile, maximum_sheets: int) -> Non
     class _SheetLimitError(ValueError):
         """Report a workbook sheet count above the configured limit.
 
-        Raise this ValueError subtype from the streaming sheet counter.
+        The streaming sheet counter raises this ValueError subtype.
 
         Notes
         -----
@@ -492,7 +497,8 @@ def _validate_workbook_sheet_count(archive: ZipFile, maximum_sheets: int) -> Non
     class _SheetCountHandler(ContentHandler):
         """Count workbook sheet elements as the parser streams them.
 
-        Retain only a scalar count and reject values above the enclosing resource limit.
+        The handler retains only a scalar count and rejects values above the enclosing
+        resource limit.
 
         Notes
         -----
@@ -505,7 +511,7 @@ def _validate_workbook_sheet_count(archive: ZipFile, maximum_sheets: int) -> Non
 
             No call-time inputs.
 
-            Initialize the parent handler before setting the count.
+            The initializer calls the parent initializer before it sets the count.
 
             Returns
             -------
@@ -522,8 +528,8 @@ def _validate_workbook_sheet_count(archive: ZipFile, maximum_sheets: int) -> Non
         def startElement(self, name: str, attributes: object) -> None:  # noqa: N802
             """Count a workbook sheet start element and enforce the limit.
 
-            Ignore attributes and non-sheet elements. Raise the sheet-limit error when the count
-            exceeds policy.
+            The method ignores attributes and non-sheet elements. It raises the sheet-limit
+            error when the count exceeds the limit.
 
             Parameters
             ----------
@@ -540,8 +546,8 @@ def _validate_workbook_sheet_count(archive: ZipFile, maximum_sheets: int) -> Non
 
             Notes
             -----
-            Match the local element name after removing the XML prefix before a colon. Count
-            each streamed declaration independently.
+            The method matches the local element name after it removes the XML prefix before
+            a colon. It counts each streamed declaration independently.
             """
             del attributes
             if name.rsplit(":", maxsplit=1)[-1] != "sheet":
@@ -577,7 +583,8 @@ type _WorkbookRow = tuple[dict[str, object], dict[str, object]]
 class _WorksheetData:
     """Store normalized worksheet rows and color metadata.
 
-    Keep header names, value and cell pairs, and the resolved theme color sequence.
+    The record holds header names, value and cell pairs, and the resolved theme color
+    sequence.
 
     Notes
     -----
@@ -684,9 +691,9 @@ def _worksheet_rows(
 ) -> _WorksheetData:
     """Return normalized worksheet headers, nonempty rows, and cell metadata.
 
-    Use bounded row iteration and require unique nonempty headers. Stored-sample headers
-    keep their exact column names; configuration-sheet headers are normalized. Reject
-    numeric formula cells without usable cached results.
+    The function iterates rows with a bound, and nonempty headers must be unique.
+    Stored-sample headers keep their exact column names; configuration-sheet headers are
+    normalized. The function rejects numeric formula cells without usable cached results.
 
     Parameters
     ----------
@@ -714,8 +721,8 @@ def _worksheet_rows(
     -----
     The first row defines field names. Later rows pair values with their original cells,
     preserving fill metadata.
-    Skip rows whose named values are all empty. Theme colors accompany the result for
-    later fill resolution.
+    The function skips rows whose named values are all empty. Theme colors accompany the
+    result for later fill resolution.
     """
     sheet = cast(Any, worksheet)
     rows = cast(
@@ -780,7 +787,8 @@ def _worksheet_rows(
 def _canonical_header(value: object) -> str:
     """Return a lowercase letters-and-digits worksheet field name.
 
-    Convert the cell to text, then remove every other character.
+    The function converts the cell to text and case-folds it. It then removes every
+    character except lowercase letters and digits.
 
     Parameters
     ----------
@@ -808,7 +816,7 @@ def _require_headers(
 ) -> None:
     """Reject a worksheet missing required normalized columns.
 
-    Use sheet to identify the rejected worksheet in the error.
+    The ``sheet`` name identifies the rejected worksheet in the error.
 
     Parameters
     ----------
@@ -831,7 +839,8 @@ def _require_headers(
 
     Notes
     -----
-    Compare each required name with the retained header set before parsing records.
+    The function compares each required name with the retained header set before it parses
+    records.
     """
     missing = [name for name in required if name not in data.headers]
     if missing:
@@ -843,9 +852,9 @@ def _variables_from_rows(
 ) -> tuple[DesignVariable, ...]:
     """Build design variable records from worksheet rows.
 
-    Require names, outer bounds, and all required columns. Require at least one variable.
-    When a solution bound is absent, use the corresponding endpoint of the central half of
-    the design interval.
+    The function requires names, outer bounds, and all required columns. It also requires at
+    least one variable. When a solution bound is absent, it uses the corresponding endpoint of
+    the central half of the design interval.
 
     Parameters
     ----------
@@ -864,7 +873,8 @@ def _variables_from_rows(
 
     Notes
     -----
-    Interpolate the endpoints at one-quarter and three-quarters of the interval.
+    The function interpolates the endpoints at one-quarter and three-quarters of the
+    interval.
     Stable box interpolation avoids overflow in a midpoint sum or full interval width.
     Supplied solution bounds retain their values instead of using these defaults.
     DesignVariable construction validates finite ordered bounds and containment.
@@ -917,8 +927,8 @@ def _parameters_from_rows(
 ) -> tuple[DesignParameter, ...]:
     """Build constant parameter records from worksheet rows.
 
-    Require parameter columns and preserve workbook row order. An empty worksheet yields
-    an empty parameter tuple.
+    The function requires parameter columns and preserves workbook row order. An empty
+    worksheet yields an empty parameter tuple.
 
     Parameters
     ----------
@@ -937,8 +947,8 @@ def _parameters_from_rows(
 
     Notes
     -----
-    Convert numeric entries and display metadata before record construction checks each
-    required name and finite value.
+    The function converts numeric entries and display metadata before record construction
+    checks each required name and finite value.
     """
     required = ("variablename", "displayname", "description", "unit", "value")
     _require_headers(data, required, "Constant Parameters")
@@ -960,8 +970,8 @@ def _quantities_from_rows(
 ) -> tuple[QuantityOfInterest, ...]:
     """Build quantity of interest records from worksheet rows.
 
-    Require names and quantity columns. Missing lower and upper limits become negative and
-    positive infinity. Mark each imported quantity active.
+    The function requires names and quantity columns. Missing lower and upper limits become
+    negative and positive infinity. It marks each imported quantity active.
 
     Parameters
     ----------
@@ -982,8 +992,8 @@ def _quantities_from_rows(
 
     Notes
     -----
-    Read violation colors using explicit values or cell styles. QuantityOfInterest
-    construction validates limit order and color components.
+    The function reads violation colors from explicit values or cell styles.
+    ``QuantityOfInterest`` construction validates limit order and color components.
     """
     required = (
         "variablename",
@@ -1027,8 +1037,8 @@ def _pairs_from_rows(
 ) -> tuple[tuple[str, str], ...]:
     """Return named projection pairs from the desired plots worksheet.
 
-    Require horizontal and vertical variable columns. Preserve row order and pair
-    orientation.
+    The function requires horizontal and vertical variable columns. It preserves row order
+    and pair orientation.
 
     Parameters
     ----------
@@ -1047,8 +1057,8 @@ def _pairs_from_rows(
 
     Notes
     -----
-    Convert cell values to text. Domain construction later resolves those names to
-    validated zero-based variable indices.
+    The function converts cell values to text. Domain construction later resolves those
+    names to validated zero-based variable indices.
     """
     required = ("designvariablexaxis", "designvariableyaxis")
     _require_headers(data, required, "Desired Plots")
@@ -1066,8 +1076,8 @@ def _options_from_rows(
 ) -> dict[str, object]:
     """Read workbook options with bounded literal parsing and domain defaults.
 
-    Require description and value columns. Ignore rows without descriptions and reject
-    duplicate normalized option names.
+    The function requires description and value columns. It ignores rows without
+    descriptions and rejects duplicate normalized option names.
     A literal is text representing a stored value, such as a number, list, or dictionary.
     Literal parsing reads that value without executing arbitrary Python expressions.
 
@@ -1091,9 +1101,10 @@ def _options_from_rows(
 
     Notes
     -----
-    Parse nonempty values under text, nesting, and element limits. Empty values use the
-    corresponding XRayDomain field default or default factory.
-    Return original option names for later canonicalization and domain validation.
+    The function parses nonempty values under text, nesting, and element limits. Empty values
+    use the corresponding ``XRayDomain`` field default or default factory.
+    The result keeps the original option names for later canonicalization and domain
+    validation.
     """
     required = ("description", "value")
     _require_headers(data, required, "Other Options")
@@ -1135,8 +1146,9 @@ def _options_from_rows(
 def _stored_physical_columns(value: object, limits: InputLimits) -> tuple[str, ...]:
     """Read the optional stored-sheet physical column names from one workbook cell.
 
-    A blank cell means no physical measures. Return unique text names. Malformed
-    literals and nontext values raise ``ValueError`` with the workbook row's purpose.
+    A blank cell means no physical measures. The function returns unique text names.
+    Malformed literals and nontext values raise ``ValueError`` with the workbook row's
+    purpose.
     """
     message = "Physical Feasibility Columns must name columns of the Stored Samples sheet"
     if _is_empty(value):
@@ -1169,8 +1181,9 @@ def _samples_from_rows(
     """Read named numeric stored-design and response columns in record order.
 
     The worksheet must hold every variable, quantity, and requested physical column.
-    Other columns are ignored. Return immutable aligned observations. Missing responses
-    become NaN and raise the stored-data error; ``+Inf`` text explicitly marks rejection.
+    Other columns are ignored. The function returns immutable aligned observations. Missing
+    responses become NaN and raise the stored-data error; ``+Inf`` text explicitly marks
+    rejection.
     """
     variable_names = tuple(item.name for item in variables)
     quantity_names = tuple(item.name for item in quantities)
@@ -1202,8 +1215,8 @@ def _samples_from_rows(
 def _numeric_entry(value: object) -> float:
     """Return a numeric workbook value as a float.
 
-    Return NaN for absent or blank cells. Reject Boolean values. Accept real numbers or
-    numeric text, also with a decimal comma.
+    The function returns NaN for absent or blank cells. It rejects Boolean values. It
+    accepts real numbers or numeric text, also with a decimal comma.
 
     Parameters
     ----------
@@ -1222,8 +1235,8 @@ def _numeric_entry(value: object) -> float:
 
     Notes
     -----
-    Replace commas with decimal points before text conversion. Callers interpret NaN
-    according to the missing-value rule of each column.
+    The function replaces commas with decimal points before text conversion. Callers
+    interpret NaN according to the missing-value rule of each column.
     """
     if _is_empty(value):
         return np.nan
@@ -1265,8 +1278,8 @@ def _workbook_color(
 ) -> tuple[float, float, float]:
     """Return a quantity violation color from workbook values or cell fills.
 
-    Prefer an explicit color value, then a packed background color, then the cell fill.
-    Use red when none is available.
+    The function prefers an explicit color value, then a packed background color, then the
+    cell fill. It returns red when none is available.
 
     Parameters
     ----------
@@ -1322,8 +1335,8 @@ def _cell_fill_rgb(
 ) -> tuple[float, float, float] | None:
     """Return a cell fill as a red-green-blue (RGB) tuple when available.
 
-    Support direct RGB, indexed palette, and theme fills. Return None when the fill is
-    absent or cannot be resolved.
+    The function supports direct RGB, indexed palette, and theme fills. It returns ``None``
+    when the fill is absent or cannot be resolved.
 
     Parameters
     ----------
@@ -1340,8 +1353,8 @@ def _cell_fill_rgb(
 
     Notes
     -----
-    Resolve hexadecimal color data from the fill source. Theme colors also apply the
-    stored Excel tint.
+    The function resolves hexadecimal color data from the fill source. Theme colors also
+    apply the stored Excel tint.
 
     The theme scheme lists its colors as dk1, lt1, dk2, lt2, accent1 to accent6, hlink, and
     folHlink (dark 1, light 1, and so on). Excel numbers the theme colors of a cell
@@ -1394,8 +1407,8 @@ def _theme_colors(
 ) -> tuple[str | None, ...]:
     """Return theme colors from bounded workbook theme data.
 
-    Accept text or bytes. Return an empty tuple for absent, unsupported, malformed, or
-    missing color schemes. Reject themes above maximum_bytes.
+    The function accepts text or bytes. It returns an empty tuple for absent, unsupported,
+    malformed, or missing color schemes. It rejects themes above ``maximum_bytes``.
 
     Parameters
     ----------
@@ -1419,9 +1432,9 @@ def _theme_colors(
 
     Notes
     -----
-    Parse XML with the defensive parser. A cell addresses a theme color by its position,
-    so an entry without a valid color keeps its place as None. Skipping it would shift
-    every later color to a wrong index.
+    The function parses XML with the defensive parser. A cell addresses a theme color by its
+    position, so an entry without a valid color keeps its place as None. Skipping it would
+    shift every later color to a wrong index.
     """
     if raw_theme is None:
         return ()
@@ -1462,7 +1475,8 @@ def _theme_colors(
 def _apply_excel_tint(rgb: FloatArray, tint: float) -> FloatArray:
     """Return one tinted red-green-blue (RGB) color.
 
-    Adjust only luminance using Excel's hue-luminance-saturation (HLS) convention.
+    The function adjusts only luminance, using Excel's hue-luminance-saturation (HLS)
+    convention.
 
     Parameters
     ----------
@@ -1479,7 +1493,7 @@ def _apply_excel_tint(rgb: FloatArray, tint: float) -> FloatArray:
     Notes
     -----
     Negative tint scales luminance toward black. Nonnegative tint blends luminance toward
-    white. Convert the adjusted HLS value back to RGB.
+    white. The function converts the adjusted HLS value back to RGB.
     """
 
     red, green, blue = (float(item) for item in rgb)

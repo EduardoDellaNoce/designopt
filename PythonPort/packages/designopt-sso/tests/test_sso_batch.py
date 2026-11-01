@@ -129,7 +129,8 @@ class MinimalEvaluator:
 
 
 def _runner(*, evaluator: MinimalEvaluator, rng: np.random.Generator) -> str:
-    """Return factory identity. Accept the generic batch random number generator (RNG).
+    """Return factory identity. The function accepts the generic batch random number
+    generator (RNG).
 
     Parameters
     ----------
@@ -1475,8 +1476,8 @@ def test_case_limits_scale_schedules_cap_limits_and_record_executed_options() ->
     -----
     Regression: Prevents case limits from distorting relative schedules or hiding executed options.
 
-    The largest declared count is 400, so the sample limit 100 gives the factor 0.25 for
-    every case: 400 becomes 100, 200 becomes 50, 10 becomes 2, and 40 becomes 10. The
+    The largest declared count is 400. The sample limit 100 therefore gives the factor 0.25
+    for every case: 400 becomes 100, 200 becomes 50, 10 becomes 2, and 40 becomes 10. The
     iteration cap 3 limits each resolved phase limit of 20. The evaluation cap 500 limits
     the declared 1000 and the unlimited case. Both cases change, so one warning names them.
     Metrics-only streaming still records the executed options.

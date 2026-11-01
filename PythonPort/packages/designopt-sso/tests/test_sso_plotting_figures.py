@@ -203,8 +203,9 @@ def test_three_dimensional_box_preserves_projected_corners_and_axes_bounds() -> 
 
     Notes
     -----
-    Perspective projection changes displayed coordinates. Apply the public axes projection to
-    the eight literal corners, then compare public rendered paths with a tolerance.
+    Perspective projection changes displayed coordinates. The test applies the public axes
+    projection to the eight literal corners. It then compares public rendered paths with a
+    tolerance.
 
     Regression: Three-dimensional box rendering dropping projected corners or clipping its bounds.
     """
@@ -407,8 +408,8 @@ def _projected_vertices(axes: Axes, artist: Poly3DCollection) -> FloatArray:
 
     Notes
     -----
-    Matplotlib computes spatial collection paths during drawing. Read public paths only after
-    the canvas has updated.
+    Matplotlib computes spatial collection paths during drawing. The helper therefore reads
+    public paths only after the canvas has updated.
     """
     axes.figure.canvas.draw()
     return np.concatenate([path.vertices for path in artist.get_paths()])
@@ -454,8 +455,8 @@ def test_candidate_plots_support_step_size_and_fixed_variables() -> None:
     -----
     The cut bounds the envelope ``sampling_box`` to x in [0.1, 1] and z in [0, 0.9]. At z = 0.5
     the region is x >= 0.6; the slices locate that boundary within one grid step. The 3-D
-    surface stays in the envelope, contains the face x = 1, and reaches within one grid step of
-    the region edge x = 0.1, z = 0.
+    surface stays in the envelope and contains the face x = 1. It also reaches within one grid
+    step of the region edge x = 0.1, z = 0.
 
     Regression: Keep sliced cut boundaries, envelope bounds, and closed spatial surfaces.
     """
@@ -740,8 +741,8 @@ def test_affine_scores_place_the_interval_ends_exactly() -> None:
 
     Notes
     -----
-    The score is affine between neighboring grid nodes on each side, so the linear zero crossing
-    between the outside and the inside node is the exact interval end.
+    The score is affine between neighboring grid nodes on each side. The linear zero crossing
+    between the outside node and the inside node is therefore the exact interval end.
 
     Regression: One-dimensional boundaries snapping to grid nodes instead of score zero crossings.
     """
@@ -1010,7 +1011,6 @@ def test_grid_point_cap_counts_the_queried_nodes_in_every_dimension(
     Notes
     -----
     A cap equal to that count draws the plot. One node less raises before any query.
-    ``test_grid_limit_counts_queried_nodes_in_every_dimension`` checks the same counts.
 
     Regression: Prevent grid admission from counting cells instead of queried nodes.
     """

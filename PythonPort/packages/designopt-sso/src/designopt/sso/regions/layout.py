@@ -46,11 +46,12 @@ class ComponentLayout(ImmutableArrayRecord):
 
         No call-time inputs.
 
-        Read ``indices``, ``dimension``, and ``require_complete`` from the layout.
+        The method reads ``indices``, ``dimension``, and ``require_complete`` from the layout.
         Dimension is a positive integer scalar; each component has nonempty integer indices.
         The validator checks index range, uniqueness, and complete coverage when requested.
-        Normalize to integer arrays and a Boolean coverage flag. This gives component
-        assembly an unambiguous mapping to complete-design columns.
+        The method normalizes the indices to integer arrays and the coverage option to a
+        Boolean flag. This gives component assembly an unambiguous mapping to complete-design
+        columns.
 
         Returns
         -------

@@ -3,8 +3,8 @@
 The hull fits retained inside samples. Classification checks each facet and the outer design bounds.
 Each facet equation defines a half-space. Their intersection contains the hull.
 Optional unit-domain fitting improves scaling before equations return to physical coordinates.
-A hull initialized from a box is pending: it is that box until the first evidence arrives, and
-its first fit uses the box corners as prior inside evidence.
+A hull initialized from a box is pending. It is that box until the first evidence arrives.
+Its first fit uses the box corners as prior inside evidence.
 Supported numeric domain: ordinary engineering magnitudes in double precision, with plain
 formulas. The package README section "Supported numeric domain" lists the errors outside it.
 
@@ -130,9 +130,9 @@ class ConvexHullRegion(ImmutableArrayRecord):
         Read-only validated removal-proposal settings owned by this region.
     compute_variant_score : bool
         If false, the default, the hull score is the largest facet deficit. If true, the
-        facet deficits go to ``variant_score_policy``: by default, inside rows score the
-        negative geometric mean of their facet margins and outside rows the Euclidean norm of
-        their positive facet deficits. Labels do not change; only the ranking does.
+        facet deficits go to ``variant_score_policy``. By default, an inside row scores the
+        negative geometric mean of its facet margins. An outside row scores the Euclidean norm
+        of its positive facet deficits. Labels do not change; only the ranking does.
     variant_score_policy : DeficitScoringPolicy | None
         Weights and scorers of the variant score, used only when ``compute_variant_score`` is
         true. ``None``, the default, selects ``DeficitScoringPolicy()``, the default geometric
@@ -164,11 +164,11 @@ class ConvexHullRegion(ImmutableArrayRecord):
 
         No call-time inputs.
 
-        Read hull bounds, evidence, controls, tolerance, normalization flags, and optional
-        vertices/equations/volume. Tolerance is nonnegative finite or None; slack lies in
-        [0, 1]. Hull data must be supplied together with matching dimensions, finite
-        values, nonnegative volume, and bounded nonempty vertices. Prepare facet reference
-        indices for stable relative-coordinate membership tests. An absent hull stays
+        The method reads the hull bounds, evidence, controls, tolerance, normalization flags,
+        and optional vertices/equations/volume. Tolerance is nonnegative finite or None; slack
+        lies in [0, 1]. Hull data must be supplied together with matching dimensions, finite
+        values, nonnegative volume, and bounded nonempty vertices. The method prepares facet
+        reference indices for stable relative-coordinate membership tests. An absent hull stays
         uninitialized; construction does not invent vertices.
 
         Returns
@@ -276,7 +276,6 @@ class ConvexHullRegion(ImmutableArrayRecord):
         normalize_growth_direction : bool
             If true, scale vertex-to-center directions by the design-domain
             widths before normalizing hull-growth directions.
-
         classification_tolerance : float | None
             Acceptance tolerance in stored facet-projection units; None uses
             local roundoff. Normalized fitting does not renormalize physical
@@ -394,9 +393,9 @@ class ConvexHullRegion(ImmutableArrayRecord):
         No call-time inputs.
 
         Zero slack uses the tight inside-evidence box. One uses the relaxed
-        evidence box. Without definition evidence, interpolate the vertex box
-        toward outer bounds. Before fitting, use the pending box ``sampling_bounds``
-        when set; otherwise use the outer domain.
+        evidence box. Without definition evidence, the property interpolates the vertex box
+        toward the outer bounds. Before fitting, it uses the pending box ``sampling_bounds``
+        when set; otherwise it uses the outer domain.
 
         Returns
         -------
@@ -452,8 +451,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
 
         No call-time inputs.
 
-        Before fitting, return :attr:`sampling_box`: the pending box, or the outer ``bounds``
-        of an uninitialized region. A fitted hull returns the relaxed evidence box of
+        Before fitting, the property returns :attr:`sampling_box`: the pending box, or the outer
+        ``bounds`` of an uninitialized region. A fitted hull returns the relaxed evidence box of
         :func:`_definition_boxes`, clipped to ``bounds``, or ``bounds`` without definition
         evidence.
 
@@ -465,9 +464,9 @@ class ConvexHullRegion(ImmutableArrayRecord):
 
         Notes
         -----
-        A fitted hull uses the relaxed evidence box of :func:`_definition_boxes`. The hull
-        vertices are inside evidence, so the relaxed box contains the hull. It reaches to the
-        nearest outside evidence, so a grid over it also shows the nearby excluded evidence.
+        The hull vertices are inside evidence, so the relaxed box contains the hull. It reaches
+        to the nearest outside evidence, so a grid over it also shows the nearby excluded
+        evidence.
         The classification tolerance can accept points slightly outside the vertex box (see
         :attr:`membership_box`); the plot does not show such points beyond the relaxed box.
         Before fitting, classification is the inclusive test of :attr:`sampling_box`, so that
@@ -662,9 +661,9 @@ class ConvexHullRegion(ImmutableArrayRecord):
 
         The hull score is the largest facet deficit: the facet residual minus its
         tolerance, the explicit classification tolerance or the inferred local
-        roundoff. Return the maximum of this score and the outer-box score.
+        roundoff. The returned score is the maximum of this score and the outer-box score.
         Membership requires both the hull test and the hard outer bounds.
-        Before fitting, use the sampling-box classification.
+        Before fitting, the classification is that of the sampling box.
 
         Parameters
         ----------
@@ -870,11 +869,11 @@ class ConvexHullRegion(ImmutableArrayRecord):
         A mixed-label update first fits the new inside rows to restrict prior inside evidence.
         It then fits the merged inside rows. When every prior inside row occurs in the new
         rows, the new labels override all of them. The sorted unique inside coordinates of the
-        final fit then depend only on the new rows. Fit those coordinates once and classify
-        the original rows. This uses the same floating-point hull fit and tolerance as a full
-        trial. It assumes no bound on errors in the facet normals. A pending box contributes
-        its corners as prior evidence and must pass the same test. Other cases keep the full
-        trial path. The selected proposal still receives the ordinary full update.
+        final fit then depend only on the new rows. The shortcut fits those coordinates once
+        and classifies the original rows. It uses the same floating-point hull fit and tolerance
+        as a full trial. It assumes no bound on errors in the facet normals. A pending box
+        contributes its corners as prior evidence and must pass the same test. Other cases keep
+        the full trial path. The selected proposal still receives the ordinary full update.
         """
         if type(self) is not ConvexHullRegion:
             return None

@@ -1,12 +1,12 @@
 """Adapt growth and apply stopping and trimming limits in solution space optimization (SSO).
 
-Each exploration batch updates the growth rate once: a rollback reduces it, and an accepted
+Each exploration batch updates the growth rate once. A rollback reduces the rate. An accepted
 batch adapts it from the observed sample purity and the estimated acceptable added volume.
 Iteration limits come only from the iteration options. Evaluation caps only cap: a phase admits a
 scheduled batch only when the whole batch fits every remaining cap. Work diagnostics distinguish
 complete and incomplete trimming searches.
-The stopping facts of a run are classified in a fixed priority, so specific
-stopping outcomes take precedence over the general evaluation and iteration limits.
+The module classifies the stopping facts of a run in a fixed priority, so specific stopping
+outcomes take precedence over the general evaluation and iteration limits.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -94,7 +94,7 @@ def growth_rate_adaptation_volume(
 
     Notes
     -----
-    The policy sets ``e = d - (d - m) * a`` and returns
+    The policy sets ``e = d - (d - m) * a``. It returns
     ``((p * (1 - t)) / (t * (1 - p))) ** (1 / e)``.
     The ratio p / (1 - p) compares accepted and rejected volume.
     Dividing by the target ratio estimates the needed rejected-volume change
@@ -146,7 +146,7 @@ def growth_rate_adaptation_volume_conservative(
 
     Notes
     -----
-    Set ``e = d - (d - m) * a`` and return ``((1 - t) / (1 - p)) ** (1 / e)``.
+    The policy sets ``e = d - (d - m) * a`` and returns ``((1 - t) / (1 - p)) ** (1 / e)``.
     This expression omits the observed-to-target accepted-fraction ratio p / t.
     For 0 < t < p < 1 and e > 0, it increases the rate less than the volume policy.
     For 0 < p < t < 1 and e > 0, it decreases the rate less.
@@ -199,17 +199,22 @@ def _update_growth_rate(
     The caller first decides whether the batch rolls back. This function then applies the
     rate update in this step order:
 
-    1. Without ``adaptive_growth``, keep the rate (``NOT_ADAPTIVE``).
+    1. Without ``adaptive_growth``, the function keeps the rate (``NOT_ADAPTIVE``).
     2. A rolled-back batch multiplies the rate by ``min(0.5, minimum_growth_factor)``, or by
        0.5 when that factor is zero (``REDUCED_AFTER_ROLLBACK``).
-    3. An accepted batch keeps the rate at purity one when ``do_not_adapt_on_full_purity`` is
-       True (``SKIPPED_FULL_PURITY``), when the measured increase is NaN because a measure is
-       unavailable (``SKIPPED_UNAVAILABLE_MEASURE``), and when the grown measure does not
-       exceed the previous measure (``SKIPPED_NO_MEASURED_INCREASE``).
-    4. Otherwise, clip purity to its bounds, compute the acceptable fraction of the added
-       volume, call the adaptation policy, clip its factor, and multiply the rate
-       (``ADAPTED``).
-    5. Clip every updated rate to ``[minimum_growth_rate, maximum_growth_rate]``.
+    3. An accepted batch keeps the rate in three cases:
+
+       * purity is one and ``do_not_adapt_on_full_purity`` is True
+         (``SKIPPED_FULL_PURITY``);
+       * the measured increase is NaN because a measure is unavailable
+         (``SKIPPED_UNAVAILABLE_MEASURE``);
+       * the grown measure does not exceed the previous measure
+         (``SKIPPED_NO_MEASURED_INCREASE``).
+    4. Otherwise, the function clips purity to its bounds and computes the acceptable
+       fraction of the added volume. It then calls the adaptation policy, clips its factor,
+       and multiplies the rate (``ADAPTED``).
+    5. The function clips every updated rate to
+       ``[minimum_growth_rate, maximum_growth_rate]``.
 
     Parameters
     ----------
@@ -247,10 +252,11 @@ def _update_growth_rate(
     A rollback means that the batch did not support the grown region. Reducing the rate
     keeps the next batch from repeating the same rejected growth step, also at purity one.
 
-    With clipped purity p, grown size Vg, and previous size Vp, the acceptable fraction of the
-    added volume is ``f = max(Vg * p - Vp, 0) / (Vg - Vp)``. The product ``p * Vg`` estimates
-    the acceptable part of the grown region only when Vg is a geometric volume and the rows are
-    uniform samples of the region. The estimate treats the previous region as acceptable. With
+    Let p be the clipped purity, Vg the grown size, and Vp the previous size. The acceptable
+    fraction of the added volume is ``f = max(Vg * p - Vp, 0) / (Vg - Vp)``. The product
+    ``p * Vg`` estimates the acceptable part of the grown region. This holds only when Vg is a
+    geometric volume and the rows are uniform samples of the region. The estimate treats the
+    previous region as acceptable. With
     p in ``[0, 1]`` and ``Vg > Vp >= 0``, f lies in ``[0, 1]`` and does not depend on the unit of
     the sizes. Without a positive increase, f is undefined, so the update is skipped. The sizes
     are finite in ordinary use. Only a NaN increase marks an unavailable size: a
@@ -379,18 +385,23 @@ def _classify_termination(
     requested only as a diagnostic under fixed iterations, does not set this reason.
 
     A primary status names the fact that ended the run, so each reason is valid only in
-    the phase that it can stop. Only consolidation stops on an invalid sample; exploration
-    rolls such a batch back and continues. The exploration cap ends only exploration, so it
-    names the run only when no consolidation phase follows. A run without an evaluated row
-    returns its seed without evidence, so ``NOT_RUN`` comes first. A region without a
-    retained witness has no supporting evidence, so a completion, convergence, or limit
-    status would overstate it. Purity completion and convergence name what the run
-    established, so they precede the work and limit reasons. A work stop ended the run
-    before its schedule, and an incomplete trim means that a complete search could have
-    returned other geometry; both facts are more specific than a general evaluation or
-    iteration limit. Whole-batch admission can leave up to one batch minus one row of a cap
-    unused, so the row count alone does not show that a cap stopped the work; the refusal
-    fact does.
+    the phase that it can stop. The order follows these rules:
+
+    * Only consolidation stops on an invalid sample. Exploration rolls such a batch back and
+      continues.
+    * The exploration cap ends only exploration. It names the run only when no consolidation
+      phase follows.
+    * A run without an evaluated row returns its seed without evidence, so ``NOT_RUN`` comes
+      first.
+    * A region without a retained witness has no supporting evidence. A completion,
+      convergence, or limit status would overstate it.
+    * Purity completion and convergence name what the run established, so they precede the
+      work and limit reasons.
+    * A work stop ended the run before its schedule. An incomplete trim means that a complete
+      search could have returned other geometry. Both facts are more specific than a general
+      evaluation or iteration limit.
+    * Whole-batch admission can leave up to one batch minus one row of a cap unused. The row
+      count alone therefore does not show that a cap stopped the work. The refusal fact does.
 
     Parameters
     ----------

@@ -1955,8 +1955,8 @@ def test_equal_recomputed_cost_keeps_the_verified_start(kind: str) -> None:
     -----
     Regression: Prevents equal-cost proposals from replacing the verified starting design.
 
-    The cost ``-|x - 0.5|`` is zero at the midpoint start and at the proposal 0.5, so the
-    start is returned with source ``"incumbent"`` and the proposal stays accepted.
+    The cost ``-|x - 0.5|`` is zero at the midpoint start and at the proposal 0.5. The start
+    is therefore returned with source ``"incumbent"``, and the proposal stays accepted.
     """
     result = _verified_proposal(kind, 0.5)
     assert result.evidence is not None
@@ -2698,7 +2698,7 @@ def test_native_assignment_ga_is_default_and_improves_on_its_seeded_rows() -> No
 
     The cost counts squared label differences from the target assignment (0, 1, 1), so that
     assignment is the unique optimum with cost 0. The algorithm seeds its population with
-    the reduced-label bounds [0, 0] and [1, 2], that is, (0, 0, 0) with cost 2 and (0, 1, 2)
+    the reduced-label bounds [0, 0] and [1, 2]. These are (0, 0, 0) with cost 2 and (0, 1, 2)
     with cost 1. With this seed the rest of the initial population also misses the optimum,
     so the best cost must fall through the generations. A method that only kept its seeded
     rows fails.

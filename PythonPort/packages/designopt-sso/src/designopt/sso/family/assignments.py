@@ -21,9 +21,9 @@ exponentially: ``B(10) = 115975`` and ``B(15) = 1382958545``. A complete eager e
 item cap: it costs time and memory proportional to ``B(n) * n`` and raises ``MemoryError`` when the
 result does not fit. Estimate the count with :func:`bell_number` first, or consume a prefix of an
 ``iter_*`` generator with :func:`itertools.islice`. Restricted searches prune a partial assignment
-as soon as one of its groups cannot become an allowed pattern, so they can solve cases whose Bell
-number is far too large to enumerate. Their ``evaluation_budget`` limits the visited search
-states and returns the schemes found so far with an explicit completion flag.
+as soon as one of its groups cannot become an allowed pattern. They can therefore solve cases
+whose Bell number is far too large to enumerate. Their ``evaluation_budget`` limits the
+visited search states and returns the schemes found so far with an explicit completion flag.
 
 Functions that accept a single pattern matrix describe one component type. A sequence of matrices
 describes independent component types, which share one evaluation budget.
@@ -79,7 +79,8 @@ class AssignmentScheme:
 
         No call-time inputs.
 
-        Read ``groups`` from this assignment and convert it to a tuple of integers.
+        The method reads ``groups`` from this assignment and converts it to a tuple of
+        integers.
         Labels are nonnegative, start at zero, and can introduce only the next unused label.
         This restricted-growth rule gives each set partition one canonical label vector.
 
@@ -180,8 +181,8 @@ class ComponentAssignmentSchemes:
 
         No call-time inputs.
 
-        Read ``schemes_by_component`` and require AssignmentScheme entries in each
-        component sequence. Store tuples to retain component and scheme order. This
+        The method reads ``schemes_by_component`` and requires AssignmentScheme entries in
+        each component sequence. It stores tuples to retain component and scheme order. This
         constructor checks entry types; it does not compare variant counts across components.
 
         Returns
@@ -502,7 +503,8 @@ def _assignments_by_component(
 def _stirling_rows(n_elements: int) -> Iterator[list[int]]:
     """Yield ``[S(m, 0), ..., S(m, m)]`` for ``m = 1, ..., n_elements``.
 
-    Use the recurrence ``S(m, k) = k S(m - 1, k) + S(m - 1, k - 1)``. The new element either joins
+    The generator uses the recurrence ``S(m, k) = k S(m - 1, k) + S(m - 1, k - 1)``. The new
+    element either joins
     one of the ``k`` existing groups or opens a new group. ``S(0, 0) = 1`` starts the recurrence.
 
     Parameters
@@ -513,7 +515,7 @@ def _stirling_rows(n_elements: int) -> Iterator[list[int]]:
     Yields
     ------
     list[int]
-        Row ``m`` with ``m + 1`` exact integer entries; entry ``k`` counts the partitions of
+        Row ``m`` with ``m + 1`` exact integer entries. Entry ``k`` counts the partitions of
         ``m`` elements into exactly ``k`` nonempty groups, so entry 0 is 0.
     """
     row = [1]
@@ -529,7 +531,8 @@ def _stirling_rows(n_elements: int) -> Iterator[list[int]]:
 def compute_bell_number(n_elements: int) -> BellNumberResult:
     """Return a Bell number, its final Stirling row, and the complete Stirling table.
 
-    For zero elements, return the conventional ``S(0, 0) = B(0) = 1`` as a one-entry row and table.
+    For zero elements, the function returns the conventional ``S(0, 0) = B(0) = 1`` as a
+    one-entry row and table.
 
     Parameters
     ----------
@@ -719,8 +722,8 @@ def all_assignment_schemes(
 ) -> tuple[AssignmentScheme, ...]:
     """Return every set partition of ``n_variants`` as restricted-growth strings.
 
-    Collect :func:`iter_assignment_schemes` into a tuple. There is no item cap: the call runs
-    until the tuple is complete or raises ``MemoryError``.
+    The function collects :func:`iter_assignment_schemes` into a tuple. There is no item cap:
+    the call runs until the tuple is complete or raises ``MemoryError``.
 
     Parameters
     ----------
@@ -846,9 +849,9 @@ def canonicalize_assignment_with_arrays(
 def all_binary_vectors(n_elements: int, n_ones: int) -> BoolArray:
     """Return every Boolean row of length ``n_elements`` with exactly ``n_ones`` true entries.
 
-    Choose every combination of ``n_ones`` indices in lexicographic order and mark them true.
-    The result holds ``C(n_elements, n_ones) * n_elements`` Boolean entries. There is no item
-    cap: the call raises ``MemoryError`` when the result does not fit.
+    The function chooses every combination of ``n_ones`` indices in lexicographic order and
+    marks them true. The result holds ``C(n_elements, n_ones) * n_elements`` Boolean entries.
+    There is no item cap: the call raises ``MemoryError`` when the result does not fit.
 
     Parameters
     ----------
@@ -1028,8 +1031,8 @@ def increase_binary_cardinality(binary_vectors: ArrayLike) -> BoolArray:
     """Return the unique rows formed by activating one additional entry of each input row.
 
     Every input row must have the same number of true entries. The result is sorted by descending
-    binary value. Level-wise commonality validation uses
-    this step to grow feasible patterns by one variant.
+    binary value. Level-wise commonality validation uses this step to grow feasible patterns by
+    one variant.
 
     Parameters
     ----------
@@ -1292,11 +1295,12 @@ def _generate_allowed_assignment_schemes(
 ) -> tuple[list[tuple[int, ...]], bool, int]:
     """Enumerate restricted-growth strings whose groups match allowed rows, by pruned search.
 
-    Track, for each partial group, the allowed rows that contain all of its members and none of the
-    variants assigned to other groups. When a variant joins one group, remove rows that require it
-    from every other group. A new group cannot contain previously assigned variants. If a group has
-    no candidate row left, or no candidate row is large enough, discard the branch. At a completed
-    assignment, require each group size to equal the size of one of its candidate rows.
+    For each partial group, the search tracks the allowed rows that contain all of its members
+    and none of the variants assigned to other groups. When a variant joins one group, the
+    search removes rows that require it from every other group. A new group cannot contain
+    previously assigned variants. If a group has no candidate row left, or no candidate row is
+    large enough, the search discards the branch. At a completed assignment, it requires each
+    group size to equal the size of one of its candidate rows.
 
     The candidate rows of a group form a bit set: bit ``r`` of an integer marks allowed row ``r``.
     Set intersection is then one bitwise AND. Restricted-growth labels start at 0 and introduce
@@ -1586,7 +1590,7 @@ def _vectors_for_assignment_scheme_single(
 ) -> tuple[np.ndarray, ...]:
     """Pack one component's value rows in assignment-group order.
 
-    Reject duplicate pattern rows and memberships that no pattern row lists.
+    The function rejects duplicate pattern rows and memberships that no pattern row lists.
 
     Parameters
     ----------
@@ -1750,9 +1754,9 @@ def vectors_for_assignment_schemes(
 ) -> AssignmentVectorization | ComponentAssignmentVectorization:
     """Pack pattern values for several assignments, supplied or generated from the patterns.
 
-    Without assignments, run the complete restricted search of
-    :func:`restricted_assignment_schemes` and take every scheme whose groups match pattern rows
-    exactly, in ``"by_groups"`` order. Then pack each value input for every scheme as
+    Without assignments, the function runs the complete restricted search of
+    :func:`restricted_assignment_schemes`. It takes every scheme whose groups match pattern rows
+    exactly, in ``"by_groups"`` order. It then packs each value input for every scheme as
     :func:`vectors_for_assignment_scheme` does. To bound the search, run
     :func:`restricted_assignment_schemes` with an ``evaluation_budget`` and pass its schemes.
 

@@ -169,7 +169,7 @@ def _concatenate_labels(first: DesignLabels, second: DesignLabels) -> DesignLabe
 def _unavailable_trim(regions: Sequence[CandidateRegion], status: str) -> ComponentTrimResult:
     """Return an incomplete no-cut trim that keeps the last accepted component regions.
 
-    Use this result when a trimmed region cannot be measured.
+    This result applies when a trimmed region cannot be measured.
     The orchestrator then keeps regions that already have a measure and continues the run.
     ``status`` selects the incomplete-trim termination reason.
 
@@ -209,8 +209,8 @@ def _trim_with_options(
 
     Every trimmer receives the same keywords. ``controls`` carries the pass cap and the
     diagnostics retention choice from ``options``. A caller-supplied trimmer must return
-    regions contained in the input regions; the exclusion and viable counts of its result are
-    then recomputed from the samples, so its diagnostics cannot overstate a trim.
+    regions contained in the input regions. The function then recomputes the exclusion and
+    viable counts of its result from the samples, so its diagnostics cannot overstate a trim.
 
     Parameters
     ----------
@@ -827,12 +827,12 @@ def optimize_components(
     Raises
     ------
     ValueError
-        If the layout, design space, and initial design or regions disagree, or a configured
-        strategy (candidate or shape sampler, trimmer, trimming order, growth adaptation, or
-        region factory) returns a result that breaks its documented contract. Also, before
-        any sampling, if a numeric initial design has a zero-width interval, such as a point
-        seed, while ``growth_rate`` is zero and exploration has iterations: the first growth
-        cannot give that interval a width, so exploration cannot start.
+        If the layout, design space, and initial design or regions disagree. Also if a
+        configured strategy (candidate or shape sampler, trimmer, trimming order, growth
+        adaptation, or region factory) returns a result that breaks its documented contract.
+        Also, before any sampling, if a numeric initial design has a zero-width interval, such
+        as a point seed, while ``growth_rate`` is zero and exploration has iterations. The
+        first growth cannot give that interval a width, so exploration cannot start.
 
     Notes
     -----
@@ -849,7 +849,7 @@ def optimize_components(
 
     Unsuitable samples keep prior geometry. During adaptive exploration,
     purity below ``minimum_purity_reset`` also triggers this rollback.
-    Each exploration batch then updates the growth rate once: a rollback reduces it, and an
+    Each exploration batch then updates the growth rate once. A rollback reduces it. An
     accepted batch adapts it from purity and the products of the component measures of the
     grown and accepted regions (see :class:`~designopt.sso.GrowthRateUpdate`).
     After final leanness, the run checks that every returned region still contains an
@@ -858,18 +858,18 @@ def optimize_components(
     Finite sampled evidence does not certify every design in the product.
     Retained optional arrays are ``None`` when disabled, not empty sentinels.
 
-    A work budget ends the run with ``work-limit`` and keeps the last accepted regions and
-    the records of the completed iterations: the candidate-sampler proposal cap before
-    a sampler call, and a rejection sampler that
-    raises :class:`~designopt.sso.regions.SamplingLimitError` while it draws candidate
+    A work budget ends the run with ``work-limit``. The run keeps the last accepted regions
+    and the records of the completed iterations. Two events end the run this way. One is the
+    candidate-sampler proposal cap before a sampler call. The other is a rejection sampler
+    that raises :class:`~designopt.sso.regions.SamplingLimitError` while it draws candidate
     rows or completes shape rows. An iteration that such a stop interrupts has no record.
     Its sampler proposals still count in ``sampler_proposals``. The configured final
     leanness applies after every stop reason.
 
     The result keeps every triggered stopping reason in ``termination_reasons``, in the
     :class:`~designopt.sso.SsoTerminationReason` priority, and ``termination_reason`` is the
-    priority), and ``termination_reason`` is the first one. A run that a cap or a work limit
-    stops before its first evaluation reports ``not-run`` with the stopping cause second.
+    first one. A run that a cap or a work limit stops before its first evaluation reports
+    ``not-run`` with the stopping cause second.
     """
 
     config = ComponentSsoOptions() if options is None else options
@@ -1605,9 +1605,8 @@ def postprocess_components(result: ComponentOptimizationResult) -> ComponentRunM
 
     Notes
     -----
-    Change ratios divide each iteration by its predecessor with a zero
-    predecessor for the first iteration, so the leading entry is ``inf`` (or
-    ``nan`` for a zero measure).
+    Change ratios divide each iteration by its predecessor. The first iteration has a zero
+    predecessor, so the leading entry is ``inf`` (or ``nan`` for a zero measure).
     """
 
     records = result.iterations
