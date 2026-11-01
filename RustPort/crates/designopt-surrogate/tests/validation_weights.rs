@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_surrogate::*;
-use ndarray::{Array2, ArrayView1, ArrayView2, array};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -27,24 +27,30 @@ fn groups() -> CrossValidationOptions {
     }
 }
 
+/// Two-group options with independent fitting and diagnostic weights.
+fn weighted(
+    training: Option<ValidationTrainingWeights>,
+    diagnostic: Option<Array1<f64>>,
+) -> CrossValidationOptions {
+    CrossValidationOptions {
+        training_weights: training,
+        diagnostic_weights: diagnostic,
+        ..groups()
+    }
+}
+
 /// Changing diagnostics changes only reporting; changing fitting weights changes fitted responses.
 #[test]
 fn independent_vectors_change_fitting_and_reporting_separately() {
     let x = Array2::zeros((4, 1));
     let y = array![[0.0], [2.0], [4.0], [8.0]];
-    let weights = ValidationWeightOptions {
-        training_weights: Some(ValidationTrainingWeights::Observation(array![
-            1.0, 3.0, 2.0, 1.0
-        ])),
-        diagnostic_weights: Some(array![1.0, 0.0, 2.0, 1.0]),
-        ..ValidationWeightOptions::default()
-    };
-    let result = cross_validate_with_weights(
+    let training = ValidationTrainingWeights::Observation(array![1.0, 3.0, 2.0, 1.0]);
+    let diagnostic = array![1.0, 0.0, 2.0, 1.0];
+    let result = cross_validate(
         LinearSurrogate::default,
         x.view(),
         y.view(),
-        &groups(),
-        &weights,
+        &weighted(Some(training.clone()), Some(diagnostic)),
     )
     .unwrap();
     for (actual, expected) in
@@ -66,28 +72,20 @@ fn independent_vectors_change_fitting_and_reporting_separately() {
         result.model.training_data().unwrap().sample_weights,
         Some(array![1.0, 3.0, 2.0, 1.0])
     );
-    let different_diagnostics = cross_validate_with_weights(
+    let different_diagnostics = cross_validate(
         LinearSurrogate::default,
         x.view(),
         y.view(),
-        &groups(),
-        &ValidationWeightOptions {
-            diagnostic_weights: None,
-            ..weights.clone()
-        },
+        &weighted(Some(training), None),
     )
     .unwrap();
     assert_eq!(different_diagnostics.predictions, result.predictions);
     close(different_diagnostics.metrics.mse[0], 1585.0 / 72.0);
-    let ordinary_fit = cross_validate_with_weights(
+    let ordinary_fit = cross_validate(
         LinearSurrogate::default,
         x.view(),
         y.view(),
-        &groups(),
-        &ValidationWeightOptions {
-            training_weights: None,
-            ..weights
-        },
+        &weighted(None, Some(array![1.0, 0.0, 2.0, 1.0])),
     )
     .unwrap();
     close(ordinary_fit.predictions[[0, 0]], 6.0);
@@ -185,15 +183,14 @@ fn quadratic_weights_keep_native_meaning_and_both_observation_axes() {
         [0.0, 0.0, 4.0, 0.5],
         [0.0, 0.0, 0.5, 1.0]
     ];
-    let result = cross_validate_with_weights(
+    let result = cross_validate(
         LinearSurrogate::default,
         x.view(),
         y.view(),
-        &groups(),
-        &ValidationWeightOptions {
-            training_weights: Some(ValidationTrainingWeights::QuadraticMatrix(matrix)),
-            ..ValidationWeightOptions::default()
-        },
+        &weighted(
+            Some(ValidationTrainingWeights::QuadraticMatrix(matrix)),
+            None,
+        ),
     )
     .unwrap();
     close(result.predictions[[0, 0]], 5.0);
@@ -213,18 +210,15 @@ fn quadratic_weights_keep_native_meaning_and_both_observation_axes() {
         [0.4, 0.0, 0.6, 0.7, 5.0]
     ];
     let records = Rc::new(RefCell::new(Vec::new()));
-    let result = cross_validate_with_weights(
+    let result = cross_validate(
         || recorded(&records, false),
         x.view(),
         y.view(),
         &CrossValidationOptions {
             partition: Some(vec![8, 999, 8, 2, 2]),
-            ..CrossValidationOptions::default()
-        },
-        &ValidationWeightOptions {
             training_weights: Some(ValidationTrainingWeights::QuadraticMatrix(matrix)),
             diagnostic_weights: Some(array![1.0, 99.0, 0.0, 2.0, 1.0]),
-            ..ValidationWeightOptions::default()
+            ..CrossValidationOptions::default()
         },
     )
     .unwrap();
@@ -266,12 +260,10 @@ fn matrix_selection_keeps_plan_counts_and_custom_loss_errors() {
         [0.3, 0.5, 4.0, 0.7],
         [0.4, 0.6, 0.7, 5.0]
     ];
-    let weights = ValidationWeightOptions {
-        training_weights: Some(ValidationTrainingWeights::QuadraticMatrix(matrix.clone())),
-        diagnostic_weights: Some(array![1.0, 2.0, 3.0, 4.0]),
-        maximum_model_fits: 5,
-        ..ValidationWeightOptions::default()
-    };
+    let validation = weighted(
+        Some(ValidationTrainingWeights::QuadraticMatrix(matrix.clone())),
+        Some(array![1.0, 2.0, 3.0, 4.0]),
+    );
     let plan = ValidationPlan::new(
         4,
         vec![
@@ -286,6 +278,14 @@ fn matrix_selection_keeps_plan_counts_and_custom_loss_errors() {
         ],
     )
     .unwrap();
+    let options = ModelSelectionOptions {
+        validation: CrossValidationOptions {
+            partition: None,
+            ..validation
+        },
+        plan: Some(plan),
+        ..ModelSelectionOptions::default()
+    };
     let records = Rc::new(RefCell::new(Vec::new()));
     let bad_records = records.clone();
     let good_records = records.clone();
@@ -293,50 +293,7 @@ fn matrix_selection_keeps_plan_counts_and_custom_loss_errors() {
         ModelCandidate::new("failed", move || Box::new(recorded(&bad_records, true))),
         ModelCandidate::new("healthy", move || Box::new(recorded(&good_records, false))),
     ];
-    assert!(
-        select_model_with_weights(
-            &mut candidates,
-            x.view(),
-            y.view(),
-            &ModelSelectionOptions::default(),
-            Some(&plan),
-            None,
-            &ValidationWeightOptions {
-                maximum_model_fits: 4,
-                ..weights.clone()
-            },
-        )
-        .is_err()
-    );
-    assert!(
-        select_model_with_weights(
-            &mut candidates,
-            x.view(),
-            y.view(),
-            &ModelSelectionOptions {
-                maximum_model_fits: 4,
-                ..ModelSelectionOptions::default()
-            },
-            Some(&plan),
-            None,
-            &weights,
-        )
-        .is_err()
-    );
-    assert!(
-        records.borrow().is_empty(),
-        "planned upper bounds must reject before even a failing candidate fit"
-    );
-    let result = select_model_with_weights(
-        &mut candidates,
-        x.view(),
-        y.view(),
-        &ModelSelectionOptions::default(),
-        Some(&plan),
-        None,
-        &weights,
-    )
-    .unwrap();
+    let result = select_model(&mut candidates, x.view(), y.view(), &options, None).unwrap();
     assert_eq!(result.selected_index, 1);
     assert_eq!(result.model_fits, 4);
     assert!(result.scores[0].loss.is_none());
@@ -366,15 +323,22 @@ fn matrix_selection_keeps_plan_counts_and_custom_loss_errors() {
             Err(DesignOptError::Numerical("custom loss error".into()))
         }
     };
+    let loss_options = ModelSelectionOptions {
+        validation: CrossValidationOptions {
+            diagnostic_weights: None,
+            ..options.validation.clone()
+        },
+        ..options.clone()
+    };
     assert!(
-        matches!(select_model_with_weights(&mut candidates[1..],x.view(),y.view(),&ModelSelectionOptions::default(),Some(&plan),Some(&mut fail_loss),&weights),Err(DesignOptError::Numerical(message)) if message=="custom loss error")
+        matches!(select_model(&mut candidates[1..], x.view(), y.view(), &loss_options, Some(&mut fail_loss)), Err(DesignOptError::Numerical(message)) if message == "custom loss error")
     );
     assert_eq!(records.borrow().len(), 2);
 }
 
-/// Ambiguous options, budgets, matrix shape/limits, and empty diagnostic folds fail before any factory.
+/// Malformed weights fail before any factory call, and unsupported matrix fitting is explicit.
 #[test]
-fn independent_weight_preflight_and_unsupported_matrix_models_are_explicit() {
+fn malformed_weights_fail_before_fitting_and_unsupported_matrix_models_are_explicit() {
     let x = array![[0.0], [1.0], [2.0], [3.0]];
     let y = x.clone();
     let calls = Cell::new(0);
@@ -383,101 +347,90 @@ fn independent_weight_preflight_and_unsupported_matrix_models_are_explicit() {
         LinearSurrogate::default()
     };
     let matrix = Array2::eye(4);
-    for weights in [
-        ValidationWeightOptions {
-            diagnostic_weights: Some(array![1.0, 1.0, 0.0, 0.0]),
-            ..ValidationWeightOptions::default()
-        },
-        ValidationWeightOptions {
-            maximum_model_fits: 2,
-            ..ValidationWeightOptions::default()
-        },
-        ValidationWeightOptions {
-            training_weights: Some(ValidationTrainingWeights::QuadraticMatrix(matrix.clone())),
-            maximum_matrix_entries: 15,
-            ..ValidationWeightOptions::default()
-        },
-        ValidationWeightOptions {
-            training_weights: Some(ValidationTrainingWeights::QuadraticMatrix(Array2::zeros((
-                4, 3,
-            )))),
-            ..ValidationWeightOptions::default()
-        },
-        ValidationWeightOptions {
-            training_weights: Some(ValidationTrainingWeights::QuadraticMatrix(Array2::zeros((
-                4, 4,
-            )))),
-            ..ValidationWeightOptions::default()
-        },
-        ValidationWeightOptions {
-            training_weights: Some(ValidationTrainingWeights::QuadraticMatrix(array![
-                [1.0, 0.5, 0.0, 0.0],
-                [0.0, 1.0, 0.0, 0.0],
-                [0.0, 0.0, 1.0, 0.0],
-                [0.0, 0.0, 0.0, 1.0]
-            ])),
-            ..ValidationWeightOptions::default()
-        },
-        ValidationWeightOptions {
-            training_weights: Some(ValidationTrainingWeights::QuadraticMatrix(array![
-                [f64::NAN, 0.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0, 0.0],
-                [0.0, 0.0, 1.0, 0.0],
-                [0.0, 0.0, 0.0, 1.0]
-            ])),
-            ..ValidationWeightOptions::default()
-        },
-        ValidationWeightOptions {
-            training_weights: Some(ValidationTrainingWeights::Observation(array![
-                1.0, -1.0, 1.0, 1.0
-            ])),
-            ..ValidationWeightOptions::default()
-        },
+    let quadratic = |m: Array2<f64>| Some(ValidationTrainingWeights::QuadraticMatrix(m));
+    for training in [
+        quadratic(Array2::zeros((4, 3))),
+        quadratic(Array2::zeros((4, 4))),
+        quadratic(array![
+            [1.0, 0.5, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0]
+        ]),
+        quadratic(array![
+            [f64::NAN, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0]
+        ]),
+        Some(ValidationTrainingWeights::Observation(array![
+            1.0, -1.0, 1.0, 1.0
+        ])),
     ] {
-        assert!(
-            cross_validate_with_weights(factory, x.view(), y.view(), &groups(), &weights).is_err()
-        );
+        assert!(cross_validate(factory, x.view(), y.view(), &weighted(training, None)).is_err());
     }
-    assert!(
-        cross_validate_with_weights(
-            factory,
-            x.view(),
-            y.view(),
-            &CrossValidationOptions {
-                sample_weights: Some(ndarray::Array1::ones(4)),
-                ..groups()
-            },
-            &ValidationWeightOptions::default()
-        )
-        .is_err()
-    );
     assert_eq!(calls.get(), 0);
-    let unsupported = cross_validate_with_weights(
+    let unsupported = cross_validate(
         PolynomialSurrogate::default,
         x.view(),
         y.view(),
-        &groups(),
-        &ValidationWeightOptions {
-            training_weights: Some(ValidationTrainingWeights::QuadraticMatrix(matrix)),
-            ..ValidationWeightOptions::default()
-        },
+        &weighted(quadratic(matrix), None),
     );
     assert!(
         matches!(unsupported,Err(DesignOptError::InvalidInput(message)) if message.contains("support")&&message.contains("generalized"))
     );
     let mut indefinite = Array2::eye(4);
     indefinite[[2, 2]] = -1.0;
-    let rejected = cross_validate_with_weights(
+    let rejected = cross_validate(
         factory,
         x.view(),
         y.view(),
-        &groups(),
-        &ValidationWeightOptions {
-            training_weights: Some(ValidationTrainingWeights::QuadraticMatrix(indefinite)),
-            ..ValidationWeightOptions::default()
-        },
+        &weighted(quadratic(indefinite), None),
     );
     assert!(
         matches!(rejected,Err(DesignOptError::InvalidInput(message)) if message.contains("positive semidefinite"))
     );
+}
+
+/// A fold whose diagnostic weights are all zero reports no metrics instead of an invented value.
+#[test]
+fn a_fold_without_diagnostic_weight_has_no_metrics() {
+    let x = array![[0.0], [1.0], [2.0], [3.0]];
+    let result = cross_validate(
+        LinearSurrogate::default,
+        x.view(),
+        x.view(),
+        &weighted(None, Some(array![1.0, 1.0, 0.0, 0.0])),
+    )
+    .unwrap();
+    assert!(result.fold_metrics[0].is_some());
+    assert!(result.fold_metrics[1].is_none());
+}
+
+/// A custom selection loss owns its weighting. Output or diagnostic weights beside it return an error.
+#[test]
+fn custom_selection_loss_rejects_weights_it_would_ignore() {
+    let x = array![[0.0], [1.0], [2.0], [3.0]];
+    let mut candidates = [ModelCandidate::new("linear", || {
+        Box::new(LinearSurrogate::default())
+    })];
+    let mut loss = |_: ArrayView2<'_, f64>, _: ArrayView2<'_, f64>| Ok(0.0);
+    let with_outputs = ModelSelectionOptions {
+        output_weights: Some(array![1.0]),
+        ..ModelSelectionOptions::default()
+    };
+    let with_diagnostics = ModelSelectionOptions {
+        validation: weighted(None, Some(array![1.0, 1.0, 1.0, 1.0])),
+        ..ModelSelectionOptions::default()
+    };
+    for options in [with_outputs, with_diagnostics] {
+        let result = select_model(
+            &mut candidates,
+            x.view(),
+            x.view(),
+            &options,
+            Some(&mut loss),
+        );
+        assert!(matches!(result, Err(DesignOptError::InvalidInput(_))));
+    }
 }

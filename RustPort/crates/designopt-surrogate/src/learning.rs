@@ -462,10 +462,18 @@ impl CandidateStrategy for BayesianUncertaintyStrategy {
                 request.evaluation_ledger,
                 request.allow_repeated_evaluations,
             )?;
-            if let Some(&best) = novel
-                .iter()
-                .max_by(|&&a, &&b| search.acquisition[a].total_cmp(&search.acquisition[b]))
-            {
+            // The first largest value wins a tie, as `np.argmax` does in Python.
+            let best = novel.iter().copied().reduce(|best, row| {
+                if search.acquisition[row]
+                    .total_cmp(&search.acquisition[best])
+                    .is_gt()
+                {
+                    row
+                } else {
+                    best
+                }
+            });
+            if let Some(best) = best {
                 let selected = search.designs.select(Axis(0), &[best]);
                 let already = novel_rows(
                     selected.view(),
@@ -679,6 +687,7 @@ where
     R: RngCore,
 {
     validate_learning_options(options)?;
+    validate_initial_evaluations(options)?;
     if options.max_evaluations == Some(0) {
         return Err(DesignOptError::InvalidInput(
             "initialization requires an evaluation".into(),
@@ -876,34 +885,38 @@ pub fn novel_rows(
     if allow_repeated {
         return Ok((0..samples.nrows()).collect());
     }
+    // A hash set of coordinate bit patterns makes each row check constant time in the row count.
+    // Adding 0.0 maps -0.0 to +0.0, so both zeros give the same key as exact equality requires.
+    let key = |row: ndarray::ArrayView1<'_, f64>| -> Vec<u64> {
+        row.iter().map(|&v| (v + 0.0).to_bits()).collect()
+    };
+    let mut seen: std::collections::HashSet<Vec<u64>> =
+        ledger.rows().into_iter().map(key).collect();
     let mut selected = Vec::new();
     for i in 0..samples.nrows() {
-        let known = (0..ledger.nrows()).any(|k| {
-            samples
-                .row(i)
-                .iter()
-                .zip(ledger.row(k).iter())
-                .all(|(a, b)| a == b)
-        });
-        let repeated = selected.iter().any(|&k| {
-            samples
-                .row(i)
-                .iter()
-                .zip(samples.row(k).iter())
-                .all(|(a, b)| a == b)
-        });
-        if !known && !repeated {
+        if seen.insert(key(samples.row(i))) {
             selected.push(i);
         }
     }
     Ok(selected)
 }
 
-/// Validate common scientific budgets before any physical evaluation or fitting.
+/// Validate the batch size before any physical evaluation or fitting.
 pub(crate) fn validate_learning_options(options: &LearningRunOptions) -> Result<()> {
-    if options.initial_evaluations == 0 || options.batch_size == 0 {
+    if options.batch_size == 0 {
         return Err(DesignOptError::InvalidInput(
-            "initial_evaluations and batch_size must be positive".into(),
+            "batch_size must be positive".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate `initial_evaluations` for entry points that sample the initial batch themselves.
+/// Entries that receive evaluated or supplied initial rows never read this option.
+pub(crate) fn validate_initial_evaluations(options: &LearningRunOptions) -> Result<()> {
+    if options.initial_evaluations == 0 {
+        return Err(DesignOptError::InvalidInput(
+            "initial_evaluations must be positive".into(),
         ));
     }
     Ok(())

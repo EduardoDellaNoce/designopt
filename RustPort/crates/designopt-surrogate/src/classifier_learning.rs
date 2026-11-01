@@ -3,7 +3,10 @@
 //! Decision margins rank proximity to a learned boundary. They are not misclassification probabilities.
 //! Native support-vector fitting can start from one observed label and later fit both labels.
 
-use crate::learning::{append_ledger, append_rows, validate_designs, validate_learning_options};
+use crate::learning::{
+    append_ledger, append_rows, validate_designs, validate_initial_evaluations,
+    validate_learning_options,
+};
 use crate::{
     ClassificationPredicate, ClassificationPrediction, ClassifierModel, LearningResponseChoice,
     LearningRunOptions, LearningStopReason, LogisticClassifier, ResponseLimits, SvmClassifier,
@@ -215,6 +218,7 @@ where
                     x.select(Axis(0), &novel)
                 }
                 ClassifierInitialization::Uniform => {
+                    validate_initial_evaluations(&options.run)?;
                     let count = options
                         .run
                         .max_evaluations

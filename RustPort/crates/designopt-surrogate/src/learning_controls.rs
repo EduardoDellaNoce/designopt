@@ -6,7 +6,9 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::learning::{append_rows, validate_designs, validate_learning_options};
+use crate::learning::{
+    append_rows, validate_designs, validate_initial_evaluations, validate_learning_options,
+};
 use crate::protocol::validate_query;
 use crate::{
     BoxSamplingFunction, CandidateRequest, CandidateSelection, CandidateStrategy,
@@ -454,6 +456,7 @@ where
                 LearningWorkflowInitialization::Sample { region } => {
                     let region = region.as_ref().unwrap_or(bounds);
                     validate_initial_region(region, bounds)?;
+                    validate_initial_evaluations(&options.run)?;
                     let count = options
                         .run
                         .max_evaluations

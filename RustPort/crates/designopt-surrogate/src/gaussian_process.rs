@@ -586,13 +586,9 @@ impl GaussianProcessSurrogate {
         for (output, fit) in fits.iter().enumerate() {
             let prediction = predict_output(fit, samples, kind)?;
             means.column_mut(output).assign(&prediction.mean.column(0));
-            deviations.column_mut(output).assign(
-                &prediction
-                    .standard_deviation
-                    .as_ref()
-                    .expect("GP deviation")
-                    .column(0),
-            );
+            deviations
+                .column_mut(output)
+                .assign(&deviation_column(&prediction)?);
         }
         Prediction::new(means, Some(deviations), Some(kind))
     }
@@ -650,7 +646,11 @@ fn predict_output(
             )?[[0, 0]]
         } else {
             fit.signal_standard_deviation
-                .expect("built-in signal")
+                .ok_or_else(|| {
+                    DesignOptError::Numerical(
+                        "built-in covariance has no resolved signal standard deviation".into(),
+                    )
+                })?
                 .powi(2)
         };
         let correction = k.transpose() * &fit.alpha;
@@ -729,15 +729,15 @@ impl PredictionModel for GaussianProcessSurrogate {
                 if cache[source].is_none() {
                     cache[source] = Some(predict_output(&fits[source], samples, kind)?);
                 }
-                let prediction = cache[source].as_ref().expect("selected prediction");
+                let prediction = cache[source].as_ref().ok_or_else(|| {
+                    DesignOptError::Numerical(
+                        "Gaussian process output prediction is missing".into(),
+                    )
+                })?;
                 mean.column_mut(target).assign(&prediction.mean.column(0));
-                deviation.column_mut(target).assign(
-                    &prediction
-                        .standard_deviation
-                        .as_ref()
-                        .expect("GP deviation")
-                        .column(0),
-                );
+                deviation
+                    .column_mut(target)
+                    .assign(&deviation_column(prediction)?);
             }
         }
         Prediction::new(mean, Some(deviation), Some(kind))
@@ -1300,3 +1300,15 @@ fn log_scaled_distance(
 #[cfg(test)]
 #[path = "../tests/private/gaussian_conditioning_repair.rs"]
 mod repair_r1_conditioning_regressions;
+
+/// Return the single predictive-deviation column of a one-output Gaussian process prediction.
+/// A missing deviation is a numerical error, not a panic.
+fn deviation_column(prediction: &Prediction) -> Result<Array1<f64>> {
+    prediction
+        .standard_deviation
+        .as_ref()
+        .map(|deviation| deviation.column(0).to_owned())
+        .ok_or_else(|| {
+            DesignOptError::Numerical("Gaussian process prediction has no deviation".into())
+        })
+}

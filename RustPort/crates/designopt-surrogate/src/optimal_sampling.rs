@@ -26,8 +26,9 @@ pub enum SamplingNonconvergence {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct OptimalSamplingOptions {
     pub trial_count: usize,
-    /// Used by limit sampling. Regional exploration always requests pure uncertainty with positive infinity.
-    pub exploration_factor: f64,
+    /// Weight of predictive deviation in limit sampling. `None` selects the default 0.5, as in the Python package.
+    /// Regional exploration always requests pure uncertainty (positive infinity), so it rejects `Some`.
+    pub exploration_factor: Option<f64>,
     pub optimizer: AcquisitionOptimizerOptions,
     pub nonconvergence: SamplingNonconvergence,
     pub retain_candidates: bool,
@@ -37,7 +38,7 @@ impl Default for OptimalSamplingOptions {
     fn default() -> Self {
         Self {
             trial_count: 10,
-            exploration_factor: 0.5,
+            exploration_factor: None,
             optimizer: AcquisitionOptimizerOptions::default(),
             nonconvergence: SamplingNonconvergence::UseCandidate,
             retain_candidates: false,
@@ -221,9 +222,16 @@ fn sample_optimal(
         ));
     }
     validate_regional_request(request, target, exploration, false)?;
+    if exploration && options.exploration_factor.is_some() {
+        return Err(DesignOptError::InvalidInput(
+            "exploration sampling always uses pure uncertainty: leave exploration_factor unset"
+                .into(),
+        ));
+    }
     if options.trial_count == 0
-        || (!exploration
-            && (options.exploration_factor.is_nan() || options.exploration_factor < 0.0))
+        || options
+            .exploration_factor
+            .is_some_and(|factor| factor.is_nan() || factor < 0.0)
     {
         return Err(DesignOptError::InvalidInput("optimal sampling needs positive trial count and nonnegative non-NaN exploration factor".into()));
     }
@@ -283,7 +291,7 @@ fn sample_optimal(
     let factor = if exploration {
         f64::INFINITY
     } else {
-        options.exploration_factor
+        options.exploration_factor.unwrap_or(0.5)
     };
     let mut acquisition = |designs: ArrayView2<'_, f64>| -> Result<Array1<f64>> {
         acquisition_calls.set(acquisition_calls.get() + 1);

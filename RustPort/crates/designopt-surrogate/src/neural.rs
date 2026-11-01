@@ -49,7 +49,6 @@ pub struct NeuralNetworkOptions {
     pub initial_weight_scale: f64,
     pub seed: u64,
     pub memory: usize,
-    pub maximum_parameters: usize,
     pub initialize_output_least_squares: bool,
     pub allow_nonconvergence: bool,
     pub retain_history: bool,
@@ -63,14 +62,13 @@ impl Default for NeuralNetworkOptions {
             connections: NeuralConnections::FeedForward,
             standardize_inputs: true,
             standardize_outputs: true,
-            l2_regularization: 1e-6,
+            l2_regularization: 0.0,
             maximum_iterations: 500,
             gradient_tolerance: 1e-8,
             loss_tolerance: 1e-10,
             initial_weight_scale: 0.1,
             seed: 0,
             memory: 10,
-            maximum_parameters: 100_000,
             initialize_output_least_squares: true,
             allow_nonconvergence: true,
             retain_history: false,
@@ -80,7 +78,8 @@ impl Default for NeuralNetworkOptions {
 
 impl NeuralNetworkOptions {
     /// Return cascade-forward defaults with unpenalized mean squared error on every accepted training row.
-    /// An explicit positive L2 coefficient remains available through the returned options.
+    /// The L2 default of zero keeps that error unpenalized.
+    /// An explicit positive coefficient remains available.
     pub fn cascade_forward() -> Self {
         Self {
             connections: NeuralConnections::CascadeForward,
@@ -290,7 +289,7 @@ impl SurrogateModel for NeuralNetworkSurrogate {
     }
 }
 
-/// Validate finite regularization, initialization scale, and positive optimization/storage budgets.
+/// Validate finite regularization, initialization scale, and positive optimization budgets.
 fn validate_options(options: &NeuralNetworkOptions) -> Result<()> {
     if options.hidden_layer_sizes.contains(&0)
         || !options.l2_regularization.is_finite()
@@ -304,14 +303,13 @@ fn validate_options(options: &NeuralNetworkOptions) -> Result<()> {
         .any(|&v| !v.is_finite() || v <= 0.0)
         || options.maximum_iterations == 0
         || options.memory == 0
-        || options.maximum_parameters == 0
     {
         return Err(DesignOptError::InvalidInput("invalid neural layer sizes, regularization, tolerances, initialization scale, or budgets".into()));
     }
     Ok(())
 }
 
-/// Build explicit flat parameter offsets and feature ranges, rejecting oversized networks before allocation.
+/// Build explicit flat parameter offsets and feature ranges, rejecting counts that overflow `usize`.
 fn network_layout(
     inputs: usize,
     outputs: usize,
@@ -350,11 +348,6 @@ fn network_layout(
         feature_count = feature_count
             .checked_add(width)
             .ok_or_else(|| DesignOptError::InvalidInput("neural feature count overflows".into()))?;
-        if parameter_count > options.maximum_parameters {
-            return Err(DesignOptError::InvalidInput(
-                "network exceeds maximum_parameters".into(),
-            ));
-        }
     }
     let (input_start, input_count) = if options.connections == NeuralConnections::CascadeForward {
         (0, feature_count)
@@ -378,11 +371,6 @@ fn network_layout(
                 })?,
         )
         .ok_or_else(|| DesignOptError::InvalidInput("neural output size overflows".into()))?;
-    if parameter_count > options.maximum_parameters {
-        return Err(DesignOptError::InvalidInput(
-            "network exceeds maximum_parameters".into(),
-        ));
-    }
     Ok(NetworkLayout {
         hidden,
         output,

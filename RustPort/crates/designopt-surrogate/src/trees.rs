@@ -16,6 +16,7 @@ pub struct RegressionTreeOptions {
     /// Optional number of randomly proposed coordinates per node. `None` uses every coordinate.
     pub maximum_features: Option<usize>,
     /// Required decrease in globally normalized weighted mean squared error.
+    /// A split whose decrease equals zero is accepted when this value is zero, as in scikit-learn.
     pub minimum_impurity_decrease: f64,
     pub seed: u64,
 }
@@ -313,7 +314,7 @@ fn build_tree(
     };
     let mut work = vec![(0, rows, 0_usize)];
     while let Some((node, rows, depth)) = work.pop() {
-        let (_, mean, parent_error) = moments(&rows, target, weights);
+        let (mass, mean, parent_error) = moments(&rows, target, weights);
         if !mean.is_finite() || !parent_error.is_finite() {
             return Err(DesignOptError::Numerical(
                 "tree weighted moments exceed finite numerical range".into(),
@@ -322,7 +323,8 @@ fn build_tree(
         tree.nodes[node].value = mean;
         if rows.len() < options.minimum_samples_split
             || rows.len() / 2 < options.minimum_samples_leaf
-            || parent_error == 0.0
+            // scikit-learn treats a node as pure when its mean squared error is at most machine epsilon.
+            || parent_error <= f64::EPSILON * mass
             || options
                 .maximum_depth
                 .is_some_and(|maximum| depth >= maximum)
@@ -369,7 +371,9 @@ fn build_tree(
                     continue;
                 }
                 let decrease = parent_error - prefix[k - 1] - suffix[k];
-                if decrease / total_weight <= options.minimum_impurity_decrease {
+                // As in scikit-learn, a split with zero decrease is allowed when the required decrease is zero.
+                // It lets a tree separate patterns such as XOR, where no single split lowers the error.
+                if decrease / total_weight + f64::EPSILON < options.minimum_impurity_decrease {
                     continue;
                 }
                 if best.is_none_or(|(gain, _, _)| decrease > gain) {

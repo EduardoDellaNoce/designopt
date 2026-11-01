@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### Audit remediation (surrogate)
+
+- Default `UncertaintyScoreSearchOptions` to 100000 candidates, 500 checked rows, and batches of 64, as the Python package does.
+  The previous defaults (1000, 100, 10) gave a weaker `NoErrorsObserved` statement.
+- Freeze `reject_positive_infinity` in the uncertainty-validation conversion policy instead of overwriting deficit column 0.
+  The returned `frozen_conversion_policy` now reproduces every reported score.
+- Merge the validation weight routes. `CrossValidationOptions` carries `training_weights` and `diagnostic_weights`.
+  Remove `ValidationWeightOptions`, `cross_validate_with_weights`, `select_model_with_weights`, `select_model_with_policy`,
+  `CrossValidationOptions.sample_weights`, and `fit_with_sample_weights`.
+  `select_model(candidates, samples, measures, options, loss)` takes the explicit fold plan from `ModelSelectionOptions.plan`.
+  A fold without diagnostic weight reports no metrics on every route.
+- Reject `output_weights` or `diagnostic_weights` beside a custom selection loss, because the loss owns its weighting.
+- Remove the Rust-only limits `maximum_model_fits`, `maximum_matrix_entries`, and `NeuralNetworkOptions.maximum_parameters`.
+  Python sets no such caps. A quadratic matrix is already allocated by the caller.
+- Default `NeuralNetworkOptions.l2_regularization` to zero, as the Python cascade network does. The objective is then the unpenalized mean squared error.
+- Draw the automatic network penalty from `[1e-5, 1e5] / n`, with `n` the number of training rows.
+  The previous range was `n` times too strong.
+- Default support-vector regression `gamma` to scikit-learn's `"scale"` rule.
+- Accept a zero-decrease tree split when `minimum_impurity_decrease` is zero, and call a node pure at machine-epsilon error, as scikit-learn does.
+- Replace the quadratic scan in `novel_rows` with a hash set of coordinate bit patterns.
+- Select the first largest value in Bayesian uncertainty ties.
+- Validate `initial_evaluations` only in entry points that sample the initial batch.
+- Change `OptimalSamplingOptions.exploration_factor` to `Option<f64>`. Exploration rejects `Some`.
+- Remove `StepwiseTermination` and the `termination` field, which never varied.
+- Return `Numerical` errors instead of panics for missing Gaussian process deviations.
+- Remove a stale README sentence about retried initial sampling.
+
 - Rename `gaussian_misclassification_acquisition` to `gaussian_straddle_acquisition` without an alias.
   Keep the same response-unit margin, uncertainty checks, and acquisition defaults.
 

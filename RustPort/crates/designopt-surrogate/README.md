@@ -315,28 +315,26 @@ It minimizes weighted mean squared error in original response units.
 Its default partition is deterministic modulo folds.
 Observation and output weights remain aligned with original accepted rows.
 Numerical candidate failures remain visible. Configuration failures propagate.
-A preflight fit budget bounds selection work.
 
-`select_model_with_policy` adds validated explicit training/validation plans and a mutable scalar loss callback.
-Grouped folds and weighted mean squared error remain the default through `select_model`.
+`ModelSelectionOptions.plan` adds validated explicit training/validation plans. `select_model` also accepts a mutable scalar loss callback.
+Grouped folds and weighted mean squared error remain the default when no plan and no callback are given.
 Explicit plans preserve original observation order and can omit additional rows from fold training.
+A custom loss owns its weighting, so `output_weights` or `diagnostic_weights` beside it returns an input error.
 
-`cross_validate_with_weights` and `select_model_with_weights` separate fitting weights from diagnostic weights through `ValidationWeightOptions`.
+`CrossValidationOptions.training_weights` and `diagnostic_weights` separate fitting weights from diagnostic weights.
 `ValidationTrainingWeights` selects an observation vector or a quadratic residual matrix `W`.
 Both forms address raw observation rows. Filtering and fold selection apply to both matrix axes.
 Matrix fitting uses `r^T W r` directly through `TrainableModel::fit_generalized`; unsupported models return an explicit error.
-The independent diagnostic vector controls reported metrics and default selection loss. Custom scalar loss owns its full formula.
-Each validation fold must retain positive diagnostic weight before any model factory or fit runs.
-Leave legacy `sample_weights` unset and `fit_with_sample_weights` false in these additive routes.
-Matrix-entry and planned-fit bounds limit allocation and fitting work. Results count actual attempted fits, including the final fit.
-Explicit plans, custom-loss preflight, and numerical candidate-failure evidence retain their existing contracts.
-The ordinary validation and selection routes keep their established defaults.
-See [VALIDATION.md](VALIDATION.md) for independent weight roles, matrix semantics, budgets, split rules, and callback failures.
+The diagnostic vector controls reported metrics and default selection loss. A fold without diagnostic weight has no metrics.
+Rust sets no cap on fits or matrix entries. Results count actual attempted fits, including the final fit.
+Explicit plans, custom-loss preflight, and numerical candidate-failure evidence keep their contracts.
+See [VALIDATION.md](VALIDATION.md) for independent weight roles, matrix semantics, split rules, and callback failures.
 
 `validate_uncertainty_threshold` compares requirement labels from predictions and observed responses.
 It reports the largest absolute predicted score among observed classification errors.
 No observed error leaves the threshold `None` with `NoErrorsObserved`.
 `find_uncertainty_score` spends a bounded physical-row budget across predicted-score ranks.
+The defaults match the Python package: 100000 candidates, 500 checked rows, and batches of 64.
 Unchecked candidates retain missing observed labels and NaN observed scores.
 Both routes use one frozen normalization scale for observations and predictions.
 Direct validation uses observed validation responses as its normalization reference.
@@ -349,7 +347,6 @@ These finite-sample error envelopes do not certify unchecked designs.
 
 `train_active` evaluates supplied initial designs. `train_from_observations` reuses observed rows.
 Top-down and Bayesian uncertainty routes can sample initial designs uniformly.
-The older `train_with_initial_sampling` helper tries at most three batches.
 The configurable workflow samples initialization once and rejects an empty distinct result.
 Historical finite designs can lie outside narrowed proposal bounds. New physical designs must satisfy current bounds.
 The evaluation ledger records every physical design, including responses later discarded by fitting.

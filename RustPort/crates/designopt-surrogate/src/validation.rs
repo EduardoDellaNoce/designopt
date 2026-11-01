@@ -13,6 +13,10 @@ use rand_chacha::ChaCha8Rng;
 use std::time::Instant;
 
 /// Cross-validation controls. One held-out prediction is produced for every accepted finite row.
+///
+/// Fitting weights and diagnostic weights are independent. Both address raw rows, before the
+/// finite-row filter. Leave `training_weights` unset to fit without weights. Leave
+/// `diagnostic_weights` unset to score every row equally.
 #[derive(Debug, Clone)]
 pub struct CrossValidationOptions {
     pub folds: usize,
@@ -20,9 +24,11 @@ pub struct CrossValidationOptions {
     pub partition: Option<Vec<usize>>,
     pub shuffle: bool,
     pub seed: u64,
-    /// Observation weights used for diagnostics. Set `fit_with_sample_weights` to also weight fitting.
-    pub sample_weights: Option<Array1<f64>>,
-    pub fit_with_sample_weights: bool,
+    /// Optional fitting vector or quadratic matrix, aligned with raw input observations.
+    pub training_weights: Option<ValidationTrainingWeights>,
+    /// Optional diagnostic vector for fold and overall metrics, aligned with raw input observations.
+    /// Model selection scores with these weights too, unless a custom loss owns the weighting.
+    pub diagnostic_weights: Option<Array1<f64>>,
     pub retain_folds: bool,
 }
 
@@ -33,50 +39,23 @@ impl Default for CrossValidationOptions {
             partition: None,
             shuffle: true,
             seed: 0,
-            sample_weights: None,
-            fit_with_sample_weights: false,
+            training_weights: None,
+            diagnostic_weights: None,
             retain_folds: true,
         }
     }
 }
 
-/// Independent fitting weights, aligned with raw observation rows before finite-row filtering.
+/// Fitting weights, aligned with raw observation rows before finite-row filtering.
 #[derive(Debug, Clone)]
 pub enum ValidationTrainingWeights {
     /// Nonnegative observation multipliers with positive finite mass after filtering.
     Observation(Array1<f64>),
     /// Symmetric positive-semidefinite, nonzero quadratic residual weights `W` in `r^T W r`.
     /// Despite Python's covariance wording, this matrix is not inverted.
+    /// The caller already owns the `n` by `n` matrix. Filtering and fold blocks copy at most a few
+    /// more matrices of that size, so Rust sets no entry cap.
     QuadraticMatrix(Array2<f64>),
-}
-
-/// Independent fitting/reporting weights and bounds for additive validation workflows.
-/// The new entry points reject simultaneous legacy weight options instead of guessing precedence.
-#[derive(Debug, Clone)]
-pub struct ValidationWeightOptions {
-    /// Optional fitting vector or quadratic matrix, aligned with raw input observations.
-    pub training_weights: Option<ValidationTrainingWeights>,
-    /// Optional independent diagnostic/scoring vector, aligned with raw input observations.
-    pub diagnostic_weights: Option<Array1<f64>>,
-    /// Maximum supplied quadratic matrix entries.
-    /// Checked before quadratic matrix filtering, principal-block allocations, and model/loss calls.
-    /// Accepted X/Y copies, predictions, and a default validation plan may already exist.
-    pub maximum_matrix_entries: usize,
-    /// Preflight bound on fold fits and the final all-data fit.
-    /// Selection also enforces `ModelSelectionOptions.maximum_model_fits`.
-    pub maximum_model_fits: usize,
-}
-
-impl Default for ValidationWeightOptions {
-    /// Use independent unweighted fitting/reporting, at most one million matrix entries and 256 fits.
-    fn default() -> Self {
-        Self {
-            training_weights: None,
-            diagnostic_weights: None,
-            maximum_matrix_entries: 1_000_000,
-            maximum_model_fits: 256,
-        }
-    }
 }
 
 /// Evidence for one held-out fold. Row indices refer to accepted finite rows.
@@ -105,61 +84,27 @@ pub struct CrossValidationResult<M> {
 
 /// Fit fresh models without their validation folds and reconstruct predictions in original accepted-row order.
 /// `factory` must create an independent unfitted model for each call. A final fit uses all accepted rows.
-/// Weight fitting is opt-in and rejects models without that capability. Scoring always uses supplied weights.
+/// Fitting weights are opt-in through `options.training_weights`. Models without that capability return
+/// their own error. A quadratic matrix dispatches through `TrainableModel::fit_generalized`.
+/// Scoring always uses `options.diagnostic_weights`. A fold with no positive diagnostic weight has no metrics.
 /// Input filtering happens once before partitioning, so paired data, groups, and weights remain aligned.
-pub fn cross_validate<M, F>(
-    factory: F,
-    samples: ArrayView2<'_, f64>,
-    measures: ArrayView2<'_, f64>,
-    options: &CrossValidationOptions,
-) -> Result<CrossValidationResult<M>>
-where
-    M: TrainableModel,
-    F: FnMut() -> M,
-{
-    cross_validate_impl(factory, samples, measures, options, None)
-}
-
-/// Fit held-out models with independent training and diagnostic weights, then fit all accepted rows.
-/// Weights address raw rows. Filtering and folds select quadratic matrices on both observation axes.
-/// Diagnostic weights must have positive mass in every held-out fold, checked before any factory call.
-/// `options.sample_weights` and `fit_with_sample_weights` must be unset in this additive route.
-/// Matrix fitting dispatches through `TrainableModel::fit_generalized`; unsupported models return an explicit error.
 /// Fit errors propagate. No unsupported matrix is converted into a vector or ignored.
-pub fn cross_validate_with_weights<M, F>(
-    factory: F,
-    samples: ArrayView2<'_, f64>,
-    measures: ArrayView2<'_, f64>,
-    options: &CrossValidationOptions,
-    weights: &ValidationWeightOptions,
-) -> Result<CrossValidationResult<M>>
-where
-    M: TrainableModel,
-    F: FnMut() -> M,
-{
-    cross_validate_impl(factory, samples, measures, options, Some(weights))
-}
-
-/// Execute ordinary or independently weighted validation without changing either route's default contract.
-fn cross_validate_impl<M, F>(
+pub fn cross_validate<M, F>(
     mut factory: F,
     samples: ArrayView2<'_, f64>,
     measures: ArrayView2<'_, f64>,
     options: &CrossValidationOptions,
-    weight_options: Option<&ValidationWeightOptions>,
 ) -> Result<CrossValidationResult<M>>
 where
     M: TrainableModel,
     F: FnMut() -> M,
 {
     let start = Instant::now();
-    if let Some(weights) = weight_options {
-        validate_weight_options(options, weights)?;
-    }
-    let diagnostics = weight_options.map_or(options.sample_weights.as_ref(), |weights| {
-        weights.diagnostic_weights.as_ref()
-    });
-    let data = TrainingData::from_arrays(samples, measures, diagnostics.map(|w| w.view()))?;
+    let data = TrainingData::from_arrays(
+        samples,
+        measures,
+        options.diagnostic_weights.as_ref().map(|w| w.view()),
+    )?;
     let groups = validation_groups(&data, samples.nrows(), options)?;
     let mut predictions = Array2::zeros(data.measures.dim());
     let mut fold_metrics = Vec::new();
@@ -167,17 +112,7 @@ where
     let mut labels = groups.clone();
     labels.sort_unstable();
     labels.dedup();
-    if let Some(weights) = weight_options {
-        check_fit_budget(1, labels.len(), weights.maximum_model_fits)?;
-        for label in &labels {
-            validate_diagnostic_fold(
-                &data,
-                (0..groups.len()).filter(|&row| groups[row] == *label),
-            )?;
-        }
-    }
-    let training_weights =
-        prepare_training_weights(&data, samples.nrows(), options, weight_options)?;
+    let training_weights = prepare_training_weights(&data, samples.nrows(), options)?;
     let mut fold_index = vec![0; data.samples.nrows()];
     let mut model_fits = 0;
     for (fold, label) in labels.iter().enumerate() {
@@ -284,9 +219,11 @@ impl ModelCandidate {
 pub struct ModelSelectionOptions {
     pub validation: CrossValidationOptions,
     /// Nonnegative weight per response output with positive finite total.
+    /// A custom loss owns its own output weighting, so setting both returns an input error.
     pub output_weights: Option<Array1<f64>>,
-    /// Preflight upper bound for all candidate validation fits and the selected final fit.
-    pub maximum_model_fits: usize,
+    /// Explicit fold plan over accepted finite rows. It excludes `validation.partition`.
+    /// Without a plan, grouped or default complement folds follow `validation`.
+    pub plan: Option<ValidationPlan>,
 }
 
 impl Default for ModelSelectionOptions {
@@ -298,7 +235,7 @@ impl Default for ModelSelectionOptions {
                 ..CrossValidationOptions::default()
             },
             output_weights: None,
-            maximum_model_fits: 256,
+            plan: None,
         }
     }
 }
@@ -419,76 +356,24 @@ pub type ModelSelectionLoss<'a> = dyn for<'truth, 'prediction> FnMut(
     ) -> Result<f64>
     + 'a;
 
-/// Select the lowest weighted original-unit out-of-fold MSE, then fit that model to all accepted observations.
-/// All candidates use identical partitions and scoring weights. Ties retain the first candidate.
-/// Numerical failures exclude candidates with evidence. Configuration errors and callback errors propagate immediately.
+/// Select the lowest out-of-fold loss, then fit that model to all accepted observations.
+/// Without `loss`, the loss is the observation- and output-weighted original-unit mean squared error.
+/// Observation weights come from `options.validation.diagnostic_weights`.
+/// A custom `loss` owns its weighting, so it cannot accompany `output_weights` or `diagnostic_weights`.
+/// It is first checked on `(truth, truth)` before any model fit.
+/// All candidates use identical folds, fitting weights, and scoring weights. Ties retain the first candidate.
+/// `options.plan` addresses accepted finite rows in original relative order, after paired input filtering.
+/// One complete plan is reused for every candidate. Training sets are never replaced by complements.
+/// Weights address raw input rows. Every fold receives its exact training vector or quadratic matrix block.
+/// The final fit receives every accepted row and the complete accepted training-weight block.
+/// Numerical failures exclude candidates with evidence. Configuration errors and callback errors propagate.
+/// Callback errors and nonfinite scalar losses are input/callback failures, not failed-model scores.
 pub fn select_model(
     candidates: &mut [ModelCandidate],
     samples: ArrayView2<'_, f64>,
     measures: ArrayView2<'_, f64>,
     options: &ModelSelectionOptions,
-) -> Result<ModelSelectionResult> {
-    select_model_with_policy(candidates, samples, measures, options, None, None)
-}
-
-/// Select models using an optional explicit fold plan and an optional finite scalar loss callback.
-/// `plan` addresses accepted finite rows in original relative order, after paired input filtering.
-/// It must match the accepted observation count and cannot accompany `validation.partition`.
-/// Without a plan, grouped/default complement folds retain existing seed and shuffle behavior.
-/// One complete plan is reused for every candidate. Training sets are never replaced by complements.
-/// Reconstruct all held-out predictions in accepted input order before calling the loss.
-/// Without `loss`, use the existing observation/output-weighted original-unit mean squared error.
-/// A custom loss owns its weighting and is first checked on `(truth, truth)` before any model fit.
-/// `options.output_weights` is ignored when a custom loss is supplied.
-/// Callback errors and nonfinite scalar losses are input/callback failures, not failed-model scores.
-/// Fit budgets include every candidate fold and one final all-data fit. Counts include attempted failed fits.
-pub fn select_model_with_policy(
-    candidates: &mut [ModelCandidate],
-    samples: ArrayView2<'_, f64>,
-    measures: ArrayView2<'_, f64>,
-    options: &ModelSelectionOptions,
-    plan: Option<&ValidationPlan>,
-    loss: Option<&mut ModelSelectionLoss<'_>>,
-) -> Result<ModelSelectionResult> {
-    select_model_impl(candidates, samples, measures, options, plan, loss, None)
-}
-
-/// Select models with independent training/scoring weights, an optional explicit plan, and optional scalar loss.
-/// The weight policy addresses raw input rows. Explicit plans still address accepted finite rows.
-/// Every fold receives its exact training vector or two-axis quadratic matrix block.
-/// The final fit receives every accepted row and the complete accepted training-weight block.
-/// Custom loss retains its existing preflight/error contract and owns its scoring formula.
-/// Native numerical fitting failures retain candidate evidence; custom-loss errors always propagate.
-/// New and existing fit-budget bounds both apply. Legacy weight fields must be unset.
-pub fn select_model_with_weights(
-    candidates: &mut [ModelCandidate],
-    samples: ArrayView2<'_, f64>,
-    measures: ArrayView2<'_, f64>,
-    options: &ModelSelectionOptions,
-    plan: Option<&ValidationPlan>,
-    loss: Option<&mut ModelSelectionLoss<'_>>,
-    weights: &ValidationWeightOptions,
-) -> Result<ModelSelectionResult> {
-    select_model_impl(
-        candidates,
-        samples,
-        measures,
-        options,
-        plan,
-        loss,
-        Some(weights),
-    )
-}
-
-/// Execute ordinary or independently weighted selection while keeping one held-out plan and scoring boundary.
-fn select_model_impl(
-    candidates: &mut [ModelCandidate],
-    samples: ArrayView2<'_, f64>,
-    measures: ArrayView2<'_, f64>,
-    options: &ModelSelectionOptions,
-    plan: Option<&ValidationPlan>,
     mut loss: Option<&mut ModelSelectionLoss<'_>>,
-    weight_options: Option<&ValidationWeightOptions>,
 ) -> Result<ModelSelectionResult> {
     let start = Instant::now();
     if candidates.is_empty() {
@@ -496,14 +381,24 @@ fn select_model_impl(
             "model selection requires at least one candidate".into(),
         ));
     }
-    if let Some(weights) = weight_options {
-        validate_weight_options(&options.validation, weights)?;
+    if loss.is_some()
+        && (options.output_weights.is_some() || options.validation.diagnostic_weights.is_some())
+    {
+        return Err(DesignOptError::InvalidInput(
+            "a custom selection loss owns its weighting: unset output_weights and diagnostic_weights"
+                .into(),
+        ));
     }
-    let diagnostics = weight_options
-        .map_or(options.validation.sample_weights.as_ref(), |weights| {
-            weights.diagnostic_weights.as_ref()
-        });
-    let data = TrainingData::from_arrays(samples, measures, diagnostics.map(|w| w.view()))?;
+    let data = TrainingData::from_arrays(
+        samples,
+        measures,
+        options
+            .validation
+            .diagnostic_weights
+            .as_ref()
+            .map(|w| w.view()),
+    )?;
+    let plan = options.plan.as_ref();
     if let Some(plan) = plan {
         if options.validation.partition.is_some() {
             return Err(DesignOptError::InvalidInput(
@@ -516,36 +411,14 @@ fn select_model_impl(
             ));
         }
     }
-    // Check the fit budget before materializing potentially large complement training sets.
-    let default_groups = if plan.is_none() {
+    if let Some(w) = &options.output_weights {
+        validate_weights(w.view(), data.measures.ncols())?;
+    }
+    let default_plan = if plan.is_none() {
         let groups = validation_groups(&data, samples.nrows(), &options.validation)?;
         let mut labels = groups.clone();
         labels.sort_unstable();
         labels.dedup();
-        Some((groups, labels))
-    } else {
-        None
-    };
-    let fold_count = plan.map_or_else(
-        || {
-            default_groups
-                .as_ref()
-                .expect("default groups exist without a plan")
-                .1
-                .len()
-        },
-        |plan| plan.folds().len(),
-    );
-    if loss.is_none()
-        && let Some(w) = &options.output_weights
-    {
-        validate_weights(w.view(), data.measures.ncols())?;
-    }
-    let maximum_fits = weight_options.map_or(options.maximum_model_fits, |weights| {
-        weights.maximum_model_fits.min(options.maximum_model_fits)
-    });
-    check_fit_budget(candidates.len(), fold_count, maximum_fits)?;
-    let default_plan = if let Some((groups, labels)) = default_groups {
         Some(ValidationPlan::new(
             data.samples.nrows(),
             labels
@@ -566,13 +439,7 @@ fn select_model_impl(
     let plan = plan
         .or(default_plan.as_ref())
         .expect("one validated plan exists");
-    if weight_options.is_some() {
-        for split in plan.folds() {
-            validate_diagnostic_fold(&data, split.validation_indices.iter().copied())?;
-        }
-    }
-    let training_weights =
-        prepare_training_weights(&data, samples.nrows(), &options.validation, weight_options)?;
+    let training_weights = prepare_training_weights(&data, samples.nrows(), &options.validation)?;
     if let Some(scorer) = loss.as_mut() {
         finite_selection_loss(scorer(data.measures.view(), data.measures.view())?)?;
     }
@@ -678,71 +545,14 @@ fn finite_selection_loss(value: f64) -> Result<f64> {
     Ok(value)
 }
 
-/// Reject ambiguous legacy options and malformed bounds before creating any model.
-fn validate_weight_options(
-    options: &CrossValidationOptions,
-    weights: &ValidationWeightOptions,
-) -> Result<()> {
-    if options.sample_weights.is_some() || options.fit_with_sample_weights {
-        return Err(DesignOptError::InvalidInput(
-            "independent validation weights cannot accompany sample_weights or fit_with_sample_weights".into(),
-        ));
-    }
-    if weights.maximum_matrix_entries == 0 || weights.maximum_model_fits == 0 {
-        return Err(DesignOptError::InvalidInput(
-            "validation matrix-entry and model-fit bounds must be positive".into(),
-        ));
-    }
-    Ok(())
-}
-
-/// Bound all planned candidate-fold fits and the selected final fit with checked arithmetic.
-fn check_fit_budget(candidates: usize, folds: usize, maximum_model_fits: usize) -> Result<()> {
-    let planned = candidates
-        .checked_mul(folds)
-        .and_then(|count| count.checked_add(1))
-        .ok_or_else(|| DesignOptError::InvalidInput("validation fit count overflows".into()))?;
-    if planned > maximum_model_fits {
-        return Err(DesignOptError::InvalidInput(format!(
-            "validation requires at most {planned} fits, exceeding maximum_model_fits={maximum_model_fits}",
-        )));
-    }
-    Ok(())
-}
-
-/// Require positive diagnostic mass in a new route's held-out set before any model factory runs.
-fn validate_diagnostic_fold(
-    data: &TrainingData,
-    mut rows: impl Iterator<Item = usize>,
-) -> Result<()> {
-    if let Some(weights) = &data.sample_weights
-        && !rows.any(|row| weights[row] > 0.0)
-    {
-        return Err(DesignOptError::InvalidInput(
-            "independent diagnostic weights require positive mass in every validation fold".into(),
-        ));
-    }
-    Ok(())
-}
-
 /// Filter fitting weights independently of diagnostics, preserving quadratic entries on both axes.
 /// Structural matrix checks run here. The fitted model owns positive-semidefinite numerical validation.
 fn prepare_training_weights(
     data: &TrainingData,
     raw_rows: usize,
     options: &CrossValidationOptions,
-    weights: Option<&ValidationWeightOptions>,
 ) -> Result<Option<ValidationTrainingWeights>> {
-    let Some(weights) = weights else {
-        return Ok(if options.fit_with_sample_weights {
-            data.sample_weights
-                .as_ref()
-                .map(|weights| ValidationTrainingWeights::Observation(weights.clone()))
-        } else {
-            None
-        });
-    };
-    match &weights.training_weights {
+    match &options.training_weights {
         None => Ok(None),
         Some(ValidationTrainingWeights::Observation(source)) => {
             validate_weights(source.view(), raw_rows)?;
@@ -751,14 +561,10 @@ fn prepare_training_weights(
             Ok(Some(ValidationTrainingWeights::Observation(accepted)))
         }
         Some(ValidationTrainingWeights::QuadraticMatrix(source)) => {
-            if source.dim() != (raw_rows, raw_rows)
-                || raw_rows
-                    .checked_mul(raw_rows)
-                    .is_none_or(|count| count > weights.maximum_matrix_entries)
-                || !source.iter().all(|value| value.is_finite())
+            if source.dim() != (raw_rows, raw_rows) || !source.iter().all(|value| value.is_finite())
             {
                 return Err(DesignOptError::InvalidInput(
-                    "validation quadratic weights require a finite square raw-row matrix within maximum_matrix_entries".into(),
+                    "validation quadratic weights require a finite square raw-row matrix".into(),
                 ));
             }
             let accepted = source

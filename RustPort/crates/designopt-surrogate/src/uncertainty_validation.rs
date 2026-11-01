@@ -39,7 +39,8 @@ pub struct UncertaintyThresholdResult {
 
 /// Compare model-predicted requirement labels with non-NaN observed response rows.
 /// Freeze conversion normalization from this batch's observed responses before scoring both arrays.
-/// Positive-infinite observed measures explicitly reject their row, including when all bounds are disabled.
+/// The frozen policy sets `reject_positive_infinity`, so a positive-infinite observed measure rejects its row,
+/// including when all bounds are disabled. The returned policy reproduces every reported score.
 /// Return `threshold=None` when checked labels agree. This is absent error evidence, not zero guaranteed error.
 pub fn validate_uncertainty_threshold<M: PredictionModel + ?Sized>(
     model: &M,
@@ -64,10 +65,17 @@ pub fn validate_uncertainty_threshold<M: PredictionModel + ?Sized>(
 }
 
 /// Scientific budgets for score-stratified physical validation.
+///
+/// The defaults match the Python package.
+/// With 500 checked ranks, the error envelope rests on five times the evidence of 100 ranks.
+/// A smaller `evaluation_budget` gives a weaker `NoErrorsObserved` statement.
 #[derive(Debug, Clone)]
 pub struct UncertaintyScoreSearchOptions {
+    /// Candidate pool size. Default 100000.
     pub candidate_count: usize,
+    /// Maximum physical evaluations over the sorted pool. Default 500.
     pub evaluation_budget: usize,
+    /// Maximum physical rows per evaluator call. Default 64.
     pub evaluation_batch_size: usize,
     pub retain_history: bool,
 }
@@ -75,9 +83,9 @@ pub struct UncertaintyScoreSearchOptions {
 impl Default for UncertaintyScoreSearchOptions {
     fn default() -> Self {
         Self {
-            candidate_count: 1000,
-            evaluation_budget: 100,
-            evaluation_batch_size: 10,
+            candidate_count: 100_000,
+            evaluation_budget: 500,
+            evaluation_batch_size: 64,
             retain_history: true,
         }
     }
@@ -247,6 +255,7 @@ where
 }
 
 /// Resolve positive normalization scales once, then disable observed-batch scale changes.
+/// Also reject positive infinity inside the conversion, so the returned policy reproduces every score.
 fn freeze_conversion(
     reference: ArrayView2<'_, f64>,
     conversion: &DeficitConversionPolicy,
@@ -255,23 +264,18 @@ fn freeze_conversion(
     let mut frozen = conversion.clone();
     frozen.normalization_factor = Some(factors);
     frozen.normalize_with_measure = false;
+    frozen.reject_positive_infinity = true;
     Ok(frozen)
 }
 
-/// Convert and score response rows while retaining explicit positive-infinity rejection signals.
+/// Convert response rows with the frozen policy, then score the deficits.
+/// The policy rejects positive-infinite measures, so no row needs a separate overwrite.
 fn response_scores(
     response: ArrayView2<'_, f64>,
     conversion: &DeficitConversionPolicy,
     scoring: &DeficitScoringPolicy,
 ) -> Result<(Array1<bool>, Array1<f64>)> {
-    let (mut deficits, _) = measure_to_deficit(response, conversion)?;
-    if deficits.ncols() > 0 {
-        for i in 0..response.nrows() {
-            if response.row(i).iter().any(|&v| v == f64::INFINITY) {
-                deficits[[i, 0]] = f64::INFINITY;
-            }
-        }
-    }
+    let (deficits, _) = measure_to_deficit(response, conversion)?;
     score_deficits_with_policy(deficits.view(), None, scoring)
 }
 

@@ -6,7 +6,7 @@
 use designopt_surrogate::{
     CrossValidationOptions, DesignOptError, ModelCandidate, ModelSelectionOptions, Prediction,
     PredictionModel, Result, SurrogateModel, TrainableModel, TrainingData, ValidationPlan,
-    ValidationSplit, select_model, select_model_with_policy,
+    ValidationSplit, select_model,
 };
 use ndarray::{Array2, ArrayView2, array};
 use std::{cell::RefCell, rc::Rc};
@@ -91,6 +91,14 @@ fn restricted_plan() -> ValidationPlan {
     .unwrap()
 }
 
+/// Default selection options with one explicit fold plan.
+fn planned(plan: &ValidationPlan) -> ModelSelectionOptions {
+    ModelSelectionOptions {
+        plan: Some(plan.clone()),
+        ..ModelSelectionOptions::default()
+    }
+}
+
 /// Mean squared and mean absolute errors select different models, after original-order reconstruction.
 #[test]
 fn custom_scalar_loss_changes_selection_and_preserves_complete_row_order() {
@@ -101,16 +109,11 @@ fn custom_scalar_loss_changes_selection_and_preserves_complete_row_order() {
         candidate("A", [0.0, 0.0, 0.0, 4.0], &fits, false),
         candidate("B", [1.5; 4], &fits, false),
     ];
-    let options = ModelSelectionOptions {
-        maximum_model_fits: 5,
-        ..ModelSelectionOptions::default()
-    };
-    let mse = select_model_with_policy(
+    let mse = select_model(
         &mut candidates,
         x.view(),
         y.view(),
-        &options,
-        Some(&restricted_plan()),
+        &planned(&restricted_plan()),
         None,
     )
     .unwrap();
@@ -148,12 +151,11 @@ fn custom_scalar_loss_changes_selection_and_preserves_complete_row_order() {
             .sum::<f64>()
             / 4.0)
     };
-    let selected = select_model_with_policy(
+    let selected = select_model(
         &mut candidates,
         x.view(),
         y.view(),
-        &options,
-        Some(&reversed),
+        &planned(&reversed),
         Some(&mut mae),
     )
     .unwrap();
@@ -194,21 +196,7 @@ fn policy_validation_rejects_bad_indices_coverage_and_preflight_before_fitting()
     let mut candidates = [candidate("healthy", [0.0; 4], &fits, false)];
     let plan = restricted_plan();
     assert!(
-        select_model_with_policy(
-            &mut candidates,
-            x.view(),
-            y.view(),
-            &ModelSelectionOptions {
-                maximum_model_fits: 2,
-                ..ModelSelectionOptions::default()
-            },
-            Some(&plan),
-            None
-        )
-        .is_err()
-    );
-    assert!(
-        select_model_with_policy(
+        select_model(
             &mut candidates,
             x.view(),
             y.view(),
@@ -217,20 +205,19 @@ fn policy_validation_rejects_bad_indices_coverage_and_preflight_before_fitting()
                     partition: Some(vec![0, 0, 1, 1]),
                     ..CrossValidationOptions::default()
                 },
+                plan: Some(plan.clone()),
                 ..ModelSelectionOptions::default()
             },
-            Some(&plan),
             None
         )
         .is_err()
     );
     assert!(
-        select_model_with_policy(
+        select_model(
             &mut candidates,
             x.view(),
             y.view(),
-            &ModelSelectionOptions::default(),
-            Some(&ValidationPlan::new(2, vec![split(&[1], &[0]), split(&[0], &[1])]).unwrap()),
+            &planned(&ValidationPlan::new(2, vec![split(&[1], &[0]), split(&[0], &[1])]).unwrap()),
             None
         )
         .is_err()
@@ -238,12 +225,11 @@ fn policy_validation_rejects_bad_indices_coverage_and_preflight_before_fitting()
     for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let mut invalid = |_: ArrayView2<'_, f64>, _: ArrayView2<'_, f64>| Ok(value);
         assert!(matches!(
-            select_model_with_policy(
+            select_model(
                 &mut candidates,
                 x.view(),
                 y.view(),
-                &ModelSelectionOptions::default(),
-                Some(&plan),
+                &planned(&plan),
                 Some(&mut invalid)
             ),
             Err(DesignOptError::InvalidInput(_))
@@ -262,12 +248,11 @@ fn candidate_failure_evidence_and_callback_error_boundaries_remain_truthful() {
         candidate("failed", [0.0; 4], &fits, true),
         candidate("healthy", [0.0; 4], &fits, false),
     ];
-    let result = select_model_with_policy(
+    let result = select_model(
         &mut candidates,
         x.view(),
         y.view(),
-        &ModelSelectionOptions::default(),
-        Some(&restricted_plan()),
+        &planned(&restricted_plan()),
         None,
     )
     .unwrap();
@@ -294,7 +279,7 @@ fn candidate_failure_evidence_and_callback_error_boundaries_remain_truthful() {
         }
     };
     assert!(
-        matches!(select_model_with_policy(&mut candidates[1..], x.view(), y.view(), &ModelSelectionOptions::default(), Some(&restricted_plan()), Some(&mut callback_failure)), Err(DesignOptError::Numerical(message)) if message=="caller loss failure")
+        matches!(select_model(&mut candidates[1..], x.view(), y.view(), &planned(&restricted_plan()), Some(&mut callback_failure)), Err(DesignOptError::Numerical(message)) if message=="caller loss failure")
     );
     assert_eq!(fits.borrow().len(), 2);
     for nonfinite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
@@ -305,12 +290,11 @@ fn candidate_failure_evidence_and_callback_error_boundaries_remain_truthful() {
             Ok(if calls == 1 { 0.0 } else { nonfinite })
         };
         assert!(matches!(
-            select_model_with_policy(
+            select_model(
                 &mut candidates[1..],
                 x.view(),
                 y.view(),
-                &ModelSelectionOptions::default(),
-                Some(&restricted_plan()),
+                &planned(&restricted_plan()),
                 Some(&mut invalid_score),
             ),
             Err(DesignOptError::InvalidInput(_))
@@ -321,12 +305,12 @@ fn candidate_failure_evidence_and_callback_error_boundaries_remain_truthful() {
     let defaults = ModelSelectionOptions {
         validation: CrossValidationOptions {
             partition: Some(vec![7, 99, 7, 2, 2]),
-            sample_weights: Some(array![1.0, 0.0, 1.0, 1.0, 0.0]),
+            diagnostic_weights: Some(array![1.0, 0.0, 1.0, 1.0, 0.0]),
             ..CrossValidationOptions::default()
         },
         ..ModelSelectionOptions::default()
     };
-    let weighted = select_model(&mut candidates[1..], x.view(), y.view(), &defaults).unwrap();
+    let weighted = select_model(&mut candidates[1..], x.view(), y.view(), &defaults, None).unwrap();
     assert_eq!(weighted.scores[0].loss, Some(0.0));
     assert_eq!(weighted.model_fits, 3);
 }

@@ -475,7 +475,9 @@ fn automatic_candidate(
             o.hidden_layer_sizes = (0..layers)
                 .map(|_| integer_log_uniform(rng, 1, 300))
                 .collect();
-            o.l2_regularization = log_uniform(rng, 1e-5, 1e5);
+            // The search draws Lambda log-uniformly on [1e-5, 1e5] / n for the penalty Lambda/2 * ||W||^2.
+            // The native objective uses the same penalty, so the range must scale with the row count.
+            o.l2_regularization = log_uniform(rng, 1e-5 / rows as f64, 1e5 / rows as f64);
             o.activation = match rng.random_range(0..4) {
                 0 => NeuralActivation::Relu,
                 1 => NeuralActivation::Tanh,

@@ -263,7 +263,7 @@ fn known_refinements_fall_back_to_novel_starts_and_explicit_nonconvergence_can_e
     };
     let options = OptimalSamplingOptions {
         trial_count: 2,
-        exploration_factor: f64::INFINITY,
+        exploration_factor: Some(f64::INFINITY),
         ..Default::default()
     };
     let result = sample_limit_optimal_acquisition(

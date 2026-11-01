@@ -323,3 +323,105 @@ fn uncertainty_validation_keeps_absent_error_evidence_unavailable() {
     );
     assert!((normalized.threshold.unwrap() - 0.25).abs() < 1e-12);
 }
+
+/// A model with the same predictive deviation everywhere, so every acquisition value ties.
+#[derive(Default)]
+struct FlatUncertaintyModel {
+    data: Option<TrainingData>,
+}
+
+impl PredictionModel for FlatUncertaintyModel {
+    /// Return a zero mean and a deviation of one for every query row.
+    fn predict(&self, x: ArrayView2<'_, f64>) -> Result<Prediction> {
+        Prediction::new(
+            Array2::zeros((x.nrows(), 1)),
+            Some(Array2::ones((x.nrows(), 1))),
+            Some(UncertaintyKind::Latent),
+        )
+    }
+}
+
+impl TrainableModel for FlatUncertaintyModel {
+    /// Retain paired rows so the strategy can read the response width.
+    fn fit(&mut self, x: ArrayView2<'_, f64>, y: ArrayView2<'_, f64>) -> Result<()> {
+        self.data = Some(TrainingData::from_arrays(x, y, None)?);
+        Ok(())
+    }
+}
+
+impl SurrogateModel for FlatUncertaintyModel {
+    /// Borrow the retained rows.
+    fn training_data(&self) -> Option<&TrainingData> {
+        self.data.as_ref()
+    }
+}
+
+/// Equal uncertainty at every start selects the first start, as `argmax` does in the Python package.
+/// This protects against a last-wins tie rule that would pick a different design.
+#[test]
+fn bayesian_uncertainty_tie_selects_the_first_start() {
+    let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
+    let mut model = FlatUncertaintyModel::default();
+    model
+        .fit(array![[0.5]].view(), array![[0.0]].view())
+        .unwrap();
+    let ledger = Array2::<f64>::zeros((0, 1));
+    let request = CandidateRequest {
+        model: &model,
+        bounds: &bounds,
+        evaluation_ledger: ledger.view(),
+        allow_repeated_evaluations: false,
+        requested_count: 1,
+    };
+    let mut strategy = BayesianUncertaintyStrategy {
+        starts_per_output: 4,
+        ..Default::default()
+    };
+    let selection = strategy
+        .select(&request, &mut ChaCha8Rng::seed_from_u64(11))
+        .unwrap();
+    let starts =
+        designopt_core::sample_box(&bounds, 4, &mut ChaCha8Rng::seed_from_u64(11)).unwrap();
+    assert_eq!(selection.designs.row(0), starts.row(0));
+}
+
+/// Repeated designs inside one batch and against the ledger are removed. Positive and negative zero are equal.
+/// This protects the exact-equality rule that a hashed comparison must keep.
+#[test]
+fn novel_rows_removes_ledger_rows_and_batch_repeats_including_signed_zero() {
+    let ledger = array![[1.0, 2.0], [3.0, 4.0]];
+    let batch = array![[0.0, 1.0], [-0.0, 1.0], [1.0, 2.0], [5.0, 6.0], [5.0, 6.0]];
+    let kept = novel_rows(batch.view(), ledger.view(), false).unwrap();
+    assert_eq!(kept, vec![0, 3]);
+    let all = novel_rows(batch.view(), ledger.view(), true).unwrap();
+    assert_eq!(all.len(), 5);
+}
+
+/// A positive-infinite observation rejects its row through the returned policy, with all limits disabled.
+/// This protects against a rule that only the function applies and the returned policy cannot reproduce.
+#[test]
+fn uncertainty_validation_policy_reproduces_positive_infinity_rejection() {
+    use designopt_core::{DeficitConversionPolicy, DeficitScoringPolicy, measure_to_deficit};
+    let mut model = LinearSurrogate::default();
+    let x = array![[0.0], [1.0]];
+    model.fit(x.view(), array![[-0.5], [0.5]].view()).unwrap();
+    let conversion = DeficitConversionPolicy {
+        lower_limit: Some(array![f64::NEG_INFINITY]),
+        upper_limit: Some(array![f64::INFINITY]),
+        ..DeficitConversionPolicy::default()
+    };
+    let observed = array![[f64::INFINITY], [0.5]];
+    let result = validate_uncertainty_threshold(
+        &model,
+        x.view(),
+        observed.view(),
+        &conversion,
+        &DeficitScoringPolicy::default(),
+    )
+    .unwrap();
+    assert_eq!(result.error_count, 1);
+    assert!(result.is_misclassified[0]);
+    let (deficits, _) =
+        measure_to_deficit(observed.view(), &result.frozen_conversion_policy).unwrap();
+    assert_eq!(deficits[[0, 0]], f64::INFINITY);
+}

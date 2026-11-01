@@ -40,12 +40,6 @@ impl Default for StepwiseLinearOptions {
     }
 }
 
-/// Why a complete stepwise search stopped. Untestable terms do not enter or leave.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-pub enum StepwiseTermination {
-    NoSignificantChange,
-}
-
 /// One accepted change to the ordered selected terms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum StepwiseAction {
@@ -65,7 +59,6 @@ pub struct StepwiseTrial {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct StepwiseOutputDiagnostics {
     pub selected_terms: Vec<Vec<usize>>,
-    pub termination: StepwiseTermination,
     pub accepted_moves: usize,
     pub least_squares_fits: usize,
     pub rank: usize,
@@ -309,7 +302,6 @@ impl TrainableModel for StepwiseLinearSurrogate {
             diagnostics.least_squares_fits += fits;
             diagnostics.outputs.push(StepwiseOutputDiagnostics {
                 selected_terms: terms.clone(),
-                termination: StepwiseTermination::NoSignificantChange,
                 accepted_moves,
                 least_squares_fits: fits,
                 rank: current.rank,

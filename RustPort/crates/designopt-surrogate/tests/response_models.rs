@@ -284,8 +284,10 @@ fn cross_validation_preserves_rows_and_selects_the_better_model() {
     let y = x.mapv(|v| 1.0 + v * v);
     let options = CrossValidationOptions {
         folds: 3,
-        sample_weights: Some(Array1::from_iter((1..=12).map(|i| i as f64))),
-        fit_with_sample_weights: true,
+        training_weights: Some(ValidationTrainingWeights::Observation(Array1::from_iter(
+            (1..=12).map(|i| i as f64),
+        ))),
+        diagnostic_weights: Some(Array1::from_iter((1..=12).map(|i| i as f64))),
         ..CrossValidationOptions::default()
     };
     let result =
@@ -306,6 +308,7 @@ fn cross_validation_preserves_rows_and_selects_the_better_model() {
             validation: options,
             ..ModelSelectionOptions::default()
         },
+        None,
     )
     .unwrap();
     assert_eq!(result.selected_index, 1);
@@ -481,7 +484,7 @@ fn model_selection_excludes_numerical_scoring_failures_with_evidence() {
         },
         ..ModelSelectionOptions::default()
     };
-    let selected = select_model(&mut candidates, x.view(), y.view(), &options).unwrap();
+    let selected = select_model(&mut candidates, x.view(), y.view(), &options, None).unwrap();
     assert_eq!(selected.selected_index, 1);
     assert!(selected.scores[0].loss.is_none());
     assert!(
@@ -568,4 +571,15 @@ fn gaussian_kernels_preserve_extreme_finite_scaled_distances_and_large_alpha_lim
         )
         .unwrap();
     close(slow_decay, 1.0, 1e-12);
+}
+
+/// A tree separates an exclusive-or pattern although no single first split lowers the error.
+/// This protects the scikit-learn rule that accepts a zero-decrease split when no decrease is required.
+#[test]
+fn regression_tree_fits_exclusive_or_pattern() {
+    let x = array![[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
+    let y = array![[0.0], [1.0], [1.0], [0.0]];
+    let mut tree = RegressionTreeSurrogate::default();
+    tree.fit(x.view(), y.view()).unwrap();
+    assert_eq!(tree.predict(x.view()).unwrap().mean, y);
 }
