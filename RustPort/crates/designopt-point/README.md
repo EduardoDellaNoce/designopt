@@ -250,9 +250,12 @@ Custom MMA probes need finite matching variables, with design coordinates strict
 Move bounds and nonnegative artificial variables constrain returned selections; they do not constrain every probe.
 Rounded pole or move-bound collisions return `NoRepresentableProgress` at the last accepted design.
 
-Penalty and augmented-Lagrangian inner solves default to limited-memory BFGS.
-Its constrained defaults use 300 iterations, gradient tolerance `1e-8`, step `1e-6`, and disabled inner history.
-Pattern search is an explicit alternative with its own controls. Inner merit limits remain separate from physical limits.
+Penalty and barrier inner solves default to differential evolution, as in the Python package. A population search tolerates the nonsmooth merit of these methods.
+It needs finite bounds, and an infinite bound is an input error. Its seeded `ChaCha8` stream repeats a run exactly.
+Augmented-Lagrangian inner solves default to quasi-Newton with 300 iterations and objective tolerance `1e-12`, as in the Python package. The augmented Lagrangian merit stays smooth, so a gradient method suits it.
+Quasi-Newton accepts infinite bounds. `ConstrainedOptions::inner_solver` is `None` for the default of each method.
+Projected limited-memory BFGS and pattern search are explicit alternatives with their own controls.
+Inner merit limits remain separate from physical limits.
 Feasible-start recovery reserves its required final residual row before inner work.
 An inner limit ends one start and permits later restarts while physical capacity remains.
 A completed recovery-satisfying probe prevents unnecessary restarts, including after a custom inner own-limit error.

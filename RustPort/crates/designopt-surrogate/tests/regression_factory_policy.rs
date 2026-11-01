@@ -104,3 +104,32 @@ fn factory_loss_averages_fold_means_instead_of_pooling_rows() {
     // Fold sizes 2,1,1,1,1 give errors 2.25,1.44,1.44,1.44,36.
     assert!((loss - 8.514).abs() < 1e-12);
 }
+
+/// The `svm` family draws C, gamma, and epsilon from the Python ranges for every trial.
+/// A candidate with extreme C or gamma must still fit, because a failed candidate aborts the search.
+#[test]
+fn svm_family_searches_the_python_ranges_and_fits_every_candidate() {
+    let x = Array2::from_shape_fn((30, 2), |(i, j)| ((i * 7 + j * 3) % 30) as f64 / 29.0);
+    let y = Array2::from_shape_fn((30, 1), |(i, _)| x[[i, 0]] + (3.0 * x[[i, 1]]).sin());
+    let mut model = RegressionFactorySurrogate::new(RegressionFactoryOptions {
+        family: RegressionFactoryFamily::Svm(SupportVectorRegressionOptions::default()),
+        trials: 10,
+        retain_history: true,
+        ..Default::default()
+    });
+    model.fit(x.view(), y.view()).unwrap();
+    let output = &model.diagnostics.as_ref().unwrap().outputs[0];
+    assert_eq!(output.validation_fits, 50);
+    let trials = output.trials.as_ref().unwrap();
+    assert_eq!(trials.len(), 10);
+    for trial in trials {
+        let RegressionFactoryParameters::Svm { c, gamma, epsilon } = trial.parameters else {
+            panic!("svm family changed")
+        };
+        assert!((1e-3..=1e3).contains(&c));
+        assert!((1e-6..=1e6).contains(&gamma.unwrap()));
+        assert!(epsilon > 0.0 && epsilon <= 1e2 * (3.0 / 1.349));
+    }
+    let prediction = model.predict(x.view()).unwrap();
+    assert!(prediction.mean.iter().all(|v| v.is_finite()));
+}

@@ -112,7 +112,7 @@ Random-feature approximation changes accuracy and work. It is not an optimizatio
 ## Automatic regression factory
 
 `RegressionFactorySurrogate` owns independent selected scalar models for each output.
-Supported families are tree, ensemble, random-feature kernel, and feed-forward network.
+Supported families are tree, ensemble, random-feature kernel, feed-forward network, and `Svm` (standardized support-vector regression).
 Automatic search is the default. It runs 50 trials, five contiguous balanced folds, and one final fit per output.
 Validation scores average the original-unit MSE of each fold with equal fold weights. Observation weights affect fitting.
 The first exact minimum wins. Candidate errors abort the attempt and preserve the prior complete fitted state.
@@ -130,6 +130,7 @@ Automatic ranges follow the target policy:
 - Kernel epsilon: 1e-3*r through 1e2*r, with r equal to positive Hazen IQR/1.349 or 1/1.349.
 - Network: one through three layers, widths integer log-uniform 1 through 300, regularization 1e-5 through 1e5.
 - Network activations: relu, tanh, logistic, or identity.
+- Svm: C log-uniform 1e-3 through 1e3, gamma 1e-6 through 1e6 (`1/KernelScale^2` for KernelScale 1e-3 through 1e3), and epsilon 1e-3*r through 1e2*r.
 
 Base estimator controls outside these tunable fields remain explicit, including configured native resource limits.
 Native estimator algorithms and random draws differ from sklearn. This policy does not claim matching optimization trajectories.

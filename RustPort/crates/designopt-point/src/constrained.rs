@@ -10,7 +10,7 @@ use std::{cell::RefCell, rc::Rc, time::Instant};
 
 use designopt_core::{DesignBox, DesignOptError, Result, sample_box};
 use nalgebra::DMatrix;
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
@@ -22,9 +22,16 @@ use crate::differentiation::{
 use crate::evaluation::{
     CountedObjective, CountedScalar, box_feasible, projected_gradient_norm, validate_point,
 };
+use crate::gradient_methods::{
+    GradientCallbacks, GradientOptimizationResult, LocalOptions, quasi_newton_counted,
+};
 use crate::limited_memory_bfgs::limited_memory_bfgs_counted;
 use crate::line_search::LineSearch;
 use crate::pattern_search::pattern_search_counted;
+use crate::population::{
+    DifferentialEvolutionOptions, PopulationHistoryOptions, PopulationOptions, PopulationResult,
+    PopulationStop, differential_evolution,
+};
 use crate::programming::{
     ActiveSetOptions, LinearConstraints, LinearProgram, ProgramBounds, ProgramResult,
     QuadraticProgram, SimplexOptions, solve_linear_program, solve_quadratic_program,
@@ -523,9 +530,54 @@ impl<'a> NonlinearConstraints<'a> {
     }
 }
 
+/// Differential evolution settings for transformed constrained subproblems.
+///
+/// The solver draws missing population rows with a `ChaCha8` generator. Each inner solve seeds that
+/// generator with `seed` plus the number of earlier inner solves of the run. A rerun with the same
+/// seed therefore repeats exactly, and successive outer iterations still draw different populations.
+/// Differential evolution needs finite bounds, because it samples its population inside them. An infinite bound is an input error.
+#[derive(Clone, Debug)]
+pub struct InnerDifferentialEvolution {
+    /// Population, mutation, crossover, and stopping controls. The accepted outer design is one initial row.
+    /// `population.max_evaluations` limits the merit rows of one inner solve, and `None` is unlimited.
+    pub options: DifferentialEvolutionOptions,
+    /// Base seed of the random generator.
+    pub seed: u64,
+}
+
+impl Default for InnerDifferentialEvolution {
+    /// Use the defaults of the Python package: 40 members, 100 generations, F=0.8, CR=0.5, and range tolerance 1e-5.
+    /// Inner populations and generation records are not retained.
+    fn default() -> Self {
+        Self {
+            options: DifferentialEvolutionOptions {
+                population: PopulationOptions {
+                    retain_populations: false,
+                    history: PopulationHistoryOptions {
+                        retain: false,
+                        populations: false,
+                        algorithm_details: false,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            seed: 0,
+        }
+    }
+}
+
 /// Choose a real native box optimizer for transformed constrained subproblems.
+///
+/// The Python methods solve penalty and barrier subproblems with differential evolution. They solve
+/// augmented Lagrangian subproblems with quasi-Newton. The default of each Rust method follows them.
 #[derive(Clone, Debug)]
 pub enum ConstrainedInnerSolver {
+    /// Population search for finite merit values, including nonsmooth models. It needs finite bounds.
+    DifferentialEvolution(InnerDifferentialEvolution),
+    /// Dense BFGS steps with a line search for smooth merit values. It accepts infinite bounds.
+    QuasiNewton(LocalOptions),
     /// Projected limited-memory Broyden-Fletcher-Goldfarb-Shanno steps for smooth merit values.
     LimitedMemoryBfgs(LimitedMemoryBfgsOptions),
     /// Coordinate polling for finite merit values, including nonsmooth models.
@@ -533,8 +585,28 @@ pub enum ConstrainedInnerSolver {
 }
 
 impl Default for ConstrainedInnerSolver {
-    /// Use tightly solved smooth subproblems, with inner history disabled by default.
+    /// Use differential evolution, the penalty and barrier default.
     fn default() -> Self {
+        Self::DifferentialEvolution(InnerDifferentialEvolution::default())
+    }
+}
+
+impl ConstrainedInnerSolver {
+    /// Return the augmented Lagrangian default: quasi-Newton with 300 iterations
+    /// and an absolute objective change tolerance of 1e-12. Inner history is not retained.
+    pub fn augmented_lagrangian_default() -> Self {
+        Self::QuasiNewton(LocalOptions {
+            max_iterations: 300,
+            objective_tolerance: 1e-12,
+            retain_history: false,
+            retain_derivatives: false,
+            retain_line_search: false,
+            ..Default::default()
+        })
+    }
+
+    /// Return tightly solved projected L-BFGS steps, which recover feasibility from smooth violations.
+    fn recovery_default() -> Self {
         Self::LimitedMemoryBfgs(LimitedMemoryBfgsOptions {
             max_iterations: 300,
             gradient_tolerance: 1e-8,
@@ -543,11 +615,106 @@ impl Default for ConstrainedInnerSolver {
             ..Default::default()
         })
     }
+
+    /// Validate the selected solver's own controls before any model work.
+    fn validate(&self) -> Result<()> {
+        match self {
+            Self::DifferentialEvolution(o) => o.options.validate(),
+            Self::QuasiNewton(o) => o.validate(),
+            Self::LimitedMemoryBfgs(o) => o.validate(),
+            Self::PatternSearch(o) => o.validate(),
+        }
+    }
+
+    /// Return the solver's own limit on merit rows. Differential evolution enforces its limit itself.
+    fn merit_row_limit(&self) -> Option<usize> {
+        match self {
+            Self::DifferentialEvolution(_) => None,
+            Self::QuasiNewton(o) => o.max_evaluations,
+            Self::LimitedMemoryBfgs(o) => o.max_evaluations,
+            Self::PatternSearch(o) => o.max_evaluations,
+        }
+    }
+
+    /// Return the relative derivative step of a gradient-based solver, or None for a direct search.
+    fn gradient_step_mut(&mut self) -> Option<&mut CoordinateControl> {
+        match self {
+            Self::QuasiNewton(o) => Some(&mut o.gradient_step),
+            Self::LimitedMemoryBfgs(o) => Some(&mut o.gradient_step),
+            Self::DifferentialEvolution(_) | Self::PatternSearch(_) => None,
+        }
+    }
+
+    /// Run the selected solver from `point` on a counted merit boundary.
+    ///
+    /// `gradient` is an optional analytic derivative of the merit for the gradient-based solvers.
+    /// `stream` is added to the seed of differential evolution. Budget denial returns an error or a
+    /// partial result. The caller reads the shared ledger and discards both.
+    fn run(
+        &self,
+        counted: &mut CountedObjective<'_>,
+        point: ArrayView1<'_, f64>,
+        bounds: &PointBounds,
+        gradient: Option<&mut dyn Gradient>,
+        stream: usize,
+    ) -> Result<ConstrainedInnerResult> {
+        match self {
+            Self::DifferentialEvolution(settings) => {
+                let finite = bounds.finite_box()?;
+                let mut generator =
+                    ChaCha8Rng::seed_from_u64(settings.seed.wrapping_add(stream as u64));
+                let initial = point.insert_axis(Axis(0));
+                let mut merit = |x: ArrayView1<'_, f64>| -> Result<f64> {
+                    counted.evaluate(&x.to_owned())?.ok_or_else(|| {
+                        DesignOptError::Evaluation(
+                            "inner merit evaluation exhausted its physical budget".into(),
+                        )
+                    })
+                };
+                let result = differential_evolution(
+                    &mut merit,
+                    &finite,
+                    Some(initial),
+                    &mut generator,
+                    &settings.options,
+                    None,
+                )?;
+                if result.point.is_none() {
+                    return Err(DesignOptError::Evaluation(
+                        "differential evolution found no inner design".into(),
+                    ));
+                }
+                Ok(ConstrainedInnerResult::DifferentialEvolution(Box::new(
+                    result,
+                )))
+            }
+            Self::QuasiNewton(options) => {
+                let callbacks = GradientCallbacks {
+                    gradient,
+                    ..Default::default()
+                };
+                quasi_newton_counted(counted, point, bounds, options, callbacks)
+                    .map(|result| ConstrainedInnerResult::QuasiNewton(Box::new(result)))
+            }
+            Self::LimitedMemoryBfgs(options) => {
+                limited_memory_bfgs_counted(counted, point, bounds, options, gradient, None)
+                    .map(|result| ConstrainedInnerResult::LimitedMemoryBfgs(Box::new(result)))
+            }
+            Self::PatternSearch(options) => {
+                pattern_search_counted(counted, point, bounds, options, None)
+                    .map(|result| ConstrainedInnerResult::PatternSearch(Box::new(result)))
+            }
+        }
+    }
 }
 
 /// Retain the actual inner method's termination and optional detailed history.
 #[derive(Clone, Debug)]
 pub enum ConstrainedInnerResult {
+    /// Differential evolution result for the finite transformed objective.
+    DifferentialEvolution(Box<PopulationResult>),
+    /// Quasi-Newton result for the finite transformed objective.
+    QuasiNewton(Box<GradientOptimizationResult>),
     /// Projected limited-memory BFGS result for the finite transformed objective.
     LimitedMemoryBfgs(Box<OptimizationResult>),
     /// Coordinate pattern-search result for the finite transformed objective.
@@ -560,6 +727,11 @@ impl ConstrainedInnerResult {
     /// Return the inner endpoint, which has finite coordinates inside the physical box.
     fn point(&self) -> &Array1<f64> {
         match self {
+            Self::DifferentialEvolution(r) => r
+                .point
+                .as_ref()
+                .expect("a differential evolution inner result always holds a design"),
+            Self::QuasiNewton(r) => &r.point,
             Self::LimitedMemoryBfgs(r) => &r.point,
             Self::PatternSearch(r) => &r.point,
             Self::Custom(r) => &r.point,
@@ -569,9 +741,37 @@ impl ConstrainedInnerResult {
     /// Return the actual inner stop reason. It never substitutes for physical verification.
     fn status(&self) -> OptimizationStatus {
         match self {
+            Self::DifferentialEvolution(r) => match r.status {
+                PopulationStop::PopulationSpread
+                | PopulationStop::BestObjectiveChange
+                | PopulationStop::SamplingSpread
+                | PopulationStop::FixedBounds
+                | PopulationStop::ArchiveStall => OptimizationStatus::Converged,
+                PopulationStop::ObjectiveThreshold => OptimizationStatus::ObjectiveThreshold,
+                PopulationStop::MaxIterations => OptimizationStatus::MaxIterations,
+                PopulationStop::MaxEvaluations => OptimizationStatus::MaxEvaluations,
+                PopulationStop::SamplesExhausted => OptimizationStatus::EvaluationsCompleted,
+                PopulationStop::Stopped => OptimizationStatus::Stopped,
+                PopulationStop::NumericalError => OptimizationStatus::NumericalError,
+                PopulationStop::NoValidObjective
+                | PopulationStop::NoFiniteCandidate
+                | PopulationStop::InsufficientValidOffspring => {
+                    OptimizationStatus::NoFiniteCandidate
+                }
+            },
+            Self::QuasiNewton(r) => r.status,
             Self::LimitedMemoryBfgs(r) => r.status,
             Self::PatternSearch(r) => r.status,
             Self::Custom(r) => r.status,
+        }
+    }
+
+    /// Return the numerical-difference gradient evaluations that the inner method completed.
+    fn gradient_evaluations(&self) -> usize {
+        match self {
+            Self::QuasiNewton(r) => r.counts.gradient,
+            Self::LimitedMemoryBfgs(r) => r.counts.gradient,
+            Self::DifferentialEvolution(_) | Self::PatternSearch(_) | Self::Custom(_) => 0,
         }
     }
 }
@@ -634,8 +834,10 @@ pub struct ConstrainedOptions {
     pub stationarity_tolerance: f64,
     /// Nonnegative tolerance for `max(abs(lambda_i * c_i))`.
     pub complementarity_tolerance: f64,
-    /// Actual native inner optimizer and its options.
-    pub inner_solver: ConstrainedInnerSolver,
+    /// Native inner optimizer of penalty, barrier, and augmented Lagrangian subproblems.
+    /// `None` selects the default of the method, as in the Python package: differential evolution for
+    /// penalty and barrier, and quasi-Newton for augmented Lagrangian. Other methods ignore it.
+    pub inner_solver: Option<ConstrainedInnerSolver>,
     /// Retain outer records. Progress observation does not depend on retention.
     pub retain_history: bool,
     /// Positive outer record spacing. The first and latest records are also selected.
@@ -655,7 +857,7 @@ impl Default for ConstrainedOptions {
             gradient_step: crate::differentiation::DEFAULT_GRADIENT_STEP,
             stationarity_tolerance: 1e-5,
             complementarity_tolerance: 1e-6,
-            inner_solver: ConstrainedInnerSolver::default(),
+            inner_solver: None,
             retain_history: true,
             history_stride: 1,
             history_limit: None,
@@ -676,9 +878,8 @@ impl ConstrainedOptions {
                 "history_stride and supplied history_limit must be positive".into(),
             ));
         }
-        match &self.inner_solver {
-            ConstrainedInnerSolver::LimitedMemoryBfgs(o) => o.validate()?,
-            ConstrainedInnerSolver::PatternSearch(o) => o.validate()?,
+        if let Some(solver) = &self.inner_solver {
+            solver.validate()?;
         }
         Ok(())
     }
@@ -1400,13 +1601,11 @@ fn inner_solve(
     // A shrinking barrier needs smaller numerical probes than an unconstrained smooth scalar.
     // Estimate the nearest linearized boundary distance using physical residual derivatives.
     let mut solver = solver.clone();
-    if let (
-        Merit::Penalty {
-            mode: PenaltyMode::LogBarrier | PenaltyMode::InverseBarrier,
-            ..
-        },
-        ConstrainedInnerSolver::LimitedMemoryBfgs(options),
-    ) = (merit, &mut solver)
+    if let Merit::Penalty {
+        mode: PenaltyMode::LogBarrier | PenaltyMode::InverseBarrier,
+        ..
+    } = merit
+        && let Some(gradient_step) = solver.gradient_step_mut()
         && callbacks.inner_optimizer.is_none()
     {
         let base = accepted;
@@ -1414,8 +1613,7 @@ fn inner_solve(
             calls,
             base,
             bounds,
-            options
-                .gradient_step
+            gradient_step
                 .expand(point.len(), "gradient_step")?
                 .iter()
                 .copied()
@@ -1432,9 +1630,8 @@ fn inner_solve(
             let scale = point.iter().fold(1.0_f64, |s, x| s.max(x.abs()));
             let adapted_step = 1e-3 * distance / scale;
             if adapted_step.is_finite() && adapted_step > 0.0 {
-                options.gradient_step = CoordinateControl::PerCoordinate(
-                    options
-                        .gradient_step
+                *gradient_step = CoordinateControl::PerCoordinate(
+                    gradient_step
                         .expand(point.len(), "gradient_step")?
                         .mapv(|step| step.min(adapted_step)),
                 );
@@ -1442,6 +1639,7 @@ fn inner_solve(
         }
     }
     calls.counts.subproblems += 1;
+    let subproblem = calls.counts.subproblems;
     if let Some(provider) = callbacks.inner_optimizer.as_deref_mut() {
         // This allowance is physical rows, not a guessed number of merit evaluations.
         let allowance = calls.ledger.remaining();
@@ -1479,82 +1677,68 @@ fn inner_solve(
         }
         Ok(Some(scalars))
     };
-    let own_limit = match &solver {
-        ConstrainedInnerSolver::LimitedMemoryBfgs(options) => options.max_evaluations,
-        ConstrainedInnerSolver::PatternSearch(options) => options.max_evaluations,
-    };
-    let mut counted = CountedObjective::transformed(&mut batch, shared, own_limit);
+    let mut counted = CountedObjective::transformed(&mut batch, shared, solver.merit_row_limit());
     let unavailable_derivatives = std::cell::Cell::new(false);
-    let outcome = match &solver {
-        ConstrainedInnerSolver::LimitedMemoryBfgs(options) => {
-            let mut gradient = |x: ArrayView1<'_, f64>| -> Result<Array1<f64>> {
-                let mut calls = calls_cell.borrow_mut();
-                // The scalar was just evaluated at x. Reuse that exact physical center.
-                let cached = calls
-                    .latest
-                    .as_ref()
-                    .filter(|value| {
-                        value.point.len() == x.len()
-                            && value.point.iter().zip(x).all(|(a, b)| *a == *b)
-                    })
-                    .cloned();
-                let value = if let Some(value) = cached {
-                    value
-                } else {
-                    calls.evaluate(&x.to_owned())?.complete().ok_or_else(|| {
-                        DesignOptError::Evaluation(
-                            "inner gradient exhausted its physical budget".into(),
-                        )
-                    })?
-                };
-                let raw = merit.raw_value(&value)?;
-                if value.rejected() || raw.is_nan() || raw.abs() >= FINITE_MERIT_LIMIT {
-                    return Ok(Array1::zeros(value.point.len()));
-                }
-                let derivative = model_derivatives(
-                    &mut calls,
-                    &value,
-                    bounds,
-                    options
-                        .gradient_step
-                        .expand(value.point.len(), "gradient_step")?
-                        .iter()
-                        .copied()
-                        .fold(f64::INFINITY, f64::min),
-                    &mut callbacks_cell.borrow_mut(),
-                )?;
-                let Some(derivative) = derivative else {
-                    unavailable_derivatives.set(true);
-                    return Err(DesignOptError::Numerical(
-                        "inner physical derivatives are unavailable".into(),
-                    ));
-                };
-                merit_gradient(&value, &derivative, merit)
-            };
-            let result = limited_memory_bfgs_counted(
-                &mut counted,
-                point.view(),
-                bounds,
-                options,
-                if analytic {
-                    Some(&mut gradient as &mut dyn Gradient)
-                } else {
-                    None
-                },
-                None,
-            );
-            result.map(|result| {
-                if !analytic {
-                    calls_cell.borrow_mut().counts.gradient += result.counts.gradient;
-                }
-                ConstrainedInnerResult::LimitedMemoryBfgs(Box::new(result))
+    let derivative_step = solver.gradient_step_mut().map_or_else(
+        || crate::differentiation::DEFAULT_GRADIENT_STEP.into(),
+        |step| step.clone(),
+    );
+    let mut gradient = |x: ArrayView1<'_, f64>| -> Result<Array1<f64>> {
+        let mut calls = calls_cell.borrow_mut();
+        // The scalar was just evaluated at x. Reuse that exact physical center.
+        let cached = calls
+            .latest
+            .as_ref()
+            .filter(|value| {
+                value.point.len() == x.len() && value.point.iter().zip(x).all(|(a, b)| *a == *b)
             })
+            .cloned();
+        let value = if let Some(value) = cached {
+            value
+        } else {
+            calls.evaluate(&x.to_owned())?.complete().ok_or_else(|| {
+                DesignOptError::Evaluation("inner gradient exhausted its physical budget".into())
+            })?
+        };
+        let raw = merit.raw_value(&value)?;
+        if value.rejected() || raw.is_nan() || raw.abs() >= FINITE_MERIT_LIMIT {
+            return Ok(Array1::zeros(value.point.len()));
         }
-        ConstrainedInnerSolver::PatternSearch(options) => {
-            pattern_search_counted(&mut counted, point.view(), bounds, options, None)
-                .map(|result| ConstrainedInnerResult::PatternSearch(Box::new(result)))
-        }
+        let derivative = model_derivatives(
+            &mut calls,
+            &value,
+            bounds,
+            derivative_step
+                .expand(value.point.len(), "gradient_step")?
+                .iter()
+                .copied()
+                .fold(f64::INFINITY, f64::min),
+            &mut callbacks_cell.borrow_mut(),
+        )?;
+        let Some(derivative) = derivative else {
+            unavailable_derivatives.set(true);
+            return Err(DesignOptError::Numerical(
+                "inner physical derivatives are unavailable".into(),
+            ));
+        };
+        merit_gradient(&value, &derivative, merit)
     };
+    let outcome = solver.run(
+        &mut counted,
+        point.view(),
+        bounds,
+        if analytic {
+            Some(&mut gradient as &mut dyn Gradient)
+        } else {
+            None
+        },
+        subproblem,
+    );
+    if let Ok(result) = &outcome
+        && !analytic
+    {
+        calls_cell.borrow_mut().counts.gradient += result.gradient_evaluations();
+    }
     if calls_cell.borrow().budget_exhausted || unavailable_derivatives.get() {
         return Ok(None);
     }
@@ -2196,6 +2380,7 @@ pub fn penalty_barrier_with_callbacks(
     let start = Instant::now();
     let controls = &options.common;
     validate_problem(initial_point, bounds, constraints, controls)?;
+    let inner_solver = controls.inner_solver.clone().unwrap_or_default();
     let mut calls = ModelCalls {
         objective,
         constraints,
@@ -2245,7 +2430,7 @@ pub fn penalty_barrier_with_callbacks(
                 &mut calls,
                 current.as_ref().expect("complete accepted endpoint"),
                 bounds,
-                &controls.inner_solver,
+                &inner_solver,
                 &merit,
                 callbacks,
             )?
@@ -2466,6 +2651,10 @@ fn augmented_lagrangian_impl(
     let controls = &options.common;
     options.validate()?;
     validate_problem_with_empty(initial_point, bounds, constraints, controls, allow_empty)?;
+    let inner_solver = controls
+        .inner_solver
+        .clone()
+        .unwrap_or_else(ConstrainedInnerSolver::augmented_lagrangian_default);
     let mut lambda = Array1::zeros(constraints.tolerances.inequality.len());
     let mut mu = Array1::zeros(constraints.tolerances.equality.len());
     let mut calls = ModelCalls {
@@ -2520,7 +2709,7 @@ fn augmented_lagrangian_impl(
             &mut calls,
             current.as_ref().expect("complete accepted endpoint"),
             bounds,
-            &controls.inner_solver,
+            &inner_solver,
             &merit,
             callbacks,
         )?
@@ -2675,7 +2864,7 @@ impl Default for FeasibleStartOptions {
     /// Try the initial design and four seeded restarts with residual-only smooth inner solves.
     fn default() -> Self {
         Self {
-            inner_solver: ConstrainedInnerSolver::default(),
+            inner_solver: ConstrainedInnerSolver::recovery_default(),
             random_restarts: 4,
             random_seed: 0,
             max_evaluations: None,
@@ -2802,7 +2991,7 @@ pub fn feasible_start_with_callbacks(
     let _finite = bounds.finite_box()?;
     let start = Instant::now();
     let controls = ConstrainedOptions {
-        inner_solver: options.inner_solver.clone(),
+        inner_solver: Some(options.inner_solver.clone()),
         ..Default::default()
     };
     validate_problem(initial_point, bounds, constraints, &controls)?;
@@ -2858,11 +3047,11 @@ pub fn feasible_start_with_callbacks(
             }
             Ok(Some(scalars))
         };
-        let own_limit = match &options.inner_solver {
-            ConstrainedInnerSolver::LimitedMemoryBfgs(inner) => inner.max_evaluations,
-            ConstrainedInnerSolver::PatternSearch(inner) => inner.max_evaluations,
-        };
-        let mut counted = CountedObjective::transformed(&mut batch, ledger.clone(), own_limit);
+        let mut counted = CountedObjective::transformed(
+            &mut batch,
+            ledger.clone(),
+            options.inner_solver.merit_row_limit(),
+        );
         let result = if let Some(provider) = callbacks.inner_optimizer.as_deref_mut() {
             let mut protected = CountedScalar::new(&mut counted, bounds.dimension());
             let outcome = provider.minimize(
@@ -2906,29 +3095,12 @@ pub fn feasible_start_with_callbacks(
             }
             ConstrainedInnerResult::Custom(outcome)
         } else {
-            match &options.inner_solver {
-                ConstrainedInnerSolver::LimitedMemoryBfgs(o) => {
-                    let result = limited_memory_bfgs_counted(
-                        &mut counted,
-                        point.view(),
-                        bounds,
-                        o,
-                        None,
-                        None,
-                    )?;
-                    counts.gradient += result.counts.gradient;
-                    ConstrainedInnerResult::LimitedMemoryBfgs(Box::new(result))
-                }
-                ConstrainedInnerSolver::PatternSearch(o) => {
-                    ConstrainedInnerResult::PatternSearch(Box::new(pattern_search_counted(
-                        &mut counted,
-                        point.view(),
-                        bounds,
-                        o,
-                        None,
-                    )?))
-                }
-            }
+            let result =
+                options
+                    .inner_solver
+                    .run(&mut counted, point.view(), bounds, None, restart)?;
+            counts.gradient += result.gradient_evaluations();
+            result
         };
         let inner_status = result.status();
         if options.retain_history {

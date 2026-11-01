@@ -372,6 +372,32 @@ impl Default for DifferentialEvolutionOptions {
     }
 }
 
+impl DifferentialEvolutionOptions {
+    /// Reject controls that do not need a box: the history settings, the tolerances, the
+    /// population size (at least four), `mutation_factor` outside `(0, 2]`, and
+    /// `crossover_probability` outside `[0, 1]`. Return an input error before any model work.
+    pub fn validate(&self) -> Result<()> {
+        if self.population.population_size < 4 {
+            return input_error("population_size must be at least 4");
+        }
+        validate_history(&self.population.history)?;
+        for tolerance in [
+            self.population.population_tolerance,
+            self.population.convergence_tolerance,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            nonnegative(tolerance, "population tolerance")?;
+        }
+        positive(self.mutation_factor, "mutation_factor")?;
+        if self.mutation_factor > 2.0 {
+            return input_error("mutation_factor must lie in (0, 2]");
+        }
+        probability(self.crossover_probability, "crossover_probability")
+    }
+}
+
 /// Minimize a finite scalar over a finite-width box with differential evolution.
 ///
 /// `initial` supplies zero or more feasible design rows. Missing rows use the chosen sampler.
@@ -389,11 +415,7 @@ pub fn differential_evolution(
     mut progress: Option<&mut PopulationProgressCallback<'_>>,
 ) -> Result<PopulationResult> {
     validate_population(bounds, initial, &options.population, 4)?;
-    positive(options.mutation_factor, "mutation_factor")?;
-    if options.mutation_factor > 2.0 {
-        return input_error("mutation_factor must lie in (0, 2]");
-    }
-    probability(options.crossover_probability, "crossover_probability")?;
+    options.validate()?;
     let mut run = ScalarRun::new(objective, &options.population);
     let mut state = initialize(bounds, initial, rng, &mut run)?;
     let initial_state = state.clone();

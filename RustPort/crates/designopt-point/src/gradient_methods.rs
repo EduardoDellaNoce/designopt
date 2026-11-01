@@ -480,11 +480,62 @@ pub fn modified_newton_with_line_search(
     )
 }
 
-/// Execute the shared bounded search and evidence flow while keeping each direction formula visible.
+/// Execute the shared bounded search on a physical objective with its own hard evaluation cap.
 #[allow(clippy::too_many_arguments)]
 fn local_solve(
     method: GradientMethod,
     objective: &mut dyn Objective,
+    initial_point: ArrayView1<'_, f64>,
+    bounds: &PointBounds,
+    options: &LocalOptions,
+    callbacks: GradientCallbacks<'_>,
+    hessian_callback: Option<&mut dyn Hessian>,
+    coefficient_callback: Option<&mut ConjugacyCoefficientCallback<'_>>,
+    line_search_callback: Option<&mut dyn LineSearch>,
+) -> Result<GradientOptimizationResult> {
+    let mut calls = CountedObjective::new(objective, options.max_evaluations);
+    local_solve_counted(
+        method,
+        &mut calls,
+        initial_point,
+        bounds,
+        options,
+        callbacks,
+        hessian_callback,
+        coefficient_callback,
+        line_search_callback,
+    )
+}
+
+/// Run `quasi_newton` on an existing physical or transformed counting boundary.
+///
+/// Inputs and output follow `quasi_newton`. The caller owns the row limit, so
+/// `options.max_evaluations` is unused here. Constrained subproblems use this entry point.
+pub(crate) fn quasi_newton_counted(
+    calls: &mut CountedObjective<'_>,
+    initial_point: ArrayView1<'_, f64>,
+    bounds: &PointBounds,
+    options: &LocalOptions,
+    callbacks: GradientCallbacks<'_>,
+) -> Result<GradientOptimizationResult> {
+    local_solve_counted(
+        GradientMethod::QuasiNewton,
+        calls,
+        initial_point,
+        bounds,
+        options,
+        callbacks,
+        None,
+        None,
+        None,
+    )
+}
+
+/// Execute the shared bounded search and evidence flow while keeping each direction formula visible.
+#[allow(clippy::too_many_arguments)]
+fn local_solve_counted(
+    method: GradientMethod,
+    calls: &mut CountedObjective<'_>,
     initial_point: ArrayView1<'_, f64>,
     bounds: &PointBounds,
     options: &LocalOptions,
@@ -506,7 +557,6 @@ fn local_solve(
                 .hessian_step
                 .expand(initial_point.len(), "hessian_step")?;
     let mut current = initial_point.to_owned();
-    let mut calls = CountedObjective::new(objective, options.max_evaluations);
     calls.counts.analytic_gradient = callbacks.gradient.as_ref().map(|_| 0);
     calls.counts.analytic_hessian = hessian_callback.as_ref().map(|_| 0);
     let initial_value = calls.evaluate(&current)?;
@@ -535,7 +585,7 @@ fn local_solve(
         let mut hessian: Option<Array2<f64>> = None;
         let gradient = if shared_stencil {
             let Some((gradient, matrix)) = calculate_gradient_and_hessian(
-                &mut calls,
+                calls,
                 &current,
                 current_value,
                 bounds,
@@ -550,7 +600,7 @@ fn local_solve(
             gradient
         } else {
             let Some(gradient) = calculate_gradient(
-                &mut calls,
+                calls,
                 &current,
                 current_value,
                 bounds,
@@ -670,7 +720,7 @@ fn local_solve(
             GradientMethod::ModifiedNewton => {
                 if hessian.is_none() {
                     hessian = calculate_hessian(
-                        &mut calls,
+                        calls,
                         &current,
                         current_value,
                         bounds,
@@ -722,14 +772,14 @@ fn local_solve(
         };
         let search = match line_search_callback.as_mut() {
             Some(callback) => custom_search_counted(
-                &mut calls,
+                calls,
                 &domain,
                 *callback,
                 current_value,
                 diagnostics && options.retain_line_search,
             )?,
             None => search_counted(
-                &mut calls,
+                calls,
                 &domain,
                 &gradient,
                 &options.line_search,

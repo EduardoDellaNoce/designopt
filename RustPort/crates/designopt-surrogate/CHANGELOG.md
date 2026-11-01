@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add the `Svm` family to `RegressionFactoryFamily`, with the `svm` search space of the Python package.
+  `RegressionFactoryParameters::Svm` reports the drawn C, gamma, and epsilon. Automatic search draws them in that order.
+  The base `SupportVectorRegressionOptions` keep all other controls, including the iteration limit.
+
 ### Audit remediation (surrogate)
 
 - Default `UncertaintyScoreSearchOptions` to 100000 candidates, 500 checked rows, and batches of 64, as the Python package does.

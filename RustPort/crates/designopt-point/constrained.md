@@ -22,6 +22,7 @@ Penalty/barrier, augmented Lagrangian, SLP, the MMA outer solver, and feasible-s
 `PointBounds` permits outward infinite endpoints and finite fixed coordinates.
 Sequential linear programming (SLP), sequential quadratic programming (SQP), and augmented Lagrangian accept these bounds.
 Penalty continuation accepts the bounds supported by its selected inner optimizer.
+The default inner optimizer, differential evolution, needs finite bounds. Quasi-Newton, the augmented Lagrangian default, accepts infinite bounds.
 The Method of Moving Asymptotes (MMA) and randomized feasible-start recovery require finite bounds.
 Core `DesignBox` remains a finite geometry type.
 

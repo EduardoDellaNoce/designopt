@@ -10,7 +10,8 @@ use crate::random_feature_kernel::{
 use crate::{
     EnsembleTreeOptions, EnsembleTreeSurrogate, NeuralActivation, NeuralNetworkOptions,
     NeuralNetworkSurrogate, Prediction, PredictionModel, RegressionTreeOptions,
-    RegressionTreeSurrogate, SurrogateModel, TrainableModel, TrainingData,
+    RegressionTreeSurrogate, SupportVectorRegressionOptions, SupportVectorSurrogate,
+    SurrogateModel, TrainableModel, TrainingData,
 };
 use designopt_core::{DesignOptError, Result};
 use ndarray::{Array2, ArrayView1, ArrayView2, Axis};
@@ -25,6 +26,8 @@ pub enum RegressionFactoryFamily {
     Ensemble(EnsembleTreeOptions),
     Kernel(RandomFeatureKernelOptions),
     Network(NeuralNetworkOptions),
+    /// Standardized epsilon-insensitive support-vector regression, the `svm` family of Python.
+    Svm(SupportVectorRegressionOptions),
 }
 
 impl Default for RegressionFactoryFamily {
@@ -88,6 +91,12 @@ pub enum RegressionFactoryParameters {
         l2_regularization: f64,
         activation: String,
     },
+    Svm {
+        c: f64,
+        /// None keeps the scale-dependent default of the base options.
+        gamma: Option<f64>,
+        epsilon: f64,
+    },
 }
 
 /// Arithmetic mean of held-out original-unit fold MSE values for one candidate. Smaller is better; the first exact tie wins.
@@ -127,6 +136,7 @@ enum FittedRegression {
     Ensemble(EnsembleTreeSurrogate),
     Kernel(RandomFeatureKernelSurrogate),
     Network(NeuralNetworkSurrogate),
+    Svm(SupportVectorSurrogate),
 }
 
 impl FittedRegression {
@@ -137,6 +147,7 @@ impl FittedRegression {
             Self::Ensemble(m) => m,
             Self::Kernel(m) => m,
             Self::Network(m) => m,
+            Self::Svm(m) => m,
         }
     }
     /// Borrow a scalar model mutably for a complete training attempt.
@@ -146,6 +157,7 @@ impl FittedRegression {
             Self::Ensemble(m) => m,
             Self::Kernel(m) => m,
             Self::Network(m) => m,
+            Self::Svm(m) => m,
         }
     }
 }
@@ -428,6 +440,9 @@ fn construct(family: &RegressionFactoryFamily) -> FittedRegression {
         RegressionFactoryFamily::Network(o) => {
             FittedRegression::Network(NeuralNetworkSurrogate::new(o.clone()))
         }
+        RegressionFactoryFamily::Svm(o) => {
+            FittedRegression::Svm(SupportVectorSurrogate::new(o.clone()))
+        }
     }
 }
 
@@ -452,13 +467,7 @@ fn automatic_candidate(
             RegressionFactoryFamily::Ensemble(o)
         }
         RegressionFactoryFamily::Kernel(base) => {
-            let spread = interquartile_range(response);
-            let response_scale = if spread > 0.0 { spread } else { 1.0 } / 1.349;
-            if !response_scale.is_finite() {
-                return Err(DesignOptError::Numerical(
-                    "automatic kernel response scale is not finite".into(),
-                ));
-            }
+            let response_scale = response_scale(response)?;
             let mut o = base.clone();
             o.kernel_scale = log_uniform(rng, 1e-3, 1e3);
             o.regularization = Some(log_uniform(rng, 1e-3 / rows as f64, 1e3 / rows as f64));
@@ -468,6 +477,16 @@ fn automatic_candidate(
                 1e2 * response_scale,
             ));
             RegressionFactoryFamily::Kernel(o)
+        }
+        RegressionFactoryFamily::Svm(base) => {
+            // The search draws the box constraint `c` and a kernel scale `s` log-uniformly on [1e-3, 1e3].
+            // The gamma range [1e-6, 1e6] equals 1 / s^2 over that interval, as in the Python `svm` family.
+            let response_scale = response_scale(response)?;
+            let mut o = base.clone();
+            o.c = log_uniform(rng, 1e-3, 1e3);
+            o.gamma = Some(log_uniform(rng, 1e-6, 1e6));
+            o.epsilon = log_uniform(rng, 1e-3 * response_scale, 1e2 * response_scale);
+            RegressionFactoryFamily::Svm(o)
         }
         RegressionFactoryFamily::Network(base) => {
             let mut o = base.clone();
@@ -488,6 +507,18 @@ fn automatic_candidate(
         }
     };
     Ok(family)
+}
+
+/// Estimate the response standard deviation as `iqr / 1.349`, or `1 / 1.349` when the range is zero.
+fn response_scale(response: &[f64]) -> Result<f64> {
+    let spread = interquartile_range(response);
+    let scale = if spread > 0.0 { spread } else { 1.0 } / 1.349;
+    if !scale.is_finite() {
+        return Err(DesignOptError::Numerical(
+            "automatic response scale is not finite".into(),
+        ));
+    }
+    Ok(scale)
 }
 
 /// Draw a positive log-uniform variate over the supplied finite positive interval.
@@ -540,6 +571,11 @@ fn parameters(family: &RegressionFactoryFamily) -> RegressionFactoryParameters {
                 NeuralActivation::Identity => "identity",
             }
             .into(),
+        },
+        RegressionFactoryFamily::Svm(o) => RegressionFactoryParameters::Svm {
+            c: o.c,
+            gamma: o.gamma,
+            epsilon: o.epsilon,
         },
     }
 }

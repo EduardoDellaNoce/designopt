@@ -7,11 +7,11 @@ use designopt_core::Result;
 use designopt_point::OptimizationStatus;
 use designopt_point::PointBounds;
 use designopt_point::constrained::{
-    AugmentedLagrangianOptions, ConstrainedOptions, ConstraintResiduals, ConstraintTolerances,
-    FeasibleStartOptions, MovingAsymptotesOptions, NonlinearConstraints, PenaltyMode,
-    PenaltyOptions, SequentialOptions, augmented_lagrangian, feasible_start,
-    method_of_moving_asymptotes, penalty_barrier, sequential_linear_programming,
-    sequential_quadratic_programming,
+    AugmentedLagrangianOptions, ConstrainedInnerSolver, ConstrainedOptions, ConstraintResiduals,
+    ConstraintTolerances, FeasibleStartOptions, InnerDifferentialEvolution,
+    MovingAsymptotesOptions, NonlinearConstraints, PenaltyMode, PenaltyOptions, SequentialOptions,
+    augmented_lagrangian, feasible_start, method_of_moving_asymptotes, penalty_barrier,
+    sequential_linear_programming, sequential_quadratic_programming,
 };
 use ndarray::{ArrayView1, array};
 
@@ -366,5 +366,62 @@ fn moving_asymptotes_preserves_free_optimization_with_large_fixed_coordinates() 
             reference_point = Some(result.point[0]);
         }
     }
+    Ok(())
+}
+
+/// Protect the reference defaults: penalty subproblems use differential evolution, which needs
+/// finite bounds, and augmented Lagrangian subproblems use quasi-Newton, which accepts them.
+/// A seeded rerun must repeat exactly.
+#[test]
+fn default_inner_solvers_follow_the_reference_methods() -> Result<()> {
+    let run_penalty = |lower: f64, seed: u64| {
+        let bounds = PointBounds::new(array![lower], array![2.0])?;
+        let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 1.0).powi(2));
+        let mut residuals =
+            |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 0.5], array![]);
+        let mut constraints =
+            NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
+        let options = PenaltyOptions {
+            common: ConstrainedOptions {
+                inner_solver: Some(ConstrainedInnerSolver::DifferentialEvolution(
+                    InnerDifferentialEvolution {
+                        seed,
+                        ..Default::default()
+                    },
+                )),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        penalty_barrier(
+            &mut objective,
+            array![0.0].view(),
+            &bounds,
+            &mut constraints,
+            &options,
+            None,
+        )
+    };
+    assert!(run_penalty(f64::NEG_INFINITY, 1).is_err());
+    let first = run_penalty(-2.0, 1)?;
+    let second = run_penalty(-2.0, 1)?;
+    assert_eq!(first.point, second.point);
+    assert!(first.success && (first.point[0] - 0.5).abs() < 3e-6);
+
+    let bounds = PointBounds::new(array![f64::NEG_INFINITY], array![2.0])?;
+    let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 1.0).powi(2));
+    let mut residuals =
+        |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 0.5], array![]);
+    let mut constraints =
+        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
+    let result = augmented_lagrangian(
+        &mut objective,
+        array![0.0].view(),
+        &bounds,
+        &mut constraints,
+        &AugmentedLagrangianOptions::default(),
+        None,
+    )?;
+    assert!(result.success && (result.point[0] - 0.5).abs() < 2e-6);
     Ok(())
 }
