@@ -215,7 +215,7 @@ class TrimmingOrderStrategy(Protocol):
             rejection.
         mode : TrimmingOrderMode
             Ordering policy. Ordinary trimming passes ``CommonSsoOptions.trimming_order``;
-            leanness trimming passes ``TrimmingOrderMode.LOW_TO_HIGH``.
+            leanness trimming passes ``TrimmingOrderMode.SCORE_ASCENDING``.
         rng : numpy.random.Generator
             Random number generator of the run. Only random orders use it.
 
@@ -674,15 +674,16 @@ class TrimmingPasses(StrEnum):
 class TrimmingOrderMode(StrEnum):
     """Ordering strategy used when testing candidate cuts.
 
-    ``BOTH`` proposes independently stable ascending and descending score orders.
+    ``SCORE_ASCENDING_THEN_DESCENDING`` proposes independently stable ascending and
+    descending score orders.
     Equal scores retain their original sample order in both directions.
     The trimming operation keeps the order that yields the better candidate.
     Greedy cuts can depend on which equal-score row is tested first.
     """
 
-    LOW_TO_HIGH = "low_to_high"
-    HIGH_TO_LOW = "high_to_low"
-    BOTH = "both"
+    SCORE_ASCENDING = "score-ascending"
+    SCORE_DESCENDING = "score-descending"
+    SCORE_ASCENDING_THEN_DESCENDING = "score-ascending-then-descending"
     RANDOM = "random"
 
 
@@ -1474,7 +1475,7 @@ class CommonSsoOptions:
     maximum_consolidation_iterations: int | None = None
     fixed_exploration_iterations: bool = True
     fixed_consolidation_iterations: bool = True
-    trimming_order: TrimmingOrderMode = TrimmingOrderMode.BOTH
+    trimming_order: TrimmingOrderMode = TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING
     growth_adaptation: GrowthAdaptationStrategy | None = None
     trimming_orderer: TrimmingOrderStrategy | None = None
     # Retention controls; each one retains one iteration-record field.

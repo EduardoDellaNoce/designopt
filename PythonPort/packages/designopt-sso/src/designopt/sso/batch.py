@@ -1026,7 +1026,7 @@ def _enum_value(name: str, value: object) -> object:
 
     An infinite evaluation or pass limit becomes ``None``, which means "no limit" in the
     option records. Known text values become their enumeration members. Hyphens are read as
-    names select the corresponding Python trimming-order members. Other hyphens become underscores.
+    underscores, except in trimming orders, whose values contain hyphens.
 
     Parameters
     ----------
@@ -1065,15 +1065,7 @@ def _enum_value(name: str, value: object) -> object:
     if name == "trimming_passes" and isinstance(value, str):
         return TrimmingPasses(value.casefold().replace("-", "_"))
     if name == "trimming_order" and isinstance(value, str):
-        score_order_modes = {
-            "score-ascending": TrimmingOrderMode.LOW_TO_HIGH,
-            "score-descending": TrimmingOrderMode.HIGH_TO_LOW,
-            "score-ascending-then-descending": TrimmingOrderMode.BOTH,
-        }
-        normalized = value.casefold()
-        if normalized in score_order_modes:
-            return score_order_modes[normalized]
-        return TrimmingOrderMode(normalized.replace("-", "_"))
+        return TrimmingOrderMode(value.casefold())
     return value
 
 

@@ -2029,22 +2029,22 @@ def test_trimming_order_options_translate_order_preference_key() -> None:
 @pytest.mark.parametrize(
     ("spelling", "expected"),
     [
-        ("score-ascending", TrimmingOrderMode.LOW_TO_HIGH),
-        ("score-descending", TrimmingOrderMode.HIGH_TO_LOW),
-        ("score-ascending-then-descending", TrimmingOrderMode.BOTH),
+        ("score-ascending", TrimmingOrderMode.SCORE_ASCENDING),
+        ("score-descending", TrimmingOrderMode.SCORE_DESCENDING),
+        ("score-ascending-then-descending", TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING),
     ],
 )
 def test_batch_options_read_the_score_order_names(
     spelling: str, expected: TrimmingOrderMode
 ) -> None:
-    """The score-order names of a batch option select the corresponding trimming order.
+    """Batch settings select a score order by its one name.
 
     Parameters
     ----------
     spelling : str
         Score-order name read from a batch option.
     expected : TrimmingOrderMode
-        Corresponding typed Python trimming-order member.
+        Trimming-order member with that value.
 
     Returns
     -------
@@ -2053,12 +2053,12 @@ def test_batch_options_read_the_score_order_names(
 
     Notes
     -----
-    Regression: Keeps batch score-order names usable without changing the typed enum names.
+    Regression: Prevents a batch setting from losing its order, or from accepting a removed name.
     """
     translated = sso_stochastic_options("box", {"TrimmingOrder": spelling})
     assert translated.trimming_order is expected
-    with pytest.raises(TypeError, match="TrimmingOrderMode"):
-        BoxSsoOptions(trimming_order=spelling)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="both"):
+        sso_stochastic_options("box", {"TrimmingOrder": "both"})
 
 
 def test_box_iteration_retains_only_requested_trace_fields() -> None:

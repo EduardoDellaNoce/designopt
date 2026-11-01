@@ -701,7 +701,7 @@ def _apply_component_leanness(
     is_remove = ~useful & ~is_padding
     is_keep = acceptable & useful & ~is_padding
     orderer = trimming_order if options.trimming_orderer is None else options.trimming_orderer
-    lean_order = orderer(is_remove, score, mode=TrimmingOrderMode.LOW_TO_HIGH, rng=rng)
+    lean_order = orderer(is_remove, score, mode=TrimmingOrderMode.SCORE_ASCENDING, rng=rng)
     measure_start: float | None = None
     try:
         lean_regions, diagnostics = _component_leanness_pass(

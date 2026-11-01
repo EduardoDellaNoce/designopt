@@ -416,17 +416,17 @@ def test_option_spellings_normalize_to_behavioral_enums() -> None:
 
     compatible = BoxSsoOptions(
         apply_leanness="end-only",  # type: ignore[arg-type]
-        trimming_order="low-to-high",  # type: ignore[arg-type]
+        trimming_order="score-ascending",  # type: ignore[arg-type]
     )
     assert compatible.apply_leanness is LeannessPolicy.END_ONLY
-    assert compatible.trimming_order is TrimmingOrderMode.LOW_TO_HIGH
+    assert compatible.trimming_order is TrimmingOrderMode.SCORE_ASCENDING
     component = ComponentSsoOptions(shape_type="simple")  # type: ignore[arg-type]
     assert component.shape_type_exploration is ShapeType.SIMPLE
     assert component.shape_type_consolidation is ShapeType.SIMPLE
 
 
-def test_option_defaults_and_both_spelling_select_both_directions() -> None:
-    """Default options and the spelling "both" request both score directions.
+def test_option_defaults_select_both_score_directions() -> None:
+    """Default options, and the one name of that order, request both score directions.
 
     No inputs.
 
@@ -442,6 +442,12 @@ def test_option_defaults_and_both_spelling_select_both_directions() -> None:
     Regression: Prevent default trimming from dropping either score direction.
     """
 
-    assert BoxSsoOptions().trimming_order is TrimmingOrderMode.BOTH
-    assert ComponentSsoOptions().trimming_order is TrimmingOrderMode.BOTH
-    assert BoxSsoOptions(trimming_order="both").trimming_order is TrimmingOrderMode.BOTH
+    assert BoxSsoOptions().trimming_order is TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING
+    assert ComponentSsoOptions().trimming_order is TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING
+    assert (
+        BoxSsoOptions(trimming_order="score-ascending-then-descending").trimming_order  # type: ignore[arg-type]
+        is TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING
+    )
+    for removed in ("both", "low-to-high", "high_to_low", "score"):
+        with pytest.raises(TypeError, match="TrimmingOrderMode"):
+            BoxSsoOptions(trimming_order=removed)  # type: ignore[arg-type]

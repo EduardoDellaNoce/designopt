@@ -1377,7 +1377,7 @@ def test_default_box_optimization_orders_both_directions() -> None:
         ),
     )
     assert modes
-    assert all(mode is TrimmingOrderMode.BOTH for mode in modes)
+    assert all(mode is TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING for mode in modes)
     assert all(width == 2 for width in widths)
     np.testing.assert_array_equal(
         result.candidate_box.classify([[0.2], [0.4], [0.9]])[0], [True, True, False]

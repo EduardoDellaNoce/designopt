@@ -531,7 +531,7 @@ def test_orders_map_back_to_full_indices() -> None:
     order = trimming_order(
         [False, True, True],
         [0.0, 3.0, 1.0],
-        mode=TrimmingOrderMode.BOTH,
+        mode=TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING,
     )
     np.testing.assert_array_equal(order, [[2, 1], [1, 2]])
 
@@ -559,15 +559,17 @@ def test_score_order_returns_ascending_and_descending_orders() -> None:
     # supplies a second candidate removal pass.
     is_exclude = np.array([False, True, True, False, True])
     score = np.array([0.9, 0.3, 0.1, 0.5, 0.7])
-    order = trimming_order(is_exclude, score, mode=TrimmingOrderMode.BOTH)
+    order = trimming_order(
+        is_exclude, score, mode=TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING
+    )
     np.testing.assert_array_equal(order, np.array([[2, 4], [1, 1], [4, 2]]))
     np.testing.assert_array_equal(order[:, 1], order[::-1, 0])
     np.testing.assert_array_equal(
-        trimming_order(is_exclude, score, mode=TrimmingOrderMode.LOW_TO_HIGH),
+        trimming_order(is_exclude, score, mode=TrimmingOrderMode.SCORE_ASCENDING),
         order[:, :1],
     )
     np.testing.assert_array_equal(
-        trimming_order(is_exclude, score, mode=TrimmingOrderMode.HIGH_TO_LOW),
+        trimming_order(is_exclude, score, mode=TrimmingOrderMode.SCORE_DESCENDING),
         order[:, 1:],
     )
     np.testing.assert_array_equal(trimming_order(is_exclude, score), order)
@@ -702,4 +704,4 @@ def test_undefined_ordinary_scores_still_raise(invalid: float) -> None:
     Regression: Reject NaN and negative infinity as ordinary trimming scores.
     """
     with pytest.raises(ValueError, match="score"):
-        trimming_order([True], [invalid], mode=TrimmingOrderMode.LOW_TO_HIGH)
+        trimming_order([True], [invalid], mode=TrimmingOrderMode.SCORE_ASCENDING)

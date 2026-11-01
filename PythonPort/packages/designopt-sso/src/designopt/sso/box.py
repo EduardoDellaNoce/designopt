@@ -341,7 +341,7 @@ def trimming_order(
     is_exclude: object,
     score: object,
     *,
-    mode: TrimmingOrderMode = TrimmingOrderMode.BOTH,
+    mode: TrimmingOrderMode = TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING,
     rng: np.random.Generator | int | None = None,
     order_preference: Callable[[FloatArray], object] | None = None,
 ) -> np.ndarray:
@@ -354,10 +354,11 @@ def trimming_order(
     score : array-like of float, shape (n_samples,)
         Ranking score aligned with ``is_exclude``. Positive infinity represents
         explicit requirement rejection and sorts after finite scores ascending.
-    mode : TrimmingOrderMode, default=TrimmingOrderMode.BOTH
+    mode : TrimmingOrderMode, default=TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING
         Ascending, descending, both, or random ordering policy. Ascending and
         descending orders use independent stable sorts. Equal scores preserve
-        original sample order in both directions. ``BOTH`` returns these two orders.
+        original sample order in both directions. ``SCORE_ASCENDING_THEN_DESCENDING`` returns
+        these two orders.
     rng : numpy.random.Generator | int | None
         Generator used only for random ordering.
         An integer seed creates a new generator through ``numpy.random.default_rng``.
@@ -407,11 +408,11 @@ def trimming_order(
             raise ValueError("every order_preference column must be a complete permutation")
         return np.asarray(indices[preferred], dtype=np.int64)
     ranked = indices[np.argsort(scores[indices], kind="stable")]
-    if mode is TrimmingOrderMode.LOW_TO_HIGH:
+    if mode is TrimmingOrderMode.SCORE_ASCENDING:
         return ranked[:, None]
-    if mode is TrimmingOrderMode.HIGH_TO_LOW:
+    if mode is TrimmingOrderMode.SCORE_DESCENDING:
         return indices[np.argsort(-scores[indices], kind="stable")][:, None]
-    if mode is TrimmingOrderMode.BOTH:
+    if mode is TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING:
         descending = indices[np.argsort(-scores[indices], kind="stable")]
         return np.column_stack((ranked, descending))
     generator = np.random.default_rng(rng)
@@ -1260,7 +1261,7 @@ def _apply_box_leanness(
     lean_order = orderer(
         ~labels.is_useful,
         labels.score,
-        mode=TrimmingOrderMode.LOW_TO_HIGH,
+        mode=TrimmingOrderMode.SCORE_ASCENDING,
         rng=rng,
     )
     lean = make_box_lean(
@@ -1421,7 +1422,7 @@ def _end_box_leanness(
     lean_order = orderer(
         ~labels.is_useful,
         labels.score,
-        mode=TrimmingOrderMode.LOW_TO_HIGH,
+        mode=TrimmingOrderMode.SCORE_ASCENDING,
         rng=rng,
     )
     return make_box_lean(
