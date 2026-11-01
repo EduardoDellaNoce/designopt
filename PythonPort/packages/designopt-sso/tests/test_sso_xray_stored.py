@@ -99,6 +99,13 @@ def test_stored_default_bounds_use_the_range_or_a_half_width_for_a_constant_colu
     )
     assert np.all(np.isfinite(huge.design_space.lower))
     assert np.all(np.isfinite(huge.design_space.upper))
+    largest = float(np.finfo(float).max)
+    with np.errstate(over="raise"):
+        at_limit = XRayDomain.from_sample_data(
+            XRaySampleData(np.array([[largest, 0.0], [largest, 1.0]]), np.array([[0.0], [1.0]]))
+        )
+    assert_allclose(at_limit.design_space.lower[0], largest / 2.0)
+    assert at_limit.design_space.upper[0] == largest
 
 
 def test_stored_limits_activation_and_named_reorder_relabel_rows() -> None:

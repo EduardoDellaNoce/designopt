@@ -385,9 +385,11 @@ class XRayDomain:
                 upper == lower, np.maximum(np.abs(lower), 1.0) / 2.0, 0.02 * upper - 0.02 * lower
             )
             largest = np.finfo(float).max
-            domain_box = Box(
-                np.maximum(lower - margin, -largest), np.minimum(upper + margin, largest)
-            )
+            # An end next to the largest float overflows here and is clipped back to it.
+            with np.errstate(over="ignore"):
+                domain_box = Box(
+                    np.maximum(lower - margin, -largest), np.minimum(upper + margin, largest)
+                )
         else:
             domain_box = (
                 design_space if isinstance(design_space, Box) else _box_from_array(design_space)

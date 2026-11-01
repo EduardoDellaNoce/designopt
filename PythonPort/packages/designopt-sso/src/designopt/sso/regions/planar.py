@@ -1131,7 +1131,7 @@ class PlanarRegion(ImmutableArrayRecord):
         -----
         Pruning runs only when the combined cuts number at least two. Cheap pruning keeps the
         strictest of the cuts whose unit normals are exactly equal. An update counts toward
-        the cadence only when it adds cuts and at least two cuts remain after cheap pruning.
+        the cadence only when it adds cuts and at least two cuts exist before cheap pruning.
         Cadence and ``perform_detailed_redundancy_check`` control the detailed
         opportunity. That separate pass uses bounded half-space linear programs with
         ``redundancy_margin``. It runs only for an update that adds cuts, because only new cuts
