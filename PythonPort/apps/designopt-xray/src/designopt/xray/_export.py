@@ -1,6 +1,7 @@
 """Own a temporary X-Ray export folder until all output files are written.
 
-Commit complete output through a directory rename. Remove incomplete staged output on failure.
+The module commits complete output through a directory rename. It removes incomplete staged
+output on failure.
 The controller retains figure rendering and scientific export decisions.
 
 Copyright 2026 Eduardo Rodrigues Della Noce

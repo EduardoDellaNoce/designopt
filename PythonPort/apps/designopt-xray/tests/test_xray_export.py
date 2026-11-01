@@ -322,8 +322,8 @@ def test_save_sanitizes_and_disambiguates_axis_image_names(tmp_path: Path) -> No
 
     Notes
     -----
-    Keep all six projection pairs. Draw at 40 and export at 20 dots per inch (DPI), because
-    filename safety does not depend on image resolution and small images save quickly.
+    The test keeps all six projection pairs. It draws at 40 and exports at 20 dots per inch
+    (DPI). Filename safety does not depend on image resolution, and small images save quickly.
 
     Regression: axis names escaping the export folder or overwriting other images.
     """

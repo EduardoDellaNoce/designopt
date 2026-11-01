@@ -206,10 +206,10 @@ def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Pa
 
         Notes
         -----
-        Use the console's bound domain, session, and seed to compute real projection
-        samples. Return show/close methods that record lifecycle actions. This isolates
-        startup inputs and reproducible sampling from graphical display and background job
-        scheduling.
+        The function uses the console's bound domain, session, and seed to compute real
+        projection samples. It returns a controller whose show and close methods record
+        lifecycle actions. This isolates startup inputs and reproducible sampling from
+        graphical display and background job scheduling.
 
         Real session evaluation uses the supplied seed; display and worker scheduling are
         intentionally absent.
@@ -247,8 +247,8 @@ def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Pa
 def test_command_line_opens_stored_workbook_without_evaluator(tmp_path: Path) -> None:
     """The console accepts stored rows without importing a model.
 
-    ``tmp_path`` owns the workbook. Return None. This regression protects the stored-data
-    entry point while avoiding a visible window.
+    ``tmp_path`` owns the workbook. The test returns None. This regression protects the
+    stored-data entry point while avoiding a visible window.
     """
     filename = tmp_path / "stored.xlsx"
     _write_workbook(filename)

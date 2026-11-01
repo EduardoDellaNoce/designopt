@@ -102,8 +102,9 @@ def test_slider_edit_requires_refresh_before_sample_selection(tmp_path: Path) ->
 def test_discard_without_optimization_reports_a_warning_and_keeps_current_samples() -> None:
     """An empty discard reports its outcome without changing the plot evidence.
 
-    No inputs. Return None. This test prevents a success signal when no optimization result
-    existed. It also checks that the status warning stays separate from plot freshness.
+    The test takes no inputs and returns None. It prevents a success signal when no
+    optimization result existed. It also checks that the status warning stays separate from
+    plot freshness.
     """
     controller = create_xray_gui(
         zero_measure_domain(), show=False, render_policy=XRayRenderPolicy(render_dpi=40)
@@ -570,9 +571,10 @@ def test_public_record_setters_reject_invalid_indices_without_changing_state(
 
     Notes
     -----
-    One setter shows the four index rules: a negative index (Python would read -1 as the
-    last record), an index beyond the records, a Boolean, and a fraction. Every other setter
-    rejects one index beyond its records, which shows that each setter checks its index.
+    One setter shows the four index rules. The invalid indices are a negative index (Python
+    would read -1 as the last record), an index beyond the records, a Boolean, and a
+    fraction. Every other setter rejects one index beyond its records. This shows that each
+    setter checks its index.
 
     Regression: invalid record indices editing the last or an unintended record.
     """

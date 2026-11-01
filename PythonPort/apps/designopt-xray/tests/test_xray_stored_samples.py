@@ -19,8 +19,9 @@ from designopt.xray import XRayRenderPolicy, create_xray_gui
 def _stored_domain() -> XRayDomain:
     """Return three stored rows and a box that excludes one panel's context coordinates.
 
-    No inputs. Return an XRayDomain with finite designs, one raw performance measure, and
-    no physical feasibility measure. Positive infinity marks the last row as rejected.
+    The function takes no inputs. It returns an XRayDomain with finite designs, one raw
+    performance measure, and no physical feasibility measure. Positive infinity marks the
+    last row as rejected.
     """
     return XRayDomain(
         variables=(
@@ -41,8 +42,9 @@ def _stored_domain() -> XRayDomain:
 def test_stored_controls_and_empty_panels_show_actual_row_counts() -> None:
     """Stored panels state their row counts and expose no sample-count editor.
 
-    No inputs. Return None. This regression prevents equal-count assumptions from hiding an
-    empty projection. It also protects 12-point axis labels from the first draw.
+    The test takes no inputs and returns None. This regression prevents equal-count
+    assumptions from hiding an empty projection. It also protects 12-point axis labels
+    from the first draw.
     """
     controller = create_xray_gui(
         _stored_domain(), show=False, render_policy=XRayRenderPolicy(render_dpi=40)
@@ -75,8 +77,9 @@ def test_stored_controls_and_empty_panels_show_actual_row_counts() -> None:
 def test_stored_selection_and_legend_name_the_response_source() -> None:
     """Stored rows use stored-response text and a rejected-row legend.
 
-    No inputs. Return None. The regression prevents a stored measurement from being
-    described as a model call or a rejected row from appearing physically feasible.
+    The test takes no inputs and returns None. The regression prevents a stored
+    measurement from being described as a model call or a rejected row from appearing
+    physically feasible.
     """
     domain = _stored_domain()
     domain.set_solution_box(domain.design_space)
@@ -99,8 +102,8 @@ def test_stored_selection_and_legend_name_the_response_source() -> None:
 def test_stored_optimization_reports_evidence_limits() -> None:
     """Stored optimization states that no new design was evaluated.
 
-    No inputs. Return None. This regression prevents a completed trimming action from
-    implying model validation between stored rows.
+    The test takes no inputs and returns None. This regression prevents a completed
+    trimming action from implying model validation between stored rows.
     """
     domain = _stored_domain()
     controller = create_xray_gui(domain, show=False, render_policy=XRayRenderPolicy(render_dpi=40))
@@ -118,8 +121,8 @@ def test_stored_optimization_reports_evidence_limits() -> None:
 def test_window_source_change_rejects_edits_until_a_new_controller_opens() -> None:
     """A changed source cannot move settings in the old window; a new window resets results.
 
-    No inputs. Return None. This regression protects source-specific controls and permits
-    reuse of an idle runtime for the other source mode.
+    The test takes no inputs and returns None. This regression protects source-specific
+    controls and permits reuse of an idle runtime for the other source mode.
     """
     domain = _stored_domain()
     controller = create_xray_gui(domain, show=False, render_policy=XRayRenderPolicy(render_dpi=40))

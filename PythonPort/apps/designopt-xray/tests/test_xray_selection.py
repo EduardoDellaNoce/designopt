@@ -45,7 +45,7 @@ def test_selection_separates_model_response_from_physical_feasibility(
     """Selected cached deficits distinguish model rejection from physical requirements.
 
     Parameters select one physical deficit or no requirement, and a model rejection flag.
-    Return None. The test protects the separate physical classification and prevents a
+    The test returns None. It protects the separate physical classification and prevents a
     rejected model response from appearing physically feasible.
     """
 
@@ -190,8 +190,7 @@ def _selection_domain(*, normalized: bool = False) -> XRayDomain:
     Notes
     -----
     Raw functions produce physical measures. An evaluate method supplies normalized
-    deficits. Keep the same quantity metadata in both modes to detect physical-unit labels
-    on deficits.
+    deficits. Both modes keep the same quantity metadata.
 
     Both modes share unit metadata so tests can detect physical units incorrectly attached
     to dimensionless deficits.

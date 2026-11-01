@@ -25,9 +25,9 @@ _INVALID_FILENAME_CHARACTERS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 def _record_index(value: int, size: int, *, name: str) -> int:
     """Validate one zero-based record index before controller state changes.
 
-    Reject Boolean, noninteger, negative, and out-of-range inputs. Return a Python integer.
-    Use the shared integer validator for the inclusive bounds check. Python permits negative
-    indexing; this application requires an explicit configured index.
+    The function rejects Boolean, noninteger, negative, and out-of-range inputs and returns a
+    Python integer. It uses the shared integer validator for the inclusive bounds check. Python
+    permits negative indexing; this application requires an explicit configured index.
 
     Parameters
     ----------
@@ -58,10 +58,10 @@ def _record_index(value: int, size: int, *, name: str) -> int:
 def _filename_component(name: str) -> str:
     """Return one portable filename part from a variable name.
 
-    Replace invalid path characters, including directory separators and control characters,
-    with underscores. Remove surrounding spaces and periods, then limit the name to 80
-    characters. If nothing remains, return ``"variable"``. The result is one filename part,
-    so it cannot select another folder.
+    The function replaces invalid path characters, including directory separators and control
+    characters, with underscores. It removes surrounding spaces and periods, then limits the
+    name to 80 characters. If nothing remains, it returns ``"variable"``. The result is one
+    filename part, so it cannot select another folder.
 
     Parameters
     ----------
@@ -80,12 +80,12 @@ def _filename_component(name: str) -> str:
 def _import_evaluator(reference: str) -> DesignEvaluator | SystemFunction:
     """Import the evaluator identified by ``module:attribute``.
 
-    A callable is a function or an object that accepts function-call syntax; objects provide
-    that syntax through ``__call__``. Require a callable target, or an object that has an
-    ``evaluate`` or ``response`` attribute. This check tests only that the attribute exists.
-    A noncallable ``evaluate`` or ``response`` attribute fails later, when the domain calls it.
-    Importing the module executes its Python code. Invalid references and missing attributes
-    raise ValueError.
+    A callable is a function or an object that accepts function-call syntax; objects provide that
+    syntax through ``__call__``. The function requires a callable target, or an object that has an
+    ``evaluate`` or ``response`` attribute. This check tests only that the attribute exists. A
+    noncallable ``evaluate`` or ``response`` attribute fails later, when the domain calls it.
+    Importing the module executes its Python code. Invalid references and missing attributes raise
+    ValueError.
 
     Parameters
     ----------

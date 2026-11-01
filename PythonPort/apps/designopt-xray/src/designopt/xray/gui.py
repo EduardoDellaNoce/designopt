@@ -1,11 +1,11 @@
 """Display solution-box projections and controls in a Matplotlib graphical user interface (GUI).
 
-Bind an XRayDomain configuration to an XRaySession. Evaluate or optimize the box, move bounds,
-activate requirements, and inspect samples. Export current projection and optimization
-evidence with the figures. The engine retains model configuration and numeric evidence. The
-controller retains its windows and controls. A rendering implementation without a display
-supports tests, batch rendering, and use inside another application. Recorded evidence cannot
-capture hidden state inside custom model functions.
+The module binds an XRayDomain configuration to an XRaySession. The interface evaluates or optimizes
+the box, moves bounds, activates requirements, and inspects samples. It exports current projection
+and optimization evidence with the figures. The engine retains model configuration and numeric
+evidence. The controller retains its windows and controls. A rendering implementation without a
+display supports tests, batch rendering, and use inside another application. Recorded evidence
+cannot capture hidden state inside custom model functions.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -281,8 +281,8 @@ class XRayController:
 
         No explicit inputs.
 
-        Read the domain, runtime, rng, selection callbacks, job service, render policy, and
-        synchronous_initial fields documented by XRayController.
+        The method reads the domain, runtime, rng, selection callbacks, job service, render
+        policy, and synchronous_initial fields documented by XRayController.
 
         Returns
         -------
@@ -368,9 +368,9 @@ class XRayController:
         Notes
         -----
         The controller creates the figure during construction and releases it in
-        ``close``. Between these two events the figure always exists, so this accessor
-        returns a ``Figure`` instead of ``Figure | None``, and a closed controller reports
-        its state instead of returning a released window.
+        ``close``. Between these two events the figure always exists. For this reason the
+        accessor returns a ``Figure`` instead of ``Figure | None``. A closed controller
+        reports its state instead of returning a released window.
         """
         if self._figure is None:
             raise RuntimeError("the X-Ray figure does not exist before construction or after close")
@@ -398,8 +398,9 @@ class XRayController:
 
         No explicit inputs.
 
-        Require an open controller, no active job, nonempty projections, a figure that shows
-        those projections, and producing inputs that match the current inputs.
+        The controller is ready when it is open, has no active job, and holds nonempty
+        projections. The figure must show those projections, and the producing inputs must
+        match the current inputs.
 
         Returns
         -------
@@ -672,9 +673,9 @@ class XRayController:
     def set_qoi_limits(self, quantity: int, lower: float, upper: float) -> None:
         """Set one raw-measure quantity-of-interest acceptance interval and redraw.
 
-        Require an ordinary evaluator callable or a ``response`` method that returns raw
-        measures. An evaluator with an ``evaluate`` method controls its own deficit conversion,
-        so it rejects this edit.
+        The method requires an ordinary evaluator callable or a ``response`` method that
+        returns raw measures. An evaluator with an ``evaluate`` method controls its own
+        deficit conversion, so it rejects this edit.
 
         Parameters
         ----------
@@ -801,16 +802,18 @@ class XRayController:
     def select_nearest(self, pair: tuple[int, int], x: float, y: float) -> np.ndarray | None:
         """Select the projected sample nearest an axes coordinate.
 
-        Show the clicked pair's named coordinates first, followed by up to two named
-        quantities. Raw measures show their configured units. Normalized deficits are
-        dimensionless. Report counts of omitted design coordinates and quantities. Retain all
-        selected arrays. Then call each function in ``selection_callbacks``. A function that
-        the controller calls after an event is a callback. The row arrays are defensive
-        copies: editing a returned row cannot change retained selection data.
+        The status text shows the clicked pair's named coordinates first, followed by up to two
+        named quantities. Raw measures show their configured units. Normalized deficits are
+        dimensionless. The text reports counts of omitted design coordinates and quantities.
+        The method retains all selected arrays. Then it calls each function in
+        ``selection_callbacks``. A function that the controller calls after an event is a
+        callback. The row arrays are defensive copies: editing a returned row cannot change
+        retained selection data.
 
-        Show model response and physical feasibility as separate states. A model rejection
-        has no physical feasibility classification because the model gave no response.
-        Zero physical deficit columns mean that physical feasibility is not required.
+        The status text shows model response and physical feasibility as separate states. A
+        model rejection has no physical feasibility classification because the model gave no
+        response. Zero physical deficit columns mean that physical feasibility is not
+        required.
 
         Parameters
         ----------
@@ -910,11 +913,11 @@ class XRayController:
     def save(self, directory: str | Path | None = None) -> Path:
         """Save a timestamped combined figure, per-axis images, results table, and numeric archive.
 
-        Require current projection evidence and a current result for any retained
-        optimization. Write ``projections.png`` and one Portable Network Graphics (PNG) image
-        per projection. Per-axis filenames are ``plot_axis_x-{name}_y-{name}.png``; export
-        resolution defaults to 300 dots per inch. Write a comma-separated values (CSV) table to
-        ``results.csv`` and a compressed NumPy archive to ``data.npz``.
+        The method requires current projection evidence and a current result for any retained
+        optimization. It writes ``projections.png`` and one Portable Network Graphics (PNG)
+        image per projection. Per-axis filenames are ``plot_axis_x-{name}_y-{name}.png``;
+        export resolution defaults to 300 dots per inch. It also writes a comma-separated
+        values (CSV) table to ``results.csv`` and a compressed NumPy archive to ``data.npz``.
 
         This application has no workbook writer, so its table uses CSV.
 
@@ -938,8 +941,8 @@ class XRayController:
         OSError
             If the directory, image, table, or archive cannot be written.
         ValueError
-            If retained evidence is stale, the figure does not show the retained projection
-            result, or an export image has a size that is not a positive finite number.
+            If retained evidence is stale, or the figure does not show the retained projection
+            result. Also if an export image has a size that is not a positive finite number.
 
         Notes
         -----
@@ -948,11 +951,10 @@ class XRayController:
         for example after a rendering failure, rejects the save before anything is written.
 
         The save validates the size of every export image before writing. No pixel or byte
-        limit applies to the images or the written files; an image that does
-        not fit in memory raises the Matplotlib error or ``MemoryError``. The figure is rendered
-        once at the export resolution; the per-axis images are crops of that image. The writers
-        fill a
-        staged folder, which is renamed into the destination only when every writer
+        limit applies to the images or the written files. An image that does not fit in memory
+        raises the Matplotlib error or ``MemoryError``. The figure is rendered once at the
+        export resolution, and the per-axis images are crops of that image. The writers fill a
+        staged folder. The folder is renamed into the destination only when every writer
         finished. Failed writers remove their staging folder and do not publish an
         incomplete export.
         """
@@ -1071,12 +1073,12 @@ class XRayController:
     def _save_images(self, folder: Path) -> None:
         """Save the combined figure and one cropped Portable Network Graphics (PNG) image per axes.
 
-        Render the whole figure once at ``render_policy.export_dpi``, which defaults to 300 dots
-        per inch (DPI), and write it as ``projections.png``. Then crop one image for each
-        projection from that render and write it. Name files after their variable pairs, as
-        the axes show them. Filter invalid filename
-        characters and add the pair indices, then a counter, when names would collide without
-        regard to letter case.
+        The method renders the whole figure once at ``render_policy.export_dpi``, which
+        defaults to 300 dots per inch (DPI), and writes it as ``projections.png``. Then it
+        crops one image for each projection from that render and writes it. Files are named
+        after their variable pairs. The method filters invalid filename characters. When names
+        would collide without regard to letter case, it adds the pair indices, then a
+        counter.
 
         Parameters
         ----------
@@ -1100,20 +1102,19 @@ class XRayController:
         :meth:`save` validates every image size first, in ``_admit_save_canvases``.
 
         Each projection image holds the pixels of the render inside the tight bounding box of
-        its axes, the smallest rectangle around the axes, its labels, and its tick labels. The
-        box comes from a draw at the current figure resolution and is converted to export
-        pixels. Its corner is rounded to the nearest pixel, and its width and height are
-        truncated, as Matplotlib sizes an image with ``bbox_inches``. A crop therefore matches
-        a separate ``savefig(..., bbox_inches=extent)`` render to within half a pixel of
-        position, and it costs no second render. Before, each projection rendered the whole
-        figure again.
+        its axes. This box is the smallest rectangle around the axes, its labels, and its tick
+        labels. The box comes from a draw at the current figure resolution and is converted to
+        export pixels. Its corner is rounded to the nearest pixel, and its width and height
+        are truncated, as Matplotlib sizes an image with ``bbox_inches``. A crop therefore
+        matches a separate ``savefig(..., bbox_inches=extent)`` render to within half a pixel
+        of position, and it costs no second render.
 
-        Two cases keep a separate render. A box that extends outside the figure, for example
-        with a long axis label at the figure edge, has pixels that the figure render does not
-        hold; that projection image is rendered with ``bbox_inches=extent``, as before. A
-        Matplotlib setting ``savefig.bbox="tight"`` crops a saved figure; ``projections.png``
-        then comes from its own ``savefig`` call, as before, and the crops still come from the
-        whole-figure render.
+        Two cases keep a separate render. In the first case, a box extends outside the figure,
+        for example with a long axis label at the figure edge. The figure render does not hold
+        the pixels outside the figure, so that projection image is rendered with
+        ``bbox_inches=extent``. In the second case, the Matplotlib setting
+        ``savefig.bbox="tight"`` crops a saved figure. Then ``projections.png`` comes from its
+        own ``savefig`` call, and the crops still come from the whole-figure render.
         """
 
         dpi = self.render_policy.export_dpi
@@ -1189,9 +1190,9 @@ class XRayController:
     def close(self, *, wait: bool | None = None) -> None:
         """Request cancellation and close the controller's main and editor windows.
 
-        By default, wait for the worker until it returns or the job deadline passes. A model
-        function that runs past the deadline can continue, but its isolated result is
-        discarded. Use ``wait`` to override the waiting rule. Closing the figures releases
+        By default, the method waits for the worker until it returns or the job deadline passes. A
+        model function that runs past the deadline can continue, but its isolated result is
+        discarded. The ``wait`` argument overrides the waiting rule. Closing the figures releases
         their graphical resources.
 
         Parameters
@@ -1334,8 +1335,8 @@ class XRayController:
     def _require_source_mode(self) -> None:
         """Reject a source-mode change before the window edits or redraws its inputs.
 
-        No inputs. Return None. A model window and a stored-data window have different
-        controls. A replacement mode therefore needs a new controller.
+        The method has no inputs and returns None. A model window and a stored-data window
+        have different controls. A replacement mode therefore needs a new controller.
         """
         if (self.domain.sample_data is not None) != self._stored_source:
             raise ValueError("an X-Ray window keeps its source mode; create a new controller")
@@ -1385,10 +1386,10 @@ class XRayController:
 
         No explicit inputs.
 
-        Ignore events for other jobs. Show progress events in the status area. After a final
-        event, restore the controls and apply its outcome: a cancellation shows a status, a
-        timeout or a failure is stored in :attr:`last_error`, and a completed result is
-        committed. An interactive canvas calls this method on a timer.
+        The method ignores events for other jobs and shows progress events in the status area.
+        After a final event, it restores the controls and applies the outcome. A cancellation
+        shows a status. A timeout or a failure is stored in :attr:`last_error`. A completed
+        result is committed. An interactive canvas calls this method on a timer.
 
         Returns
         -------
@@ -1402,10 +1403,10 @@ class XRayController:
 
         Notes
         -----
-        A revision counts changes to model inputs. Discard a completed result, with a status
-        message, when the domain identity or revision differs from the result's producing
-        domain; a direct domain edit during the job causes this. Comparing revisions prevents
-        accepting outdated results.
+        A revision counts changes to model inputs. The method discards a completed result, with
+        a status message, when the domain identity or revision differs from the result's
+        producing domain. A direct domain edit during the job causes this difference.
+        Comparing revisions prevents the controller from accepting outdated results.
         """
         if get_ident() != self._ui_thread_identifier:
             raise RuntimeError("X-Ray job events must be applied on the controller thread")
@@ -1485,8 +1486,8 @@ class XRayController:
     def _show_stored_optimization_outcome(self) -> None:
         """Show stored-row trimming counts and the limits of that evidence.
 
-        No inputs. Return None. A stored-data optimization evaluates no new design.
-        Remaining nonvalid rows or an incomplete search produce a warning.
+        The method has no inputs and returns None. A stored-data optimization evaluates no new
+        design. Remaining nonvalid rows or an incomplete search produce a warning.
         """
         result = self.runtime.optimization
         if (
@@ -1540,9 +1541,9 @@ class XRayController:
 
         No explicit inputs.
 
-        Use ``domain.desired_pairs`` and the maximum plots per row to size the grid. Hide
-        unused cells. Validate the render plan before figure creation. The controller keeps
-        every figure and axes reference. A callback is a function that Matplotlib calls when
+        The method sizes the grid from ``domain.desired_pairs`` and the maximum plots per row. It
+        hides unused cells and validates the render plan before figure creation. The controller
+        keeps every figure and axes reference. A callback is a function that Matplotlib calls when
         an input event, such as a mouse press, occurs.
 
         Returns
@@ -1619,8 +1620,8 @@ class XRayController:
 
         No explicit inputs.
 
-        Build a render plan from inches and dots per inch (DPI) with ``render_policy``. Store
-        the validated plan in :attr:`last_render_plan`.
+        The method builds a render plan from inches and dots per inch (DPI) with
+        ``render_policy``. It stores the validated plan in :attr:`last_render_plan`.
 
         Returns
         -------
@@ -1644,9 +1645,9 @@ class XRayController:
     def _place_on_monitor(self, manager: FigureManagerBase) -> None:
         """Move the window to the configured monitor when the window exposes screen information.
 
-        Use the available geometry of monitor ``domain.monitor`` (one-based), or of the last
-        monitor when fewer exist, and maximize the window. If the rendering implementation
-        lacks that interface or positioning fails, leave the window in place.
+        The method uses the available geometry of monitor ``domain.monitor`` (one-based), or of
+        the last monitor when fewer exist, and maximizes the window. If the rendering
+        implementation lacks that interface or positioning fails, the window stays in place.
 
         Parameters
         ----------
@@ -2004,10 +2005,10 @@ class XRayController:
 
         Each line is registered with its variable, its lower or upper end, and its
         orientation, so a bound edit moves the same bound in every projection that shows the
-        variable. Draw a translucent selection rectangle behind each line. The rectangle spans
-        the full opposite-axis range. Its half-width is ``patch_relative_width`` times the
-        line's own axis range. The rectangle
-        makes thin lines easier to select and drag.
+        variable. The method draws a translucent selection rectangle behind each line. The
+        rectangle spans the full opposite-axis range. Its half-width is
+        ``patch_relative_width`` times the line's own axis range. The rectangle makes thin
+        lines easier to select and drag.
 
         Parameters
         ----------
@@ -2148,8 +2149,8 @@ class XRayController:
     def _on_qoi_toggle(self, label: str | None) -> None:
         """Copy changed quantity-of-interest (QoI) checkbox flags into the domain.
 
-        Compare checkbox positions with their saved flags so duplicate labels remain
-        unambiguous. Then keep the projections historical until Update plot. ``label`` is
+        The callback compares checkbox positions with their saved flags, so duplicate labels
+        remain unambiguous. Then it keeps the projections historical until Update plot. ``label`` is
         the clicked label from Matplotlib; None, a closed controller, or an active job ignores
         the click.
 
@@ -2242,12 +2243,12 @@ class XRayController:
     def _on_mouse_press(self, event: MouseEvent) -> None:
         """Start a solution-bound drag or select the nearest sample in the clicked projection.
 
-        Measure the click distance to each of the four bounds in units of
+        The method measures the click distance to each of the four bounds in units of
         ``patch_relative_width`` times that coordinate's design-space range. When the nearest
-        bound is at most one unit away, start dragging it. The default relative half-width is
-        one percent. Other clicks use normalized sample
-        distance through :meth:`select_nearest`. An active job or a click outside the
-        projection axes is ignored.
+        bound is at most one unit away, it starts dragging that bound. The default relative
+        half-width is one percent. Other clicks use normalized sample distance through
+        :meth:`select_nearest`. An active job or a click outside the projection axes is
+        ignored.
 
         Parameters
         ----------
@@ -2317,11 +2318,11 @@ class XRayController:
     def _on_mouse_motion(self, event: MouseEvent) -> None:
         """Move the active boundary within its original projection axes.
 
-        Clamp a lower bound between the design-space lower bound and the retained upper bound.
-        Apply the symmetric rule to an upper bound. These limits preserve interval ordering and
-        containment while the pointer moves. Motion redraws geometry; release requests model
-        work. ``event`` is the mouse motion; motion outside the drag axes is ignored.
-        A pointer over Discard optimization result shows the action's explanation.
+        The method clamps a lower bound between the design-space lower bound and the retained upper
+        bound. The symmetric rule applies to an upper bound. These limits preserve interval ordering
+        and containment while the pointer moves. Motion redraws geometry; release requests model
+        work. ``event`` is the mouse motion; motion outside the drag axes is ignored. A pointer over
+        Discard optimization result shows the action's explanation.
 
         Parameters
         ----------
@@ -2442,9 +2443,9 @@ class XRayController:
     def _update_freshness_notice(self) -> None:
         """Show whether current inputs changed since the last retained plot update.
 
-        No explicit inputs. Read the session's projection configuration evidence and
-        update the persistent text. Return None. An unchanged opaque model remains
-        unverifiable because its hidden inputs cannot be inspected.
+        The method has no explicit inputs and returns None. It reads the session's projection
+        configuration evidence and updates the persistent text. An unchanged opaque model
+        remains unverifiable because its hidden inputs cannot be inspected.
         """
         status = self.runtime.result_configuration_status("projection")
         if not status["producing_inputs_available"]:
@@ -2897,12 +2898,12 @@ def create_xray_gui(
 ) -> XRayController:
     """Create a validated Box X-Ray graphical user interface (GUI) controller.
 
-    Build the figure and controls, then compute initial projections synchronously or submit a
-    background job. Synchronous work completes before return; asynchronous work completes
-    later through worker messages. The default follows ``show``: visible windows start work
-    asynchronously; undisplayed windows complete it before returning. Domain validation
-    prevents the controller from using invalid model or box configuration. The controller
-    creates and closes its figure windows.
+    The function builds the figure and controls. It then computes initial projections synchronously
+    or submits a background job. Synchronous work completes before return; asynchronous work
+    completes later through worker messages. The default follows ``show``: visible windows start
+    work asynchronously; undisplayed windows complete it before returning. Domain validation
+    prevents the controller from using invalid model or box configuration. The controller creates
+    and closes its figure windows.
 
     Parameters
     ----------
@@ -2914,17 +2915,17 @@ def create_xray_gui(
         ``domain_configuration``. A caller-supplied session is rebound to the supplied
         domain before controller construction.
     show : bool, default=True
-        Display the figure while initial work runs. Set false for tests, rendering without a
+        Display the figure while initial work runs. Pass false for tests, rendering without a
         display, or embedding in another application.
     block : bool or None, default=None
         Blocking behavior forwarded to :meth:`XRayController.show` when ``show`` is true.
     rng : numpy.random.Generator | int | None, default=None
-        Source of the child seeds of projection sampling and optimization: a Generator, a
-        nonnegative integer seed, or None for a fresh generator. A seed is an integer that
+        Source of the child seeds of projection sampling and optimization. It is a Generator,
+        a nonnegative integer seed, or None for a fresh generator. A seed is an integer that
         sets the initial state of a random generator. The controller converts ``rng`` with
         ``numpy.random.default_rng``. Each model computation, synchronous or in the
-        background, draws one child seed from it, so one seed gives the same samples on both
-        paths.
+        background, draws one child seed from it. One seed therefore gives the same samples
+        on both paths.
     synchronous_initial : bool or None, default=None
         Complete initial evaluation before returning when true. False submits it in the
         background. None selects false for ``show=True`` and true for ``show=False``. Inspect
@@ -2973,11 +2974,12 @@ def create_xray_gui(
 def main(argv: Sequence[str] | None = None) -> int:
     """Read a workbook, bind an optional evaluator, and open the Box X-Ray window.
 
-    Use :func:`~designopt.sso.xray.parse_xray_workbook` to configure variables and
-    requirements. Stored-data workbooks need no evaluator. Otherwise import the evaluator
-    selected by ``--evaluator`` from the running environment. A seed sets the initial
-    random-generator state; reusing it reproduces sampling for unchanged inputs.
-    Unless ``--seed`` is supplied, create an unseeded projection generator.
+    The function configures variables and requirements with
+    :func:`~designopt.sso.xray.parse_xray_workbook`. Stored-data workbooks need no evaluator.
+    Otherwise it imports the evaluator selected by ``--evaluator`` from the running
+    environment. A seed sets the initial random-generator state; reusing it reproduces
+    sampling for unchanged inputs. Unless ``--seed`` is supplied, the function creates an
+    unseeded projection generator.
 
     Parameters
     ----------
@@ -3049,8 +3051,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 def _variable_label(name: str | None, unit: str) -> str:
     """Format an axes label with an optional display name and bracketed unit.
 
-    Return ``"name [unit]"``, or only the name when ``unit`` is empty. A None name gives an
-    empty name part.
+    The label is ``"name [unit]"``, or only the name when ``unit`` is empty. A None name
+    gives an empty name part.
 
     Parameters
     ----------
@@ -3085,7 +3087,6 @@ def wrap_text_to_limit(text: str, character_limit: int) -> str:
     str
         Lines joined with newline characters. A single word longer than the
         preferred limit remains intact on its own line.
-        X-Ray helper.
 
     Raises
     ------
@@ -3096,8 +3097,9 @@ def wrap_text_to_limit(text: str, character_limit: int) -> str:
 
     Notes
     -----
-    Append each space-delimited word while the proposed line fits. Otherwise start a new line.
-    Treat the limit as a preference because splitting a long word would change its readable form.
+    The function appends each space-delimited word while the proposed line fits. Otherwise it
+    starts a new line. The limit is a preference because splitting a long word would change its
+    readable form.
     """
 
     if (
