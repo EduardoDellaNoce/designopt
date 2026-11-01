@@ -3,7 +3,7 @@
 ``run_all_tests.py`` loads this pytest plugin and passes ``--designopt-timing-file PATH``.
 The plugin adds the setup, call, and teardown durations of each test to the total of its
 file. At the end of the session it writes the totals to ``PATH`` as JSON (JavaScript Object
-Notation), slowest file first, and prints the ten slowest files in the terminal summary.
+Notation), slowest file first. It also prints the ten slowest files in the terminal summary.
 Without the option, the plugin records nothing.
 
 pytest measures each phase of a test and reports the duration. Setup and teardown include

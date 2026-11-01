@@ -1,8 +1,8 @@
 """Run repeatable local quality sessions for the DesignOpt Python workspace.
 
-Use the checked lock for repeatable package checks. The runtime-matrix and dependency-range
-sessions install wheels built from the current source and resolve the declared requirements
-for their own runtime, so they test the packaged files.
+The sessions use the checked lock for repeatable package checks. The runtime-matrix and
+dependency-range sessions install wheels built from the current source and resolve the declared
+requirements for their own runtime, so they test the packaged files.
 
 Nox runs named command sessions in separate Python environments.
 A dependency lock records selected versions; uv reads it to install reproducible
@@ -151,7 +151,8 @@ import designopt.xray
 def _configure_headless_environment(session: nox.Session) -> Path:
     """Set plotting and temporary-directory settings before session commands start.
 
-    Use private writable paths so commands run without a display or shared cache state.
+    The function uses private writable paths, so commands run without a display or shared
+    cache state.
     The root ``conftest.py`` already selects the Agg backend for pytest. ``MPLBACKEND=Agg``
     is still set here, because sessions also run Python commands outside pytest, such as
     the installed-archive smoke test and ``designopt-xray --help``.
@@ -284,9 +285,10 @@ def _built_wheels(session: nox.Session) -> Path:
 def _wheel_requirements(wheels: Path, names: Sequence[str]) -> tuple[str, ...]:
     """Return a direct reference to the built wheel of each named distribution.
 
-    Select the ``all`` extra where a distribution declares one. A direct file reference
-    installs exactly the built wheel, so a package index cannot supply another distribution
-    with the same name. The named distributions must include their workspace dependencies.
+    The function selects the ``all`` extra where a distribution declares one. A direct file
+    reference installs exactly the built wheel, so a package index cannot supply another
+    distribution with the same name. The named distributions must include their workspace
+    dependencies.
 
     Parameters
     ----------
@@ -347,7 +349,7 @@ def _third_party_requirements() -> tuple[str, ...]:
 def _pytest_arguments(session: nox.Session, label: str) -> tuple[str, ...]:
     """Return private temporary-directory and cache arguments for one pytest run.
 
-    Keep each run test files separate from other qualification sessions.
+    Each run keeps its test files separate from other qualification sessions.
 
     Parameters
     ----------
@@ -431,11 +433,12 @@ def render_citation(text: str, version: str) -> str:
 def snapshot_workspace(destination: Path, workspace: Path = PYTHON_ROOT) -> Path:
     """Copy current source files into a private package candidate without Git.
 
-    Discover current files with the shared workspace source policy. Exclude generated
-    output and local state. Include modified and added files; omit deleted files.
-    Reject source paths that leave the workspace and linked source directories.
-    Write the umbrella version into the candidate ``CITATION.cff`` (see ``render_citation``).
-    Build and validate this snapshot so archives describe the same source candidate.
+    The function discovers current files with the shared workspace source policy. It excludes
+    generated output and local state. It includes modified and added files and omits deleted
+    files. It rejects source paths that leave the workspace and linked source directories.
+    It writes the umbrella version into the candidate ``CITATION.cff`` (see
+    ``render_citation``). Builds and validation use this snapshot, so archives describe the
+    same source candidate.
 
     Parameters
     ----------
@@ -662,12 +665,14 @@ def isolated(session: nox.Session, target: str) -> None:
 def matrix(session: nox.Session) -> None:
     """Run eligible distributions from their built wheels on selected declared Python runtimes.
 
-    Each project's requires-python controls eligibility independently. Build the wheels,
-    install the eligible ones with their declared dependencies, and run the behavior tests
-    of the implementation libraries, the application, and eligible umbrella integration.
+    Each project's requires-python controls eligibility independently. The session builds the
+    wheels, installs the eligible ones with their declared dependencies, and runs the behavior
+    tests of the implementation libraries, the application, and eligible umbrella
+    integration.
     The tests import the installed wheels, so a file missing from a wheel fails them.
     The behavior suite checks repository tooling with its development dependencies.
-    Resolve dependencies for this runtime rather than imposing the umbrella lock's range.
+    The session resolves dependencies for this runtime rather than imposing the umbrella
+    lock's range.
     Dependency incompatibilities fail installation instead of forcing equal ranges.
     Nox runs commands in isolated Python environments.
 
@@ -707,8 +712,8 @@ def matrix(session: nox.Session) -> None:
 def _dependency_range(session: nox.Session, resolution: str) -> None:
     """Install the built wheels at one dependency-range edge and run their behavior tests.
 
-    Resolve either the minimum direct requirements (``lowest-direct``) or the newest
-    compatible requirements (``highest``) for the selected environment. The declared
+    The function resolves either the minimum direct requirements (``lowest-direct``) or the
+    newest compatible requirements (``highest``) for the selected environment. The declared
     third-party requirements are passed directly, so the minimum resolution applies to them.
     The test roots are calculated from the workspace metadata, as in the ``matrix``
     session, so a new or removed test file needs no change here.
@@ -810,9 +815,9 @@ def examples(session: nox.Session) -> None:
 
     Notes
     -----
-    Install the complete distribution set so examples exercise package composition. Add
-    only the ``test`` dependency group (pytest), so an example cannot rely on a development
-    tool that its project does not declare.
+    The session installs the complete distribution set, so examples exercise package
+    composition. It adds only the ``test`` dependency group (pytest), so an example cannot
+    rely on a development tool that its project does not declare.
 
     A Nox session runs named commands in an isolated Python environment.
     """
@@ -954,7 +959,7 @@ def _test_component_wheels(session: nox.Session, wheels: Sequence[Path]) -> None
     The umbrella selects component dependencies and provides no implementation package.
     Install only locked runtime dependencies and newly built sibling wheels.
     This tests independent installation because the umbrella cannot supply missing dependencies.
-    Run these installation checks in the separate package qualification session.
+    These installation checks run in the separate package qualification session.
 
     Parameters
     ----------
@@ -1020,7 +1025,7 @@ def _venv_python(venv_root: Path) -> Path:
     """Return the Python interpreter path within a virtual environment (an isolated Python
     installation and dependency set).
 
-    Use the platform-specific Scripts or bin directory.
+    The path lies in the platform-specific Scripts or bin directory.
 
     Parameters
     ----------
@@ -1043,7 +1048,7 @@ def _venv_script(venv_root: Path, name: str) -> Path:
     """Return an installed console-script path within a virtual environment (an isolated Python
     installation and dependency set).
 
-    Use the platform-specific executable suffix and script directory.
+    The path uses the platform-specific executable suffix and script directory.
 
     A console script is a command installed by a Python distribution to call its
     configured entry function.
@@ -1077,9 +1082,10 @@ def _test_artifact_set(
     """Install one exact release-archive set and check its public behavior.
 
     A wheel contains a built Python installation. A source distribution contains build sources.
-    Check library imports and command-line interfaces from the installed archives.
-    Private environments prevent the working source tree from hiding missing package contents.
-    Also check that source-distribution tests can be collected after isolated installation.
+    The function checks library imports and command-line interfaces from the installed
+    archives. Private environments prevent the working source tree from hiding missing package
+    contents. The function also checks that source-distribution tests can be collected after
+    isolated installation.
 
     Parameters
     ----------

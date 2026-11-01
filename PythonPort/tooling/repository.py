@@ -67,7 +67,7 @@ def excluded_source_name(name: str) -> bool:
     """Return whether a name denotes a cache or version-control metadata.
 
     Authored hidden files and archive resources are included.
-    Exclude bytecode and installed package metadata at every depth.
+    The function excludes bytecode and installed package metadata at every depth.
     Project-level output names are handled separately to preserve source namespaces.
 
     Parameters
@@ -106,12 +106,12 @@ def workspace_source_files(workspace: Path) -> tuple[Path, ...]:
 
     Notes
     -----
-    Exclude names selected by excluded_source_name.
-    Outside project src and tests trees, exclude named output directories and local settings.
-    Exclude root names starting .env., .coverage., .nox-, .pytest-, or .venv-.
+    The function excludes names selected by excluded_source_name.
+    Outside project src and tests trees, it excludes named output directories and local
+    settings. It also excludes names starting .env., .coverage., .nox-, .pytest-, or .venv-.
     Outside src and tests trees, a directory with pyvenv.cfg is an environment.
     Ordinary source subpackages named build, env, or site remain included.
-    Reject directory links instead of following aliases or possible cycles.
+    The function rejects directory links instead of following aliases or possible cycles.
     Contained file links are copied and hashed as their current file bytes.
     """
     root = workspace.resolve(strict=True)
@@ -185,8 +185,9 @@ def workspace_source_files(workspace: Path) -> tuple[Path, ...]:
 def copy_workspace_source(workspace: Path, destination: Path) -> Path:
     """Copy selected current bytes into a new source candidate outside the workspace.
 
-    Use the selection of ``workspace_source_files``. Preserve relative paths and file metadata.
-    Require a fresh destination so existing files cannot become untested candidate inputs.
+    The function uses the selection of ``workspace_source_files`` and preserves relative paths
+    and file metadata. It requires a fresh destination, so existing files cannot become
+    untested candidate inputs.
 
     Parameters
     ----------

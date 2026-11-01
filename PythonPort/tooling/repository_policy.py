@@ -1,7 +1,7 @@
 """Check declared build inputs and useful documentation diagnostics.
 
-Discover current workspace projects. Publication checks also inspect source licenses.
-Keep repository rules separate from numerical and other product behavior tests.
+The checks discover current workspace projects. Publication checks also inspect source
+licenses. Repository rules stay separate from numerical and other product behavior tests.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -58,7 +58,8 @@ def source_license_errors(root: Path, identifier: str) -> list[Diagnostic]:
 def metadata_errors(root: Path) -> list[Diagnostic]:
     """Return missing declared license files and package build inputs.
 
-    Resolve patterns in project metadata against the selected project directory.
+    The function resolves patterns in project metadata against the selected project
+    directory.
     A missing input can produce an incomplete distribution archive.
 
     Parameters
@@ -88,7 +89,8 @@ def check_repository(root: Path, *, publication: bool = False) -> list[Diagnosti
     """Return build and documentation errors for the selected workspace.
 
     If publication is selected, also check licenses in buildable source projects.
-    Read current metadata and authored documentation instead of stored inventories.
+    The function reads current metadata and authored documentation instead of stored
+    inventories.
     Runtime and installation lanes validate each project's declared Python support.
 
     Parameters

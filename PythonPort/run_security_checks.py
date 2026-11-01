@@ -12,7 +12,7 @@ The command runs three checks and fails when any of them fails:
 
 Without arguments, the scan covers the source of every workspace project, ``tooling``, and
 the root scripts, and the dependency audit runs. With file or folder arguments, only those
-paths are scanned and the dependency audit does not run, because the lock belongs to the
+paths are scanned. The dependency audit does not run, because the lock belongs to the
 workspace, not to the selected paths.
 
 Bandit's hard-coded password rules (B105, B106, and B107) match names that contain
@@ -140,8 +140,8 @@ def _dependency_audit() -> int:
     -------
     int
         uv's nonzero export status, or pip-audit's status after export succeeds.
-        Return one when uv is missing. A zero audit status describes the checked advisory
-        data only.
+        The status is one when uv is missing. A zero audit status describes the checked
+        advisory data only.
     """
     uv = shutil.which("uv")
     if uv is None:

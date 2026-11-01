@@ -1,6 +1,6 @@
 """Check local links, heading fragments, and text encoding in Python documentation.
 
-Run these source consistency rules in the local static-policy session.
+These source consistency rules run in the local static-policy session.
 The documentation is the authored Markdown in the workspace, such as READMEs and changelogs.
 Links and heading fragments follow the GitLab rendering of repository Markdown, because the
 repository is hosted on GitLab (gitlab.lrz.de).
@@ -25,9 +25,9 @@ PYTHON_ROOT = Path(__file__).resolve().parents[1]
 def _python_markdown(python_root: Path = PYTHON_ROOT) -> tuple[Path, ...]:
     """Return authored Markdown files from the Python workspace.
 
-    Use the shared workspace source policy to exclude generated outputs and environments.
-    Keep authored hidden documents and source namespaces selected by that policy.
-    This makes local checks and private candidate checks read the same documentation.
+    The function uses the shared workspace source policy to exclude generated outputs and
+    environments. It keeps authored hidden documents and source namespaces selected by that
+    policy. Local checks and private candidate checks therefore read the same documentation.
 
     Parameters
     ----------
@@ -38,7 +38,11 @@ def _python_markdown(python_root: Path = PYTHON_ROOT) -> tuple[Path, ...]:
     -------
     tuple[Path, ...]
         Authored Markdown paths selected by the workspace source policy.
-        Raise ValueError when that policy selects no Markdown files.
+
+    Raises
+    ------
+    ValueError
+        If that policy selects no Markdown files.
     """
 
     files = tuple(path for path in workspace_source_files(python_root) if path.suffix == ".md")
@@ -62,12 +66,12 @@ def _slug_base(heading: str) -> str:
 
     Notes
     -----
-    An anchor identifies a location within a document. A fragment after # in a link selects
-    that location. GitLab documents these steps ("Heading IDs and links"): convert the text
-    to lowercase; remove every character that is not a word character (letter, digit, or
-    underscore), a hyphen, or a space; replace each space with a hyphen; merge repeated
-    hyphens into one. GitLab also prefixes an anchor of digits only with ``anchor-``, so it
-    cannot collide with an issue reference.
+    An anchor identifies a location within a document. A fragment after # in a link selects that
+    location. GitLab documents these steps ("Heading IDs and links"). It converts the text to
+    lowercase and removes every character that is not a word character (letter, digit, or
+    underscore), a hyphen, or a space. It replaces each space with a hyphen and merges repeated
+    hyphens into one. GitLab also prefixes an anchor of digits only with ``anchor-``, so it cannot
+    collide with an issue reference.
     """
 
     value = re.sub(r"[^\w\- ]", "", heading.strip().lower())
@@ -79,7 +83,8 @@ class _RenderedMarkdown(HTMLParser):
     """Collect rendered links and headings outside literal code.
 
     Hypertext Markup Language (HTML) tags identify what the Markdown renderer displays.
-    Keep inline code text inside a real heading because that text contributes to its anchor.
+    The parser keeps inline code text inside a real heading, because that text contributes to
+    its anchor.
     """
 
     def __init__(self) -> None:
@@ -180,7 +185,11 @@ def _render_markdown(markdown: Path) -> _RenderedMarkdown:
     -------
     _RenderedMarkdown
         Parser containing the rendered link targets and heading texts.
-        Raise ValueError when the required Markdown renderer is unavailable.
+
+    Raises
+    ------
+    ValueError
+        If the required Markdown renderer is unavailable.
     """
     try:
         # The renderer has no inline types or required stub distribution.
@@ -275,9 +284,8 @@ def check_python_markdown_local_links_and_anchors_resolve(python_root: Path = PY
 def check_python_docs_are_utf8_without_known_mojibake(python_root: Path = PYTHON_ROOT) -> None:
     """Reject documentation containing known text-encoding corruption markers.
 
-    Read authored Markdown as Unicode Transformation Format, 8-bit (UTF-8), then check
-    the known
-    invalid sequences.
+    The function reads authored Markdown as Unicode Transformation Format, 8-bit (UTF-8),
+    then checks the known invalid sequences.
 
     Parameters
     ----------

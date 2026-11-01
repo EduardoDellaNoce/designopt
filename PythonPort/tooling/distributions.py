@@ -130,8 +130,9 @@ def matching_artifact_pairs(filenames: Iterable[str], projects: Iterable[str]) -
     Each pair contains one wheel and one source distribution with the same version.
     A wheel is a built Python installation archive. A source distribution contains build sources.
     Different projects can use independent versions.
-    Return false for duplicate archive kinds, foreign projects, or version mismatches.
-    Group archives by normalized project name so unrelated files cannot complete a pair.
+    The function returns false for duplicate archive kinds, foreign projects, or version
+    mismatches. It groups archives by normalized project name, so unrelated files cannot
+    complete a pair.
 
     Parameters
     ----------

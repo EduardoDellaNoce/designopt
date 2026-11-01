@@ -11,31 +11,36 @@ one script, such as an example, in the same way.
 
 The report keeps four totals per function and one per test:
 
-- inclusive time: the function is anywhere on the stack;
+- inclusive time: the function is anywhere on the stack.
 - self time: the function is the innermost Python frame. Time inside C code that the frame
-  called, such as a NumPy kernel, counts for that frame;
+  called, such as a NumPy kernel, counts for that frame.
 - owned time: the function is the innermost frame whose file lies in a ``src/designopt``
-  source tree. Library time counts for the DesignOpt function that called the library;
-- library-owner pairs: the innermost frame together with the DesignOpt function that owns it;
+  source tree. Library time counts for the DesignOpt function that called the library.
+- library-owner pairs: the innermost frame together with the DesignOpt function that owns it.
 - test time: the sampled time while each test runs.
 
 Limits: the sampler needs the global interpreter lock (GIL). The main thread gives the GIL to
-a waiting thread at its next switch point, usually after the requested interpreter switch
-interval (5 ms by default), or earlier when it calls code that releases the GIL, such as a
-file-system call. A sample is therefore taken late, and the time since the previous sample
-counts for the stack at that point. With the default interval, calls that release the GIL
-absorb the time of the Python code before them; in one run, a file-status call absorbed the
-time of a convex-hull loop. While it samples, the sampler therefore sets the switch interval
-to ``SWITCH_INTERVAL_SECONDS`` (0.1 ms), so a waiting sample usually needs about 0.1 ms
-instead of up to 5 ms. This reduces the bias; it sets no deadline, because the operating
-system can still delay the sampling thread. The interval applies to every Python thread of
-the process, so threads of the profiled code also switch more often, which can change their
-contention and timing. The sampler restores the former interval when the last running
-sampler stops. A long C call that holds the GIL still delays the next sample, and that sample
-charges the whole gap to the stack that it sees, usually the caller of that C call. Recursion
-counts a function once per sample. Other threads and child processes are not sampled. The
-totals describe cost; they set no pass or fail limit. For exact call counts, use a
-deterministic profiler such as ``cProfile``, which adds a fixed cost to every call.
+a waiting thread at its next switch point. This point usually comes after the requested
+interpreter switch interval (5 ms by default). It comes earlier when the main thread calls
+code that releases the GIL, such as a file-system call. A sample is therefore taken late, and
+the time since the previous sample counts for the stack at that point.
+
+With the default interval, calls that release the GIL absorb the time of the Python code
+before them. In one run, a file-status call absorbed the time of a convex-hull loop. While it
+samples, the sampler therefore sets the switch interval to ``SWITCH_INTERVAL_SECONDS``
+(0.1 ms). A waiting sample then usually needs about 0.1 ms instead of up to 5 ms. This
+reduces the bias. It sets no deadline, because the operating system can still delay the
+sampling thread.
+
+The interval applies to every Python thread of the process. Threads of the profiled code
+therefore also switch more often, which can change their contention and timing. The sampler
+restores the former interval when the last running sampler stops.
+
+A long C call that holds the GIL still delays the next sample. That sample charges the whole
+gap to the stack that it sees, usually the caller of that C call. Recursion counts a function
+once per sample. Other threads and child processes are not sampled. The totals describe cost;
+they set no pass or fail limit. For exact call counts, use a deterministic profiler such as
+``cProfile``, which adds a fixed cost to every call.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

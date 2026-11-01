@@ -1,6 +1,7 @@
 """Run selected DesignOpt Python behavior tests.
 
-Run pytest in a separate process (a subprocess) with private temporary folders. The root
+The runner starts pytest in a separate process (a subprocess) with private temporary folders.
+The root
 ``conftest.py`` loads the shared strict-skip policy and selects the noninteractive Agg
 plotting backend. The ``tests/conftest.py`` of each component that makes pyplot figures closes
 the figures that each test creates. The test output streams while the tests run.
@@ -18,8 +19,8 @@ folder, so each run keeps its own evidence. The runner prints report paths befor
 Folder discovery skips generated RESULTS, reports, and artifacts folders in any letter case.
 Optional coverage reports measure the
 exercised source without a pass or fail threshold. ``--sample-profile`` samples the Python
-stack of the test process and writes where the time goes (see ``tooling.sampling_profile``);
-while it samples, the requested interpreter switch interval is 0.1 ms instead of 5 ms.
+stack of the test process and writes where the time goes (see ``tooling.sampling_profile``).
+While it samples, the requested interpreter switch interval is 0.1 ms instead of 5 ms.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -247,11 +248,11 @@ def _pytest_environment(options: argparse.Namespace, base_temp: Path) -> dict[st
 def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, ...]:
     """Return the pytest command for the parsed runner options.
 
-    Translate test paths, private caches, the timing report, the sampling profile, coverage
-    outputs, and the skip policy into explicit arguments. JUnit is a test-report format in
-    Extensible Markup Language (XML). The root ``conftest.py`` registers the skip policy,
-    which defines ``--fail-on-skips``; the timing and profile plugins are registered here, so
-    they also work in strict runs, which remove ambient pytest options.
+    The function translates test paths, private caches, the timing report, the sampling
+    profile, coverage outputs, and the skip policy into explicit arguments. JUnit is a
+    test-report format in Extensible Markup Language (XML). The root ``conftest.py`` registers
+    the skip policy, which defines ``--fail-on-skips``. The timing and profile plugins are
+    registered here, so they also work in strict runs, which remove ambient pytest options.
 
     Parameters
     ----------

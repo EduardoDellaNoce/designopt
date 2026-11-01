@@ -1,6 +1,7 @@
 """Check style, types, build inputs, documentation, and dependency directions.
 
-Run each static checker on the current source, so uncommitted changes are included.
+The runner runs each static checker on the current source, so uncommitted changes are
+included.
 Each checker runs in its own process tree. Its output appears on the console while it runs
 and is also saved in ``logs/<check>.log`` below the artifact folder. The default artifact
 folder is a new ``.artifacts/YYYY-MM-DD-HH-MM-SS_local-quality`` folder for each run. The

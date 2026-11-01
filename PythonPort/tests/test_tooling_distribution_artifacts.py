@@ -1,6 +1,6 @@
 """Check archive identity, pair completeness, project discovery, and the source candidate.
 
-Use controlled filenames, source files, and project metadata to test the package rules.
+The tests use controlled filenames, source files, and project metadata to test the package rules.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -221,8 +221,8 @@ def test_candidate_snapshot_uses_current_and_added_source(tmp_path: Path) -> Non
 
     Notes
     -----
-    Filesystem selection copies current bytes without version-control metadata. Evaluate
-    copied functions so the test observes the candidate's usable behavior.
+    Filesystem selection copies current bytes without version-control metadata. The test
+    evaluates copied functions, so it observes the candidate's usable behavior.
 
     Regression: snapshots losing edits or added files, or sharing mutable source storage.
     """

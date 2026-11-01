@@ -1,7 +1,7 @@
 """Run the DesignOpt Python package checks locally and retain their reports.
 
 ``run_pre_release_checks.py`` calls ``main``. The run copies the current source into a
-private candidate folder, then runs each stage on that candidate in a fixed order:
+private candidate folder. It then runs each stage on that candidate in a fixed order:
 release metadata, the dependency lock, filesystem link support, source licenses, the base
 installation, the built archives, and the slow end-to-end tests. ``--release-support`` adds
 security, the selected Python runtimes, and the dependency-range edges. The first failing
@@ -15,14 +15,13 @@ artifact folder: the default is a new ``.artifacts/YYYY-MM-DD-HH-MM-SS_pre-relea
 and a folder that already holds a report is refused.
 The runner prints the artifact folder before it starts the stages.
 
-The report field ``package_checks_passed`` is true only when every required stage passed in
-release mode and ``distributions/`` holds exactly one wheel and one source archive of each
-distribution, with the same version. A skipped stage makes the run a diagnostic run, which
-cannot pass. ``support_qualified`` adds the support stages to that condition. The final
-report is written only after the private execution folder has been removed, so a cleanup
-failure cannot leave a passing report.
-The checks do not run the ordinary behavior test suite or the static quality checks; run
-those separately.
+The report field ``package_checks_passed`` is true only under two conditions. Every required stage
+passed in release mode. The folder ``distributions/`` holds exactly one wheel and one source archive
+of each distribution, with the same version. A skipped stage makes the run a diagnostic run, which
+cannot pass. ``support_qualified`` adds the support stages to that condition. The final report is
+written only after the private execution folder has been removed, so a cleanup failure cannot leave
+a passing report. The checks do not run the ordinary behavior test suite or the static quality
+checks; run those separately.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -128,8 +127,8 @@ class StageResult:
     status : str, optional
         ``passed``, ``failed``, ``timed_out``, ``skipped``, ``not_run``, ``cancelled``, or
         ``infrastructure_failed``. An infrastructure failure means that the stage tooling
-        failed, for example when the process cleanup could not confirm that every process
-        of the stage exited, or when the stage log could not keep the complete output; it
+        failed. Examples are a process cleanup that could not confirm that every process
+        of the stage exited, and a stage log that could not keep the complete output. It
         says nothing about the checked source.
     log_file : str or None, optional
         Complete stage log. None means no log is available.
@@ -230,8 +229,8 @@ class GateRun:
         Distribution names of the candidate. They are read before the private candidate
         copy is removed, because the archive verdict needs them.
     stop : tuple of int and str, or None
-        Exit status and message of a run that stopped early: an unknown stage name or a
-        stage that did not pass. None means that every selected stage passed; the final
+        Exit status and message of a run that stopped early. The cause is an unknown stage
+        name or a stage that did not pass. None means that every selected stage passed; the final
         report then decides the exit status.
     interruption : BaseException or None, optional
         Exception that interrupted a stage, such as cancellation (``KeyboardInterrupt``) or
@@ -409,10 +408,10 @@ def qualification_prerequisite_errors() -> list[str]:
 
     No inputs.
 
-    On Windows, check directory junctions and hard links. On Portable Operating System
-    Interface (POSIX) systems, check directory symbolic links. Use temporary paths and remove
-    them after inspection. Containment tests require these operating-system links, so missing
-    support fails qualification.
+    On Windows, the function checks directory junctions and hard links. On Portable Operating
+    System Interface (POSIX) systems, it checks directory symbolic links. It uses temporary
+    paths and removes them after inspection. Containment tests require these operating-system
+    links, so missing support fails qualification.
 
     Returns
     -------
@@ -734,8 +733,8 @@ def run_stage(
     The combined output goes through a pipe. A reader thread copies each piece to the
     console and to ``log_file`` as it arrives; this double copy is called a tee. Thus
     progress appears while the stage runs, and the log still holds the complete output.
-    The log is the evidence of the stage. If a log write fails, or the copy does not reach
-    the end of output within ``OUTPUT_DRAIN_SECONDS`` after the stage, the stage is an
+    The log is the evidence of the stage. A log write can fail. The copy can also miss the end
+    of output within ``OUTPUT_DRAIN_SECONDS`` after the stage. In both cases the stage is an
     infrastructure failure, even with exit status 0. A failed console write does not
     affect the result, because the copy into the log continues.
 
@@ -1033,8 +1032,8 @@ def are_package_checks_passed(
     Returns
     -------
     bool
-        True when each required stage occurs once and passed with status zero, and each
-        project has one wheel and one source archive of the same version.
+        True when each required stage occurs once and passed with status zero. The result also
+        requires that each project has one wheel and one source archive of the same version.
     """
 
     required_stages = tuple(stage for stage in stages if stage.required)
@@ -1202,8 +1201,8 @@ def write_report(
     projects : sequence of str
         Distribution names of the candidate. They define the complete archive set.
     terminal_failure : mapping of str to str or None, optional
-        Exception type and message of a failure after the stages ended, such as a failed
-        removal of the private execution folder. A report with a terminal failure cannot
+        Exception type and message of a failure after the stages ended. An example is a
+        failed removal of the private execution folder. A report with a terminal failure cannot
         pass. None means that no such failure occurred.
 
     Returns
@@ -1363,7 +1362,7 @@ def _finish_run(run: GateRun, report_file: Path) -> int:
     Returns
     -------
     int
-        The early-stop status when the run stopped; otherwise zero for a passed package
+        The early-stop status when the run stopped. Otherwise zero for a passed package
         check or a completed diagnostic run, and one when the archive set is incomplete.
 
     Raises
@@ -1409,12 +1408,12 @@ def _execute_gate(
 ) -> GateRun:
     """Run the selected stages in order and return the outcome for the final report.
 
-    Copy the source into a private candidate first, so that every stage checks the same bytes
-    even when the working tree changes during the run. Rewrite the progress report after
-    each stage. Read the candidate distribution names before the caller removes the private
-    folder that holds the candidate. An exception from a stage, including cancellation, is
-    recorded in the returned ``interruption`` instead of raised. Thus the caller removes the
-    private folder normally, writes the final report, and then raises the exception again.
+    The function copies the source into a private candidate first, so that every stage checks the
+    same bytes even when the working tree changes during the run. It rewrites the progress report
+    after each stage. It reads the candidate distribution names before the caller removes the
+    private folder that holds the candidate. An exception from a stage, including cancellation, is
+    recorded in the returned ``interruption`` instead of raised. Thus the caller removes the private
+    folder normally, writes the final report, and then raises the exception again.
 
     Parameters
     ----------

@@ -1,7 +1,7 @@
 """Reject incomplete test execution during strict qualification.
 
-Record skips during collection and execution, and retain call-phase test outcomes.
-Convert an otherwise successful incomplete run into a failure.
+The plugin records skips during collection and execution, and retains call-phase test
+outcomes. It converts an otherwise successful incomplete run into a failure.
 Collection can discover a test without executing its body. Call-phase outcomes establish execution.
 
 Collection discovers test modules and test functions before execution. A pytest plugin
@@ -78,9 +78,9 @@ class QualificationSkips:
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
         """Reject success when selected tests were skipped or never executed.
 
-        Preserve an existing execution error so the original failure remains visible.
-        Collection-only runs discover tests without producing call-phase outcomes.
-        Require those outcomes for each selected test in a strict behavior run.
+        The method preserves an existing execution error, so the original failure remains
+        visible. Collection-only runs discover tests without producing call-phase outcomes.
+        A strict behavior run requires those outcomes for each selected test.
 
         Parameters
         ----------
@@ -128,7 +128,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 def pytest_configure(config: pytest.Config) -> None:
     """Enable the skip policy for explicit strict runs or qualification environments.
 
-    Use one plugin so both entry paths apply the same completeness rule.
+    One plugin lets both entry paths apply the same completeness rule.
 
     A pytest plugin adds test-run behavior through functions called by pytest. This
     plugin enforces complete test execution.

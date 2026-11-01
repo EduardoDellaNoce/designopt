@@ -1,7 +1,7 @@
 """Discover workspace projects and validate their declared metadata.
 
-Use project metadata and source layout to select release, development, and qualification
-inputs.
+The module uses project metadata and source layout to select release, development, and
+qualification inputs.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -134,10 +134,9 @@ def discover_workspace(workspace: Path) -> tuple[WorkspaceProject, ...]:
 
     Notes
     -----
-    Read each existing project metadata file and derive its role, imports, tests, and
-    dependencies. Reject duplicate normalized distribution names to keep project
-    selection
-    unambiguous.
+    The function reads each existing project metadata file and derives its role, imports,
+    tests, and dependencies. It rejects duplicate normalized distribution names, which keeps
+    project selection unambiguous.
     """
     root = workspace.resolve()
     locations = [
