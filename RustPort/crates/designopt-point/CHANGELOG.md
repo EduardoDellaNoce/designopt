@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fix active-set QP false stalls. The working-set stationarity test now allows a rounding floor of `8*n*eps` times the
+  largest coordinate scale, and multipliers use Householder QR instead of the `nalgebra` singular-value decomposition.
+  Before, a coordinate with a tiny scale stopped the solver with `no_representable_progress` or `max_iterations`,
+  and nearly dependent rows could produce a wrong multiplier sign. Tolerances, limits, and the final KKT certificate do not change.
+
 - Add benchmark study `regime`, `output_names`, and `output_units` metadata without changing formulas or search limits.
   State the all-good regime explicitly for `Levy-2` and entries with unbounded response limits.
   Name the micro-actuator displacement and voltage columns with their physical units.

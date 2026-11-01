@@ -1035,3 +1035,69 @@ fn rounded_affine_origins_leave_real_unboundedness_unclassified() {
         assert!(result.unbounded_ray.is_none());
     }
 }
+
+/// Solve epigraph models whose second-to-last coordinate has a column near 1e-10.
+///
+/// Regression: the working-set test compared whole-vector rounding with that tiny coordinate scale, so
+/// it never reached the multiplier signs. The singular-value multiplier solve also lost the small
+/// singular direction of nearly dependent rows and returned a wrong sign.
+/// Both stopped the solve with `no_representable_progress` instead of the optimum.
+/// Domain: positive curvature, finite box on the design coordinates, free epigraph slack.
+#[test]
+fn quadratic_program_certifies_vertex_with_tiny_coordinate_column() {
+    let nearly_dependent = array![
+        [0.04, 6.6e-10, -1.0],
+        [-0.68, -3e-11, -1.0],
+        [0.97, -2.8e-10, -1.0]
+    ];
+    let tiny_scale = array![[3e-10, -1.0], [-6.6e-10, -1.0], [2.1e-10, -1.0]];
+    let cases = [
+        (nearly_dependent, array![0.06, 0.06, 0.06], 5e-9, -0.06),
+        (tiny_scale, array![0.03, 0.05, 0.03], 0.5, -0.03),
+    ];
+    for (matrix, rhs, quadratic, slack) in cases {
+        let n = matrix.ncols();
+        let mut lower = Array1::from_elem(n, -0.5);
+        let mut upper = Array1::from_elem(n, 0.5);
+        lower[n - 1] = f64::NEG_INFINITY;
+        upper[n - 1] = f64::INFINITY;
+        let mut linear = Array1::zeros(n);
+        linear[n - 1] = 1.0;
+        let mut program = QuadraticProgram::new(
+            ndarray::Array2::from_diag_elem(n, quadratic),
+            linear,
+            ProgramBounds::new(lower, upper).unwrap(),
+        )
+        .unwrap();
+        program.constraints = LinearConstraints::new(
+            matrix,
+            rhs,
+            ndarray::Array2::zeros((0, n)),
+            Array1::zeros(0),
+        )
+        .unwrap();
+        let result = solve_quadratic_program(
+            &program,
+            Array1::zeros(n).view(),
+            &ActiveSetOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            result.status,
+            OptimizationStatus::Optimal,
+            "{}",
+            result.message
+        );
+        assert!(result.success);
+        assert!((result.point[n - 1] - slack).abs() < 1e-8);
+        assert!(
+            result
+                .inequality_multipliers
+                .iter()
+                .all(|value| *value >= 0.0)
+        );
+        // Slack stationarity: 1 + 2*q*s equals the sum of the multipliers.
+        let multiplier_sum: f64 = result.inequality_multipliers.iter().sum();
+        assert!((multiplier_sum - (1.0 + 2.0 * quadratic * slack)).abs() < 1e-6);
+    }
+}

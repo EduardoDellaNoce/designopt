@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### UAV seed repair
+
+- `repair_seed` now uses damped BFGS curvature and Armijo backtracking with sufficient-decrease fraction 1e-4.
+  `SeedRepairOptions` gains `line_search`. SciPy SLSQP uses the same kinds of step.
+  With the catalogue in `designopt-applications/data/quadrotor_catalogues`, all five stored starts now qualify. Before, none qualified.
+  Shared SQP defaults do not change.
+
 ### Rust audit remediation: examples
 
 - Add `application_xray_stored_data` (default 50000 rows), `data_to_model_to_solution_space`, `inspect_optimization_decisions`,

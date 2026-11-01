@@ -833,7 +833,7 @@ pub fn solve_quadratic_program(
             }
         };
         // Smallness requests a KKT check. It cannot discard a represented nonstationary step.
-        let multipliers = solve_multipliers(&w, &gradient, options.rank_tolerance);
+        let multipliers = solve_multipliers(&w, &gradient);
         let direction_small = multipliers.as_ref().is_some_and(|multipliers| {
             quadratic_stationary(
                 &h,
@@ -976,7 +976,7 @@ pub fn solve_quadratic_program(
                 // A strict coordinate-scale gate can fail on multiplier-solve roundoff even with no tangent freedom.
                 // Qualify this accepted endpoint with the same independent original-model tests used for small steps.
                 // Do not widen the coordinate gate or discard a representable nonstationary displacement.
-                if let Some(values) = solve_multipliers(&w, &gradient, options.rank_tolerance) {
+                if let Some(values) = solve_multipliers(&w, &gradient) {
                     let mut lambda = DVector::zeros(model.a.nrows());
                     let mut nu = DVector::zeros(model.e.nrows());
                     for (k, &i) in equality_rows.iter().enumerate() {
@@ -1063,7 +1063,7 @@ pub fn solve_quadratic_program(
     if result.status != OptimizationStatus::Optimal {
         let gradient = &h * &x + &c;
         let w = working_matrix(&model, &equality_rows, &active);
-        if let Some(values) = solve_multipliers(&w, &gradient, options.rank_tolerance) {
+        if let Some(values) = solve_multipliers(&w, &gradient) {
             let mut lambda = DVector::zeros(model.a.nrows());
             let mut nu = DVector::zeros(model.e.nrows());
             for (k, &i) in equality_rows.iter().enumerate() {
@@ -2432,6 +2432,10 @@ fn null_space(matrix: &DMatrix<f64>, tolerance: f64) -> DMatrix<f64> {
 }
 
 /// Test relative quadratic stationarity and step size in each finite coordinate.
+/// Each coordinate test also allows whole-vector rounding, because a coordinate with a tiny local
+/// scale cannot resolve its own terms below the error of the orthogonal solves.
+/// The floor is about `8*n*eps` of the largest scale, far below `tolerance`.
+/// A passed test only requests the multiplier and original-model checks, so it certifies nothing alone.
 /// Return false for a recession direction or unresolved arithmetic. Multiplier signs are checked separately.
 #[allow(
     clippy::too_many_arguments,
@@ -2450,25 +2454,39 @@ fn quadratic_stationary(
     if ray {
         return false;
     }
+    let n = point.len();
     let residual = hessian * point + linear + working.transpose() * multipliers;
-    (0..point.len()).all(|j| {
-        let scale = (0..point.len())
-            .map(|k| hessian[(j, k)].abs() * point[k].abs())
-            .sum::<f64>()
-            + linear[j].abs()
-            + (0..working.nrows())
-                .map(|i| working[(i, j)].abs() * multipliers[i].abs())
-                .sum::<f64>();
-        let coordinate = if hessian[(j, j)] > 0.0 {
-            point[j].abs().max(scale / hessian[(j, j)])
-        } else {
-            point[j].abs()
-        };
+    let scales: Vec<f64> = (0..n)
+        .map(|j| {
+            (0..n)
+                .map(|k| hessian[(j, k)].abs() * point[k].abs())
+                .sum::<f64>()
+                + linear[j].abs()
+                + (0..working.nrows())
+                    .map(|i| working[(i, j)].abs() * multipliers[i].abs())
+                    .sum::<f64>()
+        })
+        .collect();
+    let coordinates: Vec<f64> = (0..n)
+        .map(|j| {
+            if hessian[(j, j)] > 0.0 {
+                point[j].abs().max(scales[j] / hessian[(j, j)])
+            } else {
+                point[j].abs()
+            }
+        })
+        .collect();
+    // The orthogonal multiplier and tangent solves have errors relative to the whole vector.
+    // A coordinate with a tiny local scale cannot resolve its own terms below that level.
+    let roundoff = 8.0 * n as f64 * f64::EPSILON;
+    let largest_scale = max_abs(scales.iter().copied());
+    let largest_coordinate = max_abs(coordinates.iter().copied());
+    (0..n).all(|j| {
         residual[j].is_finite()
-            && scale.is_finite()
-            && coordinate.is_finite()
-            && residual[j].abs() <= tolerance * scale
-            && direction[j].abs() <= tolerance * coordinate
+            && scales[j].is_finite()
+            && coordinates[j].is_finite()
+            && residual[j].abs() <= tolerance * scales[j] + roundoff * largest_scale
+            && direction[j].abs() <= tolerance * coordinates[j] + roundoff * largest_coordinate
     })
 }
 
@@ -2595,18 +2613,19 @@ fn tangent_direction(
     }
 }
 
-/// Solve `Wᵀ multipliers = -gradient` by singular-value decomposition; dependent rows are allowed.
-fn solve_multipliers(
-    w: &DMatrix<f64>,
-    gradient: &DVector<f64>,
-    tolerance: f64,
-) -> Option<DVector<f64>> {
+/// Solve `Wᵀ multipliers = -gradient` in the least-squares sense by Householder QR.
+///
+/// The working set has independent rows by construction, so `Wᵀ` has full column rank.
+/// QR is backward stable on nearly dependent rows, and multiplier signs decide row releases.
+/// Return None when a pivot is exactly zero or a multiplier is not finite.
+fn solve_multipliers(w: &DMatrix<f64>, gradient: &DVector<f64>) -> Option<DVector<f64>> {
     if w.nrows() == 0 {
         return Some(DVector::zeros(0));
     }
-    let svd = w.transpose().svd(true, true);
-    let cutoff = tolerance * svd.singular_values.max();
-    let values = svd.solve(&(-gradient), cutoff).ok()?;
+    let factor = w.transpose().qr();
+    let values = factor
+        .r()
+        .solve_upper_triangular(&(factor.q().transpose() * -gradient))?;
     values.iter().all(|v| v.is_finite()).then_some(values)
 }
 

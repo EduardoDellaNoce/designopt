@@ -13,12 +13,13 @@ use designopt_core::{
     DeficitConversionPolicy, DesignBox, DesignEvaluation, DesignOptError, Result,
     measure_to_deficit,
 };
-use designopt_point::PointBounds;
 use designopt_point::constrained::{
-    ConstrainedOptimizationResult, ConstraintResiduals, ConstraintTolerances,
+    ConstrainedCallbacks, ConstrainedOptimizationResult, ConstraintResiduals, ConstraintTolerances,
     DEFAULT_CONSTRAINT_TOLERANCE, NonlinearConstraints, SequentialOptions,
-    sequential_quadratic_programming,
+    sequential_quadratic_programming_with_callbacks,
 };
+use designopt_point::line_search::{BacktrackingOptions, backtracking_search};
+use designopt_point::{LineSearchResult, Objective, PointBounds};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice, array};
 
 /// Bounds, requirements, payloads, and unqualified stored starts for five quadrotor products.
@@ -255,19 +256,30 @@ pub struct SeedRepair {
 /// Native sequential quadratic programming (SQP) controls for the scaled phase I repair.
 #[derive(Debug, Clone)]
 pub struct SeedRepairOptions {
-    /// Native solver settings. Default total outer iteration limit is 60, matching the target work policy.
+    /// Native solver settings. Default: 60 outer iterations and damped BFGS curvature.
+    /// The repair ignores `line_search_options`, because `line_search` selects its steps.
     pub solver: SequentialOptions,
+    /// Armijo backtracking controls for the merit search along each SQP direction.
+    /// Default: native backtracking with sufficient-decrease fraction 1e-4.
+    pub line_search: BacktrackingOptions,
     /// Nonnegative solver constraint tolerance. Final seed qualification always uses zero tolerance.
     pub constraint_tolerance: f64,
 }
 
 impl Default for SeedRepairOptions {
-    /// Return 60 native SQP iterations with a `DEFAULT_CONSTRAINT_TOLERANCE` (1e-6) solver tolerance and retained native diagnostics.
+    /// Return 60 SQP iterations, damped BFGS curvature from the identity matrix, Armijo backtracking
+    /// with sufficient-decrease fraction 1e-4, a `DEFAULT_CONSTRAINT_TOLERANCE` (1e-6) solver tolerance,
+    /// and retained native diagnostics.
     fn default() -> Self {
         let mut solver = SequentialOptions::default();
         solver.common.max_iterations = 60;
+        solver.use_bfgs = true;
         Self {
             solver,
+            line_search: BacktrackingOptions {
+                sufficient_decrease_fraction: 1e-4,
+                ..Default::default()
+            },
             constraint_tolerance: DEFAULT_CONSTRAINT_TOLERANCE,
         }
     }
@@ -277,8 +289,16 @@ impl Default for SeedRepairOptions {
 /// Clip the start to the finite positive-width design box, scale x to `[0,1]`, and leave s genuinely unbounded.
 /// Return physical coordinates, solver slack, complete native result, and actual repair model-row count.
 /// Cache consecutive identical x values. Objective and slack changes need no repeated physical model call.
-/// This local SQP method differs from Python SLSQP; equal iteration limits do not imply equal evaluation counts or quality.
-/// The caller must independently check raw deficits and bounds regardless of solver status.
+///
+/// The repair uses damped BFGS curvature and Armijo backtracking on the exact-penalty merit.
+/// SciPy SLSQP, the repair solver of the Python reference, uses the same two kinds of step.
+/// The shared SQP defaults use finite-difference Hessians and golden-section merit minimization.
+/// On the stored UAV starts those defaults take about 400 model rows per iteration and qualify fewer products.
+/// This repair takes about 60 model rows per iteration. The choice belongs to this repair only.
+/// The sufficient-decrease fraction 1e-4 is the value of the native limited-memory BFGS line search.
+/// A larger fraction rejected the steps of the Spot-sprayer start, whose merit decreases slowly along the step.
+/// This local method differs from SLSQP in detail, so equal iteration limits do not imply equal
+/// evaluation counts or quality. The caller must independently check raw deficits and bounds regardless of solver status.
 pub fn repair_seed(
     evaluator: &mut dyn UavSeedEvaluator,
     start: ArrayView1<'_, f64>,
@@ -341,12 +361,34 @@ pub fn repair_seed(
             &mut residuals,
             ConstraintTolerances::uniform(initial_deficits.len(), 0, options.constraint_tolerance)?,
         )?;
-        sequential_quadratic_programming(
+        let mut backtracking = |merit: &mut dyn Objective,
+                                origin: ArrayView1<'_, f64>,
+                                direction: ArrayView1<'_, f64>,
+                                maximum_step: f64|
+         -> Result<LineSearchResult> {
+            backtracking_search(
+                merit,
+                origin,
+                direction,
+                maximum_step,
+                Some(&solver_bounds),
+                None,
+                &options.line_search,
+                None,
+            )
+            .map(Into::into)
+        };
+        let mut callbacks = ConstrainedCallbacks {
+            line_search: Some(&mut backtracking),
+            ..Default::default()
+        };
+        sequential_quadratic_programming_with_callbacks(
             &mut objective,
             point.view(),
             &solver_bounds,
             &mut constraints,
             &options.solver,
+            &mut callbacks,
             None,
         )?
     };
@@ -397,7 +439,7 @@ pub struct UavSeedSearchOptions {
 }
 
 impl UavSeedSearchOptions {
-    /// Validate a positive seed target and store the start budget. Default repair uses 60 native SQP iterations.
+    /// Validate a positive seed target and store the start budget. Default repair uses 60 native BFGS SQP iterations.
     pub fn new(maximum_attempts: usize, number_seeds: usize) -> Result<Self> {
         if number_seeds == 0 {
             return Err(DesignOptError::InvalidInput(

@@ -133,7 +133,11 @@ The best candidate can remain unqualified. Model-rejection deficits never become
 The repair scales physical coordinates to `[0,1]` and minimizes an unbounded slack variable `s`.
 Its constraints are `g_i(x)-s<=0` for every bridged deficit.
 The native method uses sequential quadratic programming with at most 60 iterations by default.
-The Python target uses SLSQP. Equal iteration limits do not imply equal model counts or repair quality.
+It uses damped BFGS curvature and Armijo backtracking on the merit, with sufficient-decrease fraction 1e-4.
+Python uses SLSQP, which takes the same kinds of step.
+Equal iteration limits do not imply equal model counts or repair quality.
+On the stored starts, the shared SQP defaults take about 400 model rows per iteration and qualify fewer products.
+The repair takes about 60 model rows per iteration.
 The native result and actual model-row counts remain available for inspection.
 Consecutive identical design rows reuse the last physical evaluation.
 

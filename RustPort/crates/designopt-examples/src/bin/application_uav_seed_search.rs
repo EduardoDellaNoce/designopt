@@ -11,7 +11,7 @@ use designopt_examples::uav_seed_search::{
 };
 use ndarray::{Axis, Slice};
 
-/// Check each product's stored start, apply at most 60 local SQP iterations when it fails, and report independent qualification.
+/// Check each product's stored start, apply at most 60 local BFGS SQP iterations when it fails, and report independent qualification.
 /// A missing seed is an incomplete local search, not proof of infeasibility. All model units follow the component guide.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut arguments = std::env::args_os().skip(1);

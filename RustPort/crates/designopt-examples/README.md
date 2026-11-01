@@ -282,13 +282,13 @@ The sampled crash search and analytic geometry remain separate evidence.
 `application_uav_seed_search` needs the explicit `catalogue-io` feature and a caller-supplied catalogue folder.
 The folder holds the five component facet files that the `designopt-applications` README describes.
 Stored starts are candidates. Every accepted seed receives a fresh finite-coordinate, exact-bound, and original-deficit check.
-Failed starts can use a native sequential quadratic phase-I repair, defaulting to 60 iterations.
+Failed starts can use a native sequential quadratic phase-I repair, defaulting to 60 iterations, damped BFGS curvature, and Armijo backtracking.
 The slack coordinate uses truly unbounded point bounds.
 Solver success alone never qualifies a seed. Signed-infinite rejection is converted only for solver guidance.
-Native SQP differs from Python SLSQP, so equal iteration limits do not imply equal work or repair quality.
+The native SQP method differs in detail from the SciPy SLSQP solver of the Python package, so equal iteration limits do not imply equal work or repair quality.
 This example implements seed qualification and repair only.
 `application_uav_product_family` adds box search for each product and a search for shared designs. It needs the same catalogue arguments.
-With the catalogue in `designopt-applications/data/quadrotor_catalogues`, the native repair does not yet qualify a stored start. Its solver reports an SQP subproblem failure. The product-family example then leaves each product out and says so.
+With the catalogue in `designopt-applications/data/quadrotor_catalogues`, the native repair qualifies all five stored starts. The solver usually stops with `no_feasible_step` or `stalled`. The independent check, not the solver status, qualifies each seed.
 See [engineering_applications.md](engineering_applications.md) for units, interfaces, and remaining data-dependent qualification.
 
 ## Read numerical result signals

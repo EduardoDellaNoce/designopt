@@ -298,7 +298,7 @@ The algorithm follows these steps:
 6. At a small tangent step, solve for working-set constraint multipliers and check stationarity.
 7. Release an inequality with a negative multiplier, or check original-model optimality evidence.
 
-Dependent equalities are allowed. Rank-deficient quadratic curvature is allowed.
+Dependent equalities are allowed: the solver keeps an independent subset. Rank-deficient quadratic curvature is allowed.
 A flat objective direction can leave several optimal solutions.
 A flat descending direction can establish unboundedness when no inequality blocks it.
 An unreliable rank calculation, inconsistent blocker, or failed certificate returns a numerical failure.
@@ -313,9 +313,8 @@ Rounding of only the shortened step `x + alpha * direction` does not establish s
 The existing coordinate-scale multiplier test must find no active inequality that requires release.
 A failed guard or complete evidence check still returns `NoRepresentableProgress`.
 This endpoint qualification adds no completed step or history record.
-The coordinate-scale stopping checks and all tolerance values stay unchanged.
 A full-rank working set can leave no tangent freedom while its computed multipliers retain rounding residuals.
-The complete evidence check can qualify that endpoint without weakening the coordinate-scale gate or discarding a representable step.
+The complete evidence check can qualify that endpoint without discarding a representable step.
 
 The solver does not infer a recession direction from small relative curvature.
 Any strictly positive curvature eventually makes the quadratic increase along a sufficiently long ray.
@@ -351,6 +350,13 @@ A failed preparation keeps the clipped supplied design. `initial_point` stores t
 
 QP stationarity and multiplier-release checks use each coordinate's defining term magnitudes.
 A large derivative normal to an equality cannot hide a material negative multiplier in another coordinate.
+The stationarity check also allows a rounding floor of `8*n*eps` times the largest coordinate scale.
+The multiplier and tangent solves have errors relative to the whole vector.
+Without the floor, a coordinate with a tiny scale or a value near zero can never pass.
+The solver then never reads the multiplier signs. It stops at the iteration limit or with `NoRepresentableProgress`.
+The floor only requests the multiplier and original-model checks, so it weakens no certificate.
+Working-set multipliers use Householder QR, because the working set has independent rows.
+The singular-value decomposition of `nalgebra` lost accuracy on nearly dependent rows and gave a wrong multiplier sign.
 A projection-rounding allowance removes unresolved cancellation in the tangent gradient.
 It does not weaken the separate exact recession certificate.
 Before committing a trial, the solver checks finite coordinates and scaled original-model primal feasibility.
