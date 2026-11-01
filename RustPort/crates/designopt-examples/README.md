@@ -263,8 +263,10 @@ Box, planar, and corner studies retain full geometry-search defaults and disable
 Validation uses the shared conditional purity estimator. Missing measure remains unavailable.
 Increase integration resolution to assess quadrature error; equal settings do not establish identical search results.
 
-`car_crash_feasible_geometry` derives a closed triangle or quadrilateral in force space.
+`car_crash_good_geometry` derives a closed triangle or quadrilateral in force space.
+Good designs satisfy every performance requirement. This model has no physical feasibility requirement.
 It maximizes the inscribed axis-aligned box area over two quadratic intervals.
+The `CrashGoodGeometry` result contains the polygon and box. It does not choose a center or initial design.
 The acceleration bound must exceed `E/(stroke1+stroke2)`; equality leaves zero area and is rejected.
 The sampled crash search and analytic geometry remain separate evidence.
 

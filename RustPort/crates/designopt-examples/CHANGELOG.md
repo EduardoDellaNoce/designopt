@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Rename the analytic crash helper and record to `car_crash_good_geometry` and `CrashGoodGeometry`.
+  Their region satisfies performance requirements; the model has no physical feasibility requirement.
+  Remove the derived center seed. Callers choose their initial design independently.
+  Preserve the force polygon and largest-box arithmetic.
+
 ### Observations and engineering applications
 
 - Retain exact Bayesian selected-observation identity, optional newest-row fitting windows, productive model evidence,

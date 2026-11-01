@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_xray::{EvaluatorRegistry, MeasureResponse, MeasuresEvaluator};
-use ndarray::{Array1, Array2, ArrayView2, array};
+use ndarray::{Array2, ArrayView2, array};
 
 use crate::crash_measures;
 
@@ -50,18 +50,17 @@ pub fn crash_registry() -> designopt_xray::Result<EvaluatorRegistry> {
     Ok(registry)
 }
 
-/// Analytic feasible force polygon and largest axis-aligned box for the two-force crash model.
+/// Analytic good-force polygon and largest axis-aligned box for the two-force crash model.
+/// Good designs satisfy the performance requirements. This model has no physical feasibility requirement.
 #[derive(Debug, Clone)]
-pub struct CrashFeasibleGeometry {
+pub struct CrashGoodGeometry {
     /// Closed force vertices in newtons. Four rows describe a triangle; five describe a quadrilateral.
     pub polygon: Array2<f64>,
     /// Inclusive force bounds in newtons, with F1 first and F2 second.
     pub bounds: DesignBox,
-    /// Center of the largest box, a feasible interior seed in newtons.
-    pub seed: Array1<f64>,
 }
 
-/// Return the analytic feasible force region, its largest box, and its center seed.
+/// Return the analytic good-force region and its largest box, without choosing an initial design.
 /// `system_parameters` is `[mass kg, stroke1 m, stroke2 m, impact_speed m/s]`.
 /// Mass and strokes must be positive finite values; speed must be finite and nonnegative.
 /// `maximum_acceleration` is positive and finite, in metres per second squared.
@@ -72,10 +71,10 @@ pub struct CrashFeasibleGeometry {
 /// Force order and acceleration require `0<=F1<=F2<=M`, with `M=m*maximum_acceleration`.
 /// A largest box has lower corner `(l,u)` and upper corner `(u,M)`.
 /// On the energy boundary, `l=max(0,(E-d2*u)/d1)`. Maximize `(u-l)*(M-u)` on both quadratic intervals.
-pub fn car_crash_feasible_geometry(
+pub fn car_crash_good_geometry(
     system_parameters: [f64; 4],
     maximum_acceleration: f64,
-) -> Result<CrashFeasibleGeometry> {
+) -> Result<CrashGoodGeometry> {
     let [mass, stroke1, stroke2, speed] = system_parameters;
     if system_parameters.iter().any(|value| !value.is_finite())
         || mass <= 0.0
@@ -100,7 +99,7 @@ pub fn car_crash_feasible_geometry(
     let equal_force = energy / (stroke1 + stroke2);
     if maximum_force <= equal_force {
         return Err(DesignOptError::InvalidInput(
-            "crash feasible region is empty: acceleration limit cannot absorb the energy".into(),
+            "crash good region is empty: acceleration limit cannot absorb the energy".into(),
         ));
     }
     // Step 2: intersect the energy line with F2=M or F1=0, then close the polygon.
@@ -146,10 +145,5 @@ pub fn car_crash_feasible_geometry(
         array![lower_force1, split_force],
         array![split_force, maximum_force],
     )?;
-    let seed = bounds.lower() * 0.5 + bounds.upper() * 0.5;
-    Ok(CrashFeasibleGeometry {
-        polygon,
-        bounds,
-        seed,
-    })
+    Ok(CrashGoodGeometry { polygon, bounds })
 }

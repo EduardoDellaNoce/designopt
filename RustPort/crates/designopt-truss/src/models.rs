@@ -451,6 +451,12 @@ pub fn evaluate_movable_node_truss_with_options(
         .as_ref()
         .map(|values| values.expand(elements, "moments_of_inertia"))
         .transpose()?;
+    // Materials are fixed across this batch. Each accepted geometry supplies only its lengths.
+    let euler_numerator = moments.as_ref().map(|moments| {
+        Array1::from_shape_fn(elements, |element| {
+            PI * PI * moduli[element] * moments[element]
+        })
+    });
     let all_names = truss_performance_names(definition, false);
     let names: Vec<String> = all_names
         .into_iter()
@@ -497,11 +503,10 @@ pub fn evaluate_movable_node_truss_with_options(
                 );
             }
             measures.extend(response.stress.iter().map(|value| value.abs()));
-            if let Some(moments) = &moments {
+            if let Some(numerator) = &euler_numerator {
                 for element in 0..elements {
                     let length = geometry.lengths()[element];
-                    let euler_load =
-                        PI * PI * moduli[element] * moments[element] / (length * length);
+                    let euler_load = numerator[element] / (length * length);
                     require_positive_response(euler_load, "Euler buckling load")?;
                     measures.push((-response.axial_force[element]).max(0.0) / euler_load);
                 }

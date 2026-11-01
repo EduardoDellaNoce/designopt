@@ -360,12 +360,13 @@ pub struct TrussAnalysisOptions {
     pub keep_diagnostics: bool,
 }
 
-/// Identifies whether the inverse one-norm used every basis vector or deterministic probes.
+/// Identifies whether an inverse one-norm used every basis vector or selected probes.
+/// The native truss analysis returns `ExactOneNorm` at every supported dimension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum ConditionEstimateKind {
-    /// At most 32 free coordinates; the one-norm is exact up to rounding.
+    /// Every inverse column contributes; the one-norm is exact up to rounding.
     ExactOneNorm,
-    /// Larger systems use fixed unit-one-norm probes; the estimate is a lower bound.
+    /// Selected unit-one-norm probes give a lower bound, rather than an exact norm.
     DeterministicLowerBound,
 }
 
@@ -405,7 +406,7 @@ pub struct TrussResult {
     pub strain: Array1<f64>,
     /// Tensile-positive element stress in force-per-area units.
     pub stress: Array1<f64>,
-    /// Estimated unscaled stiffness one-norm condition number; one for no free coordinates.
+    /// Unscaled stiffness one-norm condition number, exact up to rounding; one for no free coordinates.
     pub conditioning_estimate: f64,
     /// Interpretation of `conditioning_estimate`.
     pub condition_estimate_kind: ConditionEstimateKind,
@@ -434,6 +435,8 @@ pub fn analyze_truss(
 /// Each bar contributes `k = E*A/L` and `k c^T c`, with projection `c = [-d, d]`.
 /// Partition prescribed and free coordinates to solve `K_ff u_f = f_f - K_fp u_p`.
 /// Diagonal scaling balances the free equations. Sparse Cholesky factors the positive-definite system.
+/// Every inverse column gives exact one-norm conditions before and after scaling, up to rounding.
+/// A scaled condition above `1/f64::EPSILON` rejects a response that rounding can decide.
 /// One iterative-refinement correction reduces the residual using the same factors.
 /// Both stiffness equations and recovered bar forces must satisfy a componentwise error of `1e-8`.
 /// No dense fallback, diagonal regularization, Python, or external numerical solver is used.
@@ -541,6 +544,20 @@ pub fn analyze_truss_with_options(
             LltError::Numeric(_) => TrussError::DesignRejected("free stiffness is not numerically positive definite; check supports and mechanisms".into()),
             LltError::Generic(error) => TrussError::Numerical(format!("sparse Cholesky backend: {error:?}")),
         })?;
+        let (scaled_condition, unscaled_condition) =
+            condition_numbers(&stiffness, &scaled, &scale, &factor);
+        if !scaled_condition.is_finite() || scaled_condition > 1.0 / f64::EPSILON {
+            return Err(TrussError::DesignRejected(
+                "scaled free stiffness is numerically singular; rounding decides the response"
+                    .into(),
+            ));
+        }
+        if !unscaled_condition.is_finite() {
+            return Err(TrussError::Numerical(
+                "stiffness condition number is not finite".into(),
+            ));
+        }
+        conditioning_estimate = unscaled_condition;
         let mut scaled_solution = factor_solve(&factor, &scaled_rhs)?;
         let image = sparse_action(&scaled, &scaled_solution, false);
         let residual: Vec<f64> = scaled_rhs
@@ -559,7 +576,6 @@ pub fn analyze_truss_with_options(
                 "stiffness solve did not satisfy equilibrium".into(),
             ));
         }
-        conditioning_estimate = condition_estimate(&stiffness, &scale, &factor)?;
         for (index, global) in free.iter().copied().enumerate() {
             displacement[global] = scaled_solution[index] / scale[index];
         }
@@ -644,11 +660,7 @@ pub fn analyze_truss_with_options(
         stress,
         strain,
         conditioning_estimate,
-        condition_estimate_kind: if free.len() <= 32 {
-            ConditionEstimateKind::ExactOneNorm
-        } else {
-            ConditionEstimateKind::DeterministicLowerBound
-        },
+        condition_estimate_kind: ConditionEstimateKind::ExactOneNorm,
         conditioning_warning: conditioning_estimate > 1e12,
         equilibrium_backward_error: stiffness_error.max(recovered_error),
         diagnostics: options.keep_diagnostics.then(|| TrussDiagnostics {
@@ -1035,13 +1047,20 @@ fn relative_residual(residual: f64, denominator: f64) -> f64 {
     }
 }
 
-/// Estimate unscaled stiffness sensitivity using existing factors, without forming an inverse.
-/// Use every basis vector through size 32; otherwise use five Hager steps and an alternating probe.
-fn condition_estimate(
+/// Return scaled and unscaled stiffness one-norm conditions using the existing Cholesky factor.
+///
+/// `matrix` is finite positive-definite free stiffness. `scaled` is its diagonal equilibration.
+/// `scale` holds the positive square-root diagonal of `matrix`. The factor solves `scaled` systems.
+/// Return the two nonnegative conditions, or infinity when an inverse column leaves the finite range.
+/// Blocks of at most 64 unit columns bound storage without omitting any inverse column.
+/// The largest absolute column sum is the one-norm, so all columns give its exact value up to rounding.
+/// Uniform normalization of unscaled stiffness prevents engineering-unit changes from overflowing an otherwise usable inverse.
+fn condition_numbers(
     matrix: &SparseColMat<usize, f64>,
+    scaled: &SparseColMat<usize, f64>,
     scale: &[f64],
     factor: &Llt<usize, f64>,
-) -> TrussAnalysisResult<f64> {
+) -> (f64, f64) {
     let normalization = matrix
         .val()
         .iter()
@@ -1050,20 +1069,6 @@ fn condition_estimate(
         .iter()
         .map(|value| value / normalization.sqrt())
         .collect();
-    let inverse_action = |point: &[f64]| -> TrussAnalysisResult<Vec<f64>> {
-        let scaled: Vec<f64> = point
-            .iter()
-            .zip(&diagnostic_scale)
-            .map(|(value, scale)| value / scale)
-            .collect();
-        require_finite(&scaled, "condition probe")?;
-        let mut image = factor_solve(factor, &scaled)?;
-        for (value, scale) in image.iter_mut().zip(&diagnostic_scale) {
-            *value /= scale;
-        }
-        require_finite(&image, "inverse condition probe")?;
-        Ok(image)
-    };
     let dimension = matrix.ncols();
     let matrix_norm = (0..dimension)
         .map(|column| {
@@ -1072,58 +1077,41 @@ fn condition_estimate(
                 .sum::<f64>()
         })
         .fold(0.0_f64, f64::max);
-    let mut estimate = 0.0_f64;
-    let mut point = vec![0.0; dimension];
-    if dimension <= 32 {
-        for index in 0..dimension {
-            point.fill(0.0);
-            point[index] = 1.0;
-            estimate = estimate.max(
-                inverse_action(&point)?
-                    .iter()
-                    .map(|value| value.abs())
-                    .sum(),
-            );
-        }
-    } else {
-        point.fill(1.0 / dimension as f64);
-        let mut previous = usize::MAX;
-        for _ in 0..5 {
-            let image = inverse_action(&point)?;
-            estimate = estimate.max(image.iter().map(|value| value.abs()).sum());
-            let signs: Vec<f64> = image
-                .iter()
-                .map(|value| if *value >= 0.0 { 1.0 } else { -1.0 })
-                .collect();
-            let dual = inverse_action(&signs)?;
-            let index = (0..dimension)
-                .max_by(|first, second| dual[*first].abs().total_cmp(&dual[*second].abs()))
-                .expect("free dimension is positive");
-            if index == previous {
-                break;
-            }
-            previous = index;
-            point.fill(0.0);
-            point[index] = 1.0;
-        }
-        for (index, value) in point.iter_mut().enumerate() {
-            *value = if index % 2 == 0 { 1.0 } else { -1.0 };
-        }
-        estimate = estimate.max(
-            inverse_action(&point)?
-                .iter()
-                .map(|value| value.abs())
+    let scaled_norm = (0..dimension)
+        .map(|column| {
+            (scaled.col_ptr()[column]..scaled.col_ptr()[column + 1])
+                .map(|index| scaled.val()[index].abs())
                 .sum::<f64>()
-                / dimension as f64,
-        );
+        })
+        .fold(0.0_f64, f64::max);
+    let mut scaled_inverse_norm = 0.0_f64;
+    let mut inverse_norm = 0.0_f64;
+    for first in (0..dimension).step_by(64) {
+        let columns = (dimension - first).min(64);
+        let mut inverse_columns = Mat::<f64>::from_fn(dimension, columns, |row, column| {
+            if row == first + column { 1.0 } else { 0.0 }
+        });
+        factor.solve_in_place(&mut inverse_columns);
+        for column in 0..columns {
+            let mut scaled_sum = 0.0;
+            let mut unscaled_sum = 0.0;
+            for row in 0..dimension {
+                let value = inverse_columns[(row, column)];
+                if !value.is_finite() {
+                    return (f64::INFINITY, f64::INFINITY);
+                }
+                scaled_sum += value.abs();
+                unscaled_sum +=
+                    ((value / diagnostic_scale[row]) / diagnostic_scale[first + column]).abs();
+            }
+            scaled_inverse_norm = scaled_inverse_norm.max(scaled_sum);
+            inverse_norm = inverse_norm.max(unscaled_sum);
+        }
     }
-    let condition = (matrix_norm * estimate).max(1.0);
-    if !condition.is_finite() {
-        return Err(TrussError::Numerical(
-            "stiffness condition estimate is not finite".into(),
-        ));
-    }
-    Ok(condition)
+    (
+        (scaled_norm * scaled_inverse_norm).max(1.0),
+        (matrix_norm * inverse_norm).max(1.0),
+    )
 }
 
 /// Accept finite numerical response values or return a named range failure.

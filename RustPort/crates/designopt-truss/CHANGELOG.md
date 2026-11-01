@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Compute exact one-norm stiffness conditions before and after diagonal scaling at every free-system dimension.
+  Reuse sparse Cholesky factors in blocks of at most 64 inverse columns.
+  Reject scaled conditions above `1/f64::EPSILON`, even when zero loads give zero equilibrium residual.
+  Keep geometry checks, sparse solving, refinement, and force-equilibrium gates unchanged.
+  Complete condition evidence requires more solves than the former selected probes on large structures.
+- Prepare the fixed Euler buckling numerator once per movable-node batch.
+  Preserve multiplication order and check each Euler load only after an accepted structural solve.
+
 ### Parametric rejection and stable response reduction
 
 - Reject finite nonpositive design geometry/material properties by row with positive-infinite physical and performance signals.

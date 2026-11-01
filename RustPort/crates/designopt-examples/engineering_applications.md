@@ -73,12 +73,13 @@ An unresolved coordinate fails even if the other coordinate is accurate.
 
 ## Analytic crash reference
 
-`crash_xray::car_crash_feasible_geometry([m,d1,d2,v],maximum_acceleration)` returns a closed force polygon.
-It also returns the largest axis-aligned force box and its center seed.
+`crash_xray::car_crash_good_geometry([m,d1,d2,v],maximum_acceleration)` returns a closed force polygon.
+It also returns the largest axis-aligned force box. The caller chooses any initial design separately.
 Inputs use kilograms, metres, seconds, and metres per second squared.
 Mass and both strokes must be positive. Speed can be zero.
 
-The feasible forces absorb energy `E=m*v*v/2` and satisfy `0<=F1<=F2<=M`.
+The good forces absorb energy `E=m*v*v/2` and satisfy `0<=F1<=F2<=M`.
+These conditions are performance requirements. This model has no physical feasibility requirement.
 The force limit is `M=m*maximum_acceleration`.
 The largest box has corners `(l,u)` and `(u,M)`, where `l=max(0,(E-d2*u)/d1)`.
 The helper compares the maximum area on both quadratic intervals.

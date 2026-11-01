@@ -50,7 +50,8 @@ The analysis keeps these steps visible in `src/analysis.rs`:
 3. Normalize its columns and check sparse QR diagonals for unsupported mechanisms.
 4. Assemble `K_ff` and the prescribed-motion contribution from each bar's `E*A/L` stiffness.
 5. Divide equations by square-root diagonal stiffness scales.
-6. Factor the scaled stiffness with sparse Cholesky. Apply one iterative-refinement correction.
+6. Factor the scaled stiffness with sparse Cholesky and check its exact one-norm condition number.
+   Reject a scaled condition above `1/f64::EPSILON`. Apply one iterative-refinement correction to accepted systems.
 7. Recover bar force, stress, strain, and support reactions.
 8. Check equilibrium in both the scaled stiffness equations and the recovered axial forces.
 
@@ -72,13 +73,19 @@ Reactions equal internal force minus applied force at prescribed coordinates. Fr
 Constitutive strain satisfies `stress = young_modulus * strain` and `stress = axial_force / area`.
 `truss_strain` separately computes geometric length-change strain. Large transverse motion can make these strains differ.
 
-The condition estimate describes stiffness sensitivity, independently of equilibrium error.
+The condition number describes stiffness sensitivity, independently of equilibrium error.
 It uses the unscaled stiffness one-norm and reuses the solve factors.
 The one-norm is the largest absolute column sum. The condition number is `norm(K)*norm(inverse(K))`.
-At most 32 free coordinates, every inverse basis column gives the exact norm up to rounding.
-Larger systems use deterministic Hager probes and an alternating probe. The result is a lower bound.
-`condition_estimate_kind` states this distinction. `conditioning_warning` is true above `1e12`.
-A high condition estimate does not automatically reject a response with verified equilibrium.
+Every inverse basis column gives the exact norm up to rounding, at every supported dimension.
+Blocks of at most 64 columns bound inverse storage. No random numbers are drawn.
+The field remains `conditioning_estimate` because arithmetic has finite precision.
+The analysis reports `condition_estimate_kind=ExactOneNorm`. `conditioning_warning` is true above `1e12`.
+Uniform normalization prevents engineering-unit changes from overflowing an otherwise usable inverse.
+The diagonally scaled stiffness has its own condition check.
+A condition above `1/f64::EPSILON` rejects that system because rounding can decide its displacement.
+A zero applied load does not bypass this check merely because it gives an exact zero residual.
+Stiffness contrasts that diagonal scaling removes can still pass, even with a large unscaled condition.
+This complete diagnostic requires more solves than selected lower-bound probes on large structures.
 
 `analyze_truss_with_options` accepts `TrussAnalysisOptions { keep_diagnostics: true }`.
 Its optional evidence includes elapsed time, sparse entry counts, individual backward errors, and the rigidity certificate.
@@ -112,6 +119,8 @@ NaN coordinates identify movable coordinates. Tube evaluators require finite fix
 
 The fixed-material evaluator accepts `SampleElementValues` as scalars, element vectors, or sample-by-element matrices.
 Movable-node properties use `MovableNodeProperties`. Optional density enables mass; optional second moments enable buckling ratios.
+Their Euler-load numerator `pi*pi*E*I` is prepared once per batch because the material properties do not change.
+Each accepted geometry supplies its lengths. Positive finite Euler-load checks remain after the structural solve.
 Each function has a `_with_options` variant accepting `TrussEvaluationOptions { keep_diagnostics: true }`.
 Optional batch diagnostics retain accepted responses, row rejection reasons, and elapsed time.
 
@@ -147,7 +156,7 @@ Use `into_mapping_response()` to supply the shared core mapping adapters.
 ## Failure types and numerical limits
 
 `TrussError::InvalidInput` reports malformed shapes, nonfinite source data, or invalid mechanical property domains.
-`TrussError::DesignRejected` reports unresolved lengths, mechanisms, numerical positive-definiteness failure, or failed equilibrium checks.
+`TrussError::DesignRejected` reports unresolved lengths, mechanisms, numerical positive-definiteness failure, numerical singularity, or failed equilibrium checks.
 `TrussError::Numerical` reports out-of-range derived arithmetic or sparse-backend resource failure.
 Batch evaluators catch only `DesignRejected`. They propagate input and numerical failures.
 Shared tube geometry failure aborts the call because every row uses that geometry.

@@ -294,7 +294,7 @@ fn long_chain_uses_updated_element_properties_and_sparse_storage() {
     close(response.reactions[[0, 0]], -1.0, 2e-10);
     assert_eq!(
         response.condition_estimate_kind,
-        ConditionEstimateKind::DeterministicLowerBound
+        ConditionEstimateKind::ExactOneNorm
     );
     let diagnostics = response.diagnostics.unwrap();
     assert!(diagnostics.stiffness_nonzeros <= 3 * nodes);
