@@ -7,11 +7,12 @@ DesignOpt selects design variables that meet requirements.
 Start with the [example navigation guide](examples/README.md) for guided tutorials,
 mathematical examples, and physical applications.
 
-The tests check each behavior with independently justified expectations.
+The tests check each behavior against expectations that follow from the mathematics.
 
 ## Solve and check a design
 
-Objective inputs are sample-major: one design per row, one variable per column, and one scalar objective value per row.
+An objective receives a sample-major array: one design per row and one variable per column.
+It returns one scalar objective value per row.
 
 ```python
 import numpy as np
@@ -31,11 +32,12 @@ print(np.round(result.point, 3))  # [ 1. -2.]
 ```
 
 The objective is a sum of squares, so its analytic minimum is zero at `[1, -2]`.
-Checking this answer is stronger than checking termination alone.
+Comparing the result with this known answer is a stronger check than checking termination alone.
 For constrained problems, also evaluate the final physical residuals.
-If the outcome is budget-limited or infeasible, inspect it before using its design.
+A budget-limited or infeasible outcome needs inspection before the design is used.
 
-A stochastic search depends on random sampling. Pass an integer seed as `rng` to reproduce it:
+A stochastic search depends on random sampling.
+An integer seed passed as `rng` makes the search reproducible:
 
 ```python
 from designopt.point import DifferentialEvolutionOptions
@@ -63,9 +65,12 @@ Choose a component guide for the task:
 ## Distributions
 
 The repository is a `uv` workspace with independently installable distributions.
-A workspace manages related Python projects together. `uv` installs and runs their selected dependency environment.
-A distribution is an installable project; its import namespace is the prefix used to load its Python modules.
-The umbrella installs the component family. Extras select optional dependency groups:
+A workspace manages related Python projects together.
+`uv` installs and runs the selected dependency environment.
+A distribution is an installable project.
+Its import namespace is the prefix that loads its Python modules.
+The umbrella `designopt` installs the whole family.
+An extra is an optional dependency group that a user selects at install time.
 
 | Distribution | Import namespace | Responsibility |
 | --- | --- | --- |
@@ -77,6 +82,9 @@ The umbrella installs the component family. Extras select optional dependency gr
 | `designopt-truss` | `designopt.truss` | Truss analysis and models |
 | `designopt-xray` | `designopt.xray` | Interactive X-Ray application and console command |
 
+X-Ray is an interactive view of a box of designs.
+Each panel projects sampled requirement results onto two design variables.
+
 Each component owns its source, tests, metadata, README, changelog, wheel, and source archive.
 A wheel is an installable Python distribution archive.
 Components and the umbrella can have separate versions and releases.
@@ -87,11 +95,13 @@ The umbrella wheel contains metadata only.
 
 ## Installation and availability
 
-Use a CPython version accepted by the selected distribution's `requires-python` metadata.
-CPython is the standard Python implementation. This checkout defines the intended
-package names; publication and registry ownership must be verified by the
-release owner. A registry or package index stores distributions for installation.
-After the packages have been published to your index:
+Use a CPython version that the `requires-python` metadata of the selected distribution accepts.
+CPython is the standard Python implementation.
+Every distribution accepts Python 3.12 to 3.14.
+This checkout defines the intended package names.
+The release owner must verify publication and registry ownership.
+A package index stores distributions for installation.
+After the packages are published to your index, run:
 
 ```shell
 python -m pip install designopt        # all components, X-Ray, workbook, color, and symbolic extras
@@ -106,43 +116,51 @@ uv sync --locked --all-packages --group dev
 uv sync --locked --package designopt-point --no-dev
 ```
 
-To install the complete source family with pip before registry publication,
-pass all local projects together (pip does not resolve uv workspace sources):
+To install the complete source family with pip before publication, pass all local projects together.
+Pip does not resolve `uv` workspace sources.
 
 ```shell
 python -m pip install . ./packages/designopt-core ./packages/designopt-point ./packages/designopt-surrogate ./packages/designopt-sso ./packages/designopt-truss ./apps/designopt-xray
 ```
 
-For point optimization alone, pass `./packages/designopt-core` and
-`./packages/designopt-point` together. Core offers optional `io`, `colors`, and
-`all` extras. Point offers optional `symbolic` (SymPy, for exact symbolic coefficient
-extraction) and `all` extras. The umbrella always installs core and point with all of
-them, so the umbrella declares no extras of its own.
-Only the surrogate component requires scikit-learn.
-Every component that uses SciPy requires SciPy 1.12 or later, before 2 (`scipy>=1.12,<2`).
-Every component and the X-Ray application require Matplotlib 3.11 or later, before 4 (`matplotlib>=3.11,<4`).
-Matplotlib before 3.11 cannot draw a three-dimensional polygon collection, such as a surface, with `facecolor="none"`.
+For point optimization alone, pass `./packages/designopt-core` and `./packages/designopt-point` together.
 
-Read each version with `importlib.metadata.version("designopt-point")` or `version("designopt")`.
+Extras and requirements:
+
+- Core offers the optional extras `io`, `colors`, and `all`.
+- Point offers the optional extras `symbolic` and `all`.
+  `symbolic` adds SymPy for exact symbolic coefficient extraction.
+- The umbrella installs core and point with all of their extras, so it declares no extras of its own.
+- Only the surrogate component requires scikit-learn.
+- Every component that uses SciPy requires `scipy>=1.12,<2`.
+- Every component and the X-Ray application require `matplotlib>=3.11,<4`.
+  Older Matplotlib cannot draw a three-dimensional polygon collection, such as a surface, with `facecolor="none"`.
+
+Read a version with `importlib.metadata.version("designopt-point")` or `version("designopt")`.
 The namespace follows Python Enhancement Proposal (PEP) 420 and has no `designopt/__init__.py`.
-This lets separate wheels contribute `designopt.*` packages without sharing source files.
+Separate wheels can therefore contribute `designopt.*` packages without sharing source files.
 
 ## Python API conventions
 
 - Design collections have shape `(n_samples, n_dimensions)`.
 - Python indices are zero-based: the first index is 0.
-- Stochastic entry points, whose results can vary with random sampling, take one random-generator argument named
-  `rng`: a `numpy.random.Generator`, a nonnegative integer seed, or `None`. `numpy.random.default_rng` converts it.
-  A Generator is used directly, an integer seed creates a new seeded generator, and `None` draws fresh
-  operating-system entropy. Operators and strategy callbacks that a running method calls with its own generator,
-  such as genetic-algorithm operators and candidate samplers, also name it `rng` but require a Generator.
-  Four documented defaults differ, so default fits and reported metrics are reproducible: the fold partition of
-  `designopt.surrogate.validation.cross_validate` falls back to `CROSS_VALIDATION_PARTITION_SEED`, the SVM
-  hyperparameter search of `designopt.surrogate.classification.train_svm_classifier` falls back to
-  `SVM_HYPERPARAMETER_SEED`, and `CascadeForwardSurrogate.rng` and `GaussianProcessSurrogate.rng` default to
-  the seed 0.
-  The Monte Carlo `estimate_measure` of planar and corner SSO regions takes an integer `seed` instead,
-  because the count and the seed also identify its cached estimate.
+- Stochastic entry points take one random-generator argument named `rng`.
+  Their results can vary with random sampling.
+  The argument is a `numpy.random.Generator`, a nonnegative integer seed, or `None`.
+  `numpy.random.default_rng` converts it.
+  A Generator is used directly.
+  An integer seed creates a new seeded generator.
+  `None` draws fresh operating-system entropy.
+- Operators and strategy callbacks receive the generator of the running method.
+  Examples are genetic-algorithm operators and candidate samplers.
+  They also name it `rng`, but they require a Generator.
+- Four defaults use a fixed seed instead of fresh entropy, so default fits and reported metrics are reproducible:
+    - `designopt.surrogate.validation.cross_validate` has `rng=None`, and its fold partition then uses `CROSS_VALIDATION_PARTITION_SEED`.
+    - `designopt.surrogate.classification.train_svm_classifier` has `rng=None`, and its hyperparameter search then uses
+      `SVM_HYPERPARAMETER_SEED`.
+    - `CascadeForwardSurrogate.rng` and `GaussianProcessSurrogate.rng` default to the seed 0.
+- The Monte Carlo `estimate_measure` of planar and corner SSO regions takes an integer `seed` instead.
+  The sample count and the seed also identify its cached estimate.
 - Shared array aliases (`FloatArray`, `BoolArray`, `IntArray`) and coercion
   helpers live in `designopt.core.arrays`; integer arrays use `numpy.int64`.
   An alias gives an array type a reusable name. Coercion converts accepted inputs to the required array type.
@@ -153,6 +171,24 @@ This lets separate wheels contribute `designopt.*` packages without sharing sour
 - Missing or unprocessed data remains `None`; it is not converted to zero.
 - Names follow Python conventions, including the solver names of `designopt.point.solve`.
 - Plotting functions return Matplotlib figures, axes, or artists and do not change global figure defaults.
+
+Terms of the result contract:
+
+- A mapping returns responses.
+- An evaluator compares those responses with requirements.
+- Result records keep contextual `metadata` fields.
+  Nested payloads use descriptive names such as `response_metadata` and `evaluation_metadata`.
+- A good design meets all performance requirements.
+- A physically feasible design meets all physical feasibility requirements.
+- A valid design is good and physically feasible.
+- A model rejection, represented by `+inf`, means that the model gave no usable response.
+- A projection legend says "Good design" when no physical feasibility requirement exists.
+  Otherwise, it says "Valid design" for the accepted category.
+
+SSO keeps the count of requested designs.
+Optional evaluation metadata keeps composite evaluation costs.
+These include compensation evaluation counts and multifidelity uncertainty flags.
+Pass `save_evaluation_metadata=True` when later inspection needs these per-design records.
 
 Each component README states its method, options, result signals, and supported numeric domain.
 The [core README](packages/designopt-core/README.md#evaluator-and-mapping-results) states the shared evaluator and mapping result contract.
@@ -171,7 +207,7 @@ Stochastic functions take an explicit `numpy.random.Generator` instead of global
 
 | Responsibility | Module |
 | --- | --- |
-| Design interfaces, bottom-up mappings, and design evaluation | `designopt.core.mapping`, `designopt.core.evaluation` |
+| Bottom-up mappings and design evaluation | `designopt.core.mapping`, `designopt.core.evaluation`, `designopt.sso.evaluation` |
 | Sampling, region distances, and validation | `designopt.core.sampling`, `designopt.core.regions`, `designopt.core.validation` |
 | Convex hulls and ellipses | `designopt.core.geometry` |
 | Numerical differentiation, numerical integration, and signal filtering | `designopt.core.numdiff`, `designopt.core.integrate`, `designopt.core.signal` |
@@ -187,7 +223,7 @@ Stochastic functions take an explicit `numpy.random.Generator` instead of global
 | Trusses | `designopt.truss` |
 
 Matplotlib supplies the plotting primitives, including arrows.
-Results retain the normalized solver data in typed records.
+Results keep the normalized solver data in typed records.
 
 ## Internal boundaries
 
@@ -200,14 +236,31 @@ The distributions follow domain boundaries:
 - The application may use SSO and core, but not the unrelated point,
   surrogate, or truss modules.
 
-These are executable rules in `pyproject.toml`, checked by import-linter in
-the local static quality checks. Users can install one component or use the umbrella for
-the complete family.
+These rules are executable contracts in `pyproject.toml`.
+The local static quality checks verify them with import-linter.
+Users can install one component or use the umbrella for the complete family.
+
+## Executable inputs and untrusted files
+
+Optimization, sampling, mapping, and X-Ray evaluator callbacks run ordinary Python code.
+They have the permissions of the current process.
+A callback is a supplied function that an operation calls.
+The X-Ray option `--evaluator MODULE:ATTRIBUTE` imports and runs that module.
+Use callbacks, evaluator modules, and saved model files only from sources that you trust.
+
+The safe input contract covers data that the readers parse without running supplied code.
+This data is workbooks, comma-separated values (CSV) tables, and spreadsheet literals.
+Pickle and joblib files can run code while they load.
+Loading them, arbitrary Python modules, or untrusted model files is outside this contract.
+The [core README](packages/designopt-core/README.md#records-files-and-plots) states the limits that the readers apply to untrusted files.
+These limits do not sandbox code.
+A sandbox restricts the access of code to the computer.
 
 ## Development and releases
 
-Run all quality assurance (QA) checks locally. The workspace uses no hosted continuous integration (CI) service.
-From `PythonPort`, run both commands against the same source before review:
+The workspace runs all quality assurance (QA) checks locally.
+It uses no hosted continuous integration (CI) service.
+Before review, run both commands from `PythonPort` against the same source:
 
 ```shell
 uv run python run_local_quality_checks.py
@@ -215,10 +268,8 @@ uv run python run_all_tests.py --fail-on-skips
 ```
 
 Each run keeps its reports in a new `.artifacts/YYYY-MM-DD-HH-MM-SS_<lane>/` folder.
-[CONTRIBUTING.md](CONTRIBUTING.md) explains component ownership, test rules, local checks, and the release process.
-[SECURITY.md](SECURITY.md) explains vulnerability reporting and trust boundaries.
+[CONTRIBUTING.md](CONTRIBUTING.md) explains component ownership, test rules, local checks, security checks, and the release process.
 
-The library, the application, and the examples are licensed under MIT OR
-Apache-2.0. Each component carries its own `LICENSE-MIT`, `LICENSE-APACHE`,
-and `NOTICE` files. Consult the license files shipped with the component or
-artifact you use.
+The library, the application, and the examples are licensed under MIT OR Apache-2.0.
+Each component carries its own `LICENSE-MIT`, `LICENSE-APACHE`, and `NOTICE` files.
+Consult the license files shipped with the component or artifact that you use.

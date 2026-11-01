@@ -1,15 +1,17 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Keep estimator fitting options aligned with their observations.
 
-Subset or append row metadata with the corresponding training rows.
-Separate static options from row data and route weights to the selected estimator fit keyword.
-Compute the weighted standardization center and scale shared by the kernel learners.
+The module subsets or appends row metadata with the corresponding training rows.
+It separates static options from row data and routes weights to the selected estimator
+fit keyword.
+It also computes the weighted standardization center and scale shared by the kernel
+learners.
 
 Metadata is additional observation data or fitting controls, such as weights and
 row-specific offsets.
 A scikit-learn pipeline applies several processing steps before its final estimator.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 from designopt.surrogate.model_protocols import _real_numeric_array
@@ -64,6 +67,21 @@ class FitMetadataPolicy(ImmutableArrayRecord):
     sample_weight_parameter: str | None = None
 
     def __post_init__(self) -> None:
+        """Validate metadata routing and retain independent immutable options.
+
+        No call-time inputs.
+
+        The method reads ``static_options``, ``row_metadata``, and
+        ``sample_weight_parameter``. Static and row-aligned option names must be
+        disjoint. A supplied weight-routing name is nonempty text. The method stores
+        independent read-only metadata. Keeping the two option groups separate prevents
+        filtering sample rows from corrupting static settings.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if set(self.static_options) & set(self.row_metadata):
             raise ValueError("fit_metadata keys must identify either static or row options")
         if self.sample_weight_parameter is not None and (
@@ -181,7 +199,7 @@ class FitMetadataPolicy(ImmutableArrayRecord):
         return result
 
 
-def observation_weights(value: object | None, rows: int) -> FloatArray | None:
+def observation_weights(value: ArrayLike | None, rows: int) -> FloatArray | None:
     """Validate nonnegative finite weights associated with observation rows.
 
     Parameters
@@ -242,16 +260,16 @@ def _weighted_standardization(
 
     Notes
     -----
-    Steps. First find the exactly constant columns: every training row holds the same
-    value. Give each one the center equal to that value and the scale 1, so it is only
-    centered. Then compute the weighted mean and the weighted standard deviation of the
-    other columns.
+    Steps. The function first finds the exactly constant columns: every training row
+    holds the same value. It gives each one the center equal to that value and the scale
+    1, so the column is only centered. It then computes the weighted mean and the
+    weighted standard deviation of the other columns.
 
     The variance uses the unbiased reliability-weights denominator,
     ``sum(w * (x - mu)**2) / (1 - sum(w**2))`` for weights that sum to one.
     Equal weights give the ordinary sample variance with denominator ``n - 1``. A column
     with zero variance keeps scale 1, so it is only centered. One effective observation
-    column undivided. One effective observation (``sum(w**2) == 1``) has no spread.
+    (``sum(w**2) == 1``) has no spread.
     Standardization makes the Gaussian kernel geometry independent of the units of each
     design variable.
 

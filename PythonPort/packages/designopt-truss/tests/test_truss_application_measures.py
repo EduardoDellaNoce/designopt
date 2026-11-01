@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check application truss measures for several loaded degrees of freedom and optional outputs.
 
 A degree of freedom (DOF) is one nodal displacement coordinate. The symmetric two-bar truss has
@@ -5,9 +8,6 @@ bar length L = sqrt(5)/2, horizontal stiffness 8EA/(5L), and vertical stiffness 
 Young modulus E and cross-section area A. These formulas give the expected displacement in the
 load direction and the bar stresses. The fixed-material wrapper expands the same bar
 properties, so both tube entry points must agree.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

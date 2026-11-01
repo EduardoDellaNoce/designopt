@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check finite-difference derivatives and quasi-Newton secant updates.
 
 Analytic polynomials give known gradients, Jacobians, and Hessians.
@@ -5,8 +8,7 @@ Inside the supported domain, three-point formulas keep analytic accuracy at engi
 Bounded stencils never evaluate a callback outside its box or along a fixed coordinate.
 Outside the domain, a stencil or a derivative raises ValueError that names the design variable.
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -583,9 +585,9 @@ def test_rounding_distorted_stencil_raises_before_callback() -> None:
 
     Notes
     -----
-    The nominal weights then do not describe the evaluated probes, so the stencil
-    raises ValueError that names the relative step and the design variable before
-    any evaluation.
+    The nominal weights then do not describe the evaluated probes. The stencil
+    therefore raises ValueError before any evaluation. The message names the
+    relative step and the design variable.
 
     Regression: Prevent rounded probe offsets from using invalid nominal finite-difference weights.
     """
@@ -950,10 +952,11 @@ def test_damped_bfgs_update_keeps_negative_curvature_information() -> None:
 
     Notes
     -----
-    For B = I, s = (1, 0), and y = (-1, 0), s.T y = -1 is below 0.2 * s.T B s = 0.2,
-    so the damping factor is theta = 0.8 / (1 - (-1)) = 0.4 and r = 0.4 y + 0.6 B s
-    = (0.2, 0). The update gives diag(0.2, 1), which maps s to r. A zero step is
-    skipped and leaves the matrix unchanged.
+    Let B be the Hessian approximation, s the step, and y the gradient change. For
+    B = I, s = (1, 0), and y = (-1, 0), s.T y = -1 is below 0.2 * s.T B s = 0.2.
+    The damping factor is therefore theta = 0.8 / (1 - (-1)) = 0.4, and
+    r = 0.4 y + 0.6 B s = (0.2, 0). The update gives diag(0.2, 1), which maps s to r.
+    A zero step is skipped and leaves the matrix unchanged.
 
     Regression: Prevent negative curvature from defeating positive-definite damping.
     """

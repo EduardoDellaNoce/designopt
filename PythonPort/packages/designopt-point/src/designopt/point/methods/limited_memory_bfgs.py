@@ -1,27 +1,32 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Minimize bounded objectives with limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS) steps.
 
-Accept one continuous starting point, finite or outward infinite bounds, and an optional analytic
-gradient. Return the retained design, evaluator scalar, termination evidence, counts, and
-curvature/search history.
+The solver accepts one continuous starting point, finite or outward infinite bounds, and an
+optional analytic gradient. It returns the retained design, evaluator scalar, termination
+evidence, counts, and curvature/search history.
 
-Store at most m displacement pairs s = x_new - x and y = g_new - g. The backward loop uses alpha_i =
-rho_i s_i.T q, where rho_i = 1/(s_i.T y_i). Scale its residual by gamma = s.T y/(y.T y), then
-reconstruct the inverse-Hessian product in a forward loop. These two loops are the two-loop
-recursion. Storage and calculation cost O(m*n), where n is the variable count, without a dense
-inverse Hessian. Store a new pair only when its relative curvature passes the guard. Armijo
-sufficient decrease alone does not ensure positive curvature.
+The solver stores at most m displacement pairs s = x_new - x and y = g_new - g. The backward loop
+uses alpha_i = rho_i s_i.T q, where rho_i = 1/(s_i.T y_i). The solver scales its residual by
+gamma = s.T y/(y.T y), then reconstructs the inverse-Hessian product in a forward loop. These two
+loops are the two-loop recursion. Storage and calculation cost O(m*n), where n is the variable
+count, without a dense inverse Hessian. The solver stores a new pair only when its relative
+curvature passes the guard. Armijo sufficient decrease alone does not ensure positive curvature.
 
 The bounds use the shared rules of the line-search methods. Outward direction components at active
 bounds are removed. If the projected direction is not a descent direction, the solver clears its
-curvature memory and uses the projected negative gradient (the descent fallback). Armijo
-backtracking (``backtracking_search``) starts at the unit step, or at the box limit when it is
-shorter. If a memory-based search fails, the solver clears the memory and retries once with the
+curvature memory and uses the projected negative gradient (the descent fallback).
+
+Armijo backtracking (``backtracking_search``) starts at the unit step, or at the box limit when it
+is shorter. If a memory-based search fails, the solver clears the memory and retries once with the
 projected negative gradient. After a positive step, a coordinate that lands within rounding of the
-bound ahead of it is placed on that bound. After every gradient evaluation, the solver reports
-CONVERGED when the infinity norm of the projected gradient, the gradient with blocked components
-zero, is at most ``gradient_tolerance * max(1, ||pg_0||_inf)``. A budget denial returns
-MAX_EVALUATIONS at the last accepted design. Final configured constraint feasibility is checked
-separately.
+bound ahead of it is placed on that bound.
+
+After every gradient evaluation, the solver reports CONVERGED when the infinity norm of the
+projected gradient, the gradient with blocked components zero, is at most
+``gradient_tolerance * max(1, ||pg_0||_inf)``. A budget denial returns MAX_EVALUATIONS at the last
+accepted design. Final configured constraint feasibility is checked separately.
 
 This projected method has no generalized Cauchy-point or bound-constrained
 subspace minimization used by L-BFGS-B.
@@ -47,8 +52,7 @@ True
 >>> result.history[0].update_applied
 True
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -94,11 +98,11 @@ from designopt.point.results import (
 class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
     """Configure projected limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS) optimization.
 
-    Default to memory_size=10, max_iterations=200, and gradient_tolerance=1e-6. Use
-    curvature_tolerance=1e-10 to guard positive displacement/gradient-change curvature. Default
-    Armijo fraction=1e-4 and contraction factor=0.5 are the textbook values. Permit 40
-    trials per search and one projected-gradient retry after a memory-based failure. Retention and
-    callbacks remain independent of curvature memory.
+    The defaults are memory_size=10, max_iterations=200, and gradient_tolerance=1e-6.
+    curvature_tolerance=1e-10 guards positive displacement/gradient-change curvature. The default
+    Armijo fraction=1e-4 and contraction factor=0.5 are the textbook values. The solver permits
+    40 trials per search and one projected-gradient retry after a memory-based failure.
+    Retention and callbacks remain independent of curvature memory.
 
     A secant pair stores one design displacement and its gradient change. Two loops apply the
     inverse-curvature estimate from those pairs. The projected-gradient infinity norm measures the
@@ -119,8 +123,8 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
         ``gradient_tolerance * max(1, ||pg_0||_inf)``, with ``pg_0`` at the initial design. This
         is the rule of the other local methods; below an initial norm of one it is absolute.
     gradient_step : float | FloatArray
-        Positive finite relative step for bound-aware numerical gradients, one scalar or one
-        value per design variable; default ``cbrt(eps)``, about ``6.1e-6``, which balances the
+        Positive finite relative step for bound-aware numerical gradients, one scalar or one value
+        per design variable. The default is ``cbrt(eps)``, about ``6.1e-6``. This value balances the
         truncation error ``O(h**2)`` of the three-point formulas against their rounding error
         ``O(eps / h)``. Coordinate i uses ``gradient_step[i] * max(|x_i|, typical_x[i])``.
     typical_x : float | FloatArray
@@ -128,8 +132,8 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
         design variable; default ``1.0``. It sets the finite-difference
         step scale where ``|x_i|`` is smaller.
     curvature_tolerance : float
-        Require ``s.T y > tolerance * ||s|| * ||y||`` before storing a pair; in ``[0, 1)``,
-        because the ratio is the cosine of the angle between s and y.
+        The solver stores a pair only if ``s.T y > tolerance * ||s|| * ||y||``. The value lies in
+        ``[0, 1)``, because the ratio is the cosine of the angle between s and y.
     sufficient_decrease_fraction : float
         Armijo fraction c in (0, 1): a trial step t is accepted when
         ``f(x + t d) <= f(x) + c * t * (g @ d)``. Equality is accepted.
@@ -139,7 +143,7 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
         Maximum trials per Armijo search, at least one. A failed search with
         stored curvature pairs permits one restarted steepest-descent search.
     history_stride : int
-        Retain first, latest, and each stride-th iteration. A positive integer.
+        The solver retains the first, latest, and each stride-th iteration. A positive integer.
     history_limit : int | None
         Maximum retained iteration records after stride thinning. None keeps every selected
         record; a positive cap keeps the most recent records. Counts and ``n_iterations`` still
@@ -167,10 +171,19 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate memory, backtracking, and projected-gradient controls.
 
-        Require positive memory and search limits, valid decrease factors, and finite derivative
-        steps. Positive curvature guards make stored secant pairs usable by the two-loop recursion.
-        The per-coordinate controls hold one scalar or one value per variable; the derivative
-        functions check their length against the problem dimension.
+        The method requires positive memory and search limits, valid decrease factors, and
+        finite derivative steps. Positive curvature guards make stored secant pairs usable by the
+        two-loop recursion. The per-coordinate controls hold one scalar or one value per variable;
+        the derivative functions check their length against the problem dimension.
+
+        No explicit inputs. The initialized fields are documented on
+        :class:`LimitedMemoryBFGSOptions`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this LimitedMemoryBFGSOptions instance in place. It
+            returns no value.
 
         Raises
         ------
@@ -239,16 +252,16 @@ def limited_memory_bfgs(
 ) -> GradientOptimizationResult:
     """Minimize a bounded scalar with limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS).
 
-    Use the configured analytic gradient or bound-aware finite differences. Store only the selected
-    recent displacement/gradient pairs and apply them through a two-loop recursion. Project
-    directions at active bounds with the shared descent fallback, and accept steps by Armijo
-    backtracking inside the box. After every gradient evaluation, report CONVERGED when the
-    projected-gradient infinity norm is at most ``options.gradient_tolerance * max(1,
-    ||pg_0||_inf)``. A rejected search after the retry gives NO_FEASIBLE_STEP. An accepted step
-    that cannot change the stored coordinates gives NO_REPRESENTABLE_PROGRESS. A budget denial
-    gives MAX_EVALUATIONS at the last accepted design. Return the retained candidate, evaluator
-    value, counts, and curvature/search history; final configured constraint feasibility is
-    checked after the run.
+    The function uses the configured analytic gradient or bound-aware finite differences. It
+    stores only the selected recent displacement/gradient pairs and applies them through a
+    two-loop recursion. It projects directions at active bounds with the shared descent
+    fallback, and accepts steps by Armijo backtracking inside the box. After every gradient
+    evaluation, it reports CONVERGED when the projected-gradient infinity norm is at most
+    ``options.gradient_tolerance * max(1, ||pg_0||_inf)``. A rejected search after the retry gives
+    NO_FEASIBLE_STEP. An accepted step that cannot change the stored coordinates gives
+    NO_REPRESENTABLE_PROGRESS. A budget denial gives MAX_EVALUATIONS at the last accepted design.
+    The function returns the retained candidate, evaluator value, counts, and curvature/search
+    history; final configured constraint feasibility is checked after the run.
 
     A secant pair stores one design displacement and its gradient change. Two loops apply the
     inverse-curvature estimate from those pairs. The projected-gradient infinity norm measures the
@@ -267,10 +280,10 @@ def limited_memory_bfgs(
         Memory, Armijo search, evaluation, stationarity, and history controls.
     gradient_function : GradientFunction | None
         Optional ``(scalar, copied_point) -> gradient`` callback.
-        Differentiate the complete evaluator scalar, including configured
-        scalarization and constraint terms. Return one finite real component per
+        The callback must differentiate the complete evaluator scalar, including configured
+        scalarization and constraint terms. It returns one finite real component per
         variable; the result is flattened to shape ``(n_variables,)``.
-        If omitted, use bound-aware finite differences.
+        If omitted, the solver uses bound-aware finite differences.
 
     Returns
     -------
@@ -537,9 +550,9 @@ def _armijo_search(
 ) -> tuple[_TrialRecorder, LineSearchResult]:
     """Run bounded Armijo backtracking along one projected direction.
 
-    Limit the ray by the box and pass the known start value and directional derivative, so the
-    search makes no callback at ``point``. The trial recorder keeps the last trial, so the solver
-    can reuse its evaluation at the accepted design.
+    The function limits the ray by the box and passes the known start value and directional
+    derivative, so the search makes no callback at ``point``. The trial recorder keeps the last
+    trial, so the solver can reuse its evaluation at the accepted design.
 
     Parameters
     ----------

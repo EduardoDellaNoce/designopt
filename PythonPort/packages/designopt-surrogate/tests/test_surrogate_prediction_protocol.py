@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test the shared prediction record, output selection, and public package exports.
 
 Small affine predictors give literal expected means. Optional prediction capabilities
 change only the calls that the documented protocol names.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -591,6 +591,8 @@ def test_prediction_batch_validation_rejects_misaligned_rows_and_outputs() -> No
     """
 
     class UndersizedPredictor:
+        """Return one fixed two-output prediction row to test requested-batch row validation."""
+
         def predict(self, designs: np.ndarray) -> Prediction:
             """Return one row regardless of the query size.
 

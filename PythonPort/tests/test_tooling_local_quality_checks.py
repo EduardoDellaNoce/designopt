@@ -1,8 +1,7 @@
-"""Check the static quality runner with controlled checker outcomes.
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
-"""
+"""Check the static quality runner with controlled checker outcomes."""
 
 from __future__ import annotations
 
@@ -103,6 +102,7 @@ def test_quality_report_records_the_checker_outcome(tmp_path: Path, return_code:
     assert report["passed"] is (return_code == 0)
     assert report["scope"] == "static-quality"
     assert report["behavior_tests_run"] is False
+    assert report["artifact_root"] == str(tmp_path.resolve())
     # A failing checker stops the run, so the report then holds one stage.
     expected_stages = len(run_local_quality_checks.quality_commands()) if return_code == 0 else 1
     assert len(report["stages"]) == expected_stages

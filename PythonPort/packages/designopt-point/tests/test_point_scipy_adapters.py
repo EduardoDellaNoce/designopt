@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check the SciPy minimize and differential evolution adapters.
 
 Analytic bounded problems give known minima. Independent counters check derivative work.
@@ -5,8 +8,7 @@ The adapters reject unsupported modes and bound-ignoring methods before any mode
 Integer designs are projected before every callback. Budget statuses describe completed work.
 History records reuse the SciPy observation, so objective rows equal SciPy work plus the start.
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 import numpy as np
@@ -314,7 +316,7 @@ def test_scipy_constraint_groups_run_only_their_own_callback() -> None:
         -------
         tuple[FloatArray, FloatArray]
             Inequality column x + y - 0.6 and equality column x - 0.3, each shape
-            (n_rows, 1). Count one combined call per batch.
+            (n_rows, 1). The callback counts one combined call per batch.
 
         Notes
         -----

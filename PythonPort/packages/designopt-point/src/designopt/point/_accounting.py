@@ -1,14 +1,16 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Count objective and constraint callback rows and batches for each solver call.
 
-Include nested solver work and enforce the optional total callback row limit.
+The module includes nested solver work and enforces the optional total callback row limit.
 A rejected batch raises ``EvaluationBudgetExceededError`` from ``designopt.point.results``.
 A rejected final feasibility check gives a ``MAX_EVALUATIONS`` result instead.
-Count user callback work at its call boundary; coefficient arithmetic does not invoke a user
-model. A callback is a supplied callable that the solver invokes. A callable is a function or
-object that supports function-call syntax.
+The module counts user callback work at its call boundary; coefficient arithmetic does not
+invoke a user model. A callback is a supplied callable that the solver invokes. A callable is a
+function or object that supports function-call syntax.
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -46,20 +48,20 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
 ) -> Callable[Concatenate[OptimizationProblem, P], R]:
     """Count actual callback batches and rows across one complete solver invocation.
 
-    Return a wrapped solver with separate objective and constraint counters. A function that wraps
-    another function this way is a decorator.
-    Count rows before each callback invocation and reject a batch whose rows, added to the rows
-    of both callback kinds so far, exceed the configured total row limit.
+    The function returns a wrapped solver with separate objective and constraint counters. A
+    function that wraps another function this way is a decorator.
+    The wrapper counts rows before each callback invocation and rejects a batch whose rows, added
+    to the rows of both callback kinds so far, exceed the configured total row limit.
 
     The callback wrappers preserve values and calling conventions. Nested
     solvers keep independent counters; the outer invocation includes their
     user-model work, feasibility searches, derivatives, and result selection.
     Linear coefficient arithmetic does not invoke a user model and is excluded.
 
-    Project the initial design into its bound and integer domain before invoking the solver.
-    Then qualify a scalar result against its domain and configured residual acceptance rules.
-    The observation whose constraint rows qualify the returned design is its constraint witness.
-    The reported objective and the feasibility verdict should come from that
+    The wrapper projects the initial design into its bound and integer domain before invoking the
+    solver. Then it qualifies a scalar result against its domain and configured residual
+    acceptance rules. The observation whose constraint rows qualify the returned design is its
+    constraint witness. The reported objective and the feasibility verdict should come from that
     one observation. The witness rules are:
 
     - A Bayesian or sampling result identifies the observation of its returned design by
@@ -68,17 +70,20 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
       finite objective of the documented sampling feasibility rule.
     - Under a finite evaluation budget, other results take the witness in this order: (1) the
       result's own record of the returned design, ``final_constraints`` of a constrained,
-      pattern-search, Nelder-Mead, or CMA-ES result; (2) the verified observations of the
-      returned design from all batches, for example for a population member found in an
-      earlier generation, when they all agree on one feasibility verdict. An objective batch
-      whose constraint rows were also observed is verified evidence, whatever the number of
-      objective columns and whether or not its values are finite. A non-finite value (NaN or
-      an infinity) says nothing about the constraint rows of its design, so it does not
-      remove that observation from the feasibility evidence. The incumbent observation (the
-      best feasible design seen) is one of these verified observations; it also requires one
-      raw scalar objective per row, because the boundary does not scalarize, and only a row
-      with a finite value can become the incumbent. The finiteness filter therefore applies
-      only to incumbent selection.
+      pattern-search, Nelder-Mead, or covariance matrix adaptation evolution strategy (CMA-ES)
+      result; (2) the verified observations of the returned design from all batches, for
+      example for a population member found in an earlier generation, when they all agree on
+      one feasibility verdict.
+
+      An objective batch whose constraint rows were also observed is verified evidence,
+      whatever the number of objective columns and whether or not its values are finite. A
+      non-finite value (NaN or an infinity) says nothing about the constraint rows of its
+      design, so it does not remove that observation from the feasibility evidence. The
+      incumbent observation (the best feasible design seen) is one of these verified
+      observations. It also requires one raw scalar objective per row, because the boundary does
+      not scalarize, and only a row with a finite value can become the incumbent. The finiteness
+      filter therefore applies only to incumbent selection.
+
       Rule (2) is a fallback for methods that keep no witness, for example differential
       evolution, the genetic algorithm, particle swarm, and the gradient methods. It matches
       the returned point by coordinate equality alone, so it does not know which observation
@@ -90,6 +95,7 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
       an objective batch without matched constraint rows, or with an output that is not one
       row per design, is not verified evidence. Rule (1) has no such limit, because the solver
       keeps the witness of the accepted observation itself.
+
       Effect on budgeted row counts: a non-finite batch can add or remove the final
       qualification query, one query at the returned design. A completed query costs one
       constraint row per nonlinear callback: one row for a ``combined`` callback, and two rows
@@ -113,21 +119,21 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
     with ``feasible=None`` (unavailable), ``success=False``, and status ``MAX_EVALUATIONS``;
     ``solver_status`` keeps the nominal termination of the solver.
 
-    Save the effective scalarization and constraint-merit policy in ``evaluation_options``:
-    the ``evaluation`` field of the solver options, or the default policy when the options have
-    none. A result keeps a policy that a nested solver already saved.
+    The wrapper saves the effective scalarization and constraint-merit policy in
+    ``evaluation_options``: the ``evaluation`` field of the solver options, or the default policy
+    when the options have none. A result keeps a policy that a nested solver already saved.
     ``OptimizationResult.merit_function`` rebuilds the merit from this policy for later landscape
     plots. Those later plot callbacks occur after the invocation and do not increase its completed
     counts.
 
-    Measure the wall-clock time of the whole invocation with ``time.perf_counter``, from the
-    solver call to the end of the final feasibility check, and save it in ``elapsed_seconds``.
-    A nested solver has its own boundary, so its result keeps its own time.
+    The wrapper measures the wall-clock time of the whole invocation with ``time.perf_counter``,
+    from the solver call to the end of the final feasibility check, and saves it in
+    ``elapsed_seconds``. A nested solver has its own boundary, so its result keeps its own time.
 
-    Return the caller's problem in ``problem`` when the solver returned the counted problem, so a
-    later call of the result's callbacks is not counted and cannot exceed the budget. The
-    sub-results that a ``solve`` workflow retains get the caller's callbacks when the workflow
-    returns; see ``workflow_wrappers._with_caller_callbacks``.
+    The wrapper returns the caller's problem in ``problem`` when the solver returned the counted
+    problem, so a later call of the result's callbacks is not counted and cannot exceed the
+    budget. The sub-results that a ``solve`` workflow retains get the caller's callbacks when the
+    workflow returns; see ``workflow_wrappers._with_caller_callbacks``.
 
     Parameters
     ----------
@@ -146,16 +152,19 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
     def counted(problem: OptimizationProblem, *args: P.args, **kwargs: P.kwargs) -> R:
         """Run the solver and return its result with actual callback work counts.
 
-        Keep counters and matched objective/constraint evidence local to this invocation.
-        Nested solvers call these wrapped callbacks, so their model work also reaches this boundary.
+        The wrapper keeps counters and matched objective and constraint evidence local to this
+        invocation. Nested solvers call these wrapped callbacks, so their model work also reaches
+        this boundary.
 
         Parameters
         ----------
         problem : OptimizationProblem
             Caller's problem. The solver receives a copy with counted callbacks and a projected
             initial design.
-        *args, **kwargs
-            Remaining solver arguments, passed unchanged. The ``options`` keyword supplies the
+        *args : P.args
+            Remaining positional solver arguments, passed unchanged.
+        **kwargs : P.kwargs
+            Remaining keyword arguments, passed unchanged. The ``options`` keyword supplies the
             saved evaluation policy when it has an ``evaluation`` field.
 
         Returns
@@ -186,14 +195,23 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
         def capture_incumbent() -> None:
             """Reuse matched callback evidence without spending final-check rows.
 
-            Match the last objective design rows with recorded constraint design rows. Append the
-            feasibility flags of a matched batch to the retained evidence, whatever the number of
-            objective columns and whether or not its values are finite. The final check
-            certifies a design from this evidence only when all of its rows at that design agree.
-            Then select the lowest feasible objective among the rows with a finite value when the
-            objective gives one raw scalar per row, without making another callback request.
-            The finiteness filter applies only to this incumbent selection: a NaN cannot be
-            ranked, and an infinite value is not a useful best design.
+            The function matches the last objective design rows with recorded constraint design
+            rows. It appends the feasibility flags of a matched batch to the retained evidence,
+            whatever the number of objective columns and whether or not its values are finite.
+            The final check certifies a design from this evidence only when all of its rows at
+            that design agree. Then the function selects the lowest feasible objective among the
+            rows with a finite value when the objective gives one raw scalar per row, without
+            making another callback request. The finiteness filter applies only to this incumbent
+            selection: a NaN cannot be ranked, and an infinite value is not a useful best design.
+
+            The function has no explicit inputs. It reads objective and constraint evidence
+            retained by the enclosing accounting boundary.
+
+            Returns
+            -------
+            None
+                The function updates matched feasibility evidence and, when possible, the best
+                finite feasible scalar-objective design. It does not request model rows.
             """
             nonlocal incumbent
             if last_objective is None:
@@ -218,7 +236,7 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                     feasible &= problem.linear_constraints.evaluate(points).feasible()
                 source = problem.constraints
                 if source is not None:
-                    channels = (
+                    callback_kinds = (
                         ("combined",)
                         if source.combined is not None
                         else tuple(
@@ -227,16 +245,16 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                             if getattr(source, name) is not None
                         )
                     )
-                    for channel in channels:
-                        evidence = last_constraints.get(channel)
+                    for callback_kind in callback_kinds:
+                        evidence = last_constraints.get(callback_kind)
                         if evidence is None or not np.array_equal(points, evidence[0]):
                             return
                         residuals: tuple[tuple[str, object], ...]
-                        if channel == "combined":
+                        if callback_kind == "combined":
                             inequality, equality = cast(tuple[object, object], evidence[1])
                             residuals = (("inequality", inequality), ("equality", equality))
                         else:
-                            residuals = ((channel, evidence[1]),)
+                            residuals = ((callback_kind, evidence[1]),)
                         for name, output in residuals:
                             residual = normalize_constraint_matrix(output, len(points), name=name)
                             feasible &= np.all(
@@ -262,12 +280,13 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 return
 
         def wrap[T](
-            callback: Callable[..., T], kind: str, channel: str = "objective"
+            callback: Callable[..., T], kind: str, callback_kind: str = "objective"
         ) -> Callable[..., T]:
             """Wrap one callback with row admission, accounting, and optional evidence capture.
 
-            Keep the output unchanged. Share this invocation's counters and latest observations.
-            Separate constraint channels must match objective rows before they certify feasibility.
+            The wrapper keeps the output unchanged. It shares this invocation's counters and latest
+            observations. Separate constraint callbacks must match objective rows before they
+            certify feasibility.
 
             Parameters
             ----------
@@ -276,7 +295,7 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
             kind : str
                 Counter: ``"objective"`` or ``"constraints"``. Both counters share the total
                 row limit.
-            channel : str
+            callback_kind : str
                 Evidence slot of a constraint callback: ``"combined"``, ``"inequality"``, or
                 ``"equality"``. Objective callbacks use the default ``"objective"``.
 
@@ -290,12 +309,13 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
             def evaluate(points: object) -> T:
                 """Reserve the complete batch, invoke the callback, and retain budget evidence.
 
-                Reject a batch before invocation when its rows exceed the remaining total limit,
-                the limit minus the rows of both callback kinds so far.
-                Record work at the callback boundary so rejected batches spend no model rows.
-                With an evaluation budget, keep the latest design rows and output of this channel,
-                so a budget stop can report the best feasible design seen so far (the incumbent)
-                and the final check can reuse the observed constraint rows of the returned design.
+                The function rejects a batch before invocation when its rows exceed the remaining
+                total limit, the limit minus the rows of both callback kinds so far.
+                It records work at the callback boundary, so rejected batches spend no model rows.
+                With an evaluation budget, it keeps the latest design rows and output of this
+                callback kind. A budget stop can then report the best feasible design seen so far
+                (the incumbent), and the final check can reuse the observed constraint rows of the
+                returned design.
 
                 Parameters
                 ----------
@@ -330,7 +350,7 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                     if kind == "objective":
                         last_objective = evidence
                     else:
-                        last_constraints[channel] = evidence
+                        last_constraints[callback_kind] = evidence
                     capture_incumbent()
                 return output
 
@@ -339,9 +359,9 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
         def constraints(source: NonlinearConstraints | None) -> NonlinearConstraints | None:
             """Instrument the nonlinear residual callbacks of one constraint source.
 
-            Rebuild separate or combined callbacks with this invocation's accounting wrappers.
-            The linear constraints of the problem stay unchanged: their matrix operations need no
-            user callback and therefore add no callback rows.
+            The function rebuilds separate or combined callbacks with this invocation's accounting
+            wrappers. The linear constraints of the problem stay unchanged: their matrix operations
+            need no user callback and therefore add no callback rows.
 
             Parameters
             ----------
@@ -351,7 +371,8 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
             Returns
             -------
             NonlinearConstraints | None
-                Copy of ``source`` whose callbacks count into the ``constraints`` channel, or None.
+                Copy of ``source`` whose callbacks count into the ``constraints`` callback kind, or
+                None.
             """
             if source is None:
                 return None
@@ -384,9 +405,9 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
             captured_feasibility: bool | None = None
             # A NaN objective marks a run without an evaluated design: the budget denied the
             # initial batch. No design can be qualified, so no constraint query runs.
-            # Bayesian feasibility evidence comes only from a
-            # selected observation, so a denied fresh final observation also leaves it
-            # unavailable. In both cases the solver already reports MAX_EVALUATIONS.
+            # Bayesian feasibility evidence comes only from a selected observation, so a
+            # denied fresh final observation also leaves it unavailable. In both cases the
+            # solver already reports MAX_EVALUATIONS.
             evidence_unavailable = bool(np.isnan(result.objective_value))
             if isinstance(result, (BayesianOptimizationResult, SamplingResult)):
                 # These results identify the observation of the returned design by row, so
@@ -511,15 +532,14 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
 def with_row_cap(problem: OptimizationProblem, row_cap: int) -> OptimizationProblem:
     """Return a copy of ``problem`` whose evaluation budget also enforces a solver row cap.
 
-    Nelder-Mead and CMA-ES own a ``max_evaluations`` option with the meaning of
-    ``MaxFunctionEvaluations``: one total cap on the objective and nonlinear constraint callback
+    Nelder-Mead and covariance matrix adaptation evolution strategy (CMA-ES) own a
+    ``max_evaluations`` option: one total cap on the objective and nonlinear constraint callback
     rows, including the final feasibility check. The accounting boundary enforces a cap only
     through ``problem.evaluation_budget``, so the copy holds the smaller of the two caps. The
     solver returns the constraint witness of its accepted design in ``final_constraints``, and
     under this finite budget the final check reuses it without a new callback row. A final
     check without a witness that does not fit the cap ends the run with ``MAX_EVALUATIONS`` and
     ``feasible=None``, and ``solver_status`` keeps the nominal termination.
-    budget-stop contract).
 
     Parameters
     ----------

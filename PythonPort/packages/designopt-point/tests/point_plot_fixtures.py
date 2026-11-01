@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Build literal optimization records for isolated drawing routine tests.
 
 The records separate rendering behavior from solver execution.
 Two controlled population transitions include distinct proposals and survivor masks.
 Gradient, constrained, and sparse traces keep known coordinates, vectors, and iteration numbers.
 The controlled prediction model returns a known Gaussian predictive mean and standard deviation.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

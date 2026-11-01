@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check trust-region and limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) optimization.
 
 Analytic quadratic steps compare predicted and actual objective reduction.
@@ -8,8 +11,7 @@ Callbacks and independent counters check sparse retention and actual evaluation 
 A narrow box and infinite bounds check the shared projected-gradient stationarity test and the
 outward infinite bounds of the local methods.
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from collections.abc import Callable
@@ -336,8 +338,8 @@ def test_local_methods_handle_active_and_fixed_coordinates(
         Returns
         -------
         FloatArray
-            Callback values ``(points[:, 0] - 3) ** 2 + (points[:, 1] - 1) ** 2 +
-            points[:, 2] ** 2``, with one output row per input design.
+            One output row per input design. The values are ``(points[:, 0] - 3) ** 2 +
+            (points[:, 1] - 1) ** 2 + points[:, 2] ** 2``.
 
         Notes
         -----

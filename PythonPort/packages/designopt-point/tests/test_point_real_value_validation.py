@@ -1,13 +1,13 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check real-value validation before numeric conversion at point optimization boundaries.
 
 Each boundary receives one complex128 array whose conversion to float would drop the imaginary
-part; every boundary calls the same core rule, whose own tests cover the other complex forms.
+part. Every boundary calls the same core rule, whose own tests cover the other complex forms.
 Real object arrays exercise accepted inputs and the meanings of infinite or unavailable values.
 Analytic optima check that validation preserves valid numerical behavior.
 Narrow NumPy integer work limits must keep their loop counts after normalization.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from collections.abc import Callable
@@ -211,7 +211,7 @@ def test_model_callbacks_reject_raw_complex_values(
         )
 
         def operation() -> ConstraintValues:
-            """Evaluate the selected raw complex nonlinear residual channel.
+            """Evaluate the selected raw complex nonlinear residuals.
 
             This function takes no arguments.
 
@@ -403,7 +403,7 @@ def test_problem_and_coefficient_inputs_reject_complex_before_conversion(
     elif boundary in {"inequality", "equality"}:
 
         def operation() -> ConstraintValues:
-            """Construct constraint values with one complex residual channel.
+            """Construct constraint values with complex constraint residuals.
 
             This function takes no arguments.
 
@@ -1185,7 +1185,7 @@ def test_real_object_barrier_keeps_boundary_infinity() -> None:
     assert np.isposinf(logarithmic_barrier(np.array([[0.0]], dtype=object))[0])
 
 
-def test_real_object_constraint_callback_keeps_absent_equality_channel() -> None:
+def test_real_object_constraint_callback_keeps_absent_equality_residuals() -> None:
     """Real object residuals normalize without inventing equality requirements.
 
     This test takes no arguments.
@@ -1200,7 +1200,7 @@ def test_real_object_constraint_callback_keeps_absent_equality_channel() -> None
     A callback returning only inequalities has no equality rows. Normalizing real
     object residuals must preserve an empty equality matrix of shape (1, 0).
 
-    Regression: Prevent a single real object inequality from inventing an equality channel.
+    Regression: Prevent a single real object inequality from inventing equality residuals.
     """
     inequality, equality, single = evaluate_optimization_constraint(
         lambda points: np.array([[-1.0]], dtype=object), [[0.0]]

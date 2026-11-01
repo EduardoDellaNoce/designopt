@@ -1,20 +1,25 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Provide shared gradient-method validation, bound projection, and stopping rules.
 
 These helpers validate callback outputs and keep accepted steps inside the feasible line segment.
 They project outward direction components to zero at active bounds. If projection removes descent,
 they use the projected negative gradient and report this replacement, so each iteration record can
-show it. The constrained local methods (SLP, SQP, MMA, penalty) use the same line-search callback,
-the same gradient callback, and the same single-start check as the unconstrained methods.
+show it. The constrained local methods use the same line-search callback, the same gradient
+callback, and the same single-start check as the unconstrained methods. These methods are
+sequential linear programming (SLP), sequential quadratic programming (SQP), the method of
+moving asymptotes (MMA), and the penalty method.
 
-Steepest descent, conjugate gradient, quasi-Newton, modified Newton, limited-memory BFGS, and
-trust region share one stationarity measure: the infinity norm of the projected gradient, the
-gradient with each blocked component set to zero. They test it after every gradient evaluation,
-before the next step, against ``gradient_tolerance * max(1, ||pg_0||_inf)``. The default stop
-rule of the first four methods compares successive scalar objective values rather than proving
-stationarity. When it fires, the next pass evaluates the
-gradient at the accepted design: the stationarity test then reports CONVERGED, otherwise STALLED.
-The augmented Lagrangian method applies the same measure and scale to the gradient of its
-Lagrangian.
+Steepest descent, conjugate gradient, quasi-Newton, modified Newton, limited-memory
+Broyden-Fletcher-Goldfarb-Shanno (BFGS), and trust region share one stationarity measure. This
+measure is the infinity norm of the projected gradient, the gradient with each blocked component set
+to zero. They test it after every gradient evaluation, before the next step, against
+``gradient_tolerance * max(1, ||pg_0||_inf)``. The default stop rule of the first four methods
+compares successive scalar objective values rather than proving stationarity. When it fires, the
+next pass evaluates the gradient at the accepted design: the stationarity test then reports
+CONVERGED, otherwise STALLED. The augmented Lagrangian method applies the same measure and scale to
+the gradient of its Lagrangian.
 
 A line search accepts a step only with evidence of decrease. A rejected search keeps the current
 design, and the four methods stop with NO_FEASIBLE_STEP. A trial that the search evaluated at
@@ -22,8 +27,7 @@ exactly the accepted design is reused, so the committed value is the value that 
 After a positive step, a coordinate that lands within rounding of the bound ahead of it is placed
 on that bound, so the next stationarity test finds it blocked.
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -75,15 +79,16 @@ ConvergenceFunction = Callable[[float, float, int], bool]
 def _validated_line_search(result: LineSearchResult, maximum_step: float) -> LineSearchResult:
     """Require a finite multiplier in the admissible line segment.
 
-    Validate the result type and step_size, then clip rounding-scale excursions to the feasible
-    interval. Validation checks the returned multiplier also when the search rejected it
+    The function validates the result type and step_size, then clips rounding-scale excursions to
+    the feasible interval. Validation checks the returned multiplier even when the search rejected
+    it
     (``converged=False``); the calling solver decides whether to use it. Rejected trials in the
     trace do not change this multiplier.
 
-    The rounding allowance is ``32 * eps * max(1, maximum_step)`` for a finite maximum and
-    ``32 * eps * max(1, |step|)`` for an infinite maximum, where eps is the float64 machine
-    epsilon (the gap between 1 and the next larger float64 value). The second form keeps the
-    lower test meaningful on a ray, so a negative step is still rejected.
+    The rounding allowance is ``32 * eps * max(1, maximum_step)`` for a finite maximum. It is ``32 *
+    eps * max(1, |step|)`` for an infinite maximum. Here eps is the float64 machine epsilon (the gap
+    between 1 and the next larger float64 value). The second form keeps the lower test meaningful on
+    a ray, so a negative step is still rejected.
 
     Parameters
     ----------
@@ -118,12 +123,12 @@ def _validated_line_search(result: LineSearchResult, maximum_step: float) -> Lin
 def _single_initial_point(problem: OptimizationProblem) -> FloatArray:
     """Return the sole initial point and reject population-shaped starts.
 
-    Require one continuous design, then return a copy of the design. Unconstrained and
-    constrained local methods share this check. Outward infinite bounds are allowed here:
-    steepest descent, conjugate gradient, quasi-Newton, modified Newton, and limited-memory BFGS
-    search rays without a restricting bound from a finite first trial, and trust region limits
-    its steps by the trust radius. SLP, SQP, the penalty method, and the augmented Lagrangian
-    method accept them too. The method of moving asymptotes needs a finite box and also calls
+    The function requires one continuous design, then returns a copy of the design. Unconstrained
+    and constrained local methods share this check. Outward infinite bounds are allowed here.
+    Steepest descent, conjugate gradient, quasi-Newton, modified Newton, and limited-memory BFGS
+    search rays without a restricting bound from a finite first trial. Trust region limits its steps
+    by the trust radius. SLP, SQP, the penalty method, and the augmented Lagrangian method accept
+    them too. The method of moving asymptotes needs a finite box and also calls
     :func:`_require_finite_bounds`.
 
     Parameters
@@ -152,15 +157,21 @@ def _require_finite_bounds(problem: OptimizationProblem) -> None:
 
     Only the method of moving asymptotes (MMA) calls this check. Its asymptotes lie a multiple
     of the design width from the design, so every free coordinate needs a finite width. The other
-    local methods accept outward
-    infinite bounds: SLP needs only a finite move box, so its absolute move limits need finite
-    widths; SQP scales an infinite-width coordinate by one; the penalty method leaves the bounds
-    to its base optimizer; and the augmented Lagrangian method passes them to its inner solver.
+    local methods accept outward infinite bounds. SLP needs only a finite move box, so its absolute
+    move limits need finite widths. SQP scales an infinite-width coordinate by one. The penalty
+    method leaves the bounds to its base optimizer. The augmented Lagrangian method passes them to
+    its inner solver.
 
     Parameters
     ----------
     problem : OptimizationProblem
         Problem whose bounds the method uses.
+
+    Returns
+    -------
+    None
+        The function returns normally for finite bound vectors and raises ValueError if an
+        endpoint is infinite.
 
     Raises
     ------
@@ -176,9 +187,9 @@ def _require_finite_bounds(problem: OptimizationProblem) -> None:
 def _normalize_if_requested(direction: FloatArray, normalize: bool) -> FloatArray:
     """Normalize a direction when requested while preserving a zero vector.
 
-    Scale by the largest absolute component before calculating the Euclidean norm.
+    The function scales by the largest absolute component before calculating the Euclidean norm.
     This order preserves very small nonzero directions and avoids overflowing large finite norms.
-    Return a zero direction unchanged. Normalization moves direction magnitude into the
+    It returns a zero direction unchanged. Normalization moves direction magnitude into the
     line-search multiplier.
 
     Parameters
@@ -212,8 +223,9 @@ def _normalize_if_requested(direction: FloatArray, normalize: bool) -> FloatArra
 def _is_descent_direction(direction: FloatArray, gradient: FloatArray) -> bool:
     """Check that the directional derivative ``direction @ gradient`` is negative.
 
-    Compute the plain dot product. Only a negative value keeps the method direction: a zero
-    vector, a zero product, and a NaN product give no evidence of first-order descent.
+    The function computes the plain dot product. Only a negative value keeps the method
+    direction: a zero vector, a zero product, and a NaN product give no evidence of first-order
+    descent.
 
     The plain product follows the numeric-domain policy: the formula holds for ordinary
     engineering magnitudes, and no rescaling rescues extreme ones. Products below the float64
@@ -258,7 +270,6 @@ def _projected_gradient(
     infinity norm is zero exactly at a first-order stationary point of the box problem. Unlike
     the mapping ``x - clip(x - g)``, it keeps gradient units and does not shrink with the box
     width, so one tolerance has the same meaning in every box.
-    gives the same vector.
 
     Parameters
     ----------
@@ -296,9 +307,9 @@ def _gradient(
 ) -> FloatArray:
     """Evaluate and validate a caller-supplied or finite-difference gradient.
 
-    Use bound-aware finite differences unless a gradient callback is supplied. Give the callback a
-    copy of the point. Require one finite real component per variable because the direction
-    calculation uses the gradient in design coordinates.
+    The function uses bound-aware finite differences unless a gradient callback is supplied. It
+    gives the callback a copy of the point. It requires one finite real component per variable
+    because the direction calculation uses the gradient in design coordinates.
 
     The finite-difference stencil needs ``objective(point)``. The solvers already hold this value
     as their current scalar, so they pass it as ``value_at_point`` and the stencil makes no
@@ -364,8 +375,9 @@ def _has_converged(
 ) -> bool:
     """Apply a caller-supplied stop policy or the objective-delta default.
 
-    If a callback is supplied, return its Boolean decision for the previous value, next value, and
-    iteration. Otherwise compare absolute objective change with the tolerance. This default measures
+    If a callback is supplied, the function returns its Boolean decision for the previous value,
+    next value, and iteration. Otherwise it compares absolute objective change with the
+    tolerance. This default measures
     progress without testing whether any bound-feasible first-order descent remains.
     A True result requests a stop. The calling solver then evaluates the gradient at the accepted
     design in one more pass and reports CONVERGED or STALLED from the stationarity test.
@@ -397,10 +409,10 @@ def _project_direction(
 ) -> tuple[FloatArray, bool]:
     """Remove outward active-bound components, falling back to projected descent.
 
-    Copy the direction and zero components that point outside active lower or upper bounds. If the
-    resulting direction fails the scalar descent check, repeat this projection for the negative
-    gradient. This prevents immediate outward movement while preserving feasible local descent where
-    possible.
+    The function copies the direction and zeroes components that point outside active lower or
+    upper bounds. If the resulting direction fails the scalar descent check, it repeats this
+    projection for the negative gradient. This prevents immediate outward movement while preserving
+    feasible local descent where possible.
 
     A descent direction ``d`` satisfies ``d @ gradient < 0``, so a small step along it decreases
     the scalar. A Newton or quasi-Newton direction is not a descent direction when the curvature
@@ -444,18 +456,17 @@ def _bounded_step_point(
 ) -> FloatArray:
     """Return the step endpoint inside the box, with reached bounds placed exactly.
 
-    Clip ``point + step_size * direction`` to the box. After a positive step, place each
-    coordinate that moved toward a finite bound and ends within ``4 * eps * max(|x_i|, |b_i|)``
-    of it exactly on that bound, where ``x_i`` is the coordinate before the step and ``b_i`` the
-    bound. A zero step returns the clipped start unchanged.
+    The function clips ``point + step_size * direction`` to the box. After a positive step, it
+    places each coordinate that moved toward a finite bound and ends within ``4 * eps * max(|x_i|,
+    |b_i|)`` of it exactly on that bound. Here ``x_i`` is the coordinate before the step and ``b_i``
+    is the bound. A zero step returns the clipped start unchanged.
 
     The step to the step limit ``t = |b - x| / |d|`` reaches the bound b exactly in exact
     arithmetic. The rounded subtraction, division, product, and sum of ``x + t * d`` each add at
-    most ``eps / 2`` relative error, so the landing error is at most ``3.5 * eps * max(|x|,
-    |b|)`` to first order. Without the placement, a coordinate one unit in the last place
-    inside the bound is not blocked: it keeps its outward gradient component, so the
-    stationarity test cannot pass there, and its step limit of about ``1e-16`` makes the line
-    search reject the next step.
+    most ``eps / 2`` relative error. The landing error is therefore at most ``3.5 * eps * max(|x|,
+    |b|)`` to first order. Without the placement, a coordinate one unit in the last place inside the
+    bound is not blocked. It keeps its outward gradient component, so the stationarity test cannot
+    pass there. Its step limit of about ``1e-16`` makes the line search reject the next step.
 
     Parameters
     ----------
@@ -544,6 +555,22 @@ class _TrialRecorder:
     __slots__ = ("_evaluator", "_last", "_retain_record")
 
     def __init__(self, evaluator: ObjectiveEvaluator, retain_record: bool) -> None:
+        """Initialize reusable evidence for the latest scalar line-search trial.
+
+        Parameters
+        ----------
+        evaluator : ObjectiveEvaluator
+            Evaluator that owns callback work counts and scalar merit evaluation.
+        retain_record : bool
+            When true, the recorder keeps the full objective evaluation. Otherwise it keeps only
+            the trial design and scalar merit.
+
+        Returns
+        -------
+        None
+            The constructor initializes an empty last-trial cache without evaluating the
+            objective.
+        """
         self._evaluator = evaluator
         self._retain_record = retain_record
         self._last: tuple[FloatArray, float, ObjectiveEvaluation | None] | None = None
@@ -624,6 +651,6 @@ def _budget_message(error: EvaluationBudgetExceededError) -> str:
         Termination message that names the denied callback kind and its rows.
     """
     return (
-        f"Evaluation budget denied a {error.channel} batch of {error.requested_rows} rows; "
+        f"Evaluation budget denied a {error.callback_kind} batch of {error.requested_rows} rows; "
         "the result keeps the last accepted design."
     )

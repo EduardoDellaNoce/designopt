@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test box trimming, removal orders, box growth, and box measures.
 
 Box trimming removes requested sample rows by moving box faces. It keeps viable rows when a cut
 can do so. A removal order lists rows in the sequence that trimming tries to remove them.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -270,9 +270,9 @@ def test_reduced_coverage_comes_from_the_best_pass_of_each_anchor_group(
     Viable rows 0.1, 0.45, and 0.95 surround the rejected rows 0.2 and 0.6. The order (0.2, 0.6)
     ends at [0.775, 1] with measure 0.225 and retains 0.95. The order (0.6, 0.2) ends at [0.325,
     0.525] with measure 0.2 and retains 0.45. The first pass is the group's best pass, so only
-    0.95 is covered: REDUCED still runs the groups of anchors 0.1 and 0.45, two passes each, and
-    skips the group of 0.95. A union over both orders would also skip 0.45. FULL runs all four
-    groups. Both select the best pass [0.775, 1].
+    0.95 is covered. REDUCED still runs the groups of anchors 0.1 and 0.45, two passes each.
+    It skips the group of 0.95. A union over both orders would also skip 0.45. FULL runs all
+    four groups. Both select the best pass [0.775, 1].
 
     Regression: Prevent reduced search from covering anchors retained only by losing passes.
     """
@@ -400,8 +400,8 @@ def test_box_exact_tie_keeps_the_first_cut() -> None:
 
     Notes
     -----
-    The search tests the lower bound first, so the first-tie rule keeps the lower cut at 0.5 *
-    0.5 + 0.5 * 0.8 = 0.65, although the upper cut has the smaller endpoints.
+    The search tests the lower bound first, so the first-tie rule keeps the lower cut at
+    0.5 * 0.5 + 0.5 * 0.8 = 0.65. The upper cut has the smaller endpoints but loses the tie.
 
     Regression: Prevent exact cut ties from replacing the first valid proposal.
     """
@@ -531,7 +531,7 @@ def test_orders_map_back_to_full_indices() -> None:
     order = trimming_order(
         [False, True, True],
         [0.0, 3.0, 1.0],
-        mode=TrimmingOrderMode.BOTH,
+        mode=TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING,
     )
     np.testing.assert_array_equal(order, [[2, 1], [1, 2]])
 
@@ -559,15 +559,17 @@ def test_score_order_returns_ascending_and_descending_orders() -> None:
     # supplies a second candidate removal pass.
     is_exclude = np.array([False, True, True, False, True])
     score = np.array([0.9, 0.3, 0.1, 0.5, 0.7])
-    order = trimming_order(is_exclude, score, mode=TrimmingOrderMode.BOTH)
+    order = trimming_order(
+        is_exclude, score, mode=TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING
+    )
     np.testing.assert_array_equal(order, np.array([[2, 4], [1, 1], [4, 2]]))
     np.testing.assert_array_equal(order[:, 1], order[::-1, 0])
     np.testing.assert_array_equal(
-        trimming_order(is_exclude, score, mode=TrimmingOrderMode.LOW_TO_HIGH),
+        trimming_order(is_exclude, score, mode=TrimmingOrderMode.SCORE_ASCENDING),
         order[:, :1],
     )
     np.testing.assert_array_equal(
-        trimming_order(is_exclude, score, mode=TrimmingOrderMode.HIGH_TO_LOW),
+        trimming_order(is_exclude, score, mode=TrimmingOrderMode.SCORE_DESCENDING),
         order[:, 1:],
     )
     np.testing.assert_array_equal(trimming_order(is_exclude, score), order)
@@ -702,4 +704,4 @@ def test_undefined_ordinary_scores_still_raise(invalid: float) -> None:
     Regression: Reject NaN and negative infinity as ordinary trimming scores.
     """
     with pytest.raises(ValueError, match="score"):
-        trimming_order([True], [invalid], mode=TrimmingOrderMode.LOW_TO_HIGH)
+        trimming_order([True], [invalid], mode=TrimmingOrderMode.SCORE_ASCENDING)

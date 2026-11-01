@@ -5,7 +5,8 @@
 
 These examples use mathematical coordinates, functions, or synthetic data.
 They explain methods without requiring a physical-system model.
-Synthetic data are generated observations. Analytical functions provide formula-based reference results.
+Synthetic data are generated observations.
+Analytical functions provide formula-based reference results.
 The benchmark studies use more advanced methods than the small examples.
 
 ## Small examples
@@ -16,8 +17,8 @@ The benchmark studies use more advanced methods than the small examples.
 | [point_optimization.py](point_optimization.py) | How do we find a minimum of an analytical function, with or without constraints? | A Rosenbrock solution, pattern-search and sequential least squares programming (SLSQP) phase results, and a mixed-integer genetic-algorithm result. See tutorial 06 first. |
 | [inspect_optimization_decisions.py](inspect_optimization_decisions.py) | Inspect decisions in trust-region, curvature, simplex, population, Bayesian, multiplier, and least-squares methods. | Known solutions and selected decisions from nine method histories. Read tutorial 06 first. Limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) stores curvature pairs; covariance matrix adaptation evolution strategy (CMA-ES) adapts a population's sampling distribution. `run(figure_folder=...)` also saves the differential-evolution stage view and the Bayesian frames. |
 | [geometric_models.py](geometric_models.py) | How do ellipse scores and distances turn coordinates into requirement measures? | Scores for two overlapping ellipses and distances to the origin. Distance bounds can define spheres or hollow spheres. |
-| [product_family_design.py](product_family_design.py) | When can several products share a component value? | Heuristic and optimal sharing assignments, a common design, and cost for three abstract feasible intervals. Shared interval intersections determine compatible values. The cost combines variant count and squared design magnitude. |
-| [data_to_model_to_solution_space.py](data_to_model_to_solution_space.py) | Can we learn from noisy measurements and use the learned model to find acceptable designs? | Cross-validation metrics, box bounds, and validation against the noise-free synthetic system, with a 95 percent Wilson interval; the returned result also retains the feasible seed. Read tutorials 02–03 first. |
+| [product_family_design.py](product_family_design.py) | When can several products share a component value? | Heuristic and optimal sharing assignments, a common design, and cost for three abstract good intervals. Shared interval intersections determine compatible values. The cost combines variant count and squared design magnitude. |
+| [data_to_model_to_solution_space.py](data_to_model_to_solution_space.py) | Can we learn from noisy measurements and use the learned model to find acceptable designs? | Cross-validation metrics, box bounds, and validation against the noise-free synthetic system, with a 95 percent Wilson interval; the returned result also retains the good seed design. Read tutorials 02–03 first. |
 
 From `PythonPort`, after [environment setup](../../README.md#installation-and-availability):
 
@@ -27,7 +28,7 @@ uv run python examples/simple_examples/product_family_design.py
 ```
 
 These scripts print numerical results and do not need external datasets.
-The sphere's validation fraction estimates feasibility from sampled points.
+The validation fraction of the sphere example estimates the fraction of good designs in the box from sampled points.
 Finite samples cannot prove that every point in the box meets the requirement.
 
 `point_optimization.run_constrained_workflows()` returns a `SequentialOptimizationResult` and a mixed-integer population result.
@@ -44,10 +45,10 @@ The [bounded starting recipes](../tutorials/README.md#choose-a-bounded-workflow)
 | [benchmarking_solution_compensation_spaces.py](benchmarking_solution_compensation_spaces.py) | Compare two evaluator configurations that adjust some variables to compensate for fixed choices in others. | Found-satisfying and returned-violating compensation counts across a benchmark selection. Read tutorial 05 first. |
 | [benchmarking_surrogate.py](benchmarking_surrogate.py) | Compare random sampling and active learning when training Gaussian-process approximations. | Classification-error curves printed as tables across training-set sizes. Read tutorial 03 first. |
 
-The library's `designopt.point.benchmarks.BENCHMARK_REGISTRY` is a stored list that defines objectives, bounds, output limits, and variable partitions.
+The library registry `designopt.point.benchmarks.BENCHMARK_REGISTRY` defines objectives, bounds, output limits, and variable partitions.
 The study scripts run selected benchmark configurations with modest work limits.
 They may take longer than the small examples.
-Direct script execution reports current work before printing the final tables.
+Direct script execution reports current work before it prints the final tables.
 Imported `run_compensation_sweep` and `run_surrogate_sweep` calls stay quiet by default.
 Select benchmarks and sample counts explicitly for a bounded study.
 For live surrogate progress in a session, supply a callback:
@@ -63,15 +64,24 @@ results = run_surrogate_sweep(
 )
 ```
 
-The callback receives a benchmark key, stage, and count while work occurs.
-`random-fit` and `active-fit` start requested training-row checkpoints.
-`active-learning` starts the requested training-row target; `active-round` reports completed acquisition rounds.
-The compensation callback receives `(benchmark_key, mode_name, repetition)` before evaluating each mode.
-Repetition is one-based. Callback exceptions stop the study.
+The surrogate callback receives a benchmark key, a stage, and a count while work occurs:
+
+- `random-fit` and `active-fit` start requested training-row checkpoints.
+- `active-learning` starts the requested training-row target.
+- `active-round` reports completed acquisition rounds.
+
+The compensation callback receives `(benchmark_key, mode_name, repetition)` before it evaluates each mode.
+Repetition is one-based.
+A callback exception stops the study.
 Neither callback changes the selected scientific policy.
-The compensation example has no million-point validation and saves no archived plots.
-The surrogate example compares random Gaussian-process sampling with active learning only.
-It fits one fixed Gaussian-process family (squared-exponential kernel, constant basis) instead of the default kernel and basis selection; this reduces fitting work but can change accuracy and acquisition.
+
+Scope of the studies:
+
+- The compensation example has no independent B-space witness search and saves no summary plots.
+- The surrogate example compares random Gaussian-process sampling with active learning only.
+- The surrogate example fits one fixed Gaussian-process family (squared-exponential kernel, constant basis).
+  The default instead selects the kernel and basis.
+  The fixed family reduces fitting work but can change accuracy and acquisition.
 
 Import `plot_benchmark` from `examples.simple_examples.visualize_benchmark_functions` to create supported one- and two-dimensional figures.
 Save a returned Matplotlib figure with `figure.savefig(path)`.
@@ -103,13 +113,17 @@ Read the function docstrings, their help text, for other plotting entry points.
 `compute_benchmark_statistics` evaluates a complete one- or two-dimensional grid, or random designs in higher dimensions, in one call.
 The two-dimensional setting is levels per axis: `n_levels_2d=100` requests 10,000 evaluations.
 A grid with two or more levels per axis includes both bounds.
+A one-level axis uses its midpoint.
 Higher-dimensional samples use a private NumPy random generator.
-The result keeps every evaluated design, output, and label. The default sizes evaluate at most 20,000 rows.
+The result keeps every evaluated design, output, and label.
+The default sizes evaluate at most 20,000 rows.
 Reported minima are observed sample minima, not certified continuous minima.
 
 Complete two-dimensional grids with at least two levels per axis support surface plots.
-By default, plot helpers return caller-owned, unmanaged `Figure` objects. These defaults open no windows and create no global pyplot figures.
-Save them with `figure.savefig(...)`. Release rendering data with `figure.clear()` after use.
+By default, plot helpers return caller-owned, unmanaged `Figure` objects.
+These defaults open no windows and create no global pyplot figures.
+Save them with `figure.savefig(...)`.
+Release rendering data with `figure.clear()` after use.
 Automated tasks should keep these figures headless.
 
 ```python
@@ -128,20 +142,30 @@ finally:
         figure.clear()
 ```
 
-Each compensation repetition creates fresh evaluators, so cached candidates do not pass between repetitions.
-A found satisfying compensation supplies a B-space witness for the sampled fixed A-space choice.
-A returned violating compensation shows that the returned candidate fails a requirement.
-It does not prove that every allowed B-space choice fails, or certify the A-space choice as infeasible.
-ModeA reuses one successful nearby candidate and leaves optimization attempts uncapped.
-ModeB reuses all nearby candidates, including unsuccessful ones, and caps attempts at three.
-Three attempts can reduce work and the chance of finding a satisfying compensation.
-These modes change cache and search policies together; they do not isolate the cap's effect.
-Surrogate comparisons use nested random sample sets and paired initial designs.
-The unchanged zero exploration factor ranks signed predicted-mean margins near the requirement boundary.
-It does not select designs solely by largest Gaussian-process deviation.
-Active-learning checkpoints report actual observed training rows and requested rows separately.
-If initialization returns no model, the benchmark study stops with the learner's termination reason.
-An early acquisition stop cannot appear to have reached every requested training count.
+### Compensation study
+
+- Each compensation repetition creates fresh evaluators, so cached candidates do not pass between repetitions.
+- A found satisfying compensation supplies a B-space witness for the sampled fixed A-space choice.
+- A returned violating compensation shows that the returned candidate fails a requirement.
+  It does not prove that every allowed B-space choice fails.
+  It does not show that the A-space choice is infeasible.
+- ModeA reuses one successful nearby candidate and leaves optimization attempts uncapped.
+- ModeB reuses all nearby candidates, including unsuccessful ones, and caps attempts at three.
+  Three attempts can reduce work and the chance of finding a satisfying compensation.
+- The modes change the cache policy and the search policy together.
+  They do not isolate the effect of the cap.
+
+### Surrogate study
+
+- Surrogate comparisons use nested random sample sets and paired initial designs.
+- The zero exploration factor ranks signed predicted-mean margins near the requirement boundary.
+  It does not select designs solely by the largest Gaussian-process deviation.
+- The acquisition function is `gaussian_straddle_acquisition`.
+  Its score is a boundary-seeking heuristic, not a probability of misclassification.
+- Active-learning checkpoints report actual observed training rows and requested rows separately.
+- If initialization returns no model, the benchmark study stops with the termination reason of the learner.
+  An early acquisition stop therefore cannot appear to have reached every requested training count.
+
 A single seeded curve describes one run.
 A seed initializes the random number generator for repeatable sampling.
-For scientific comparisons, repeat across seeds and report uncertainty.
+For scientific comparisons, repeat the study across seeds and report the uncertainty.

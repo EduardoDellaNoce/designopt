@@ -1,19 +1,21 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Construct, expand, measure, and sample component regions for solution space optimization (SSO).
 
 A component layout embeds local coordinates in complete designs. Region definitions supply boundary
 sample rows.
 Proposal boxes limit sampling while read-only design bounds limit expansion.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import cast
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import FloatArray
 from designopt.core.geometry import Box
@@ -60,6 +62,11 @@ class _SamplerCounts:
         ----------
         proposals, batches : int
             Actual nonnegative proposal rows and completed batches.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Raises
         ------
@@ -208,7 +215,19 @@ class ShapeSamplingControls:
     )
 
     def __post_init__(self) -> None:
-        """Require each control to have its documented type."""
+        """Require each control to have its documented type.
+
+        No call-time inputs.
+
+        The method reads ``candidate_sampler`` and ``candidate_controls`` from this record.
+        The sampler must be callable. The controls must be a SamplingControls record.
+        Validation checks collaborator types without calling the sampler.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if not callable(self.candidate_sampler):
             raise TypeError("candidate_sampler must be callable")
         if not isinstance(self.candidate_controls, SamplingControls):
@@ -255,7 +274,8 @@ def sample_component_shapes(
         Random generator used for sampling. Sampling advances its state.
     controls : ShapeSamplingControls, default=ShapeSamplingControls()
         ADVANCED calls ``controls.candidate_sampler`` with ``controls.candidate_controls``
-        for each component's complement rows.
+        for each component's complement rows. The uncapped built-in independent sampler
+        draws one pool with a distinct context row for every shape row.
 
     Returns
     -------
@@ -288,6 +308,13 @@ def sample_component_shapes(
     complements inside their regions. SIMPLE can use fewer full-design rows and less sampling
     work by combining evidence. Their different completions can lead to different trimmed
     regions. Neither policy certifies performance requirements for these constructed rows.
+
+    Pooling keeps the distribution of every row and their independent contexts. It changes
+    seeded draws and can change the trimmed region. Custom samplers and explicit proposal caps
+    retain separate calls: a larger call can change a correlated sampler's distribution or
+    exhaust a cap that permits each small call. Near the default rejection-batch limit, a seed
+    can complete in one form and stop in the other. Components whose coordinates no context
+    needs are not sampled by the pooled built-in path.
     """
 
     if not isinstance(controls, ShapeSamplingControls):
@@ -337,6 +364,51 @@ def sample_component_shapes(
             rows.append(result)
         return SamplingResult(np.vstack(rows), empty, work.proposals, work.batches)
     proposal_limit = controls.candidate_controls.maximum_evaluations
+    if controls.candidate_sampler is sample_individual_feasible and proposal_limit is None:
+        # Give each shape row its own independent context. Sharing a smaller pool would
+        # correlate the constructed designs and can reduce the retained region.
+        counts = np.asarray([points.shape[0] for points in definitions])
+        selected = tuple(
+            int(index) for index in np.flatnonzero(np.count_nonzero(counts) - (counts > 0) > 0)
+        )
+        contexts = np.zeros((int(np.sum(counts)), layout.dimension), dtype=float)
+        if selected:
+            columns = np.concatenate([layout.indices[index] for index in selected])
+            widths = [layout.indices[index].size for index in selected]
+            offsets = np.cumsum([0, *widths])
+            context_layout = ComponentLayout(
+                tuple(
+                    np.arange(offsets[index], offsets[index + 1]) for index in range(len(selected))
+                ),
+                int(offsets[-1]),
+            )
+            try:
+                sampled = sample_individual_feasible(
+                    tuple(regions[index] for index in selected),
+                    context_layout,
+                    contexts.shape[0],
+                    rng,
+                    controls=controls.candidate_controls,
+                )
+            except SamplingLimitError as error:
+                raise SamplingLimitError(
+                    str(error),
+                    attempted_count=error.attempted_count,
+                    batches=error.batches,
+                    accepted_count=error.accepted_count,
+                    requested_count=error.requested_count,
+                    limit=error.limit,
+                    component=(selected[error.component] if error.component is not None else None),
+                ) from error
+            contexts[:, columns] = sampled.samples
+            work.charge(sampled.attempted_count, sampled.batches)
+        offset = 0
+        for points, indices in zip(definitions, layout.indices, strict=True):
+            contexts[offset : offset + points.shape[0], indices] = points
+            offset += points.shape[0]
+        if np.any(contexts < sampling_box.lower) or np.any(contexts > sampling_box.upper):
+            raise ValueError("candidate_sampler shape complements must lie inside sampling_box")
+        return SamplingResult(contexts, empty.copy(), work.proposals, work.batches)
     advanced_rows: list[FloatArray] = []
     for points, indices in zip(definitions, layout.indices, strict=True):
         if points.shape[0] == 0:
@@ -388,11 +460,11 @@ def sample_component_shapes(
 
 
 def _initial_component_regions(
-    initial_design: Box | object | Sequence[CandidateRegion],
+    initial_design: Box | ArrayLike | Sequence[CandidateRegion],
     design_space: Box,
     layout: ComponentLayout,
     options: ComponentSsoOptions,
-) -> tuple[tuple[CandidateRegion, ...], object]:
+) -> tuple[tuple[CandidateRegion, ...], Box | tuple[CandidateRegion, ...]]:
     """Return validated initial regions and the declared starting geometry.
 
     Parameters
@@ -436,9 +508,10 @@ def _initial_component_regions(
         if not all(region_flags):
             raise ValueError("initial regions cannot be mixed with numeric coordinates")
         regions: tuple[CandidateRegion, ...] = entries
-        initial: object = regions
+        initial: Box | tuple[CandidateRegion, ...] = regions
     else:
-        initial_box = coerce_box(initial_design)
+        # Entries without a classify method form numeric coordinates, not regions.
+        initial_box = coerce_box(cast(Box | ArrayLike, initial_design))
         if initial_box.dimension != design_space.dimension:
             raise ValueError("initial design and design space dimensions differ")
         if np.any(initial_box.lower < design_space.lower) or np.any(
@@ -482,6 +555,11 @@ def _require_trimming_capabilities(region: CandidateRegion) -> None:
     ----------
     region : CandidateRegion
         Candidate component region.
+
+    Returns
+    -------
+    None
+        No return value.
 
     Raises
     ------

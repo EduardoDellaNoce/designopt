@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check input limits, bounded Excel Open XML (XLSX) workbook reading, and model data records.
 
 A workbook is a ZIP archive of Extensible Markup Language (XML) members. The reader checks
 the archive and the worksheet XML against ``InputLimits`` before it loads cells. Tiny real
 workbooks and rewritten XML members supply the controlled inputs.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -458,7 +458,7 @@ def _duplicate_member_archive(path: Path) -> None:
 
 
 def _compressible_archive(path: Path) -> None:
-    """Write a ZIP archive containing twenty thousand zero bytes.
+    """Write a ZIP archive containing twenty thousand ``0`` characters.
 
     Parameters
     ----------
@@ -870,6 +870,8 @@ def test_streamed_cells_reject_before_broad_row_retention() -> None:
     """
 
     class Sheet:
+        """Expose two controlled rows and detect reading past the first excess cell budget."""
+
         def iter_rows(self, *, values_only: bool) -> Iterator[tuple[int, ...]]:
             """Yield two three-cell rows and fail if the reader requests any later row.
 
@@ -1089,7 +1091,7 @@ def test_quantity_columns_preserve_requested_order(tmp_path: Path) -> None:
     Notes
     -----
     Selecting columns two then zero gives measure names C, A and leaves column B as the design
-    channel.
+    output.
 
     Regression: Quantity-column selection must preserve the caller's requested order.
     """
@@ -1225,7 +1227,7 @@ def test_out_of_range_quantity_column_is_rejected(tmp_path: Path) -> None:
     -----
     A two-column workbook has indices zero and one; index two is outside its domain.
 
-    Regression: Out-of-range quantity selectors must fail instead of silently dropping a channel.
+    Regression: Out-of-range quantity selectors must fail instead of silently dropping an output.
     """
     path = _write_workbook(tmp_path / "model.xlsx", [(("A", "B"), (1, 2))])
     with pytest.raises(ValueError, match="quantity_columns"):

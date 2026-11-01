@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check X-Ray rendering options, violation colors, render plans, and status-text wrapping.
 
 Domain plotting options reach the drawn artists. A bad design takes the color of its worst
 violated requirement. The render plan records the bytes of the canvas pixel buffer.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -67,7 +67,7 @@ def test_color_and_label_options_reach_rendered_artists() -> None:
     Regression: public plotting options failing to reach colors or axis labels.
     """
     domain = zero_measure_domain()
-    domain.configure(plot_options_good={"Color": "red"}, axis_labels_options={"FontSize": 28})
+    domain.configure(plot_options_valid={"Color": "red"}, axis_labels_options={"FontSize": 28})
     controller = create_xray_gui(domain, show=False)
     try:
         axis = next(iter(controller.axes.values()))
@@ -100,7 +100,7 @@ def test_marker_size_keys_reach_the_bound_lines_and_sample_markers() -> None:
     Regression: A marker diameter being passed as scatter area without squaring.
     """
     domain = zero_measure_domain()
-    domain.configure(plot_options_box={"MarkerSize": 4}, plot_options_good={"MarkerSize": 4})
+    domain.configure(plot_options_box={"MarkerSize": 4}, plot_options_valid={"MarkerSize": 4})
     controller = create_xray_gui(domain, show=False)
     try:
         axes = controller.axes[(0, 1)]

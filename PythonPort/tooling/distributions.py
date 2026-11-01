@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Identify buildable projects and their wheel and source archives.
 
 Project metadata determines which projects the package checks build. Archive names identify
@@ -5,9 +8,6 @@ each distribution and its version, so the package verdict can confirm a complete
 
 A distribution is an installable project with its own metadata and version.
 Its import packages can have different names from the distribution installed by pip.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -130,8 +130,23 @@ def matching_artifact_pairs(filenames: Iterable[str], projects: Iterable[str]) -
     Each pair contains one wheel and one source distribution with the same version.
     A wheel is a built Python installation archive. A source distribution contains build sources.
     Different projects can use independent versions.
-    Return false for duplicate archive kinds, foreign projects, or version mismatches.
-    Group archives by normalized project name so unrelated files cannot complete a pair.
+    The function returns false for duplicate archive kinds, foreign projects, or version
+    mismatches. It groups archives by normalized project name, so unrelated files cannot
+    complete a pair.
+
+    Parameters
+    ----------
+    filenames : Iterable[str]
+        Archive basenames to check. Unsupported names make the result False.
+    projects : Iterable[str]
+        Normalized distribution names required in the archive set.
+
+    Returns
+    -------
+    bool
+        True only for one wheel and one source archive of equal version per selected
+        project.
+        An empty project set passes only when the archive set is also empty.
     """
     required_projects = set(projects)
     try:

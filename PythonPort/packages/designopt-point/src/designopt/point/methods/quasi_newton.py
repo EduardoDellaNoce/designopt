@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Minimize a bounded scalar objective with an inverse-Hessian approximation.
 
 The solver starts from one continuous design and returns the final design, status, counts, and
@@ -5,7 +8,7 @@ retained transitions. It uses the Broyden-Fletcher-Goldfarb-Shanno (BFGS) update
 curvature from successive gradients and displacements. If a curvature or finiteness check fails, it
 keeps the preceding matrix. Bounds can be infinite.
 
-Start with H_0 = I. At later iterates form s = x_k - x_(k-1) and
+The method starts with H_0 = I. At later iterates it forms s = x_k - x_(k-1) and
 y = g_k - g_(k-1). The shared bfgs_inverse_update computes
 H_k = (I-rho*s*y.T) H_(k-1) (I-rho*y*s.T) + rho*s*s.T,
 where rho = 1/(y.T s), only when the curvature and finiteness guards pass.
@@ -28,8 +31,10 @@ gradient evaluation, before the line search, the solver reports CONVERGED when t
 gradient norm is at most gradient_tolerance * max(1, ||pg_0||_inf). Absolute objective change is
 the default stopping test. It measures progress, not stationarity. When it fires, the next pass
 decides the status by the stationarity test: CONVERGED, otherwise STALLED, which is not a
-success. A rejected line search keeps the current design and reports NO_FEASIBLE_STEP. An accepted
-step that cannot change stored coordinates reports NO_REPRESENTABLE_PROGRESS, without claiming
+success.
+
+A rejected line search keeps the current design and reports NO_FEASIBLE_STEP. An accepted step
+that cannot change stored coordinates reports NO_REPRESENTABLE_PROGRESS, without claiming
 convergence. A budget denial reports MAX_EVALUATIONS at the last accepted design. Gradients
 differentiate the ObjectiveEvaluator scalar, including configured constraint terms. Each retained
 record describes the transition from starting_point to point. inverse_hessian is the matrix used
@@ -57,8 +62,7 @@ True
 >>> np.allclose(first.gradient, [-2.0], atol=1e-5)
 True
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -131,10 +135,11 @@ class QuasiNewtonIteration(GradientIteration):
 def _reduced_inverse(inverse_hessian: FloatArray, free: BoolArray) -> FloatArray:
     """Return the free-coordinate inverse curvature with the active coordinates fixed.
 
-    Return the Schur complement ``H_FF - H_FA @ inv(H_AA) @ H_AF`` of the inverse approximation
-    H, where F holds the free and A the active coordinates. For the Hessian approximation
-    ``B = inv(H)``, block inversion gives ``inv(B_FF)`` equal to this complement. The product
-    with ``-g_F`` therefore minimizes the quadratic model over the free coordinates.
+    The function returns the Schur complement ``H_FF - H_FA @ inv(H_AA) @ H_AF`` of the inverse
+    approximation H, where F holds the free and A the active coordinates. For the Hessian
+    approximation ``B = inv(H)``, block inversion gives ``inv(B_FF)`` equal to this complement.
+    The product with ``-g_F`` therefore minimizes the quadratic model over the free
+    coordinates.
 
     Parameters
     ----------
@@ -169,8 +174,8 @@ def quasi_newton(
 ) -> GradientOptimizationResult:
     """Minimize a bounded problem using a guarded inverse-BFGS method.
 
-    Use one initial continuous design; bounds can be finite or outward infinite. After each
-    gradient evaluation the solver tests stationarity first: CONVERGED when the projected
+    The method uses one initial continuous design; bounds can be finite or outward infinite.
+    After each gradient evaluation the solver tests stationarity first: CONVERGED when the projected
     gradient norm is at most ``options.gradient_tolerance * max(1, ||pg_0||_inf)``. Otherwise the
     Broyden-Fletcher-Goldfarb-Shanno (BFGS) update estimates inverse curvature from gradient
     differences, and the direction solves the reduced curvature system on the free coordinates.
@@ -194,20 +199,20 @@ def quasi_newton(
         iteration controls; :class:`LocalOptions` defaults are used when omitted.
     line_search : LineSearch | None
         Optional ``(scalar, point, direction, maximum_step) -> LineSearchResult``
-        callback. Treat point and direction as read-only design vectors.
-        Return a finite step_size within ``[0, maximum_step]``; ``maximum_step`` is infinite on
-        an unbounded ray. ``converged=True`` accepts the step. ``converged=False`` rejects it:
+        callback. The callback must treat point and direction as read-only design vectors.
+        It returns a finite step_size within ``[0, maximum_step]``; ``maximum_step`` is infinite
+        on an unbounded ray. ``converged=True`` accepts the step. ``converged=False`` rejects it:
         the solver keeps the current design and stops with NO_FEASIBLE_STEP.
     gradient_function : GradientFunction | None
         Optional ``(scalar, copied_point) -> gradient`` callback.
-        Differentiate the complete evaluator scalar, including configured
-        scalarization and constraint terms. Return one finite real component
-        per design variable; the result is flattened to shape ``(n_variables,)``.
-        If omitted, use bound-aware finite differences.
+        The callback differentiates the complete evaluator scalar, including configured
+        scalarization and constraint terms. It returns one finite real component
+        per design variable; the method flattens the result to shape ``(n_variables,)``.
+        If omitted, the method uses bound-aware finite differences.
     convergence_function : ConvergenceFunction | None
         Optional ``(previous_value, next_value, iteration) -> bool`` callback that replaces
         the objective-change rule. Values are consecutive evaluator scalars; iteration starts
-        at one. Return true to request a stop. The stationarity test of the next pass then
+        at one. A true return value requests a stop. The stationarity test of the next pass then
         decides between CONVERGED and STALLED. The final feasibility check can override that
         decision.
 

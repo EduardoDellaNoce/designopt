@@ -1,28 +1,43 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Tutorial 04: replace selected approximate evaluations with exact model results.
 
 A threshold policy chooses which samples receive high-fidelity correction near the requirement
 boundary.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from functools import partial
+from pathlib import Path
 
 import numpy as np
 
 from designopt.core import DesignEvaluation
+from designopt.core.arrays import FloatArray
+from designopt.core.io import RunArchive
 from designopt.sso import MappingEvaluator, MultiFidelityEvaluator, score_threshold_decision
 
 
-def run() -> DesignEvaluation:
+def run(
+    *, performance_threshold: float = 0.15, results_folder: str | Path | None = None
+) -> DesignEvaluation:
     """Return corrected evaluations for three two-variable designs.
 
     The approximate model underestimates squared radius by ten percent.
-    Send samples with performance scores within 0.15 of the feasibility boundary to the exact model.
+    Send samples within the selected performance-score threshold to the exact model.
     This threshold corrects selected boundary labels while retaining other approximate results.
+
+    Parameters
+    ----------
+    results_folder : str or pathlib.Path, optional
+        Parent of a new timestamped run folder with a console log. No files are
+        written by this option when omitted. Source files are never copied.
+    performance_threshold : float, default=0.15
+        Nonnegative distance from the requirement boundary for high-fidelity correction.
+        Larger thresholds request more exact evaluations and can correct more approximate labels.
 
     Returns
     -------
@@ -40,20 +55,68 @@ def run() -> DesignEvaluation:
     The evaluator calls the decision as ``decision(samples, low_evaluation)``.
     ``functools.partial`` binds the threshold option to the built-in decision.
     """
-    low = MappingEvaluator(
-        lambda designs: (0.9 * np.sum(designs**2, axis=1))[:, None],
-        performance_upper=1.0,
-    )
-    high = MappingEvaluator(
-        lambda designs: np.sum(designs**2, axis=1, keepdims=True),
-        performance_upper=1.0,
-    )
-    evaluator = MultiFidelityEvaluator(
-        low,
-        high,
-        partial(score_threshold_decision, performance_threshold=0.15),
-    )
-    return evaluator.evaluate(np.array([[0.0, 0.0], [1.02, 0.0], [2.0, 0.0]]))
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("tutorial_04_multi_fidelity", results_folder=Path(results_folder))
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}", flush=True)
+
+        def approximate_radius(designs: FloatArray) -> FloatArray:
+            """Return 90 percent of squared radius as an (n_samples, 1) performance matrix.
+
+            Parameters
+            ----------
+            designs : FloatArray
+                Finite real design matrix of shape (n_samples, 2), one design per row.
+
+            Returns
+            -------
+            FloatArray
+                90 percent of squared radius as an (n_samples, 1) performance matrix.
+
+            Notes
+            -----
+            This controlled ten-percent underprediction can misclassify designs near the
+            unit-circle boundary.
+            """
+            return (0.9 * np.sum(designs**2, axis=1))[:, None]
+
+        low = MappingEvaluator(
+            approximate_radius,
+            performance_upper=1.0,
+        )
+
+        def exact_radius(designs: FloatArray) -> FloatArray:
+            """Return squared radius as an (n_samples, 1) raw-performance matrix.
+
+            Parameters
+            ----------
+            designs : FloatArray
+                Finite real design matrix of shape (n_samples, 2), one design per row.
+
+            Returns
+            -------
+            FloatArray
+                squared radius as an (n_samples, 1) raw-performance matrix.
+
+            Notes
+            -----
+            Summing squared coordinates gives squared Euclidean distance from the origin.
+            """
+            return np.sum(designs**2, axis=1, keepdims=True)
+
+        high = MappingEvaluator(
+            exact_radius,
+            performance_upper=1.0,
+        )
+        evaluator = MultiFidelityEvaluator(
+            low,
+            high,
+            partial(score_threshold_decision, performance_threshold=performance_threshold),
+        )
+        return evaluator.evaluate(np.array([[0.0, 0.0], [1.02, 0.0], [2.0, 0.0]]))
 
 
 if __name__ == "__main__":

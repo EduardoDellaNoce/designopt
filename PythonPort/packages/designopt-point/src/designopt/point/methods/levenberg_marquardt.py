@@ -1,23 +1,26 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Minimize bounded residuals with adaptive Levenberg-Marquardt damping.
 
-Accept one initial point and a residual model with optional analytic Jacobian, optional design
-bounds, and an optional residual row budget. Return the accepted design, residual vector,
-half-squared cost, counts, and model-agreement records. Accept a trial only when its true cost
-decreases and its agreement ratio exceeds the configured threshold. If a trial is rejected,
-retain the current point and its residual linearization. Before every trial, test
-``||pg||_inf <= gradient_tolerance * max(1, ||pg0||_inf)``. Here ``pg`` is the projected
-gradient (``J.T @ r`` with each component zero whose descent an active bound blocks) and ``pg0``
-its value at the initial design. A small trial step requests one more pass, which tests the
-resulting design: ``CONVERGED`` when the test passes, ``STALLED`` otherwise. A trial rejected at
-``maximum_damping`` reports ``NO_FEASIBLE_STEP``.
+The method accepts one initial point and a residual model with optional analytic Jacobian,
+optional design bounds, and an optional residual row budget. It returns the accepted design,
+residual vector, half-squared cost, counts, and model-agreement records. It accepts a trial only
+when its true cost decreases and its agreement ratio exceeds the configured threshold. If a trial
+is rejected, the method retains the current point and its residual linearization. Before every
+trial, it tests ``||pg||_inf <= gradient_tolerance * max(1, ||pg0||_inf)``. Here ``pg`` is the
+projected gradient (``J.T @ r`` with each component zero whose descent an active bound blocks)
+and ``pg0`` its value at the initial design. A small trial step requests one more pass, which
+tests the resulting design: ``CONVERGED`` when the test passes, ``STALLED`` otherwise. A trial
+rejected at ``maximum_damping`` reports ``NO_FEASIBLE_STEP``.
 
-The model ``r(x+p) ≈ r + Jp`` gives ``(J.T@J + damping*I)p = -J.T@r``. Solve the equivalent
-augmented least-squares model ``[J; sqrt(damping)*I] p ≈ [-r; 0]``. This calculation avoids forming
-the normal equations and supports rank-deficient Jacobians. Large damping gives shorter steps close
-to gradient descent; small damping approaches Gauss-Newton. Compare actual cost reduction with
-reduction predicted by the undamped residual model. Poor agreement increases damping, and good
-agreement decreases it. Isotropic damping applies one scale to all coordinates, so callers must
-choose suitable variable units.
+The model ``r(x+p) ≈ r + Jp`` gives ``(J.T@J + damping*I)p = -J.T@r``. The method solves the
+equivalent augmented least-squares model ``[J; sqrt(damping)*I] p ≈ [-r; 0]``. This calculation
+avoids forming the normal equations and supports rank-deficient Jacobians. Large damping gives
+shorter steps close to gradient descent; small damping approaches Gauss-Newton. The method
+compares the actual cost reduction with the reduction predicted by the undamped residual model.
+Poor agreement increases damping, and good agreement decreases it. Isotropic damping applies one
+scale to all coordinates, so callers must choose suitable variable units.
 
 Rank deficiency means fewer independent rows or columns than the smaller matrix dimension.
 Normal equations multiply by J.T and can worsen numerical conditioning. Ill-conditioning means
@@ -54,9 +57,6 @@ Examples
 True
 >>> result.history[0].predicted_reduction > 0.0
 True
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -92,13 +92,13 @@ from designopt.point.results import (
 class LevenbergMarquardtOptions(LeastSquaresOptions):
     """Configure Levenberg-Marquardt damping and inherited least-squares controls.
 
-    Default initial_damping=1e-3 lies between minimum_damping=1e-15 and maximum_damping=1e15.
-    Require all three damping values positive and finite. If the agreement ratio is below 0.25,
-    multiply damping by damping_increase, default 4. If the ratio is above 0.75, multiply damping by
-    damping_decrease, default 0.5. Clamp damping to the configured limits. acceptance_threshold
-    defaults to 1e-4 and must lie in [0, 0.25). Rejected attempts at maximum damping stop without
-    success. LeastSquaresOptions supplies iteration, gradient, step, numerical Jacobian, and
-    retention controls.
+    The default initial_damping=1e-3 lies between minimum_damping=1e-15 and
+    maximum_damping=1e15. All three damping values must be positive and finite. If the agreement
+    ratio is below 0.25, the method multiplies damping by damping_increase, default 4. If the
+    ratio is above 0.75, it multiplies damping by damping_decrease, default 0.5. It clamps
+    damping to the configured limits. acceptance_threshold defaults to 1e-4 and must lie in
+    [0, 0.25). Rejected attempts at maximum damping stop without success. LeastSquaresOptions
+    supplies iteration, gradient, step, numerical Jacobian, and retention controls.
 
     Damping penalizes squared step length in the residual linearization.
     Larger damping restricts movement when the local model predicts the true cost poorly.
@@ -114,9 +114,19 @@ class LevenbergMarquardtOptions(LeastSquaresOptions):
     def __post_init__(self) -> None:
         """Validate inherited residual controls and the adaptive damping settings.
 
-        Require ordered positive damping limits and growth above one.
-        Require contraction between zero and one.
-        These ranges let rejected trials increase stabilization and well-predicted trials reduce it.
+        The method requires ordered positive damping limits and growth above one.
+        It requires contraction between zero and one.
+        These ranges let rejected trials increase stabilization and well-predicted trials reduce
+        it.
+
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`LevenbergMarquardtOptions`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this LevenbergMarquardtOptions instance in
+            place. It returns no value.
 
         Raises
         ------
@@ -172,12 +182,12 @@ def levenberg_marquardt(
 ) -> LeastSquaresResult:
     """Minimize half the squared residual norm with adaptive Levenberg-Marquardt damping.
 
-    Use the supplied options or their defaults and the problem's analytic or numerical residual
-    Jacobian. Solve an augmented least-squares model on the free coordinates to penalize long
-    steps without forming normal equations, and keep the trial inside the box. Accept only a
-    decreasing trial with sufficient actual-to-predicted agreement. Return the retained endpoint,
-    residuals, counts, and accepted/rejected model records. A sufficiently small projected
-    residual gradient is required for convergence.
+    The method uses the supplied options or their defaults and the problem's analytic or
+    numerical residual Jacobian. It solves an augmented least-squares model on the free
+    coordinates to penalize long steps without forming normal equations, and keeps the trial
+    inside the box. It accepts only a decreasing trial with sufficient actual-to-predicted
+    agreement. It returns the retained endpoint, residuals, counts, and accepted and rejected
+    model records. Convergence requires a sufficiently small projected residual gradient.
 
     Each pass tests ``||pg||_inf <= gradient_tolerance * max(1, ||pg0||_inf)`` before its trial,
     with ``pg`` the projected gradient of ``J.T @ r``. Only an accepted trial needs a new
@@ -285,9 +295,9 @@ def levenberg_marquardt(
                 status = OptimizationStatus.NUMERICAL_ERROR
                 message = "The damped residual model produced a nonfinite step."
                 break
-            # Keep the trial inside the box: remove outward components at active bounds (the
-            # box-projection rule), shorten the step along its ray to the first
-            # bound, and place coordinates that reach a bound within rounding on it.
+            # Keep the trial inside the box: remove outward components at active bounds,
+            # shorten the step along its ray to the first bound, and place coordinates that
+            # reach a bound within rounding on it.
             outward = ((current <= bounds.lower) & (step < 0.0)) | (
                 (current >= bounds.upper) & (step > 0.0)
             )

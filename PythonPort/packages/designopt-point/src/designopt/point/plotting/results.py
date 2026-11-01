@@ -1,11 +1,13 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Draw result dashboards, objective contours, and Pareto fronts from recorded results.
 
 Dashboards combine recorded designs and objective values with optional callback evaluations.
 Display limits and normalization can use observed data when problem bounds are infinite.
 Pareto plots show designs whose objective vectors are not dominated by other archived designs.
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -35,7 +37,6 @@ from .base import (
     _finite_limits,
     _history_renderer,
     _objective_grid,
-    _plot_constraint_boundaries,
     _plot_contour,
     _plot_history,
     _plot_objective,
@@ -43,6 +44,7 @@ from .base import (
     _set_grid,
     _target_axes,
     _variable_names,
+    plot_constraint_boundaries_2d,
 )
 
 
@@ -75,7 +77,8 @@ def plot_results(
     Notes
     -----
     This is the quick summary view. ``plot_point_optimization_results`` draws the full dashboard.
-    Use retained iteration numbers for the design and objective histories. For a two-variable
+    The plot uses retained iteration numbers for the design and objective histories. For a
+    two-variable
     result, the optional third panel evaluates a 100-by-100 objective grid with 12 contour levels,
     overlays the recorded path, and draws each constraint's zero contour. Backgrounds prefer the
     saved ``result.merit_function`` and otherwise evaluate the problem objective. A merit value
@@ -113,13 +116,11 @@ def plot_results(
         axis.plot(history[:, 0], history[:, 1], marker="o")
         if result.problem.has_constraints:
             points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
-            _plot_constraint_boundaries(
+            plot_constraint_boundaries_2d(
                 axis,
                 x_grid,
                 y_grid,
-                _constraint_grids(result, points, None),
-                {"colors": "tab:red"},
-                {"colors": "tab:blue"},
+                *_constraint_grids(result, points, None),
             )
         axis.set_xlabel(names[0])
         axis.set_ylabel(names[1])
@@ -137,7 +138,7 @@ def plot_point_optimization_results(
     show_surface: bool = True,
     show_surface_scatter: bool = False,
     show_constraints: bool = True,
-    constraints: Callable[[np.ndarray], object] | None = None,
+    constraint_function: Callable[[np.ndarray], object] | None = None,
     contour_levels: int | Sequence[float] = 10,
     contour_resolution: int = 100,
     contour_use_design_space_limits: bool = True,
@@ -167,9 +168,9 @@ def plot_point_optimization_results(
         Overlay sampled objective-history points on the surface panel.
     show_constraints : bool
         Draw zero-level constraint boundaries on the two-dimensional contour panel.
-    constraints : Callable[[np.ndarray], object] | None
-        Callback returning inequalities or an ``(inequality, equality)`` pair. Use the problem
-        constraints when omitted.
+    constraint_function : Callable[[np.ndarray], object] | None
+        Callback returning inequalities or an ``(inequality, equality)`` pair. If omitted, the plot
+        uses the problem constraints.
     contour_levels : int | Sequence[float]
         Positive number of contour levels, or the level values in increasing order, as
         Matplotlib ``contour`` accepts them.
@@ -188,8 +189,8 @@ def plot_point_optimization_results(
         Arrange panels in a row, column, or two-column grid. All panels share one figure.
     gradient_arrow_scale : float
         Nonnegative scale for the schematic finite-difference gradient arrow on the contour.
-        Normalize the gradient, then stretch each component by its coordinate grid span and this
-        scale.
+        The plot normalizes the gradient, then stretches each component by its coordinate grid
+        span and this scale.
     make_individual_design_variable_plots : bool
         Add value and final-value difference panels for each design variable.
     make_normalized_design_variable_plots : bool
@@ -231,7 +232,7 @@ def plot_point_optimization_results(
     if not np.isfinite(gradient_arrow_scale) or gradient_arrow_scale < 0.0:
         raise ValueError("gradient_arrow_scale must be finite and nonnegative.")
     has_constraints = show_constraints and (
-        constraints is not None or result.problem.has_constraints
+        constraint_function is not None or result.problem.has_constraints
     )
     history = result.point_history
     names = _variable_names(dimension, design_variable_names)
@@ -353,15 +354,15 @@ def plot_point_optimization_results(
                 figure.colorbar(contour, ax=axis, label="Objective")
             if has_constraints:
                 grid_points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
-                _plot_constraint_boundaries(
+                plot_constraint_boundaries_2d(
                     axis,
                     x_grid,
                     y_grid,
-                    _constraint_grids(result, grid_points, constraints),
-                    _artist_options(
+                    *_constraint_grids(result, grid_points, constraint_function),
+                    inequality_options=_artist_options(
                         {"colors": "tab:red", "linewidths": 2.0}, styles.inequality_constraint
                     ),
-                    _artist_options(
+                    equality_options=_artist_options(
                         {"colors": "tab:blue", "linewidths": 2.0}, styles.equality_constraint
                     ),
                 )
@@ -429,11 +430,11 @@ def plot_point_optimization_results(
 def _objective_gradient(result: OptimizationResult, point: np.ndarray) -> np.ndarray:
     """Evaluate a bounds-aware finite-difference objective gradient.
 
-    Prefer the saved merit callback; otherwise apply finite differences to the problem objective. A
-    merit value combines objectives into one scalar and applies the saved constraint penalty policy.
-    The result's ``evaluation_options`` records that policy. Pass the problem bounds so derivative
-    probes remain within the domain. These later callback evaluations do not alter completed solver
-    counts.
+    The function prefers the saved merit callback; otherwise it applies finite differences to the
+    problem objective. A merit value combines objectives into one scalar and applies the saved
+    constraint penalty policy. The result's ``evaluation_options`` records that policy. The
+    function passes the problem bounds so derivative probes remain within the domain. These later
+    callback evaluations do not alter completed solver counts.
 
     Parameters
     ----------
@@ -514,11 +515,12 @@ def plot_point_optimization_contour_2d(
 
     Notes
     -----
-    Build a Cartesian grid with spacing based on each bound width. Evaluate one scalar objective
-    value per point, then draw contour levels. Update coordinate labels and grid visibility on the
-    selected axes. When requested, set bound-based limits and equal aspect, and add a colorbar.
-    Apply ``plot_options`` to the selected axes and figure; line options also affect existing lines
-    there. If saving occurs with ``close_after_saving=True``, close the figure after saving.
+    The function builds a Cartesian grid with spacing based on each bound width. It evaluates
+    one scalar objective value per point, then draws contour levels. It updates coordinate labels
+    and grid visibility on the selected axes. When requested, it sets bound-based limits and
+    equal aspect, and adds a colorbar. It applies ``plot_options`` to the selected axes and
+    figure; line options also affect existing lines there. If saving occurs with
+    ``close_after_saving=True``, it closes the figure after saving.
     """
 
     from designopt.point.problem import Bounds
@@ -610,12 +612,12 @@ def plot_point_multiobjective_optimization_results(
 
     Notes
     -----
-    The archive contains nondominated objective vectors. Plot the first two objective coordinates,
-    even when the archive has more objectives. The design panel uses the first two design
-    coordinates. For one design variable, plot that coordinate against the first objective value.
-    With more than two objectives, a full-space nondominated point can be dominated in this
-    projection. Connecting stored points guides the eye; it does not certify a continuous frontier
-    or feasible intermediate designs.
+    The archive contains nondominated objective vectors. The function plots the first two
+    objective coordinates, even when the archive has more objectives. The design panel uses the
+    first two design coordinates. For one design variable, plot that coordinate against the first
+    objective value. With more than two objectives, a full-space nondominated point can be dominated
+    in this projection. Connecting stored points guides the eye; it does not certify a continuous
+    frontier or feasible intermediate designs.
     """
 
     objective_count = result.pareto_objectives.shape[1]

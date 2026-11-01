@@ -1,25 +1,35 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Tutorial 08: compare labels under all four Omega requirement-space rules.
 
 Each rule combines performance satisfaction and physical feasibility into acceptable and
 useful labels. Acceptance controls trimming and sampled purity. Usefulness supports the
 retained geometry and its useful measure.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+from pathlib import Path
+
 import numpy as np
 
 from designopt.core.evaluation import RequirementSpace, requirement_space_labels
+from designopt.core.io import RunArchive
 
 
-def run() -> dict[str, tuple[np.ndarray, np.ndarray]]:
+def run(*, results_folder: str | Path | None = None) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     """Return acceptable and useful labels for every performance-feasibility combination.
 
-    Apply each Omega rule to the same four controlled designs.
+    The function applies each Omega rule to the same four controlled designs.
     The shared inputs make changes in label-combination policy directly visible.
+
+    Parameters
+    ----------
+    results_folder : str or pathlib.Path, optional
+        Parent of a new timestamped run folder with a console log. No files are
+        written by this option when omitted. Source files are never copied.
 
     Returns
     -------
@@ -30,27 +40,36 @@ def run() -> dict[str, tuple[np.ndarray, np.ndarray]]:
 
     Notes
     -----
-    Good means every performance requirement is satisfied. Feasible means every physical
-    requirement is satisfied. Acceptable rows count toward purity and survive acceptance
-    trimming. Useful rows support the retained geometry during leanness, which removes
-    geometry unsupported by useful samples.
+    Good means every performance requirement is satisfied. Feasible (physically feasible) means
+    every physical feasibility requirement is satisfied. Acceptable rows count toward purity and
+    survive acceptance trimming. Useful rows support the retained geometry during leanness, which
+    removes geometry unsupported by useful samples.
 
     The rules return these Boolean expressions, where ``true`` includes every row:
 
-    - Omega-0: ``(good, true)``. Ignore physical feasibility in both labels.
-    - Omega-1: ``(good & feasible, true)``. Require both conditions for acceptance.
-    - Omega-2: ``(good, feasible)``. Keep the two conditions separate.
-    - Omega-3: ``(good | ~feasible, feasible)``. Require good performance only for feasible rows.
+    - Omega-0: ``(good, true)``. It ignores physical feasibility in both labels.
+    - Omega-1: ``(good & feasible, true)``. It requires both conditions for acceptance.
+    - Omega-2: ``(good, feasible)``. It keeps the two conditions separate.
+    - Omega-3: ``(good | ~feasible, feasible)``. It requires good performance only for feasible
+      rows.
 
     Omega-3 accepts infeasible rows so their poor performance does not trigger trimming.
     They remain not useful, so they do not support useful geometry or its measure.
     The rule changes labels; it does not change responses or prove physical feasibility.
     """
-    good = np.array([True, True, False, False])
-    feasible = np.array([True, False, True, False])
-    return {
-        space.value: requirement_space_labels(space, good, feasible) for space in RequirementSpace
-    }
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("tutorial_08_requirement_spaces", results_folder=Path(results_folder))
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}", flush=True)
+        good = np.array([True, True, False, False])
+        feasible = np.array([True, False, True, False])
+        return {
+            space.value: requirement_space_labels(space, good, feasible)
+            for space in RequirementSpace
+        }
 
 
 if __name__ == "__main__":

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Minimize a bounded scalar objective with particle motion and remembered best designs.
 
 The solver fills the initial population, moves every particle, and evaluates the resulting designs.
@@ -11,28 +14,31 @@ best position g is the best p_i. The initial velocities are uniform inside the v
 default; ``velocity_sampling_function`` replaces that draw.
 Each iteration applies the canonical inertia-weight update:
 
-1. Velocity: v_i = w*v_i + c1*R1*(p_i - x_i) + c2*R2*(g - x_i), where R1 and R2 hold independent
-   uniform draws in [0, 1), one per particle and coordinate, and w, c1, c2 are the inertia,
-   cognitive, and social coefficients.
-2. Velocity clamping: limit each velocity coordinate to its velocity bounds. The bounds are
-   fractions of the design width upper - lower of each coordinate.
-3. Motion: x_i = x_i + v_i. Clip each coordinate that leaves the box to its bound and set that
-   velocity coordinate to zero (an absorbing bound). Round each integer coordinate of the new
-   position to an integer inside its bounds.
-4. Evaluation and memory: evaluate the new positions; update p_i after a strict decrease of its
-   objective and g as the best p_i.
+1. Velocity: v_i = w*v_i + c1*R1*(p_i - x_i) + c2*R2*(g - x_i). Here R1 and R2 hold independent
+   uniform draws in [0, 1), one per particle and coordinate. The coefficients w, c1, c2 are the
+   inertia, cognitive, and social coefficients.
+2. Velocity clamping: the solver limits each velocity coordinate to its velocity bounds. The
+   bounds are fractions of the design width upper - lower of each coordinate.
+3. Motion: x_i = x_i + v_i. The solver clips each coordinate that leaves the box to its bound
+   and sets that velocity coordinate to zero (an absorbing bound). It rounds each integer
+   coordinate of the new position to an integer inside its bounds.
+4. Evaluation and memory: the solver evaluates the new positions. It updates p_i after a strict
+   decrease of its objective, and g as the best p_i.
 
-Theory. The inertia term keeps a particle moving. The cognitive and social terms pull it toward the
-best positions observed so far. Independent uniform factors per coordinate make each pull a random
-fraction of the distance in that coordinate, which keeps the search from collapsing onto the line
-through x_i, p_i, and g. The default coefficients w=0.7298 and c1=c2=1.49618 are the constriction
-values of Clerc and Kennedy; they keep the swarm convergent without velocity clamping. Velocity
-limits relative to the box width make the default independent of the problem scale. A negative
-coefficient turns attraction into repulsion and voids the constriction analysis, so the options
-reject it. Bound handling acts on each coordinate separately: a particle that leaves the box stops
-at the bound in that coordinate only and keeps moving in its other coordinates. Its velocity in
-that coordinate becomes zero, so it does not keep pressing on the bound. Rounding an integer
-coordinate is the Euclidean projection onto the integers inside its bounds; it changes only the
+Theory. The inertia term keeps a particle moving. The cognitive and social terms pull it toward
+the best positions observed so far. Independent uniform factors per coordinate make each pull a
+random fraction of the distance in that coordinate. This keeps the search from collapsing onto
+the line through x_i, p_i, and g.
+
+The default coefficients w=0.7298 and c1=c2=1.49618 are the constriction values of Clerc and
+Kennedy. They keep the swarm convergent without velocity clamping. Velocity limits relative to
+the box width make the default independent of the problem scale. A negative coefficient turns
+attraction into repulsion and voids the constriction analysis, so the options reject it.
+
+Bound handling acts on each coordinate separately. A particle that leaves the box stops at the
+bound in that coordinate only and keeps moving in its other coordinates. Its velocity in that
+coordinate becomes zero, so it does not keep pressing on the bound. Rounding an integer
+coordinate is the Euclidean projection onto the integers inside its bounds. It changes only the
 position, so the stored velocity keeps its continuous value and small contributions can add up
 over iterations. Population agreement does not prove a global minimum.
 
@@ -61,8 +67,7 @@ True
 >>> bool(np.all(problem.bounds.contains(first_generation.population)))
 True
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -136,10 +141,18 @@ class ParticleSwarmOptions(PopulationOptions):
     def __post_init__(self) -> None:
         """Validate swarm coefficients and velocity limits, then freeze their arrays.
 
-        Reject negative coefficients: they turn attraction into repulsion and void the
-        constriction analysis. Accept nonnegative scalar or vector fractions, or ordered two-row
-        fraction limits. The solver checks the velocity width against the problem dimension and
-        converts the fractions to design units.
+        The method rejects negative coefficients: they turn attraction into repulsion and void
+        the constriction analysis. It accepts nonnegative scalar or vector fractions, or ordered
+        two-row fraction limits. The solver checks the velocity width against the problem dimension
+        and converts the fractions to design units.
+
+        No explicit inputs. The initialized fields are documented on :class:`ParticleSwarmOptions`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this ParticleSwarmOptions instance in place. It
+            returns no value.
 
         Raises
         ------
@@ -222,7 +235,8 @@ def particle_swarm(
 ) -> PopulationOptimizationResult:
     """Minimize a bounded problem using particle swarm optimization.
 
-    Use finite bounds and fill missing initial rows with the selected sampler. Velocity combines
+    The function uses finite bounds and fills missing initial rows with the selected sampler.
+    Velocity combines
     inertia with random attraction toward personal and global best designs. Per-coordinate
     projection keeps moved particles inside the design domain, while the returned best design comes
     from remembered values. The module docstring lists the four steps of an update and their
@@ -242,8 +256,8 @@ def particle_swarm(
         :class:`ParticleSwarmOptions` defaults are used when omitted.
     sampling_function : PopulationSampler | None
         Optional ``(problem, missing_count, rng, sampling_options) -> samples``
-        callback. Keep supplied initial rows and request only missing rows.
-        Return finite real samples with shape ``(missing_count, n_variables)``.
+        callback. The solver keeps supplied initial rows and requests only missing rows.
+        The callback returns finite real samples with shape ``(missing_count, n_variables)``.
         The method projects all initial designs to box and integer restrictions.
         If no rows are missing, the sampler is not called.
     sampling_options : Mapping[str, object] | None
@@ -251,25 +265,23 @@ def particle_swarm(
     velocity_sampling_function : VelocitySampler | None
         Optional ``(velocity_box, population_size, rng, velocity_sampling_options) ->
         velocities`` callback that sets the initial particle velocities. ``velocity_box`` is the
-        matrix ``[lower; upper]`` of
-        shape (2, n_variables) with the velocity limits in design units. Return finite rows of
-        shape (population_size, n_variables) inside those limits, for example zero velocities
-        or a Latin-hypercube sample. None (default) draws uniform velocities inside the limits.
-        Position and velocity sampling are independent. The callback runs only when
-        ``max_iterations`` is positive, because no update uses the velocities
-        otherwise.
+        matrix ``[lower; upper]`` of shape (2, n_variables) with the velocity limits in design
+        units. The callback returns finite rows of shape (population_size, n_variables) inside
+        those limits, for example zero velocities or a Latin-hypercube sample. None (default)
+        draws uniform velocities inside the limits. Position and velocity sampling are
+        independent. The callback runs only when ``max_iterations`` is positive, because no
+        update uses the velocities otherwise.
     velocity_sampling_options : Mapping[str, object] | None
         Dictionary-like option names and values passed as the fourth argument of
-        ``velocity_sampling_function``; omitted means an
-        empty mapping.
+        ``velocity_sampling_function``; omitted means an empty mapping.
     convergence_function : PopulationConvergence | None
         Optional criterion called after each generation as
         ``convergence_function(state, **convergence_options) -> bool``. ``state`` is a
         read-only :class:`PopulationState` with the generation index, the current and
         previous best designs and scalars, and the current and previous populations and
-        their scalars. Return true to request convergence. A convergence decision remains
-        subject to final feasibility. If omitted, compare the objective range of the
-        current population with ``options.population_tolerance``. A one-particle swarm
+        their scalars. The criterion returns true to request convergence. A convergence decision
+        remains subject to final feasibility. If omitted, the solver compares the objective
+        range of the current population with ``options.population_tolerance``. A one-particle swarm
         has no range, so the default then compares successive best objectives with tolerance
         1e-6 (the rule of :func:`best_objective_change`).
     convergence_options : Mapping[str, object] | None
@@ -468,9 +480,10 @@ def _velocity_bounds(
 ) -> tuple[FloatArray, FloatArray]:
     """Convert velocity fractions of the design width to lower and upper limits in design units.
 
-    Expand a nonnegative scalar or vector fraction r into the symmetric fractions [-r; r]. Keep
-    an ordered two-row fraction matrix. Multiply both rows by the design width upper - lower of
-    each coordinate. Fractions of the width make the limits independent of the problem scale.
+    The function expands a nonnegative scalar or vector fraction r into the symmetric fractions
+    [-r; r]. It keeps an ordered two-row fraction matrix. It multiplies both rows by the design
+    width upper - lower of each coordinate. Fractions of the width make the limits independent of
+    the problem scale.
 
     Parameters
     ----------

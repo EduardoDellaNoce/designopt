@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check binary confusion matrices and count-based classification metrics.
 
 Literal labels and counts give hand-computed category memberships and ratios. An undefined
 ratio, with a zero denominator, is NaN.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -117,7 +117,7 @@ def test_nonbinary_labels_are_rejected(
     -----
     The value two cannot denote a binary class in either input.
 
-    Regression: Nonbinary expected or predicted labels must fail with their channel name.
+    Regression: Nonbinary expected or predicted labels must fail with their output name.
     """
     with pytest.raises(ValueError, match=token):
         confusion_matrix(expected, predicted)

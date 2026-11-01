@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Validate arrays and make independent, read-only value snapshots.
 
 Every installable DesignOpt package uses these array types and validation functions.
@@ -6,9 +9,6 @@ Sample-major arrays store one sample per row. The aliases are ``FloatArray``, ``
 objects receive data. Finite values exclude not-a-number (NaN) and infinity. The aliases use the
 Python Enhancement Proposal (PEP) 695 ``type`` syntax. Integer arrays use ``numpy.int64`` on
 every platform. Independent copies prevent later input changes from changing stored records.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -51,26 +51,105 @@ class _FrozenMapping(Mapping[object, object]):
     __slots__ = ("_data",)
 
     def __init__(self, value: Mapping[object, object]) -> None:
+        """Copy a mapping's values into this read-only container.
+
+        Parameters
+        ----------
+        value : collections.abc.Mapping
+            Source keys and values. Keys retain their identity and must remain hashable.
+            Supported nested values are copied by :func:`snapshot_value`.
+
+        Returns
+        -------
+        None
+            Initialize this instance. Unsupported values retain their identity; cyclic
+            containers are unsupported, as in :func:`snapshot_value`.
+        """
         self._data = {key: snapshot_value(item) for key, item in value.items()}
 
     def __getitem__(self, key: object) -> object:
+        """Read the stored snapshot associated with one key.
+
+        Parameters
+        ----------
+        key : object
+            Hashable key to look up in the copied mapping.
+
+        Returns
+        -------
+        object
+            Stored value without another copy. Missing keys raise ``KeyError``.
+        """
         return self._data[key]
 
     def __iter__(self) -> Iterator[object]:
+        """Iterate over stored keys in their insertion order.
+
+        No input arguments.
+
+        Returns
+        -------
+        collections.abc.Iterator
+            Iterator over keys. Values are not visited or copied.
+        """
         return iter(self._data)
 
     def __len__(self) -> int:
+        """Count the stored key/value pairs.
+
+        No input arguments.
+
+        Returns
+        -------
+        int
+            Nonnegative number of keys, including zero for an empty mapping.
+        """
         return len(self._data)
 
     def __repr__(self) -> str:
+        """Describe the copied mapping using its dictionary representation.
+
+        No input arguments.
+
+        Returns
+        -------
+        str
+            Diagnostic representation of stored keys and values. It is not a serialization
+            format and does not necessarily reconstruct the snapshots.
+        """
         return repr(self._data)
 
     def __eq__(self, other: object) -> bool:
+        """Compare keys and recursive snapshot values with another mapping.
+
+        Parameters
+        ----------
+        other : object
+            Candidate mapping. Other object types compare unequal.
+
+        Returns
+        -------
+        bool
+            True when keys match and all values match under :func:`_immutable_values_equal`.
+            Arrays require identical shapes and values. Matching NaN markers compare equal;
+            supplied functions compare by identity. No numerical tolerance is used.
+        """
         if not isinstance(other, Mapping) or self.keys() != other.keys():
             return False
         return all(_immutable_values_equal(self[key], other[key]) for key in self)
 
     def __reduce__(self) -> tuple[object, tuple[dict[object, object]]]:
+        """Describe reconstruction of this mapping for Python pickle.
+
+        No input arguments.
+
+        Returns
+        -------
+        tuple
+            ``(mapping_type, (copied_dictionary,))``. Pickle calls the constructor with
+            that dictionary, which reapplies recursive snapshot copying after loading.
+            Keys and opaque values retain the objects that pickle restores.
+        """
         return type(self), (dict(self._data),)
 
 
@@ -90,9 +169,9 @@ def _immutable_values_equal(left: object, right: object) -> bool:
 
     Notes
     -----
-    Array equality returns one Boolean per element. Compare all array entries explicitly to
-    avoid treating that Boolean array as a single true/false value. Functions compare as the
-    same Python object, and corresponding NaNs compare as unavailable markers.
+    Array equality returns one Boolean per element. The function compares all array entries
+    explicitly, to avoid treating that Boolean array as a single true/false value. Functions
+    compare as the same Python object, and corresponding NaNs compare as unavailable markers.
     """
 
     if callable(left) or callable(right):
@@ -155,8 +234,8 @@ def snapshot_value(value: object) -> object:
     -------
     object
         Arrays become independent, read-only copies. Mappings become read-only mappings.
-        Sequences become tuples. Sets become frozensets, and bytearrays become bytes. Copy
-        nested supported containers recursively. Other objects, including supplied
+        Sequences become tuples. Sets become frozensets, and bytearrays become bytes. Nested
+        supported containers are copied recursively. Other objects, including supplied
         functions, retain their identity.
 
     Notes
@@ -254,8 +333,22 @@ class ImmutableArrayRecord:
     def __post_init__(self) -> None:
         """After validation, copy each declared record field and its nested supported values.
 
-        A dataclass field is a named value declared in a Python record class. Independent,
-        read-only copies prevent later input changes from changing the record.
+        No input arguments. The method reads the fields of this dataclass instance after its
+        initializer or subclass validation finishes. A dataclass field is a named value in a
+        record class.
+
+        Returns
+        -------
+        None
+            The method replaces supported field values with independent, read-only snapshots
+            in place. Fields with metadata ``{"immutable": "opaque"}`` retain their original
+            objects.
+
+        Notes
+        -----
+        A frozen dataclass prevents reassignment but does not freeze an array's contents.
+        Recursive copying prevents later input changes from changing this record. Unsupported
+        values remain borrowed, and cyclic containers are unsupported.
         """
 
         for record_field in fields(cast(Any, self)):
@@ -395,7 +488,7 @@ def as_float_array(value: object, *, name: str, ndim: int | None = None) -> Floa
     Notes
     -----
     Complex entries in object arrays and complex values with zero imaginary components are also
-    rejected, because a silent drop of the imaginary part would change the data. Real object
+    rejected. A silent drop of the imaginary part would change the data. Real object
     arrays use NumPy's numeric conversion rules. Callers must reject NaN and infinity when
     their input rules require finite values.
     """
@@ -421,9 +514,9 @@ def as_integer_array(
 ) -> IntArray:
     """Check real integer values before converting them to signed 64-bit integers.
 
-    Conversion to a required type is type coercion. Validate the original values before
-    coercion, so fractional values cannot silently become different indices and large values
-    cannot overflow. NumPy may reuse existing int64 storage; the returned array is not
+    Conversion to a required type is type coercion. The function validates the original
+    values before coercion, so fractional values cannot silently become different indices and
+    large values cannot overflow. NumPy may reuse existing int64 storage; the returned array is not
     guaranteed to be an independent copy.
 
     Parameters
@@ -506,10 +599,10 @@ def as_samples(value: object, *, name: str = "samples", finite: bool = True) -> 
 
 
 def as_output_group(value: object, n_sample: int, *, name: str, finite: bool = False) -> FloatArray:
-    """Convert one returned output group to a real matrix with one row per design.
+    """Convert one returned output to a real matrix with one row per design.
 
-    An output group, also called a channel, is the performance or the physical-feasibility part
-    of an evaluator or mapping result. Its columns are requirements for deficits and measured
+    Performance and physical feasibility each have their own matrix in an evaluator or
+    mapping result. Its columns are requirements for deficits and measured
     quantities for measures. For ``n_sample`` requested designs:
 
     - a matrix keeps its shape and must have ``n_sample`` rows;
@@ -545,7 +638,7 @@ def as_output_group(value: object, n_sample: int, *, name: str, finite: bool = F
     An empty vector holds no value for any design, so its only consistent meaning is "no
     columns". The request supplies its row count. This rule is tested first, so ``[]`` has the
     same meaning for one design and for an empty batch. The orientation rules keep each row
-    paired with its design: a vector becomes a column only when its length equals the request
+    paired with its design. A vector becomes a column only when its length equals the request
     size, and a row only for one design. Signed infinities stay unless ``finite=True``; they
     are engineering response signals, while NaN is malformed data.
     """
@@ -642,9 +735,10 @@ def expand_row(value: object, size: int, *, name: str) -> FloatArray:
 
     Notes
     -----
-    Repeat scalars and single-entry arrays ``size`` times. Otherwise, require a one- or
-    two-dimensional value with exactly ``size`` entries. Flatten it in NumPy's default row-major
-    order: finish each row before starting the next row. An axis with one entry is a singleton
+    The function repeats scalars and single-entry arrays ``size`` times. Otherwise, it
+    requires a one- or two-dimensional value with exactly ``size`` entries. It flattens the
+    value in NumPy's default row-major order: each row finishes before the next row starts.
+    An axis with one entry is a singleton
     dimension. The returned vector can share input storage through a NumPy view. Writes through
     that view can change the input. Before changing it, make an independent copy.
     """

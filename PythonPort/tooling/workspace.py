@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Discover workspace projects and validate their declared metadata.
 
-Use project metadata and source layout to select release, development, and qualification
-inputs.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+The module uses project metadata and source layout to select release, development, and
+qualification inputs.
 """
 
 from __future__ import annotations
@@ -75,6 +75,18 @@ def _import_roots(project: Path, *, development: bool) -> tuple[str, ...]:
     A namespace package can combine package portions from separate directories without a
     common __init__.py file.
     Import roots are the top-level names used to import those packages.
+
+    Parameters
+    ----------
+    project : Path
+        Workspace project directory containing source packages or development modules.
+    development : bool
+        True scans the project directory. False scans its src directory.
+
+    Returns
+    -------
+    tuple[str, ...]
+        Sorted import-root names. Missing source directories produce an empty tuple.
     """
     source = project if development else project / "src"
     if not source.is_dir():
@@ -122,10 +134,9 @@ def discover_workspace(workspace: Path) -> tuple[WorkspaceProject, ...]:
 
     Notes
     -----
-    Read each existing project metadata file and derive its role, imports, tests, and
-    dependencies. Reject duplicate normalized distribution names to keep project
-    selection
-    unambiguous.
+    The function reads each existing project metadata file and derives its role, imports,
+    tests, and dependencies. It rejects duplicate normalized distribution names, which keeps
+    project selection unambiguous.
     """
     root = workspace.resolve()
     locations = [

@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Format individual figures and export graphics in portable formats.
 
-Apply text, size, legend, and view controls to caller-supplied objects. Temporary output files
-preserve completed destinations when rendering fails. Saved property values restore views after
-animation or export.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+The functions apply text, size, legend, and view controls to caller-supplied objects.
+Temporary output files preserve completed destinations when rendering fails. Saved property
+values restore views after animation or export.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 from matplotlib import rcParams
 from matplotlib.animation import FFMpegWriter, FuncAnimation, writers
-from matplotlib.artist import Artist
+from matplotlib.artist import Artist, ArtistInspector
 from matplotlib.axes import Axes
 from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure, SubFigure
@@ -53,8 +53,9 @@ def style_axes(axes: Axes, *, font_size: float = 11.0, grid: bool = True) -> Axe
 
     Notes
     -----
-    Set tick and x/y label sizes to ``font_size`` and the title size to ``font_size + 1``.
-    Apply the optional translucent grid (opacity 0.25) and resize existing legend text.
+    The function sets tick and x/y label sizes to ``font_size`` and the title size to
+    ``font_size + 1``. It applies the optional translucent grid (opacity 0.25) and resizes
+    existing legend text.
     """
     axes.tick_params(labelsize=font_size)
     axes.xaxis.label.set_fontsize(font_size)
@@ -176,6 +177,12 @@ def format_figure_text(
         size : float
             Category font size. When ``use_minimum_font_size`` is true, an existing larger
             size is retained.
+
+        Returns
+        -------
+        None
+            The method modifies ``text`` in place. It reads the selected interpreter and
+            minimum-size policy from the enclosing formatting call.
         """
         text.set_fontsize(max(float(text.get_fontsize()), size) if use_minimum_font_size else size)
         text.set_parse_math(normalized_interpreter != "none")
@@ -208,7 +215,8 @@ def legend_valid(
 ) -> Legend | None:
     """Create a legend from attached graphics objects (Matplotlib artists) with nonempty labels.
 
-    Discard absent or removed graphics objects so the legend represents visible entries.
+    The function discards absent or removed graphics objects, so the legend represents
+    visible entries.
 
     Parameters
     ----------
@@ -231,8 +239,9 @@ def legend_valid(
 
     Notes
     -----
-    Omit detached artists, ``None`` artists, and empty labels; a detached artist no longer
-    belongs to a figure. Pass ``legend_options`` to :meth:`matplotlib.axes.Axes.legend`.
+    The function omits detached artists, ``None`` artists, and empty labels. A detached artist
+    no longer belongs to a figure. It passes ``legend_options`` to
+    :meth:`matplotlib.axes.Axes.legend`.
     """
 
     if len(handles) != len(labels):
@@ -325,6 +334,11 @@ def _set_figure_position(
     units : str
         Inches, centimetres, millimetres, or pixels.
 
+    Returns
+    -------
+    None
+        Move a supported GUI window in place. A noninteractive canvas remains unchanged.
+
     Raises
     ------
     ValueError
@@ -369,7 +383,7 @@ def save_figure(
 ) -> tuple[Path, ...]:
     """Save a caller-supplied figure in one or more portable formats.
 
-    Render every format to temporary files before replacing any destination.
+    The function renders every format to temporary files before replacing any destination.
     A handled rendering failure preserves prior destinations.
 
     Parameters
@@ -450,10 +464,11 @@ def save_print_figure(
     eps_bounding_box: str = "tight",
     figure_options: Mapping[str, object] | None = None,
 ) -> tuple[Path, ...]:
-    """Save a figure using a portable set of export controls.
+    """Save a figure using a portable set of print controls.
 
-    Validate controls before changing the figure. Successful exports retain the selected
-    figure settings. A failed export restores the figure settings; the Notes give the details.
+    The function validates controls before changing the figure. Successful exports retain the
+    selected figure settings. A failed export restores the figure settings; the Notes give the
+    details.
 
     Parameters
     ----------
@@ -502,17 +517,19 @@ def save_print_figure(
     -----
     Print controls for renderer, content type, page layout, paper-position mode,
     EPS language level, EPS preview, EPS color space, and black-and-white EPS output
-    (``eps-b&w``) have no counterpart in the Matplotlib export interface, so this function does
-    not offer them. For grayscale EPS output, give the artists gray colors and request
-    ``"eps"``. Matplotlib format, DPI, bounding-box and EPS orientation controls affect the
+    (``eps-b&w``) have no counterpart in the Matplotlib export interface. This function
+    therefore does not offer them. For grayscale EPS output, give the artists gray colors and
+    request ``"eps"``. Matplotlib format, DPI, bounding-box and EPS orientation controls affect the
     exported file. Reopenable figure files and Enhanced Metafile (EMF) saved files are intentionally
     not created.
 
     All formats render to temporary files before committing completed outputs. Handled
     rendering or commit failures preserve prior destination bytes and remove newly created
     outputs. Recovery failures retain backups as described by
-    :func:`designopt.core.io.outputs.staged_output_files`. A failed export restores figure
-    size, background color, and properties selected through ``figure_options``. The exporter
+    :func:`designopt.core.io.outputs.staged_output_files`. Before changing the figure, the
+    exporter stores every readable, settable figure property. A failed export restores changed
+    properties only. Resolution is restored before physical size because both affect pixel
+    dimensions. Layout aliases share the saved layout engine and its settings. The exporter
     does not store the window position of the graphical user interface (GUI), so a supported
     window movement can remain after an export failure.
     """
@@ -530,14 +547,14 @@ def save_print_figure(
     if normalized_bbox not in {"tight", "loose"}:
         raise ValueError("eps_bounding_box must be 'tight' or 'loose'")
 
-    aliases = {
+    format_aliases = {
         "jpeg": "jpg",
         "tiff": "tif",
         "tiff-compressed": "tif-compressed",
     }
     print_values = (print_format,) if isinstance(print_format, str) else tuple(print_format)
     normalized_formats = tuple(str(item).casefold().lstrip(".") for item in print_values)
-    requested = tuple(aliases.get(item, item) for item in normalized_formats)
+    requested = tuple(format_aliases.get(item, item) for item in normalized_formats)
     supported = {"jpg", "png", "tif", "tif-compressed", "pdf", "eps", "svg"}
     invalid = set(requested) - supported
     if invalid:
@@ -553,11 +570,24 @@ def save_print_figure(
     destination = Path(filename)
     destination.parent.mkdir(parents=True, exist_ok=True)
     dpi = round(figure.dpi) if resolution in {None, 0} else resolution
-    original_size = figure.get_size_inches().copy()
-    original_color = figure.get_facecolor()
-    original_properties = {
-        name: getattr(figure, f"get_{name}")() for name in (figure_options or {})
+    # These aliases change size or layout. Their canonical properties are saved instead.
+    property_aliases = {
+        "figwidth",
+        "figheight",
+        "constrained_layout",
+        "constrained_layout_pads",
+        "tight_layout",
     }
+    original_properties: dict[str, object] = {}
+    for name in ArtistInspector(figure).get_setters():
+        getter = getattr(figure, f"get_{name}", None)
+        if name not in property_aliases and getter is not None:
+            value = getter()
+            original_properties[name] = value.copy() if isinstance(value, np.ndarray) else value
+    original_layout_engine = figure.get_layout_engine()
+    original_layout_settings = (
+        None if original_layout_engine is None else original_layout_engine.get().copy()
+    )
     render_plans: list[tuple[Path, dict[str, object]]] = []
     for requested_format in requested:
         output_format = (
@@ -593,11 +623,67 @@ def save_print_figure(
             for temporary, (_, save_options) in zip(staged, render_plans, strict=True):
                 figure.savefig(temporary, **cast(dict[str, Any], save_options))
     except BaseException:
-        figure.set_size_inches((float(original_size[0]), float(original_size[1])))
-        figure.set_facecolor(original_color)
-        figure.set(**original_properties)
+        # Compare at each assignment: restoring one property can change another property.
+        property_order = ("dpi", "size_inches", *original_properties)
+        for name in dict.fromkeys(property_order):
+            if name == "layout_engine":
+                continue
+            value = original_properties[name]
+            if _figure_property_matches(getattr(figure, f"get_{name}")(), value):
+                continue
+            setter = getattr(figure, f"set_{name}")
+            if name == "sketch_params" and value is not None:
+                setter(*cast(tuple[float, float, float], value))
+            else:
+                setter(value)
+        # set_layout_engine(None) reads global defaults. Preserve the exact saved engine
+        # reference instead, including an explicitly disabled engine under other defaults.
+        if figure.get_layout_engine() is not original_layout_engine:
+            figure._layout_engine = original_layout_engine  # type: ignore[attr-defined]
+        if (
+            original_layout_engine is not None
+            and original_layout_settings is not None
+            and not _figure_property_matches(original_layout_engine.get(), original_layout_settings)
+        ):
+            original_layout_engine.set(**original_layout_settings)
         raise
     return created
+
+
+def _figure_property_matches(current: object, saved: object) -> bool:
+    """Compare a current figure property with its saved value, including numeric NaN.
+
+    Parameters
+    ----------
+    current, saved : object
+        Values returned by the same figure-property getter before and after export.
+
+    Returns
+    -------
+    bool
+        True for identical objects, equal ordinary values, or equal numeric arrays with
+        NaN at the same positions. An unsupported comparison returns false.
+
+    Notes
+    -----
+    Avoiding unchanged assignments prevents unnecessary property notifications. Numeric NaN
+    must compare equal to itself for that purpose, although ordinary numeric equality rejects it.
+    """
+    if current is saved:
+        return True
+    if (
+        isinstance(current, (float, np.floating))
+        and isinstance(saved, (float, np.floating))
+        and np.isnan(current)
+        and np.isnan(saved)
+    ):
+        return True
+    try:
+        if isinstance(current, np.ndarray) and isinstance(saved, np.ndarray):
+            return bool(np.array_equal(current, saved, equal_nan=True))
+        return bool(current == saved)
+    except (TypeError, ValueError):
+        return False
 
 
 def save_gif_video_3d_azimuth_rotation(
@@ -619,8 +705,9 @@ def save_gif_video_3d_azimuth_rotation(
 ) -> Path | tuple[Path, ...]:
     """Save one full azimuth rotation of a 3-D axes as an animated image, a video, or both.
 
-    The animated image uses the Graphics Interchange Format (GIF). Capture successive camera
-    views within the frame limit. Restore the caller's view after success or failure.
+    The animated image uses the Graphics Interchange Format (GIF). The function captures
+    successive camera views within the frame limit and restores the caller's view after
+    success or failure.
 
     Parameters
     ----------
@@ -637,7 +724,8 @@ def save_gif_video_3d_azimuth_rotation(
     duration, frames_per_second : float
         Positive animation duration and frame rate.
     maximum_frame_count : int, default=10000
-        Safety limit applied after rounding ``duration * frames_per_second``.
+        Memory limit applied after rounding ``duration * frames_per_second``. GIF export
+        stores every captured frame in memory before Pillow writes the animation.
     save_gif, save_video : bool
         Select at least one output type.
     gif_writer_options, video_writer_options : mapping or name/value sequence
@@ -669,9 +757,9 @@ def save_gif_video_3d_azimuth_rotation(
     :func:`designopt.core.io.outputs.staged_output_files`.
 
     The frame count is ``round(duration * frames_per_second)``. Frame ``k`` uses azimuth
-    ``start + 360 * k / frame_count`` degrees, so the last frame stops one step before the
-    start view and a looping animation does not repeat a frame. The view keeps the original
-    roll and vertical axis.
+    ``start + 360 * k / frame_count`` degrees. The last frame therefore stops one step before
+    the start view, and a looping animation does not repeat a frame. The view keeps the
+    original roll and vertical axis.
 
     The GIF option names are case-insensitive. ``LoopCount`` (or
     ``loop``) sets the repeat count, and an infinite count becomes 0, which loops forever.

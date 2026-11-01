@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Draw local optimization steps and recorded line-search evaluations.
 
 Gradient views show derivative norms, derivative vectors, search directions, and accepted
@@ -6,8 +9,7 @@ The detailed view distinguishes saved trial phases, selected steps, and failed n
 Animations update saved evidence. Optional background curves evaluate the stored objective or merit
 callback.
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -49,7 +51,18 @@ from .base import (
 def _gradient_iterations(result: OptimizationResult) -> tuple[GradientIteration, ...]:
     """Return retained gradient iteration records in history order.
 
-    Filter the retained history by ``GradientIteration`` type and preserve record order.
+    The function filters the retained history by ``GradientIteration`` type and preserves record
+    order.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Result with retained history, which can contain other iteration-record types.
+
+    Returns
+    -------
+    tuple[GradientIteration, ...]
+        Matching retained gradient records in history order. Empty history returns an empty tuple.
     """
     return tuple(item for item in result.history if isinstance(item, GradientIteration))
 
@@ -71,12 +84,12 @@ def plot_gradients(result: OptimizationResult) -> PlotResult:
 
     Notes
     -----
-    Filter retained records to gradient iterations. Plot Euclidean gradient norms and accepted
-    line-search step sizes against their recorded iteration numbers. Each gradient belongs to its
-    record starting_point, before the accepted design update. A raw gradient can remain nonzero at a
-    bound-constrained optimum because the box blocks descent. Projected stationarity tests only
-    feasible descent directions. The norm curve is diagnostic evidence, not an optimality
-    certificate.
+    The function filters retained records to gradient iterations. It plots Euclidean gradient
+    norms and accepted line-search step sizes against their recorded iteration numbers. Each
+    gradient belongs to its record starting_point, before the accepted design update. A raw gradient
+    can remain nonzero at a bound-constrained optimum because the box blocks descent. Projected
+    stationarity tests only feasible descent directions. The norm curve is diagnostic evidence, not
+    an optimality certificate.
     """
 
     gradient_steps = _gradient_iterations(result)
@@ -130,8 +143,9 @@ def plot_line_search(
 
     Notes
     -----
-    Select one retained gradient iteration with ordinary Python indexing. Draw stored trial
-    objective values against step sizes, in trial order, and mark the selected design-update step.
+    The function selects one retained gradient iteration with ordinary Python indexing. It draws
+    stored trial objective values against step sizes, in trial order, and marks the selected
+    design-update step.
     The dashed reference does not certify that the line-search criterion was satisfied. A failed
     search can select a zero step as a no-motion fallback. Missing objective evidence becomes
     ``NaN`` and is not drawn as a numeric sample. Use :func:`plot_point_line_search_progress` for
@@ -165,7 +179,21 @@ def plot_line_search(
 def _plot_spatial_line(axis: Axes, points: np.ndarray, options: Mapping[str, object]) -> Line2D:
     """Create a two- or three-dimensional line for spatial optimization data.
 
-    Use two coordinate columns for ordinary axes or three columns for spatial axes.
+    The function uses two coordinate columns for ordinary axes or three columns for spatial axes.
+
+    Parameters
+    ----------
+    axis : Axes
+        Target axes. Three-coordinate data require Axes3D.
+    points : np.ndarray
+        Real path coordinates, shape (n_points, 2) or (n_points, 3).
+    options : Mapping[str, object]
+        Matplotlib line keyword properties.
+
+    Returns
+    -------
+    Line2D
+        Created line, including a three-dimensional line when points have three columns.
     """
     if points.shape[1] == 2:
         return axis.plot(points[:, 0], points[:, 1], **cast(dict[str, Any], dict(options)))[0]
@@ -184,7 +212,21 @@ def _plot_spatial_line(axis: Axes, points: np.ndarray, options: Mapping[str, obj
 def _set_spatial_line(line: Line2D, points: np.ndarray) -> None:
     """Update a two- or three-dimensional line with sample coordinates.
 
-    Replace x and y data. If points have three columns, also replace the z data.
+    The function replaces x and y data. If points have three columns, it also replaces the z
+    data.
+
+    Parameters
+    ----------
+    line : Line2D
+        Existing line with a matching two- or three-dimensional interface.
+    points : np.ndarray
+        Replacement real coordinates, shape (n_points, 2) or (n_points, 3).
+
+    Returns
+    -------
+    None
+        The function updates the line in place. Three-coordinate data also replace its z
+        values.
     """
     line.set_data(points[:, 0], points[:, 1])
     if points.shape[1] == 3:
@@ -199,11 +241,28 @@ def _spatial_quiver(
 ) -> Artist:
     """Draw one two- or three-dimensional vector at a sample point.
 
-    Use coordinate-unit scaling in two dimensions and unnormalized vectors in three dimensions.
+    The function uses coordinate-unit scaling in two dimensions and unnormalized vectors in
+    three dimensions.
     The vector components therefore retain the requested plotted lengths.
 
     A quiver plot draws vector arrows at sample coordinates.
     Keeping coordinate-unit scaling makes arrow lengths represent the supplied components.
+
+    Parameters
+    ----------
+    axis : Axes
+        Target axes. Three-coordinate vectors require Axes3D.
+    start : np.ndarray
+        Real arrow-origin vector with shape (2,) or (3,).
+    delta : np.ndarray
+        Real arrow-displacement vector with the same shape as start.
+    options : Mapping[str, object]
+        Matplotlib quiver properties compatible with the selected dimensional interface.
+
+    Returns
+    -------
+    Artist
+        Arrow artist whose origin and displacement use the supplied coordinate units.
     """
     keyword_options = cast(dict[str, Any], dict(options))
     if start.size == 2:
@@ -364,7 +423,20 @@ def plot_point_gradient_progress(
         _set_grid(axis, True)
 
     def marker_style(face: str, edge: str, label: str) -> dict[str, object]:
-        """Return the default style of one ten-point circular marker without a line."""
+        """Return the default style of one ten-point circular marker without a line.
+
+        Parameters
+        ----------
+        face, edge : str
+            Matplotlib colors for the marker fill and edge.
+        label : str
+            Legend label for the marker.
+
+        Returns
+        -------
+        dict[str, object]
+            Line-style keyword dictionary for a circular marker with no connecting line.
+        """
         return {
             "marker": "o",
             "markersize": 10.0,
@@ -446,10 +518,11 @@ def plot_point_gradient_progress(
 
         Notes
         -----
-        Select one retained transition and place derivative arrows at its saved starting point.
-        Replace the previous arrows and reveal the accepted path through this transition.
-        The frame index selects evidence; the record's iteration number identifies completed work.
-        Keep this callback nested because it shares the figure artists and current arrow list.
+        The callback selects one retained transition and places derivative arrows at its saved
+        starting point. It replaces the previous arrows and reveals the accepted path through this
+        transition. The frame index selects evidence; the record's iteration number identifies
+        completed work. This callback stays nested because it shares the figure artists and
+        current arrow list.
         """
         for artist in vector_artists:
             artist.remove()
@@ -558,15 +631,15 @@ def plot_point_line_search_progress(
 
     Notes
     -----
-    Select a retained gradient iteration with ordinary Python indexing, including negative indices.
-    Draw saved bracketing, sectioning, and backtracking phases separately. Armijo records use the
-    backtracking category because they test sufficient decrease. Other saved phase names remain
-    distinct instead of being classified as sectioning. Highlight the selected design-update step
-    separately from its trial phase. A rejected search, failed backtracking or a golden-section
-    step without decrease, returns step zero, displayed as a no-motion fallback. Its criterion was
-    not satisfied; the rejected trial evidence remains visible. Missing objective values become
-    ``NaN`` so they are not drawn as numeric samples. The optional background evaluates the saved
-    scalar policy along the recorded search direction.
+    The function selects a retained gradient iteration with ordinary Python indexing, including
+    negative indices. It draws saved bracketing, sectioning, and backtracking phases separately.
+    Armijo records use the backtracking category because they test sufficient decrease. Other
+    saved phase names remain distinct instead of being classified as sectioning. The function
+    highlights the selected design-update step separately from its trial phase. A rejected search,
+    failed backtracking or a golden-section step without decrease, returns step zero, displayed as a
+    no-motion fallback. Its criterion was not satisfied; the rejected trial evidence remains
+    visible. Missing objective values become ``NaN`` so they are not drawn as numeric samples. The
+    optional background evaluates the saved scalar policy along the recorded search direction.
     Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
     objective. A merit value combines objectives into one scalar and applies the saved constraint
     penalty policy. See :class:`~designopt.point.results.OptimizationResult` for the
@@ -744,9 +817,10 @@ def plot_point_line_search_progress(
 
         Notes
         -----
-        Reveal line-search trials through the selected frame with their recorded categories.
-        Show the selected-step reference, with its completion qualification, on the final frame.
-        Reuse the figure artists and masks captured here instead of rerunning objective evaluations.
+        The callback reveals line-search trials through the selected frame with their recorded
+        categories. It shows the selected-step reference, with its completion qualification, on
+        the final frame. It reuses the figure artists and masks captured here instead of rerunning
+        objective evaluations.
         """
         for indices, artist in phase_artists:
             artist.set_visible(True)

@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Plot truss geometry, deformation, and element responses with Matplotlib.
 
-Create element line collections and optional endpoint markers on supplied axes. Map areas to
-line widths and scalar responses to colors. Each function validates its inputs and builds its
-line collections before it adds anything to the axes. An invalid input therefore leaves the
-caller's axes unchanged.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+The functions create element line collections and optional endpoint markers on supplied
+axes. They map areas to line widths and scalar responses to colors. Each function validates
+its inputs and builds its line collections before it adds anything to the axes. An invalid
+input therefore leaves the caller's axes unchanged.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from matplotlib.colors import Normalize
 from matplotlib.markers import MarkerStyle
 from mpl_toolkits.mplot3d.art3d import Line3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import FloatArray, IntArray, as_float_array, as_samples
 from designopt.truss.analysis import _validate_connectivity
@@ -50,11 +51,11 @@ _MARKER_OPTION_NAMES = frozenset(
 
 def plot_truss_deformation(
     axes: Axes,
-    node_positions: object,
-    connectivity: object,
+    node_positions: ArrayLike,
+    connectivity: ArrayLike,
     *,
-    node_displacements: object | None = None,
-    cross_section_areas: object = 1.0,
+    node_displacements: ArrayLike | None = None,
+    cross_section_areas: ArrayLike = 1.0,
     deformation_scale: float = 1.0,
     minimum_linewidth: float | None = None,
     maximum_linewidth: float = 1.0,
@@ -162,11 +163,11 @@ def plot_truss_deformation(
 
 def plot_truss_element_response(
     axes: Axes,
-    node_positions: object,
-    connectivity: object,
-    element_response: object,
+    node_positions: ArrayLike,
+    connectivity: ArrayLike,
+    element_response: ArrayLike,
     *,
-    cross_section_areas: object = 1.0,
+    cross_section_areas: ArrayLike = 1.0,
     minimum_linewidth: float | None = None,
     maximum_linewidth: float = 1.0,
     plot_options: ArtistOptions | None = None,
@@ -247,7 +248,7 @@ def plot_truss_element_response(
     return collection
 
 
-def _geometry(node_positions: object, connectivity: object) -> tuple[FloatArray, IntArray]:
+def _geometry(node_positions: ArrayLike, connectivity: ArrayLike) -> tuple[FloatArray, IntArray]:
     """Validate 2-D or 3-D node coordinates and nonempty connectivity starting at index zero.
 
     Parameters
@@ -283,7 +284,12 @@ def _validate_axes_dimension(axes: Axes, dimension: int) -> None:
     """Require ordinary axes for 2-D coordinates and ``Axes3D`` for 3-D coordinates.
 
     ``axes`` is the destination and ``dimension`` is the number of coordinate columns, two or
-    three. Raise ValueError when the axes type does not match the dimension.
+    three. The function raises ValueError when the axes type does not match the dimension.
+
+    Returns
+    -------
+    None
+        No return value.
     """
     if dimension == 3 and not isinstance(axes, Axes3D):
         raise ValueError("three-dimensional node_positions require three-dimensional axes")
@@ -292,7 +298,7 @@ def _validate_axes_dimension(axes: Axes, dimension: int) -> None:
 
 
 def _line_widths(
-    cross_section_areas: object,
+    cross_section_areas: ArrayLike,
     number_elements: int,
     *,
     minimum_linewidth: float | None,
@@ -320,9 +326,9 @@ def _line_widths(
     Raises
     ------
     ValueError
-        If an area or ``maximum_linewidth`` is not finite or is negative, a supplied
-        ``minimum_linewidth`` is infinite or negative, or the area count is neither one nor
-        ``number_elements``.
+        If an area or ``maximum_linewidth`` is not finite or is negative. Also if a supplied
+        ``minimum_linewidth`` is infinite or negative. Also if the area count is neither one
+        nor ``number_elements``.
 
     Notes
     -----
@@ -357,8 +363,19 @@ def _line_widths(
 def _merge_options(*option_groups: ArtistOptions | None) -> dict[str, object]:
     """Merge option mappings in increasing precedence and replace aliases by canonical names.
 
-    Later mappings override earlier ones; None entries are skipped. Return a new dictionary
-    keyed by canonical option names, such as ``linewidths`` for ``lw``.
+    Later mappings override earlier ones; None entries are skipped. The function returns a new
+    dictionary keyed by canonical option names, such as ``linewidths`` for ``lw``.
+
+    Parameters
+    ----------
+    *option_groups : Mapping[str, object] or None
+        Artist keywords in increasing precedence. None contributes no keywords.
+
+    Returns
+    -------
+    dict[str, object]
+        New dictionary with canonical option names. Later mappings override earlier
+        aliases and canonical names consistently; inputs remain unchanged.
     """
     merged: dict[str, object] = {}
     for options in option_groups:
@@ -496,6 +513,11 @@ def _draw_layer(
 
     ``segments`` are the element coordinates of the collection, and ``markers`` is the plan
     from :func:`_build_layer`. A None plan draws no markers.
+
+    Returns
+    -------
+    None
+        No return value.
     """
     if isinstance(collection, Line3DCollection):
         cast(Axes3D, axes).add_collection3d(collection)
@@ -512,6 +534,11 @@ def _add_bar_numbers(axes: Axes, segments: FloatArray, options: ArtistOptions | 
 
     ``segments`` has shape ``(n_elements, 2, dimension)``. ``options`` holds keyword arguments
     for ``axes.text`` and overrides the centered alignment.
+
+    Returns
+    -------
+    None
+        No return value.
     """
     text_options = cast(dict[str, Any], {"horizontalalignment": "center", **(options or {})})
     for element_number, midpoint in enumerate(np.mean(segments, axis=1), start=1):
@@ -522,6 +549,11 @@ def _autoscale(axes: Axes, positions: FloatArray) -> None:
     """Extend 2-D or 3-D axes limits to include every supplied position.
 
     ``positions`` has shape ``(n_points, 2 or 3)`` and matches the axes dimension.
+
+    Returns
+    -------
+    None
+        No return value.
     """
     if positions.shape[1] == 2:
         axes.update_datalim(positions)

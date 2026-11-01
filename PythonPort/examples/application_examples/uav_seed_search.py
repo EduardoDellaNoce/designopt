@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Find qualified quadrotor starting designs (seeds) with a phase I repair.
 
 A seed is a starting design that meets every requirement of one product. Solution-space and
@@ -13,9 +16,6 @@ fail, and prints the outcome. Importing the module reads no catalogue files and 
 
 This module contains the seed search and the product definitions that it needs. It does not
 contain a product-family workflow; the seeds are its starting designs.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -23,15 +23,17 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from designopt.core import DesignEvaluation, DesignEvaluator, coerce_evaluation
 from designopt.core.arrays import ImmutableArrayRecord, as_float_array, as_samples
+from designopt.core.io import RunArchive
 from designopt.point import (
     Bounds,
     NonlinearConstraints,
@@ -43,7 +45,7 @@ from designopt.point import (
 # The package root exports the SciPy adapter functions; their options records stay in the
 # adapters module, as the designopt-point README states.
 from designopt.point.adapters import ScipyMinimizeOptions
-from designopt.sso import MappingEvaluationOutput, MappingEvaluator
+from designopt.sso import MappingEvaluationMetadata, MappingEvaluator
 
 if TYPE_CHECKING or __package__:
     from .quadrotor_uav import quadrotor_uav_model
@@ -163,7 +165,7 @@ type SeedRepairFunction = Callable[
     [DesignEvaluator, FloatArray, FloatArray, FloatArray], SeedRepair
 ]
 #: Start sampler: ``sampler(lower, upper, count)`` returns start rows inside the bounds.
-type StartSampler = Callable[[FloatArray, FloatArray, int], object]
+type StartSampler = Callable[[FloatArray, FloatArray, int], ArrayLike]
 
 
 def uav_problem(*, battery_voltage: float = 24.0) -> UavProblem:
@@ -181,7 +183,8 @@ def uav_problem(*, battery_voltage: float = 24.0) -> UavProblem:
     Returns
     -------
     UavProblem
-        Product definitions of the quadrotor product family.
+        Design bounds, payloads, requirement limits, and stored starting designs of the five
+        products.
 
     Raises
     ------
@@ -194,8 +197,10 @@ def uav_problem(*, battery_voltage: float = 24.0) -> UavProblem:
     ``[g]``; frame size ``[inch]`` and mass ``[g]``; electronic speed controller (ESC) current
     rating ``[A]`` and mass ``[g]``; battery capacity ``[mAh]``, maximum discharge current
     ``[A]``, and mass ``[g]``; propeller diameter ``[inch]``, pitch ``[inch]``, and mass of
-    four propellers ``[g]``. The problem omits cost parameters and the component configuration,
-    because the seed search does not use them.
+    four propellers ``[g]``.
+
+    The record holds no cost parameters or component configuration, because the seed search
+    does not use them.
     """
 
     voltage = as_float_array(battery_voltage, name="battery_voltage")
@@ -269,7 +274,7 @@ def uav_variant_evaluator(
     -------
     MappingEvaluator
         Evaluator whose ``evaluate`` method returns performance deficits, physical
-        deficits, and the raw measures in its :class:`MappingEvaluationOutput` metadata.
+        deficits, and the raw measures in its :class:`MappingEvaluationMetadata` metadata.
 
     Raises
     ------
@@ -285,7 +290,21 @@ def uav_variant_evaluator(
     payload = float(problem.payloads[variant])
 
     def responses(designs: FloatArray) -> tuple[FloatArray, FloatArray]:
-        """Return the quadrotor performance measures and catalogue-hull scores."""
+        """Return the quadrotor performance measures and catalogue-hull scores.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Finite real quadrotor design matrix of shape (n_samples, 13), in quadrotor_uav_model
+            column order.
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            Performance matrix of shape (n_samples, 5) and catalogue-hull scores of shape
+            (n_samples, 5).
+            The captured product determines payload, supply voltage, and catalogue-data folder.
+        """
         result = quadrotor_uav_model(
             designs,
             payload,
@@ -304,15 +323,16 @@ def uav_variant_evaluator(
 def bridged_deficits(evaluation: DesignEvaluation) -> FloatArray:
     """Return the finite phase I deficits of evaluated quadrotor designs with the thrust bridge.
 
-    For each row, add the thrust shortfall ``1 - T/W`` to the speed deficit when the
-    thrust-to-weight ratio ``T/W`` is below one and the speed deficit is already positive.
-    Then replace ``-inf`` deficits by ``-1`` and ``+inf`` deficits by ``+1``.
+    For each row, the function adds the thrust shortfall ``1 - T/W`` to the speed deficit.
+    This happens when the thrust-to-weight ratio ``T/W`` is below one and the speed deficit is
+    already positive. Then the function replaces ``-inf`` deficits by ``-1`` and ``+inf``
+    deficits by ``+1``.
 
     Parameters
     ----------
     evaluation : DesignEvaluation
         Evaluation of quadrotor designs. Its metadata must be a
-        :class:`MappingEvaluationOutput` whose first performance measure is thrust-to-weight.
+        :class:`MappingEvaluationMetadata` whose first performance measure is thrust-to-weight.
         The third performance deficit must be the speed deficit. This is the column order of
         :func:`quadrotor_uav_model`.
 
@@ -324,7 +344,7 @@ def bridged_deficits(evaluation: DesignEvaluation) -> FloatArray:
     Raises
     ------
     TypeError
-        If the metadata is not a :class:`MappingEvaluationOutput`.
+        If the metadata is not a :class:`MappingEvaluationMetadata`.
     ValueError
         If the evaluation has fewer than three performance deficits or no performance measure.
 
@@ -344,8 +364,8 @@ def bridged_deficits(evaluation: DesignEvaluation) -> FloatArray:
     """
 
     output = evaluation.metadata
-    if not isinstance(output, MappingEvaluationOutput):
-        raise TypeError("evaluation metadata must be a MappingEvaluationOutput")
+    if not isinstance(output, MappingEvaluationMetadata):
+        raise TypeError("evaluation metadata must be a MappingEvaluationMetadata")
     performance = np.array(evaluation.performance_deficit, dtype=np.float64)
     if performance.shape[1] < 3 or output.performance_measure.shape[1] < 1:
         raise ValueError("the evaluation must hold the quadrotor performance columns")
@@ -368,9 +388,9 @@ def repair_seed(
 ) -> SeedRepair:
     """Solve the phase I feasibility problem from one start.
 
-    Minimize the largest bridged deficit ``s`` of :func:`bridged_deficits` over the design
-    box. The search runs in coordinates scaled to ``[0, 1]`` and starts from the scaled start
-    and ``s = max g_i(start)``.
+    The function minimizes the largest bridged deficit ``s`` of :func:`bridged_deficits` over
+    the design box. The search runs in coordinates scaled to ``[0, 1]`` and starts from the
+    scaled start and ``s = max g_i(start)``.
 
     Parameters
     ----------
@@ -418,12 +438,15 @@ def repair_seed(
     coordinates span four orders of magnitude. It uses SciPy SLSQP through
     :func:`designopt.point.scipy_minimize`. SLSQP is a sequential
     quadratic programming (SQP) algorithm. SQP can start on the constraint boundary and
-    follows the active constraints. SLSQP estimates the constraint derivatives by forward
-    differences, so each iteration costs about ``d + 2`` model evaluations. It has no
-    evaluation limit, so its iteration limit ``maxiter`` sets the work. The constraint
-    callback reuses the last evaluation for an identical row. On the five stored starts of
-    :func:`uav_problem`, the default 60 iterations used 786 to 1079 model evaluations, and
-    the Racer and Spot-sprayer repairs reached the iteration limit with qualified designs.
+    follows the active constraints.
+
+    SLSQP estimates the constraint derivatives by forward differences, so each iteration
+    costs about ``d + 2`` model evaluations. It has no evaluation limit, so its iteration
+    limit ``maxiter`` sets the work. The constraint callback reuses the last evaluation for
+    an identical row. On the five stored starts of :func:`uav_problem`, the default 60
+    iterations used 786 to 1079 model evaluations. The Racer and Spot-sprayer repairs reached
+    the iteration limit with qualified designs.
+
     The independent check, not the solver status or the work limit, decides whether a
     repaired design qualifies.
 
@@ -446,7 +469,21 @@ def repair_seed(
     last_deficit: list[FloatArray] = []
 
     def deficits(scaled: FloatArray) -> FloatArray:
-        """Return the bridged deficits of one scaled row, reusing an identical last row."""
+        """Return the bridged deficits of one scaled row, reusing an identical last row.
+
+        Parameters
+        ----------
+        scaled : FloatArray
+            One design vector of shape (d,) in normalized box coordinates, normally in [0, 1].
+
+        Returns
+        -------
+        FloatArray
+            One-dimensional performance and physical deficit vector for the reconstructed
+            physical design.
+            An identical last input reuses the last array. Infinite rejection signals are
+            bridged to finite values for the repair solver.
+        """
         if last_row and np.array_equal(last_row[0], scaled):
             return last_deficit[0]
         # coerce_evaluation converts every documented evaluator result form to DesignEvaluation.
@@ -458,11 +495,37 @@ def repair_seed(
         return deficit
 
     def largest_deficit(points: FloatArray) -> FloatArray:
-        """Return the objective ``s``, the last coordinate of each scaled row."""
+        """Return the objective ``s``, the last coordinate of each scaled row.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Scaled candidate matrix of shape (n_samples, d + 1). Its final coordinate is the
+            auxiliary scalar s.
+
+        Returns
+        -------
+        FloatArray
+            Final coordinate s for each row, with shape (n_samples,).
+            The phase I problem minimizes this upper bound on all bridged deficits.
+        """
         return points[:, -1]
 
     def margin_constraints(points: FloatArray) -> FloatArray:
-        """Return ``g_i(x) - s`` for each scaled row; nonpositive values are feasible."""
+        """Return ``g_i(x) - s`` for each scaled row; nonpositive values are feasible.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Scaled candidate matrix of shape (n_samples, d + 1), including the final auxiliary
+            scalar s.
+
+        Returns
+        -------
+        FloatArray
+            Inequality matrix of shape (n_samples, n_deficits), with entries g_i(x) - s.
+            Nonpositive entries make s an upper bound on each reconstructed design's deficit.
+        """
         return np.vstack([deficits(point[:dimension]) - point[-1] for point in points])
 
     # Step 1: scale the start to [0, 1] and set s to its largest deficit.
@@ -486,27 +549,27 @@ def repair_seed(
 
 def uav_seed_search(
     evaluator: DesignEvaluator,
-    lower: object,
-    upper: object,
+    lower: ArrayLike,
+    upper: ArrayLike,
     *,
     maximum_attempts: int,
     number_seeds: int,
-    initial_samples: object | None = None,
+    initial_samples: ArrayLike | None = None,
     sampler: StartSampler | None = None,
     repair: SeedRepairFunction | None = None,
 ) -> UavSeedSearchResult:
     """Find qualified quadrotor starting designs (seeds) within a declared budget.
 
-    Take the starts in ``initial_samples``, or ``maximum_attempts`` starts from ``sampler``.
-    Check each start first. Repair only a start that fails, and then check the repaired
-    design again. Stop when ``number_seeds`` designs qualify or the starts are used up. A
-    design qualifies when it lies inside the bounds and every returned deficit is
-    nonpositive.
+    The function takes the starts in ``initial_samples``, or ``maximum_attempts`` starts from
+    ``sampler``. It checks each start first. It repairs only a start that fails, and then
+    checks the repaired design again. It stops when ``number_seeds`` designs qualify or the
+    starts are used up. A design qualifies when it lies inside the bounds and every returned
+    deficit is nonpositive.
 
     Parameters
     ----------
     evaluator : DesignEvaluator
-        Deficit evaluator. The default repair reads its :class:`MappingEvaluationOutput`
+        Deficit evaluator. The default repair reads its :class:`MappingEvaluationMetadata`
         metadata in the :func:`quadrotor_uav_model` column order (thrust-to-weight first,
         speed third); see :func:`bridged_deficits`.
     lower, upper : array_like of shape (d,)
@@ -535,19 +598,19 @@ def uav_seed_search(
     ------
     ValueError
         If ``maximum_attempts`` or ``number_seeds`` is not a valid integer (an invalid
-        budget), if the bounds are invalid, if neither or both of ``initial_samples`` and
-        ``sampler`` are given, if the start rows do not have one column per bound, or if
-        the default repair receives a nonfinite start.
+        budget), or if the bounds are invalid. Also if neither or both of ``initial_samples``
+        and ``sampler`` are given. Also if the start rows do not have one column per bound, or
+        if the default repair receives a nonfinite start.
 
     Notes
     -----
     The search has three steps for each start:
 
-    1. Check the start: it must be finite, inside the bounds, and give only nonpositive
-       deficits. A start that qualifies needs no repair.
-    2. Repair a start that fails with ``repair``. The default is the phase I repair of
-       :func:`repair_seed`.
-    3. Check the repaired design with the same independent rule as the start.
+    1. The search checks the start: it must be finite, inside the bounds, and give only
+       nonpositive deficits. A start that qualifies needs no repair.
+    2. The search repairs a start that fails with ``repair``. The default is the phase I
+       repair of :func:`repair_seed`.
+    3. The search checks the repaired design with the same independent rule as the start.
 
     Solver status never qualifies a design; only the independent check does. The best
     candidate is the evaluated in-bound design with the smallest largest deficit. A design
@@ -617,7 +680,11 @@ def uav_seed_search(
     )
 
 
-def run(*, feasibility_data_folder: Path | None = None) -> tuple[UavSeedSearchResult, ...]:
+def run(
+    *,
+    feasibility_data_folder: Path | None = None,
+    results_folder: str | Path | None = None,
+) -> tuple[UavSeedSearchResult, ...]:
     """Check the stored starting design of each product and repair the ones that fail.
 
     Each product gets one attempt from its stored starting design and needs one seed. The
@@ -627,6 +694,10 @@ def run(*, feasibility_data_folder: Path | None = None) -> tuple[UavSeedSearchRe
     ----------
     feasibility_data_folder : pathlib.Path, optional
         Alternate catalogue folder, passed to :func:`quadrotor_uav_model`.
+
+    results_folder : str | pathlib.Path | None, default=None
+        Optional run root. A timestamped ``uav_seed_search`` folder records console output.
+        None creates no files. The console prints the run folder when one is created.
 
     Returns
     -------
@@ -639,30 +710,41 @@ def run(*, feasibility_data_folder: Path | None = None) -> tuple[UavSeedSearchRe
     to the logger of this module.
     """
 
-    problem = uav_problem()
-    results: list[UavSeedSearchResult] = []
-    for variant, name in enumerate(problem.variant_names):
-        _LOGGER.info("Checking the stored starting design of product %s", name)
-        evaluator = uav_variant_evaluator(
-            problem, variant, feasibility_data_folder=feasibility_data_folder
-        )
-        result = uav_seed_search(
-            evaluator,
-            problem.design_lower,
-            problem.design_upper,
-            maximum_attempts=1,
-            number_seeds=1,
-            initial_samples=problem.initial_designs[variant : variant + 1],
-        )
-        _LOGGER.info(
-            "Product %s: %d seed(s) after %d attempt(s) in %.2f s",
-            name,
-            result.accepted,
-            result.attempts,
-            result.elapsed_seconds,
-        )
-        results.append(result)
-    return tuple(results)
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive(folder_name="uav_seed_search", results_folder=Path(results_folder))
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}")
+        problem = uav_problem()
+        results: list[UavSeedSearchResult] = []
+        for variant, name in enumerate(problem.variant_names):
+            _LOGGER.info("Checking the stored starting design of product %s", name)
+            evaluator = uav_variant_evaluator(
+                problem, variant, feasibility_data_folder=feasibility_data_folder
+            )
+            result = uav_seed_search(
+                evaluator,
+                problem.design_lower,
+                problem.design_upper,
+                maximum_attempts=1,
+                number_seeds=1,
+                initial_samples=problem.initial_designs[variant : variant + 1],
+            )
+            _LOGGER.info(
+                "Product %s: %d seed(s) after %d attempt(s) in %.2f s",
+                name,
+                result.accepted,
+                result.attempts,
+                result.elapsed_seconds,
+            )
+            results.append(result)
+            if archive is not None:
+                print(
+                    f"Product {name}: {result.accepted} seed(s) after {result.attempts} attempt(s)"
+                )
+        return tuple(results)
 
 
 def _qualify_design(
@@ -719,6 +801,27 @@ def _keep_best(
     is false for both ``+inf`` and NaN; without it, ``max`` would ignore a NaN and give it
     violation zero. The violation is ``max(0, largest deficit)``, so every qualified design has
     violation zero and the first one is kept.
+
+    Parameters
+    ----------
+    candidate : FloatArray
+        Current evaluated design vector of shape (d,), in physical coordinates.
+    accepted : bool
+        Whether the independent design check qualified candidate.
+    residual : FloatArray | None
+        One-dimensional bridged deficit vector, or None when preliminary checks rejected the
+        design.
+    best : FloatArray | None
+        Previously retained design vector, or None when no usable design has been retained.
+    best_violation : float
+        Nonnegative retained max(0, largest deficit), initially positive infinity.
+
+    Returns
+    -------
+    tuple[FloatArray | None, float]
+        Retained design and its violation. A strict improvement copies candidate; ties keep
+        the earlier design.
+        Unavailable residuals and nonfinite rejected evaluations keep the prior pair.
     """
 
     if residual is None or (not accepted and not np.all(residual < np.inf)):
@@ -729,14 +832,31 @@ def _keep_best(
     return best, best_violation
 
 
-def _bounds(lower: object, upper: object) -> tuple[FloatArray, FloatArray]:
-    """Validate finite one-dimensional design bounds with ``lower < upper``.
+def _bounds(lower: ArrayLike, upper: ArrayLike) -> tuple[FloatArray, FloatArray]:
+    """Flatten and validate finite design bounds with lower < upper in every coordinate.
+
+    Parameters
+    ----------
+    lower : object
+        Real array-like lower bounds, flattened to a nonempty vector of length d.
+    upper : object
+        Real array-like upper bounds, flattened to the same length, finite and strictly
+        above lower.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray]
+        Finite floating lower and upper vectors, each with shape (d,).
+        Input dimensions are flattened; this helper does not require an initially
+        one-dimensional array.
 
     Raises
     ------
     ValueError
-        If the bounds are not finite real vectors of equal nonzero length with
-        ``lower < upper`` in every coordinate.
+        If numeric text cannot be converted, flattened bounds have unequal or zero
+        length, values are complex or nonfinite, or strict ordering fails.
+    TypeError
+        If a supplied value does not support numeric conversion.
     """
 
     lower_bound = as_float_array(lower, name="lower").reshape(-1)
@@ -754,7 +874,21 @@ def _bounds(lower: object, upper: object) -> tuple[FloatArray, FloatArray]:
 
 
 def _is_integer(value: object, minimum: int) -> bool:
-    """Return True for an integer (not a Boolean) of at least ``minimum``."""
+    """Return True for an integer (not a Boolean) of at least ``minimum``.
+
+    Parameters
+    ----------
+    value : object
+        Candidate Python value. Python and NumPy integers are recognized; Boolean values are
+        rejected.
+    minimum : int
+        Inclusive integer lower bound used in the comparison.
+
+    Returns
+    -------
+    bool
+        True only for a recognized non-Boolean integer at least minimum.
+    """
     return (
         not isinstance(value, bool)
         and isinstance(value, (int, np.integer))

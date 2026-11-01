@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check that the designopt.point package root imports first in a fresh Python process.
 
 A fresh process starts without earlier package imports. It exposes import cycles and missing
@@ -5,9 +8,6 @@ dependencies that the import order of one test session can hide.
 The root imports every listed name directly, which is an eager import. Plots live in the
 designopt.point.plotting subpackage.
 Importing the root therefore must not load Matplotlib.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

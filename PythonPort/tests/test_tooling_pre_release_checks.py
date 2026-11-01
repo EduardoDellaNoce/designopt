@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check the pre-release stage runner, its private storage, its report, and its verdict.
 
 Controlled stage executors replace the external checkers, so these tests examine the stage
 order, the report, and the archive verdict without building packages.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

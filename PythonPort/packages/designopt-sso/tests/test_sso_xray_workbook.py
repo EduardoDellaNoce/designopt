@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test the Box X-Ray workbook reader.
 
 The reader parses a five-sheet Excel workbook (XLSX) into a domain and a session. It validates
 the complete workbook before it changes supplied objects. Resource limits reject oversized
 archives, sheets, and themes before the reader allocates their contents.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Color, PatternFill
 
 from designopt.core import DesignEvaluation, InputLimits
@@ -26,9 +26,130 @@ from designopt.sso.xray import (
     DesignVariable,
     XRayDomain,
     XRayResourceLimits,
+    XRaySampleData,
     XRaySession,
     parse_xray_workbook,
 )
+
+
+def test_workbook_stored_rows_follow_names_and_direct_physical_columns(tmp_path: Path) -> None:
+    """Protect named stored columns, explicit infinity rejection, and physical measures.
+
+    ``tmp_path`` owns the workbook. No return value. Stored columns deliberately differ
+    from record order, so a positional importer would silently attach wrong responses.
+    """
+    path = tmp_path / "stored.xlsx"
+    _write_xray_workbook(path)
+    workbook = load_workbook(path)
+    try:
+        sheet = workbook.create_sheet("Stored Samples")
+        sheet.append(["q", "y", "physical", "x"])
+        sheet.append(["+Inf", 0.1, -1, 3])
+        sheet.append([0.5, 0.2, 1, 4])
+        workbook["Other Options"].append(["Physical Feasibility Columns", "'physical'"])
+        workbook.save(path)
+    finally:
+        workbook.close()
+    domain, _ = parse_xray_workbook(path)
+    assert domain.evaluator is None
+    assert domain.sample_data is not None
+    assert_allclose(domain.sample_data.design_samples, [[3, 0.1], [4, 0.2]])
+    assert_allclose(domain.sample_data.physical_measures, [[-1], [1]])
+    assert np.isposinf(domain.sample_data.performance_measures[0, 0])
+
+
+def test_stored_override_ignores_invalid_sheet_and_its_physical_option(tmp_path: Path) -> None:
+    """Protect explicit stored replacements from malformed workbook-only source settings.
+
+    ``tmp_path`` owns the workbook. No return value. Ignored rows cannot block replacement.
+    """
+    path = tmp_path / "replaced.xlsx"
+    _write_xray_workbook(path)
+    workbook = load_workbook(path)
+    try:
+        workbook.create_sheet("Stored Samples").append(["unusable"])
+        workbook["Other Options"].append(["Physical Feasibility Columns", "{broken"])
+        workbook.save(path)
+    finally:
+        workbook.close()
+    replacement = XRaySampleData(np.array([[3.0, 0.1]]), np.array([[0.5]]))
+    domain, _ = parse_xray_workbook(path, sample_data=replacement)
+    assert domain.sample_data is not None
+    assert_allclose(domain.sample_data.design_samples, replacement.design_samples)
+
+
+def test_stored_override_ignores_the_size_of_the_replaced_sheet(tmp_path: Path) -> None:
+    """Protect explicit stored replacements from the size limit of the replaced sheet.
+
+    ``tmp_path`` owns the workbook. No return value. The same sheet still counts when it is read.
+    """
+    path = tmp_path / "large_sheet.xlsx"
+    _write_xray_workbook(path)
+    workbook = load_workbook(path)
+    try:
+        sheet = workbook.create_sheet("Stored Samples")
+        sheet.append(["x1", "x2", "q1"])
+        for row in range(30):
+            sheet.append([1.0, 0.1, float(row)])
+        workbook.save(path)
+    finally:
+        workbook.close()
+    limits = InputLimits(maximum_rows=20)
+    replacement = XRaySampleData(np.array([[3.0, 0.1]]), np.array([[0.5]]))
+    domain, _ = parse_xray_workbook(path, sample_data=replacement, input_limits=limits)
+    assert domain.sample_data is not None
+    assert domain.sample_data.number_rows == 1
+    with pytest.raises(ValueError, match="maximum_rows"):
+        parse_xray_workbook(path, input_limits=limits)
+
+
+@pytest.mark.parametrize("value", [None, "{broken", "12"])
+def test_physical_stored_option_names_its_error_or_accepts_blank(
+    tmp_path: Path, value: str | None
+) -> None:
+    """Protect blank-default and malformed physical-column import decisions.
+
+    ``tmp_path`` owns the workbook; ``value`` is one option-cell fixture. No return value.
+    Blank means no physical columns; malformed or numeric values identify that option.
+    """
+    path = tmp_path / "physical.xlsx"
+    _write_xray_workbook(path)
+    workbook = load_workbook(path)
+    try:
+        workbook["Other Options"].append(["Physical Feasibility Columns", value])
+        workbook.save(path)
+    finally:
+        workbook.close()
+    if value is None:
+        domain, _ = parse_xray_workbook(path)
+        assert domain.sample_data is None
+    else:
+        with pytest.raises(ValueError, match="Physical Feasibility Columns"):
+            parse_xray_workbook(path)
+
+
+def test_workbook_model_and_stored_rows_reject_without_changing_domain(tmp_path: Path) -> None:
+    """Protect model/data source exclusivity before workbook import mutates live records.
+
+    ``tmp_path`` owns the workbook. No return value. The original domain and its revision
+    remain intact when the workbook attempts to add stored rows to a model configuration.
+    """
+    path = tmp_path / "mixed.xlsx"
+    _write_xray_workbook(path)
+    workbook = load_workbook(path)
+    try:
+        sheet = workbook.create_sheet("Stored Samples")
+        sheet.append(["x", "y", "q"])
+        sheet.append([3, 0.1, 0.5])
+        workbook.save(path)
+    finally:
+        workbook.close()
+    domain = XRayDomain(evaluator=_DeficitEvaluator(), variables=_variables())
+    revision = domain.revision
+    with pytest.raises(ValueError, match="model or stored"):
+        parse_xray_workbook(path, domain)
+    assert domain.revision == revision
+    assert domain.quantities_of_interest == ()
 
 
 class _DeficitEvaluator:
@@ -59,6 +180,8 @@ class _DeficitEvaluator:
 
 def _variables() -> tuple[DesignVariable, ...]:
     """Return two bounded design variables with distinct display metadata.
+
+    No call-time inputs.
 
     No parameters.
 

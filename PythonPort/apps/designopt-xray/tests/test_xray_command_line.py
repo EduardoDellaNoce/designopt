@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check the designopt-xray command line: workbook binding, evaluator import, and seeding.
 
-The command reads a five-sheet workbook, imports the evaluator named by MODULE:ATTRIBUTE, and
-opens the window. A seed reproduces the projection samples. An invalid evaluator reference
-fails before the workbook is read.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+The command reads a workbook and opens the window. Model sessions import the evaluator named
+by MODULE:ATTRIBUTE. Stored-data sessions need no evaluator. A seed reproduces projection
+samples. An invalid evaluator reference fails before the workbook is read.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from xray_domains import RadialDeficits
 
 from designopt.sso.xray import XRayDomain, XRaySession
@@ -206,10 +206,10 @@ def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Pa
 
         Notes
         -----
-        Use the console's bound domain, session, and seed to compute real projection
-        samples. Return show/close methods that record lifecycle actions. This isolates
-        startup inputs and reproducible sampling from graphical display and background job
-        scheduling.
+        The function uses the console's bound domain, session, and seed to compute real
+        projection samples. It returns a controller whose show and close methods record
+        lifecycle actions. This isolates startup inputs and reproducible sampling from
+        graphical display and background job scheduling.
 
         Real session evaluation uses the supplied seed; display and worker scheduling are
         intentionally absent.
@@ -242,6 +242,35 @@ def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Pa
     assert isinstance(captured["session"], XRaySession)
     assert captured["shown"] and captured["closed"]
     assert captured["rng"] == 8
+
+
+def test_command_line_opens_stored_workbook_without_evaluator(tmp_path: Path) -> None:
+    """The console accepts stored rows without importing a model.
+
+    ``tmp_path`` owns the workbook. The test returns None. This regression protects the
+    stored-data entry point while avoiding a visible window.
+    """
+    filename = tmp_path / "stored.xlsx"
+    _write_workbook(filename)
+    with pytest.raises(SystemExit):
+        main([str(filename)])
+    workbook = load_workbook(filename)
+    try:
+        rows = workbook.create_sheet("Stored Samples")
+        rows.append(["x", "y", "q"])
+        rows.append([3, 0.1, 0.5])
+        workbook.save(filename)
+    finally:
+        workbook.close()
+    with patch("designopt.xray.gui.create_xray_gui") as create:
+        assert main([str(filename)]) == 0
+    domain, session = create.call_args.args
+    assert domain.evaluator is None
+    assert domain.sample_data is not None
+    assert domain.sample_data.number_rows == 1
+    assert session.domain is domain
+    create.return_value.show.assert_called_once_with(block=True)
+    create.return_value.close.assert_called_once_with(wait=False)
 
 
 @pytest.mark.parametrize(

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Draw solution space geometry and optimization results with Matplotlib.
 
 Functions draw into supplied axes and do not call ``show``. Arrays contain one design sample per
@@ -5,9 +8,6 @@ row.
 Projection indices are zero based. Views support one, two, or three dimensions.
 The caller supplies labels and units because numeric design coordinates do not identify physical
 units.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from matplotlib.collections import PathCollection
 from matplotlib.colors import is_color_like, to_rgba
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+from numpy.typing import ArrayLike
 
 from designopt.core import BottomUpMapping, DeficitScoringPolicy, DesignEvaluator, RequirementSpace
 from designopt.core.arrays import (
@@ -204,9 +205,9 @@ def _grid_fractions(
 
     Notes
     -----
-    A step above one has no meaning beyond one segment and most likely comes from a step in
-    physical units, so it raises instead of drawing one segment. Python integers count
-    the nodes without overflow.
+    A step above one has no meaning beyond one segment. It most likely comes from a step in
+    physical units, so the function raises instead of drawing one segment. Python integers
+    count the nodes without overflow.
     """
     if not np.isfinite(step_size) or not 0 < step_size <= 1:
         raise ValueError("step_size must lie in (0, 1]")
@@ -308,11 +309,13 @@ def _label_consistent_scores(
     The label from ``classify`` is the membership. The score only locates the boundary
     between nodes of different labels. A score of the wrong sign, or NaN, has no usable
     magnitude. A tiny score of the label's sign keeps the zero level on the correct side of
-    that node, so the drawn region equals the membership at every grid node. Linear
-    interpolation between a tiny-score node and a node with score ``s`` of the other label
-    puts the crossing at the fraction ``tiny / (tiny + |s|)`` of the grid edge, practically
-    at the tiny-score node. Between two tiny-score nodes, the crossing is the edge midpoint.
-    When no score carries a magnitude, the plot therefore uses this midpoint rule.
+    that node. The drawn region then equals the membership at every grid node.
+
+    Linear interpolation between a tiny-score node and a node with score ``s`` of the other
+    label puts the crossing at the fraction ``tiny / (tiny + |s|)`` of the grid edge. This
+    is practically the tiny-score node. Between two tiny-score nodes, the crossing is the
+    edge midpoint. When no score carries a magnitude, the plot therefore uses this midpoint
+    rule.
     """
     consistent = (inside & (score <= 0.0)) | (~inside & (score > 0.0))
     result = np.array(score, dtype=float, copy=True)
@@ -339,18 +342,19 @@ def _contour_scores(inside: BoolArray, score: FloatArray) -> tuple[FloatArray, f
 
     Notes
     -----
-    1. Apply :func:`_label_consistent_scores` with ``tiny = numpy.spacing(border)``, the gap
-       from ``border`` to the next float64 number.
-    2. Replace ``+inf`` by ``border`` and ``-inf`` by ``-border``. Signed infinity is a
+    1. The function applies :func:`_label_consistent_scores` with
+       ``tiny = numpy.spacing(border)``, the gap from ``border`` to the next float64 number.
+    2. It replaces ``+inf`` by ``border`` and ``-inf`` by ``-border``. Signed infinity is a
        membership signal; it has no distance magnitude for interpolation.
-    3. Replace an exact zero by ``-tiny`` (the zero-score replacement). A zero-score node
-       belongs to the inclusive region. The tiny negative value gives the zero level an
-       interior side there. On an edge from that node to a neighbor with score ``s > 0``,
-       the crossing lies at the fraction ``tiny / (tiny + s)`` of the edge from the node,
-       not at the node. This shift is a rounding error when ``s`` is much larger than
-       ``tiny``. It approaches one grid step when ``s`` is near ``tiny`` or smaller, for
-       example for an affine score whose values are all far below one. The node labels do
-       not change.
+    3. It replaces an exact zero by ``-tiny`` (the zero-score replacement). A zero-score
+       node belongs to the inclusive region. The tiny negative value gives the zero level
+       an interior side there.
+
+    On an edge from a zero-score node to a neighbor with score ``s > 0``, the crossing lies
+    at the fraction ``tiny / (tiny + s)`` of the edge from the node, not at the node. This
+    shift is a rounding error when ``s`` is much larger than ``tiny``. It approaches one
+    grid step when ``s`` is near ``tiny`` or smaller, for example for an affine score whose
+    values are all far below one. The node labels do not change.
 
     The plotters also pad the grid with the value ``border`` on the outside, so that a
     region that reaches the envelope gets a closed boundary there.
@@ -388,20 +392,20 @@ def _closed_surface(
 
     Notes
     -----
-    1. Prepare the scores with :func:`_contour_scores`.
-    2. Add an outside layer of value ``border`` one grid step beyond each envelope face.
-    3. Extract the zero level with :func:`designopt.core.plotting.marching_tetrahedra` on the
-       unit fraction grid. The fraction grid stays strictly increasing when a physical
+    1. The function prepares the scores with :func:`_contour_scores`.
+    2. It adds an outside layer of value ``border`` one grid step beyond each envelope face.
+    3. It extracts the zero level with :func:`designopt.core.plotting.marching_tetrahedra` on
+       the unit fraction grid. The fraction grid stays strictly increasing when a physical
        interval has zero width.
-    4. Clip the vertices to ``[0, 1]``. The outside layer then closes a region that reaches
-       the envelope with caps on the envelope faces.
-    5. A zero-width interval makes the two opposite caps coincide, so keep only the lower
-       cap: the result is one sheet at the fixed coordinate. A line or point envelope has
-       no drawable triangle, and the envelope is never widened to make one.
-    6. Map the vertices to physical coordinates with :meth:`Box.interpolate`, merge repeated
-       vertices, and remove collapsed and duplicate triangles.
+    4. It clips the vertices to ``[0, 1]``. The outside layer then closes a region that
+       reaches the envelope with caps on the envelope faces.
+    5. A zero-width interval makes the two opposite caps coincide, so the function keeps
+       only the lower cap. The result is one sheet at the fixed coordinate. A line or point
+       envelope has no drawable triangle, and the envelope is never widened to make one.
+    6. It maps the vertices to physical coordinates with :meth:`Box.interpolate`. It then
+       merges repeated vertices and removes collapsed and duplicate triangles.
 
-    The steps interpolate linearly along grid edges, so the surface is exact for an
+    The extraction interpolates linearly along grid edges. It is therefore exact for an
     affine score that step 1 keeps unchanged: no exact zero score and no score of the wrong
     sign. The zero-score replacement of :func:`_contour_scores` can move a crossing by up to
     one grid step.
@@ -481,10 +485,11 @@ def plot_candidate_space_1d(
 ) -> tuple[object, ...]:
     """Plot the inside intervals of a one-dimensional candidate-space slice.
 
-    Classify membership labels and signed scores on a regular grid over the region's
-    ``plot_envelope`` at the displayed coordinate. Draw one line per connected run of inside
-    grid nodes. Move each run endpoint to the zero crossing of the score line between the
-    inside node and its outside neighbor, when both scores can locate that crossing.
+    The function classifies membership labels and signed scores on a regular grid over the
+    region's ``plot_envelope`` at the displayed coordinate. It draws one line per connected
+    run of inside grid nodes. It moves each run endpoint to the zero crossing of the score
+    line between the inside node and its outside neighbor, when both scores can locate that
+    crossing.
 
     Parameters
     ----------
@@ -547,7 +552,6 @@ def plot_candidate_space_1d(
     constant. A single inside node without usable neighbor scores gives coincident line
     endpoints. Features and gaps narrower than the spacing can be missed. Finer spacing can
     resolve smaller features and requires more classification work.
-    ``plot_candidate_space_1d`` applies the same rule.
     """
 
     free, fixed = _slice_coordinates(region, 1, fixed_variables, dimensions)
@@ -565,7 +569,23 @@ def plot_candidate_space_1d(
     usable = consistent & np.isfinite(score)
 
     def crossing(outside: int, inside_node: int) -> float:
-        """Return the zero of the score line from an outside node to an inside node."""
+        """Return the zero of the score line from an outside node to an inside node.
+
+        Parameters
+        ----------
+        outside : int
+            Index of an outside grid node with positive signed score.
+        inside_node : int
+            Adjacent inside grid node with nonpositive signed score.
+
+        Returns
+        -------
+        float
+            Coordinate of the linearly interpolated zero score between the two nodes.
+            Scaling both endpoint scores by their maximum magnitude preserves the
+            crossing fraction while reducing overflow risk. This is a linear boundary
+            approximation within one sampled interval.
+        """
         scale = max(abs(score[outside]), abs(score[inside_node]))
         outside_score, inside_score = score[outside] / scale, score[inside_node] / scale
         fraction = outside_score / (outside_score - inside_score)
@@ -599,9 +619,9 @@ def plot_candidate_space_2d(
 ) -> object:
     """Plot the filled region of a two-dimensional candidate-space slice.
 
-    Classify membership labels and signed scores on a regular grid over the region's
-    ``plot_envelope`` at the displayed coordinates. Fill the area where the interpolated
-    label-consistent score is at most zero.
+    The function classifies membership labels and signed scores on a regular grid over the
+    region's ``plot_envelope`` at the displayed coordinates. It fills the area where the
+    interpolated label-consistent score is at most zero.
 
     Parameters
     ----------
@@ -654,24 +674,22 @@ def plot_candidate_space_2d(
     -----
     1. The labels decide the side of each grid node. The scores locate the boundary between
        nodes of different labels (:func:`_contour_scores`). A NaN score, or a score whose
-       sign disagrees with its label, gets a tiny score of the label's sign, so the filled
-       region equals the membership at every grid node.
-    2. Pad the score grid with one outside layer of value ``border``. Its zero level closes
-       a region that reaches the envelope. The layer sits on the envelope boundary, so the
-       closing edges lie exactly on it.
-    3. Fill between the levels ``-border`` and ``0``. Linear interpolation along the grid
-       edges (marching squares) locates the zero crossings. It is exact for an affine score,
-       except next to an exact zero score: the zero-score replacement of
-       :func:`_contour_scores` can move such a crossing by up to one grid step.
-       When the scores carry no magnitude, the boundary falls at the midpoints between nodes
-       of different labels.
+       sign disagrees with its label, gets a tiny score of the label's sign. The filled
+       region then equals the membership at every grid node.
+    2. The function pads the score grid with one outside layer of value ``border``. Its
+       zero level closes a region that reaches the envelope. The layer sits on the envelope
+       boundary, so the closing edges lie exactly on it.
+    3. It fills between the levels ``-border`` and ``0``. Linear interpolation along the
+       grid edges (marching squares) locates the zero crossings. The crossing is exact for
+       an affine score, except next to an exact zero score. The zero-score replacement of
+       :func:`_contour_scores` can move such a crossing by up to one grid step. When the
+       scores carry no magnitude, the boundary falls at the midpoints between nodes of
+       different labels.
 
     A zero-width envelope interval gives a zero-area fill. Features and gaps narrower than
     the spacing can be missed. Finer spacing increases resolution, classification work, and
     rendering allocations. The default ``maximum_grid_points`` admits the default step 0.001
     (1,002,001 nodes) and rejects a step below 1/1413, about 0.00071.
-    ``plot_candidate_space_2d`` extracts the same zero-level loops and triangulates them
-    into one patch.
     """
 
     free, fixed = _slice_coordinates(region, 2, fixed_variables, dimensions)
@@ -712,9 +730,9 @@ def plot_candidate_space_3d(
 ) -> Poly3DCollection:
     """Plot the closed boundary surface of a three-dimensional candidate-space slice.
 
-    Classify membership labels and signed scores on a regular grid over the region's
-    ``plot_envelope`` at the displayed coordinates. Draw the zero-level surface of the
-    label-consistent scores as one triangle collection.
+    The function classifies membership labels and signed scores on a regular grid over the
+    region's ``plot_envelope`` at the displayed coordinates. It draws the zero-level surface
+    of the label-consistent scores as one triangle collection.
 
     Parameters
     ----------
@@ -778,38 +796,39 @@ def plot_candidate_space_3d(
     score, except next to an exact zero score (see Accuracy). When the scores carry no
     magnitude, the surface passes through the midpoints between nodes of different labels.
 
-    Accuracy. The drawn surface is exact for an affine score, a weighted sum of the
-    coordinates plus a constant, when the score preprocessing keeps the affine values: every
-    score agrees in sign with its label and no grid node has an exact zero score. For any
-    score each vertex lies within one grid step of a membership change in each coordinate.
-    One grid step is the node spacing of a coordinate, at most ``step_size`` times its
-    envelope interval. Both statements also hold for the cut edges on the envelope faces,
-    the curves where the boundary meets a face of ``plot_envelope``. Each boundary vertex
-    lies on a tetrahedron edge (a cell edge or a cell diagonal) whose two end nodes have
-    different labels, so the membership changes on that edge. The interpolated crossing is
-    exact for an affine score; otherwise it can lie anywhere on the edge, which spans at
-    most one grid step in each coordinate.
+    Accuracy. The drawn surface is exact for an affine score when the score preprocessing
+    keeps the affine values. An affine score is a weighted sum of the coordinates plus a
+    constant. The preprocessing keeps the values when every score agrees in sign with its
+    label and no grid node has an exact zero score.
+
+    For any score, each vertex lies within one grid step of a membership change in each
+    coordinate. One grid step is the node spacing of a coordinate, at most ``step_size``
+    times its envelope interval. Both statements also hold for the cut edges on the envelope
+    faces, the curves where the boundary meets a face of ``plot_envelope``. Each boundary
+    vertex lies on a tetrahedron edge (a cell edge or a cell diagonal). The two end nodes of
+    that edge have different labels, so the membership changes on that edge. The
+    interpolated crossing is exact for an affine score. Otherwise it can lie anywhere on the
+    edge, which spans at most one grid step in each coordinate.
 
     Zero-score exception. The preprocessing replaces an accepted zero score by ``-e``, with
-    ``e = numpy.spacing(max(1, max |finite score|))``, the zero-score
-    replacement. On an edge from that node to a neighbor with score ``s > 0``, the crossing
-    then lies at the fraction ``e / (e + s)`` of the edge from the node, not at the node.
-    This shift is a rounding error when ``s`` is much larger than ``e``. It approaches one
-    grid step when ``s`` is near ``e`` or smaller, for example for an affine score whose
-    values are all far below one. The one-grid-step bound still holds, because the
-    replacement keeps the node labels.
+    ``e = numpy.spacing(max(1, max |finite score|))``, the zero-score replacement. On an
+    edge from that node to a neighbor with score ``s > 0``, the crossing then lies at the
+    fraction ``e / (e + s)`` of the edge from the node, not at the node. This shift is a
+    rounding error when ``s`` is much larger than ``e``. It approaches one grid step when
+    ``s`` is near ``e`` or smaller, for example for an affine score whose values are all far
+    below one. The one-grid-step bound still holds, because the replacement keeps the node
+    labels.
 
     The triangles between the vertices are not checked against the membership, so the bound
-    applies to the vertices. A cap vertex on an envelope face starts
-    on an edge to the outside layer, and clipping moves it back to its inside face node. The
-    cut edge therefore joins the crossings on the face edges only. It has the same accuracy
-    as the other boundary vertices.
+    applies to the vertices. A cap vertex on an envelope face starts on an edge to the
+    outside layer, and clipping moves it back to its inside face node. The cut edge
+    therefore joins the crossings on the face edges only. It has the same accuracy as the
+    other boundary vertices.
 
     Features and gaps thinner than the spacing can be missed. The work is the classification
     of ``(ceil(1 / step_size) + 1) ** 3`` grid nodes plus a loop over the grid cells that the
     surface crosses. The default ``maximum_grid_points`` admits the default step 0.01
     (1,030,301 nodes) and rejects a step below 1/124, about 0.0081.
-    ``plot_candidate_space_3d`` applies the same rule with marching cubes.
     """
 
     free, fixed = _slice_coordinates(region, 3, fixed_variables, dimensions)
@@ -883,8 +902,8 @@ def plot_region(
     Returns
     -------
     object
-        The selected renderer's artists: a tuple of line artists in one dimension, a
-        filled contour set or an empty tuple in two dimensions, or one triangle collection
+        The selected renderer's artists. This is a tuple of line artists in one dimension,
+        a filled contour set or an empty tuple in two dimensions, or one triangle collection
         in three dimensions. The function draws into the supplied axes.
 
     Raises
@@ -899,9 +918,9 @@ def plot_region(
     Notes
     -----
     Fixing omitted coordinates gives a cross-section of the region, called a slice.
-    All renderers classify finite grids. The labels decide the side of each grid node, and
-    the scores locate the boundary between nodes by linear interpolation, so the displayed
-    geometry is approximate except for affine scores.
+    All renderers classify finite grids. The labels decide the side of each grid node. The
+    scores locate the boundary between nodes by linear interpolation. The displayed
+    geometry is therefore approximate except for affine scores.
     Smaller ``step_size`` can reveal smaller features and increases work and memory.
     For small spacing and k displayed coordinates, grid work grows roughly as
     ``step_size ** (-k)``. ``None`` selects 0.001 in one or two dimensions and 0.01
@@ -1129,8 +1148,9 @@ def evaluate_selective_projection(
     rng: np.random.Generator | int | None = None,
     sampling_method: Callable[..., object] | None = None,
     sampling_options: Mapping[str, object] | None = None,
+    design_samples: ArrayLike | None = None,
     marker_colors_criterion: Literal["worst", "random"] = "worst",
-    performance_active: object | None = None,
+    performance_active: ArrayLike | None = None,
     performance_scoring: DeficitScoringPolicy | None = None,
     physical_scoring: DeficitScoringPolicy | None = None,
     performance_measure_lower_limit: float | FloatArray | None = None,
@@ -1140,12 +1160,12 @@ def evaluate_selective_projection(
 ) -> tuple[ProjectionEvaluation, ...]:
     """Evaluate selected projections with configurable sampling and a performance mask.
 
-    For each pair, sample its coordinates over the design space and all other coordinates
-    within the solution box. Keep performance, physical feasibility, and rejection diagnostics
-    separate in the returned records.
+    For each pair, the function samples its coordinates over the design space and all other
+    coordinates within the solution box. The returned records keep performance, physical
+    feasibility, and rejection diagnostics separate.
 
-    A channel is a named numeric output array, such as raw measures or deficits.
-    Each channel must keep one result row per design sample. The returned deficits are the
+    Raw measures and deficits are numeric arrays.
+    Each array must keep one result row per design sample. The returned deficits are the
     raw evaluator deficits; the performance mask applies only to labels, scores, and
     violation indices.
 
@@ -1166,6 +1186,7 @@ def evaluate_selective_projection(
     maximum_total_samples : int | None, default=2_000_000
         Positive cap on the pair count times ``number_samples``. A larger request raises
         ``ValueError`` before any pair is formed or sampled. ``None`` removes the cap.
+        Supplied ``design_samples`` bypass this generated-sample cap.
     requirement_space : RequirementSpace
         Rule used for intermediate acceptance and usefulness labels. Projection
         records retain separate performance/feasibility masks and performance scores.
@@ -1181,15 +1202,21 @@ def evaluate_selective_projection(
         ``projection_box``. ``None`` selects uniform sampling.
     sampling_options : Mapping[str, object] | None
         Keyword options forwarded only to the configured sampler.
+    design_samples : array-like, shape (n_rows, n_variables), optional
+        Finite input designs to evaluate once instead of sampling each panel. Each panel
+        selects rows whose displayed coordinates lie inside the design space and whose other
+        coordinates lie inside the solution box. Panel sizes can differ and can be zero.
+        ``number_samples`` and the sampler do not select or generate rows in this mode.
+        Metadata ``source_row_indices`` identifies input rows, including in compact results.
     marker_colors_criterion : Literal['worst', 'random']
-        Assign the worst active performance violation or a randomly selected
-        active violation to each performance-bad row. Model-rejected rows receive
+        Selects whether each performance-bad row receives its worst active performance
+        violation or a randomly selected active violation. Model-rejected rows receive
         no ordinary violation index. This marker does not encode Omega acceptance.
     performance_active : object | None
         Boolean vector selecting performance-deficit columns for good-performance
         labels, scores, and violation indices; ``None`` selects every column.
         Explicit positive-infinity rejection remains active regardless of this mask.
-        Every physical-feasibility column always takes part in the feasibility label.
+        Every physical feasibility column always takes part in the feasibility label.
     performance_scoring, physical_scoring : DeficitScoringPolicy or None
         Independent ranking policies; disabled requirements are neutral negative infinity.
     performance_measure_lower_limit : float | FloatArray | None
@@ -1205,8 +1232,8 @@ def evaluate_selective_projection(
         Hard rows per evaluator call; configured functions must return one row per input design.
     retain_full_evidence : bool
         False keeps only projected coordinates, labels and violation diagnostics;
-        raw evaluation channels and unrelated coordinates are explicitly unavailable.
-        True retains complete designs and raw channels for every pair. Memory then
+        raw evaluation measures and deficits and unrelated coordinates are explicitly unavailable.
+        True retains complete designs and raw measures and deficits for every pair. Memory then
         grows with ``number_samples`` times the number of pairs.
 
     Returns
@@ -1221,8 +1248,8 @@ def evaluate_selective_projection(
         If ``retain_full_evidence`` is not a bool, or a scoring policy is neither a
         ``DeficitScoringPolicy`` nor ``None``.
     ValueError
-        If ``solution_box`` is not inside ``design_space``, a pair or count is invalid,
-        the total sample count exceeds ``maximum_total_samples``,
+        If ``solution_box`` is not inside ``design_space``, a pair or count is invalid, or
+        the total sample count exceeds ``maximum_total_samples``. Also if
         ``marker_colors_criterion`` is not ``"worst"`` or ``"random"``, or a bottom-up
         mapping lacks performance measure limits.
 
@@ -1243,7 +1270,13 @@ def evaluate_selective_projection(
     classification.
     """
 
-    from ._projection import evaluate_projection_pair
+    from ._projection import (
+        classify_projection_evaluation,
+        evaluate_projection_batches,
+        evaluate_projection_pair,
+        projection_row_indices,
+        select_projection_evidence,
+    )
 
     _projection_pair_count(
         solution_box,
@@ -1252,7 +1285,7 @@ def evaluate_selective_projection(
         number_samples,
         maximum_evaluation_batch_size,
         retain_full_evidence,
-        maximum_total_samples,
+        maximum_total_samples if design_samples is None else None,
     )
     for name, policy in (
         ("performance_scoring", performance_scoring),
@@ -1281,24 +1314,51 @@ def evaluate_selective_projection(
             physical_lower=physical_feasibility_lower_limit,
             physical_upper=physical_feasibility_upper_limit,
         )
-    output: list[ProjectionEvaluation] = []
-    for pair in pairs:
-        projection = evaluate_projection_pair(
-            effective_evaluator,
-            solution_box,
-            design_space,
-            pair,
-            number_samples,
+    source = None
+    source_indices: tuple[IntArray, ...] = ()
+    if design_samples is not None:
+        supplied = as_float_array(design_samples, name="design_samples", ndim=2)
+        if supplied.shape[1] != design_space.dimension or np.any(~np.isfinite(supplied)):
+            raise ValueError("design_samples must contain finite full-dimensional input rows")
+        source_indices = tuple(
+            projection_row_indices(supplied, solution_box, design_space, pair) for pair in pairs
+        )
+        if len(supplied) == 0:
+            raise ValueError("design_samples must contain at least one input row")
+        source_evaluation = evaluate_projection_batches(
+            effective_evaluator, supplied, batch_size=maximum_evaluation_batch_size
+        )
+        source = classify_projection_evaluation(
+            supplied,
+            source_evaluation,
             generator,
-            batch_size=maximum_evaluation_batch_size,
-            sampling_method=sampling_method,
-            sampling_options=sampling_options,
             requirement_space=requirement_space,
             performance_active=performance_active,
             performance_scoring=performance_scoring,
             physical_scoring=physical_scoring,
             marker_colors_criterion=marker_colors_criterion,
         )
+    output: list[ProjectionEvaluation] = []
+    for pair_index, pair in enumerate(pairs):
+        if source is None:
+            projection = evaluate_projection_pair(
+                effective_evaluator,
+                solution_box,
+                design_space,
+                pair,
+                number_samples,
+                generator,
+                batch_size=maximum_evaluation_batch_size,
+                sampling_method=sampling_method,
+                sampling_options=sampling_options,
+                requirement_space=requirement_space,
+                performance_active=performance_active,
+                performance_scoring=performance_scoring,
+                physical_scoring=physical_scoring,
+                marker_colors_criterion=marker_colors_criterion,
+            )
+        else:
+            projection = select_projection_evidence(source, source_indices[pair_index])
         evaluation = projection.evaluation
         metadata = evaluation.metadata
         measures = [
@@ -1319,10 +1379,15 @@ def evaluate_selective_projection(
                 measures[1] if retain_full_evidence else None,
                 evaluation.performance_deficit if retain_full_evidence else None,
                 evaluation.physical_feasibility_deficit if retain_full_evidence else None,
-                metadata if retain_full_evidence else None,
+                metadata
+                if retain_full_evidence
+                else {"source_row_indices": source_indices[pair_index]}
+                if source is not None
+                else None,
                 projection.performance_active,
                 not retain_full_evidence,
                 projection.model_rejected,
+                evaluation.physical_feasibility_deficit.shape[1] > 0,
             )
         )
     return tuple(output)
@@ -1368,7 +1433,7 @@ def plot_projection(
     rejected_color: object = "C4",
     plot_intervals: bool = True,
     plot_solution_box: bool = True,
-    good_options: Mapping[str, Any] | None = None,
+    valid_options: Mapping[str, Any] | None = None,
     bad_options: Mapping[str, Any] | None = None,
     infeasible_options: Mapping[str, Any] | None = None,
     interval_options: Mapping[str, Any] | None = None,
@@ -1376,10 +1441,11 @@ def plot_projection(
     axis_label_options: Mapping[str, Any] | None = None,
     fix_navigation: bool = True,
 ) -> tuple[PathCollection, ...]:
-    """Plot separate performance, physical-feasibility, and model-rejection diagnostics.
+    """Plot separate performance, physical feasibility, and model-rejection diagnostics.
 
-    Draw the samples of one projection in four categories: physically infeasible, violated
-    requirement, model rejected, and good. Then draw the projected solution box.
+    The function draws the samples of one projection in four categories: physically
+    infeasible, violated requirement, model rejected, and valid. Then it draws the projected
+    solution box.
 
     Parameters
     ----------
@@ -1398,13 +1464,13 @@ def plot_projection(
     rejected_color : object, default="C4"
         Matplotlib color of model-rejected rows.
     plot_intervals : bool
-        Draw vertical and horizontal guides at the projected solution-box
+        Whether to draw vertical and horizontal guides at the projected solution-box
         lower and upper limits.
     plot_solution_box : bool, default=True
-        Draw the outline of the projected solution box. A caller that draws its own bound
-        lines, such as the X-Ray application, sets False.
-    good_options : Mapping[str, Any] | None
-        Matplotlib options for rows with good performance, physical feasibility,
+        Whether to draw the outline of the projected solution box. A caller that draws its
+        own bound lines, such as the X-Ray application, sets False.
+    valid_options : Mapping[str, Any] | None
+        Matplotlib options for valid rows, with good performance, physical feasibility,
         and no model rejection.
     bad_options : Mapping[str, Any] | None
         Matplotlib options for rows with an assigned performance-violation index and for
@@ -1419,14 +1485,14 @@ def plot_projection(
     axis_label_options : Mapping[str, Any] | None
         Matplotlib keyword options for projection axis labels.
     fix_navigation : bool
-        Disable pan and zoom navigation on ``axes`` after rendering.
+        Whether to disable pan and zoom navigation on ``axes`` after rendering.
 
     Returns
     -------
     tuple[PathCollection, ...]
-        Scatter collections in drawing order: physically infeasible, one per requirement
-        index from 1 to the largest assigned index, model rejected (only when a row is
-        rejected), and good.
+        Scatter collections in drawing order. The order is physically infeasible, one per
+        requirement index from 1 to the largest assigned index, model rejected (only when a
+        row is rejected), and valid.
 
     Raises
     ------
@@ -1437,7 +1503,7 @@ def plot_projection(
     -----
     The categories are separate diagnostics:
 
-    1. Gray circles are physically infeasible rows: their physical-feasibility label is
+    1. Gray circles are physically infeasible rows: their physical feasibility label is
        False.
     2. Requirement-colored crosses are rows whose ``requirement_violated`` index is k.
        A model-rejected row has index 0, so it never appears here.
@@ -1445,23 +1511,27 @@ def plot_projection(
        with a positive-infinity deficit when its model result is unavailable, for example
        outside the trusted range of a surrogate. A rejection is not a finite requirement
        violation and does not itself establish physical infeasibility.
-    4. Green dots are good rows: good performance, physical feasibility, and no rejection.
+    4. Green dots are valid rows: good performance, physical feasibility, and no rejection.
 
     A row can carry two markers: a physically infeasible row can also be violated or
     rejected. A row with a positive-infinity physical deficit is both rejected and
     physically infeasible by its label.
 
     These categories expose independent diagnostics rather than the selected Omega acceptance
-    set. Under default Omega2, a performance-good but infeasible row is acceptable and not
+    set. The legend reads "Valid design" when the problem has physical feasibility requirements,
+    and "Good design" when no physical feasibility requirements exist. Compact storage
+    retains this requirement layout even when it drops raw deficit arrays. An unknown
+    layout uses "Valid design" because the category always requires both labels.
+    Under default Omega2, a performance-good but infeasible row is acceptable and not
     useful; this renderer shows it with the gray points. Requirement-space rules combine
-    labels, while this plot preserves their separate performance and physical-feasibility
+    labels, while this plot preserves their separate performance and physical feasibility
     meanings.
 
     A color sequence such as ``(1, 0, 0)`` is ambiguous: it can be one red color or three
-    gray levels. A value that Matplotlib accepts as one color is read as one color. Each
-    category color is passed to ``Axes.scatter`` as a one-element color list, because
-    Matplotlib maps a bare three-number ``c`` onto its colormap when a category has exactly
-    three rows.
+    gray levels. A value that Matplotlib accepts as one color is read as one color. The
+    function passes each category color to ``Axes.scatter`` as a one-element color list.
+    Otherwise Matplotlib maps a bare three-number ``c`` onto its colormap when a category
+    has exactly three rows.
     """
 
     x, y = projection.dimensions
@@ -1472,7 +1542,14 @@ def plot_projection(
         else projection.model_rejected
     )
     infeasible = ~projection.is_feasible
-    good = projection.is_good & projection.is_feasible & ~rejected
+    valid = projection.is_good & projection.is_feasible & ~rejected
+    physical_required = projection.physical_feasibility_required
+    if physical_required is None:
+        physical_required = (
+            projection.physical_feasibility_deficit is None
+            or projection.physical_feasibility_deficit.shape[1] > 0
+        )
+    valid_label = "Valid design" if physical_required else "Good design"
     colors = (
         (requirement_colors,)
         if is_color_like(requirement_colors)
@@ -1484,8 +1561,23 @@ def plot_projection(
     bad_defaults = {"s": 24, "marker": "x"}
     artists: list[PathCollection] = []
 
-    def scatter(mask: np.ndarray, style: Mapping[str, Any]) -> None:
-        """Draw the rows selected by ``mask`` as one scatter collection."""
+    def scatter(mask: BoolArray, style: Mapping[str, object]) -> None:
+        """Draw the rows selected by ``mask`` as one scatter collection.
+
+        Parameters
+        ----------
+        mask : ndarray of bool, shape (n_projection_rows,)
+            Projection rows to draw in this collection.
+        style : Mapping[str, object]
+            Matplotlib scatter keywords for the selected classification.
+
+        Returns
+        -------
+        None
+            The function returns no value. It appends the created collection to the
+            enclosing artists list. Coordinates use the selected sample_x and sample_y
+            columns.
+        """
         artists.append(
             cast(Any, axes).scatter(
                 projection.samples[mask, sample_x], projection.samples[mask, sample_y], **style
@@ -1524,8 +1616,10 @@ def plot_projection(
             ),
         )
     scatter(
-        good,
-        _scatter_category_style({"c": "C2", "s": 18, "marker": ".", "label": "good"}, good_options),
+        valid,
+        _scatter_category_style(
+            {"c": "C2", "s": 18, "marker": ".", "label": valid_label}, valid_options
+        ),
     )
     axes.set_xlim(projection.design_space.lower[x], projection.design_space.upper[x])
     axes.set_ylim(projection.design_space.lower[y], projection.design_space.upper[y])
@@ -1570,7 +1664,7 @@ def plot_selective_projection(
     sampling_method: Callable[..., object] | None = None,
     sampling_options: Mapping[str, object] | None = None,
     marker_colors_criterion: Literal["worst", "random"] = "worst",
-    performance_active: object | None = None,
+    performance_active: ArrayLike | None = None,
     performance_scoring: DeficitScoringPolicy | None = None,
     physical_scoring: DeficitScoringPolicy | None = None,
     performance_measure_lower_limit: float | FloatArray | None = None,
@@ -1638,13 +1732,13 @@ def plot_selective_projection(
     sampling_options : Mapping[str, object] | None
         Keyword options forwarded only to the configured sampler.
     marker_colors_criterion : Literal['worst', 'random']
-        Assign the worst active performance violation or a randomly selected
-        active violation to each performance-bad row. Model-rejected rows receive
+        Selects whether each performance-bad row receives its worst active performance
+        violation or a randomly selected active violation. Model-rejected rows receive
         no ordinary violation index. This marker does not encode Omega acceptance.
     performance_active : object | None
         Boolean vector selecting performance-deficit columns for good-performance
         labels, scores, and violation indices; ``None`` selects every column. Every
-        physical-feasibility column always takes part in the feasibility label.
+        physical feasibility column always takes part in the feasibility label.
     performance_scoring, physical_scoring : DeficitScoringPolicy or None
         Independent ranking policies; disabled requirements are neutral negative infinity.
     performance_measure_lower_limit : float | FloatArray | None
@@ -1667,23 +1761,21 @@ def plot_selective_projection(
         Existing caller-owned axes.  At least one axes per projection is
         required; surplus axes are left untouched.
     axes_labels : Sequence[str] | None
-        Display labels for every design variable, one per variable. For each selected pair, the
-        two entries at the pair's variable indices are sliced and used as
-        that subplot's ``xlabel``/``ylabel``, taking precedence over the
-        generic ``x{i}`` fallback and over any ``axes_labels`` entry inside
-        ``projection_options``.
+        Display labels for every design variable, one per variable. For each selected
+        pair, the two entries at the pair's variable indices become that subplot's
+        ``xlabel`` and ``ylabel``. They take precedence over the generic ``x{i}`` fallback
+        and over any ``axes_labels`` entry inside ``projection_options``.
     figure_options : Mapping[str, Any] | None
         Keyword options forwarded when creating projection figures.
     projection_options : Mapping[str, Any] | None
-        Keyword options forwarded to each projection plot. An
-        ``axes_labels`` entry here is honored as the axis labels for every
-        subplot (unless overridden by the ``axes_labels`` parameter above)
-        instead of being overwritten by the generic ``x{i}`` fallback.
+        Keyword options forwarded to each projection plot. An ``axes_labels`` entry here
+        becomes the axis labels of every subplot. The ``axes_labels`` parameter above
+        overrides it. The generic ``x{i}`` fallback does not overwrite it.
     save_folder : str | Path | None
         Directory in which the projection figure is saved as
         ``SelectiveDesignSpaceProjection``; ``None`` disables saving.
     close_after_saving : bool
-        Close the figure after saving succeeds.
+        Whether to close the figure after saving succeeds.
     save_options : Mapping[str, Any] | None
         Keyword options forwarded to the figure save operation. A
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves
@@ -1701,9 +1793,9 @@ def plot_selective_projection(
     Raises
     ------
     ValueError
-        If no projection pair is selected, ``figure``, ``axes``, and ``figure_options`` are
-        combined in a forbidden way, supplied ``axes`` are too few or belong to different
-        figures, ``columns`` or ``plot_grid`` is invalid or too small, or
+        If no projection pair is selected, or ``figure``, ``axes``, and ``figure_options``
+        are combined in a forbidden way. Also if supplied ``axes`` are too few or belong to
+        different figures, ``columns`` or ``plot_grid`` is invalid or too small, or
         :func:`evaluate_selective_projection` rejects the request.
     TypeError
         If :func:`evaluate_selective_projection` rejects an argument type.
@@ -1713,7 +1805,8 @@ def plot_selective_projection(
     Each point shows one sampled full-design completion. Other completions of its displayed
     coordinates can have different labels. The finite point cloud does not certify an exact
     boundary or satisfaction for every completion. More samples provide more evidence and
-    use more model work. Colors show the independent diagnostics defined by :func:`plot_projection`.
+    use more model work. Colors show the independent diagnostics defined by
+    :func:`plot_projection`.
     """
 
     generator = np.random.default_rng(rng)
@@ -2002,9 +2095,9 @@ def _labeled_sample_counts(
 
     Notes
     -----
-    Only recorded series appear. No count is derived from another quantity: purity is the
-    acceptable fraction, so ``evaluations * purity`` would be the acceptable count, not the
-    acceptable-and-useful count that the label names.
+    Only recorded series appear. No count is derived from another quantity. For example,
+    purity is the acceptable fraction. The product ``evaluations * purity`` would be the
+    acceptable count, not the acceptable-and-useful count that the label names.
     """
     requirement_spaces = bool(getattr(metrics, "is_using_requirement_spaces", False))
     series: list[tuple[str, FloatArray]] = []
@@ -2071,7 +2164,7 @@ def _metric_views(
         Aligned per-iteration metrics. Component metrics also supply component
         measures, padding counts, and boundary-sample counts.
     component : bool
-        Include the available component-specific histories.
+        Whether to include the available component-specific histories.
     line_options : mapping or None
         Caller-supplied Matplotlib line settings, copied before use.
 
@@ -2134,7 +2227,12 @@ def _metric_views(
         axis : matplotlib.axes.Axes
             Axes that received the plotted series.
         phase_marker : bool, optional
-            Draw the exploration/consolidation transition marker when available.
+            Whether to draw the exploration/consolidation transition marker when available.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         if phase_marker and exploration_end is not None:
             axis.axvline(float(exploration_end), color="black", linestyle="-.")
@@ -2294,7 +2392,7 @@ def _emit_metric_views(
     save_folder : path_like or None
         Trusted export root; None disables saving.
     close_after_saving : bool
-        Close a figure after all its requested formats save successfully.
+        Whether to close a figure after all its requested formats save successfully.
     save_options : mapping or None
         Save options accepted by the shared figure exporter.
     figure_formatter : callable or None
@@ -2354,7 +2452,7 @@ def plot_box_metrics(
         Directory in which figures are saved under their view names;
         ``None`` disables saving.
     close_after_saving : bool
-        Close the figures after saving succeeds.
+        Whether to close the figures after saving succeeds.
     save_options : Mapping[str, Any] | None
         Keyword options forwarded to the figure save operation. A
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves
@@ -2410,7 +2508,7 @@ def plot_component_metrics(
         Directory in which figures are saved under their view names;
         ``None`` disables saving.
     close_after_saving : bool
-        Close the figures after saving succeeds.
+        Whether to close the figures after saving succeeds.
     save_options : Mapping[str, Any] | None
         Keyword options forwarded to the figure save operation. A
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves
@@ -2506,18 +2604,18 @@ def plot_component_evolution(
     grid_style : str
         Grid selection: ``"major"``, ``"minor"``, or ``"both"``.
     plot_title : bool
-        Add component index, optimization phase, and iteration number to each
-        axes title.
+        Whether to add component index, optimization phase, and iteration number to
+        each axes title.
     plot_legend : bool
-        Add a legend identifying region states and any evaluated-point classes.
+        Whether to add a legend identifying region states and any evaluated-point classes.
     variable_names : Sequence[str] | None
         Display labels aligned with the corresponding variable names entries.
     plot_evaluated_points : bool
-        Scatter retained evaluated samples, split into acceptable and
+        Whether to scatter retained evaluated samples, split into acceptable and
         unacceptable classes using grouped labels or the independent retained
         acceptable mask.
     missing_evidence_policy : {"error", "partial"}
-        Validate every selected record before creating figures. The default
+        The function validates every selected record before creating figures. The default
         rejects missing requested region or sample evidence. ``"partial"``
         warns and plots the available evidence. Initial geometry is shown
         from the previous iteration when there is one; consolidation geometry
@@ -2539,7 +2637,7 @@ def plot_component_evolution(
     save_folder : str | Path | None
         Directory in which figures are saved; ``None`` disables saving.
     close_after_saving : bool
-        Close the figures after saving succeeds.
+        Whether to close the figures after saving succeeds.
     save_options : Mapping[str, Any] | None
         Keyword options forwarded to the figure save operation. A
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves

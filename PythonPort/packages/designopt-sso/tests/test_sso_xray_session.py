@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test Box X-Ray sessions: projection evaluation, result freshness, and exports.
 
 A session evaluates projections for the current domain and retains the results with a record of
 the inputs that produced them. A result is stale when those inputs change. Stale results cannot
 be committed or exported.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -36,7 +36,6 @@ from designopt.sso import (
     FastForwardEvaluator,
     LeannessPolicy,
     MappingEvaluator,
-    ModelWorkPolicy,
     MultiFidelityEvaluator,
     SsoTerminationReason,
 )
@@ -697,9 +696,10 @@ def test_random_marker_criterion_assigns_every_violated_requirement() -> None:
 
     Notes
     -----
-    Both raw measures equal 2 and exceed their upper limit 1 by the same amount, so the worst
-    criterion would select the first quantity in every row. The seeded random criterion selects
-    each quantity for some of the 40 rows. The result records the criterion it used.
+    Both raw measures equal 2 and exceed their upper limit 1 by the same amount. The worst
+    criterion would therefore select the first quantity in every row. The seeded random
+    criterion selects each quantity for some of the 40 rows. The result records the
+    criterion it used.
 
     Regression: Prevent the random marker policy from always selecting the first tied violation.
     """
@@ -1039,12 +1039,10 @@ def test_masked_xray_optimization_counts_each_model_row_once() -> None:
             maximum_consolidation_iterations=0,
             number_samples=4,
             apply_leanness=LeannessPolicy.NEVER,
-            model_work=ModelWorkPolicy(4),
         ),
         rng=7,
     )
     assert model.rows == 4
-    assert result.model_work.total_rows == 4
     assert result.termination_reason is SsoTerminationReason.ITERATION_LIMIT
     assert len(result.iterations) == 1
 
@@ -1104,6 +1102,10 @@ def test_session_projection_exports_model_rejection_separately(tmp_path: Path) -
     np.testing.assert_array_equal(projection.is_good, [True, False])
     with np.load(session.export_npz(tmp_path / "rejected.npz"), allow_pickle=False) as archive:
         np.testing.assert_array_equal(archive["projection_0_model_rejected"], [False, True])
+    with session.export_results_table(tmp_path / "rejected.csv").open(
+        newline="", encoding="utf-8"
+    ) as stream:
+        assert [row["classification"] for row in csv.DictReader(stream)] == ["Valid", "Rejected"]
 
 
 def test_xray_projection_rejects_out_of_range_multifidelity_predictions() -> None:
@@ -1267,7 +1269,7 @@ def test_session_rejects_raw_type_changes_between_projection_pairs() -> None:
 
     Notes
     -----
-    A session's retained numeric channel layout applies to every pair, including single-batch
+    A session's retained numeric array layout applies to every pair, including single-batch
     pairs.
 
     Regression: Prevent incompatible raw schemas from being accepted across projection pairs.
@@ -1293,7 +1295,7 @@ def test_session_rejects_raw_type_changes_between_projection_pairs() -> None:
 
         Notes
         -----
-        A session's retained numeric channel layout applies to every pair, including
+        A session's retained numeric array layout applies to every pair, including
         single-batch pairs.
         """
         return np.tile(box.lower + 0.25 * box.lengths, (count, 1))
@@ -1367,7 +1369,7 @@ def test_consistent_large_integer_raw_values_survive_batching_and_export(tmp_pat
     session = XRaySession(_two_row_domain(IntegerRaw()))
     session.evaluate_projections(rng=np.random.default_rng(2), maximum_evaluation_batch_size=1)
     np.testing.assert_array_equal(
-        session.projections[0].evaluator_output["performance_measure"],
+        session.projections[0].evaluation_metadata["performance_measure"],
         [[2**53 + 1], [2**53 + 1]],
     )
     with np.load(session.export_npz(tmp_path / "integer.npz"), allow_pickle=False) as archive:
@@ -1428,7 +1430,9 @@ def test_known_raw_numeric_evidence_owns_returned_callback_buffers() -> None:
     session.evaluate_projections()
     source[:] = 0.9
     np.testing.assert_allclose(
-        session.projections[0].evaluator_output["performance_measure"], [[0.2], [0.4]], atol=1e-12
+        session.projections[0].evaluation_metadata["performance_measure"],
+        [[0.2], [0.4]],
+        atol=1e-12,
     )
 
 
@@ -1445,8 +1449,8 @@ def test_projection_request_applies_the_total_sample_rule_before_any_evaluator_r
     Notes
     -----
     The total of 2,000,000 samples is the one admission rule, and the projection request applies
-    it. The domain accepts the larger configuration. One pair of 1,000,000
-    samples lies within the rule, although it is far above the former per-plot cap of 250,000.
+    it. The domain accepts the larger configuration. One pair of 1,000,000 samples lies
+    within the rule, although it is far above the former per-plot cap of 250,000.
 
     Regression: Reject oversized total projection work before evaluation, without a per-plot cap.
     """
@@ -1532,7 +1536,7 @@ def test_xray_work_plan_counts_pairs_rows_figures_and_retained_numeric_bytes() -
     assert plan.sample_count == 8
     assert plan.evaluation_count == 8
     assert plan.figure_count == 2
-    assert plan.numeric_channel_layout == ()
+    assert plan.numeric_array_layout == ()
     assert plan.retained_numeric_bytes == 0
     session = XRaySession(domain)
     session.evaluate_projections(rng=np.random.default_rng(44))
@@ -1581,7 +1585,6 @@ def test_xray_optimization_plan_preflights_schedule() -> None:
     assert plan.iterations == 3
     assert plan.evaluation_count == 60
     assert plan.largest_batch_size == 30
-    assert not plan.hard_deadline_enforced
     # An evaluation cap keeps the iteration limits and bounds the planned rows instead.
     capped = session.plan_optimization(
         BoxSsoOptions(
@@ -1677,7 +1680,7 @@ def test_same_domain_snapshot_can_commit_complete_evidence() -> None:
     assert session.projections
     np.testing.assert_allclose(
         session.projections[0].samples[:, :1],
-        session.projections[0].evaluator_output.performance_measure,
+        session.projections[0].evaluation_metadata.performance_measure,
         atol=1e-12,
     )
 
@@ -1922,8 +1925,8 @@ def test_dictionary_subclass_parameters_keep_their_response_and_freshness() -> N
     Notes
     -----
     The stored gain 2 reads as 20 through the subclass, so the rows x = 0.25 and 0.75 have the
-    measures 5 and 15. A copy rebuilt as a plain dictionary would read 2, and its input record
-    would differ from the live inputs, so the session would reject its own result as stale.
+    measures 5 and 15. A copy rebuilt as a plain dictionary would read 2. Its input record
+    would then differ from the live inputs, and the session would reject its own result as stale.
 
     Regression: Domain snapshots flattening parameter subclasses and changing their model response.
     """
@@ -1941,7 +1944,7 @@ def test_dictionary_subclass_parameters_keep_their_response_and_freshness() -> N
     )
     session = XRaySession(domain)
     (projection,) = session.evaluate_projections(rng=np.random.default_rng(1))
-    assert_allclose(projection.evaluator_output.performance_measure, [[5.0], [15.0]], atol=1e-12)
+    assert_allclose(projection.evaluation_metadata.performance_measure, [[5.0], [15.0]], atol=1e-12)
     assert session.is_current("projection")
 
 
@@ -2254,9 +2257,9 @@ def test_export_results_table_writes_csv_with_classification(tmp_path: Path) -> 
     assert {"x", "y", "deficit_radius", "classification", "is_physically_feasible"}.issubset(header)
     assert all(len(row) == len(header) for row in body)
     assert len(body) == 15
-    expected_classification = ["Good" if is_good else "Bad" for is_good in projections[0].is_good]
+    expected_classification = ["Valid" if is_good else "Bad" for is_good in projections[0].is_good]
     assert [row[header.index("classification")] for row in body] == expected_classification
-    assert set(row[header.index("classification")] for row in body) <= {"Good", "Bad"}
+    assert set(row[header.index("classification")] for row in body) <= {"Valid", "Bad"}
 
 
 def test_unnamed_deficit_csv_has_aligned_explicit_classifications(tmp_path: Path) -> None:
@@ -2290,7 +2293,8 @@ def test_unnamed_deficit_csv_has_aligned_explicit_classifications(tmp_path: Path
         assert None not in row
         assert row["is_good_performance"] == "True"
         assert row["is_physically_feasible"] == "False"
-        assert row["is_good_and_feasible"] == "False"
+        assert row["is_valid"] == "False"
+        assert row["classification"] == "PhysicallyInfeasible"
         assert float(row["deficit_performance_0"]) == pytest.approx(-1)
 
 
@@ -2638,7 +2642,7 @@ def test_projection_csv_ignores_unserialized_stale_optimization(tmp_path: Path) 
     with output.open(newline="", encoding="utf-8") as stream:
         rows = list(csv.DictReader(stream))
     assert len(rows) == 3
-    assert all(row["classification"] == "Good" for row in rows)
+    assert all(row["classification"] == "Valid" for row in rows)
     with pytest.raises(ValueError, match="stale optimization"):
         session.export_npz(tmp_path / "combined.npz")
     bounds = session.domain.solution_box.as_array()

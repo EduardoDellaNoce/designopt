@@ -1,22 +1,25 @@
-"""Tutorial 02: search a candidate box inside a circular feasible region.
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""Tutorial 02: search a candidate box inside a circular region of good designs.
 
 Solution Space Optimization (SSO) grows and trims the box using finite sampled labels.
 The largest square inside the circle is the analytic reference for the returned box.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.patches import Circle
 
+from designopt.core.arrays import FloatArray
 from designopt.core.geometry import Box
+from designopt.core.io import RunArchive
 from designopt.sso import BoxOptimizationResult, BoxSsoOptions, MappingEvaluator, optimize_box
 from designopt.sso.plotting import plot_box
 
@@ -38,8 +41,8 @@ def largest_square_half_width(radius: float = 1.0) -> float:
     -----
     A box with half-widths ``a`` and ``b`` centered at the origin lies inside the circle
     exactly when its corner does: ``a**2 + b**2 <= radius**2``. Its area ``4 * a * b`` is
-    largest for ``a = b`` on that limit, because ``2 * a * b <= a**2 + b**2`` with equality
-    only for ``a = b``. The largest box is therefore the square with
+    largest for ``a = b`` on that limit. The reason is ``2 * a * b <= a**2 + b**2``, with
+    equality only for ``a = b``. The largest box is therefore the square with
     ``a = b = radius / sqrt(2)`` and area ``2 * radius**2``.
     """
     return float(radius / np.sqrt(2.0))
@@ -70,7 +73,7 @@ def sampled_purity(
     The search labels its own samples. This check draws new samples with a separate
     generator, so it does not reuse the evidence that shaped the box. A purity below one
     proves that the box contains designs outside the circle. A purity of one describes only
-    the tested samples; it does not prove that every design in the box is feasible.
+    the tested samples; it does not prove that every design in the box is good.
     """
     samples = np.random.default_rng(rng).uniform(
         box.lower, box.upper, size=(number_samples, box.lower.size)
@@ -78,23 +81,39 @@ def sampled_purity(
     return float(np.mean(np.sum(samples**2, axis=1) <= 1.0))
 
 
-def run(*, figure_path: str | Path | None = None) -> BoxOptimizationResult:
+def run(
+    *,
+    options: BoxSsoOptions | None = None,
+    rng: np.random.Generator | int | None = 7,
+    figure_path: str | Path | None = None,
+    results_folder: str | Path | None = None,
+) -> BoxOptimizationResult:
     """Return a sampled box-search result for designs inside the unit circle.
 
     Squared distance from the origin must be no greater than one.
     The Solution Space Optimization (SSO) run starts at the origin and searches inside
     ``[-1.5, 1.5] ** 2``.
-    Its random generator starts from the fixed seed 7, so every run gives the same box.
-    Finite sampled labels guide growth and trimming; they do not prove feasibility
-    throughout the returned box.
+    Its default random generator starts from seed 7, so default runs give the same box.
+    Finite sampled labels guide growth and trimming. They do not prove that every design
+    in the returned box is good.
 
     Parameters
     ----------
+    results_folder : str or pathlib.Path, optional
+        Parent of a new timestamped run folder with a console log. No files are
+        written by this option when omitted. Source files are never copied.
+    options : BoxSsoOptions, optional
+        Search settings, including sample counts, iteration limits, and saved diagnostics.
+        Omitted uses 200 samples and 12 iterations, split into eight exploration iterations
+        and four consolidation iterations. It retains samples and acceptance labels.
+    rng : numpy.random.Generator, int, or None, default=7
+        Random generator, integer seed, or None for fresh entropy. A supplied generator
+        advances directly. This function does not change NumPy's global random state.
     figure_path : str or pathlib.Path, optional
         Save a Portable Network Graphics (PNG) figure at this path. It shows the unit circle,
         the analytic largest square, the returned box (the library view ``plot_box``), and the
-        labeled samples of the last iteration. Omitted draws no figure. The figure is
-        cleared after saving, also after an error.
+        labeled samples of the last iteration. Omitted draws no figure unless results_folder is set.
+        The figure is cleared after saving, also after an error.
 
     Returns
     -------
@@ -109,53 +128,91 @@ def run(*, figure_path: str | Path | None = None) -> BoxOptimizationResult:
     Compare the returned box with :func:`largest_square_half_width`, and check it with
     :func:`sampled_purity`.
     """
-    radius = 1.0
-    evaluator = MappingEvaluator(
-        lambda designs: np.sum(designs**2, axis=1, keepdims=True),
-        performance_upper=radius**2,
-    )
-    design_space = Box(np.array([-1.5, -1.5]), np.array([1.5, 1.5]))
-    options = BoxSsoOptions(
-        number_samples=200,
-        maximum_iterations=12,
-        maximum_exploration_iterations=8,
-        maximum_consolidation_iterations=4,
-        save_evaluated_samples=True,
-        save_is_acceptable=True,
-    )
-    result = optimize_box(
-        evaluator,
-        np.array([0.0, 0.0]),
-        design_space,
-        options=options,
-        rng=np.random.default_rng(7),
-    )
-    if figure_path is not None:
-        figure = Figure(figsize=(5.5, 5.5))
-        try:
-            axes = figure.subplots()
-            last = result.iterations[-1]
-            if last.evaluated_samples is not None and last.is_acceptable is not None:
-                samples = np.asarray(last.evaluated_samples)
-                acceptable = np.asarray(last.is_acceptable, dtype=bool)
-                inside, outside = samples[acceptable], samples[~acceptable]
-                axes.scatter(inside[:, 0], inside[:, 1], s=6, c="tab:green", label="Acceptable")
-                axes.scatter(outside[:, 0], outside[:, 1], s=6, c="tab:red", label="Not acceptable")
-            axes.add_patch(Circle((0.0, 0.0), radius, fill=False, linestyle="--", label="Circle"))
-            half_width = largest_square_half_width(radius)
-            plot_box(axes, np.array([[-half_width] * 2, [half_width] * 2]), color="tab:gray")
-            plot_box(axes, result.candidate_box.as_array(), color="black")
-            axes.set_xlim(-1.5, 1.5)
-            axes.set_ylim(-1.5, 1.5)
-            axes.set_aspect("equal")
-            axes.set_xlabel("x")
-            axes.set_ylabel("y")
-            axes.set_title("Returned box (black) and largest square (gray)")
-            axes.legend(loc="upper right")
-            figure.savefig(figure_path, dpi=150)
-        finally:
-            figure.clear()
-    return result
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("tutorial_02_box_solution_space", results_folder=Path(results_folder))
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}", flush=True)
+            if figure_path is None:
+                assert archive.path is not None
+                figure_path = archive.path / "figure.png"
+        radius = 1.0
+
+        def squared_radius(designs: FloatArray) -> FloatArray:
+            """Return squared radius as an (n_samples, 1) raw-performance matrix.
+
+            Parameters
+            ----------
+            designs : FloatArray
+                Finite real design matrix of shape (n_samples, 2), one design per row.
+
+            Returns
+            -------
+            FloatArray
+                squared radius as an (n_samples, 1) raw-performance matrix.
+
+            Notes
+            -----
+            Summing squared coordinates gives squared Euclidean distance from the origin.
+            """
+            return np.sum(designs**2, axis=1, keepdims=True)
+
+        evaluator = MappingEvaluator(
+            squared_radius,
+            performance_upper=radius**2,
+        )
+        design_space = Box(np.array([-1.5, -1.5]), np.array([1.5, 1.5]))
+        if options is None:
+            options = BoxSsoOptions(
+                number_samples=200,
+                maximum_iterations=12,
+                maximum_exploration_iterations=8,
+                maximum_consolidation_iterations=4,
+                save_evaluated_samples=True,
+                save_is_acceptable=True,
+            )
+        result = optimize_box(
+            evaluator,
+            np.array([0.0, 0.0]),
+            design_space,
+            options=options,
+            rng=np.random.default_rng(rng),
+        )
+        if figure_path is not None:
+            figure = Figure(figsize=(5.5, 5.5))
+            try:
+                axes = figure.subplots()
+                last = result.iterations[-1]
+                if last.evaluated_samples is not None and last.is_acceptable is not None:
+                    samples = np.asarray(last.evaluated_samples)
+                    acceptable = np.asarray(last.is_acceptable, dtype=bool)
+                    inside, outside = samples[acceptable], samples[~acceptable]
+                    # This model has no physical feasibility requirement, so accepted means good.
+                    axes.scatter(
+                        inside[:, 0], inside[:, 1], s=6, c="tab:green", label="Good designs"
+                    )
+                    axes.scatter(
+                        outside[:, 0], outside[:, 1], s=6, c="tab:red", label="Bad designs"
+                    )
+                axes.add_patch(
+                    Circle((0.0, 0.0), radius, fill=False, linestyle="--", label="Circle")
+                )
+                half_width = largest_square_half_width(radius)
+                plot_box(axes, np.array([[-half_width] * 2, [half_width] * 2]), color="tab:gray")
+                plot_box(axes, result.candidate_box.as_array(), color="black")
+                axes.set_xlim(-1.5, 1.5)
+                axes.set_ylim(-1.5, 1.5)
+                axes.set_aspect("equal")
+                axes.set_xlabel("x")
+                axes.set_ylabel("y")
+                axes.set_title("Returned box (black) and largest square (gray)")
+                axes.legend(loc="upper right")
+                figure.savefig(figure_path, dpi=150)
+            finally:
+                figure.clear()
+        return result
 
 
 if __name__ == "__main__":

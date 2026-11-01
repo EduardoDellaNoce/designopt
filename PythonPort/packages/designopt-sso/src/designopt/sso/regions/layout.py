@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Map local component coordinates to full design vectors.
 
 Each component has ordered zero-based column indices. Layout validation rejects overlapping or
 invalid indices.
 Complete layouts cover every design variable. Explicit partial layouts leave uncovered columns
 unavailable.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -42,7 +42,22 @@ class ComponentLayout(ImmutableArrayRecord):
     require_complete: bool = True
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data.
+
+        No call-time inputs.
+
+        The method reads ``indices``, ``dimension``, and ``require_complete`` from the layout.
+        Dimension is a positive integer scalar; each component has nonempty integer indices.
+        The validator checks index range, uniqueness, and complete coverage when requested.
+        The method normalizes the indices to integer arrays and the coverage option to a
+        Boolean flag. This gives component assembly an unambiguous mapping to complete-design
+        columns.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         dimension = np.asarray(self.dimension)
         if (
             dimension.ndim != 0

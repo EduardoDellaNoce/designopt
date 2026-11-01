@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check staged output files: commit on success, restoration after failure, and cleanup.
 
 The context writes new bytes to temporary files and replaces the destinations only after a
 normal exit. Controlled replacement and rendering failures show that previous destination
 contents survive handled failures.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from pathlib import Path

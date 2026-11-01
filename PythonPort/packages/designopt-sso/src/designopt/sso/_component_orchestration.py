@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Prepare, run, and summarize component solution space optimization (SSO).
 
 Exploration grows component regions before sampling. Consolidation samples their current geometry.
@@ -7,9 +10,6 @@ Retained records preserve selected arrays and timing data for later analysis.
 The Cartesian product combines one local design from every component into a full design.
 Shape rows define region boundaries. Padding rows supplement geometry construction without new model
 evaluation.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from dataclasses import dataclass, replace
 from time import perf_counter
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core import DesignEvaluation, DesignEvaluator
 from designopt.core.arrays import BoolArray, FloatArray
@@ -58,7 +59,6 @@ from .box import (
 )
 from .evaluation import evaluate, label_evaluation
 from .geometry_policy import GeometryEvidence, GeometryUnavailableError
-from .model_work import ModelWorkLimitError, _model_work_operation, _ModelWorkLedger
 from .models import (
     ComponentIterationRecord,
     ComponentOptimizationResult,
@@ -170,7 +170,7 @@ def _concatenate_labels(first: DesignLabels, second: DesignLabels) -> DesignLabe
 def _unavailable_trim(regions: Sequence[CandidateRegion], status: str) -> ComponentTrimResult:
     """Return an incomplete no-cut trim that keeps the last accepted component regions.
 
-    Use this result when a trimmed region cannot be measured.
+    This result applies when a trimmed region cannot be measured.
     The orchestrator then keeps regions that already have a measure and continues the run.
     ``status`` selects the incomplete-trim termination reason.
 
@@ -210,8 +210,8 @@ def _trim_with_options(
 
     Every trimmer receives the same keywords. ``controls`` carries the pass cap and the
     diagnostics retention choice from ``options``. A caller-supplied trimmer must return
-    regions contained in the input regions; the exclusion and viable counts of its result are
-    then recomputed from the samples, so its diagnostics cannot overstate a trim.
+    regions contained in the input regions. The function then recomputes the exclusion and
+    viable counts of its result from the samples, so its diagnostics cannot overstate a trim.
 
     Parameters
     ----------
@@ -702,7 +702,7 @@ def _apply_component_leanness(
     is_remove = ~useful & ~is_padding
     is_keep = acceptable & useful & ~is_padding
     orderer = trimming_order if options.trimming_orderer is None else options.trimming_orderer
-    lean_order = orderer(is_remove, score, mode=TrimmingOrderMode.LOW_TO_HIGH, rng=rng)
+    lean_order = orderer(is_remove, score, mode=TrimmingOrderMode.SCORE_ASCENDING, rng=rng)
     measure_start: float | None = None
     try:
         lean_regions, diagnostics = _component_leanness_pass(
@@ -783,7 +783,7 @@ def _component_converged(
 
 def optimize_components(
     evaluator: DesignEvaluator | Callable[[FloatArray], object],
-    initial_design: Box | object | Sequence[CandidateRegion],
+    initial_design: Box | ArrayLike | Sequence[CandidateRegion],
     design_space: Box,
     component_layout: ComponentLayout,
     *,
@@ -828,12 +828,12 @@ def optimize_components(
     Raises
     ------
     ValueError
-        If the layout, design space, and initial design or regions disagree, or a configured
-        strategy (candidate or shape sampler, trimmer, trimming order, growth adaptation, or
-        region factory) returns a result that breaks its documented contract. Also, before
-        any sampling, if a numeric initial design has a zero-width interval, such as a point
-        seed, while ``growth_rate`` is zero and exploration has iterations: the first growth
-        cannot give that interval a width, so exploration cannot start.
+        If the layout, design space, and initial design or regions disagree. Also if a
+        configured strategy (candidate or shape sampler, trimmer, trimming order, growth
+        adaptation, or region factory) returns a result that breaks its documented contract.
+        Also, before any sampling, if a numeric initial design has a zero-width interval, such
+        as a point seed, while ``growth_rate`` is zero and exploration has iterations. The
+        first growth cannot give that interval a width, so exploration cannot start.
 
     Notes
     -----
@@ -850,7 +850,7 @@ def optimize_components(
 
     Unsuitable samples keep prior geometry. During adaptive exploration,
     purity below ``minimum_purity_reset`` also triggers this rollback.
-    Each exploration batch then updates the growth rate once: a rollback reduces it, and an
+    Each exploration batch then updates the growth rate once. A rollback reduces it. An
     accepted batch adapts it from purity and the products of the component measures of the
     grown and accepted regions (see :class:`~designopt.sso.GrowthRateUpdate`).
     After final leanness, the run checks that every returned region still contains an
@@ -859,18 +859,18 @@ def optimize_components(
     Finite sampled evidence does not certify every design in the product.
     Retained optional arrays are ``None`` when disabled, not empty sentinels.
 
-    A work budget ends the run with ``work-limit`` and keeps the last accepted regions and
-    the records of the completed iterations: the run's ``model_work`` cap, the
-    candidate-sampler proposal cap before a sampler call, and a rejection sampler that
-    raises :class:`~designopt.sso.regions.SamplingLimitError` while it draws candidate
+    A work budget ends the run with ``work-limit``. The run keeps the last accepted regions
+    and the records of the completed iterations. Two events end the run this way. One is the
+    candidate-sampler proposal cap before a sampler call. The other is a rejection sampler
+    that raises :class:`~designopt.sso.regions.SamplingLimitError` while it draws candidate
     rows or completes shape rows. An iteration that such a stop interrupts has no record.
-    Its model rows still count in ``model_work``, and its sampler proposals still count in
-    ``sampler_proposals``. The configured final leanness applies after every stop reason.
+    Its sampler proposals still count in ``sampler_proposals``. The configured final
+    leanness applies after every stop reason.
 
     The result keeps every triggered stopping reason in ``termination_reasons``, in the
     :class:`~designopt.sso.SsoTerminationReason` priority, and ``termination_reason`` is the
-    priority), and ``termination_reason`` is the first one. A run that a cap or a work limit
-    stops before its first evaluation reports ``not-run`` with the stopping cause second.
+    first one. A run that a cap or a work limit stops before its first evaluation reports
+    ``not-run`` with the stopping cause second.
     """
 
     config = ComponentSsoOptions() if options is None else options
@@ -893,9 +893,6 @@ def optimize_components(
         OptimizationPhase.EXPLORATION: False,
         OptimizationPhase.CONSOLIDATION: False,
     }
-    # The run's ledger counts every model row of the run, also the rows of nested
-    # evaluator operations, and applies the run's own model_work cap.
-    model_ledger = _ModelWorkLedger(config.model_work)
     # Stopping facts of the run. The status is classified from them after the loops, in the
     # SsoTerminationReason priority (_classify_termination). work_stop_reason is set when a work
     # budget or unavailable grown geometry ends the run early, or when final leanness is
@@ -903,6 +900,9 @@ def optimize_components(
     work_stop_reason: SsoTerminationReason | None = None
     incomplete_trim_reason: SsoTerminationReason | None = None
     exploration_converged = False
+    # Keep the latest attempted convergence comparison. Diagnostic-only comparisons and
+    # fixed iteration runs do not supply a failed convergence certificate.
+    geometry_incomplete = False
     # Purity of the last evaluated consolidation batch met consolidation_purity.
     consolidation_purity_satisfied = False
     invalid_sample_stopped_run = False
@@ -1063,7 +1063,7 @@ def optimize_components(
             ):
                 raise ValueError("candidate_sampler samples must lie within design_space")
             sampling_box_before = _combined_sampling_box(before_regions, component_layout)
-            if any(
+            if candidate_sampler is not sample_individual_feasible and any(
                 not np.all(region.classify(samples[:, indices]).is_inside)
                 for region, indices in zip(before_regions, component_layout.indices, strict=True)
             ):
@@ -1083,12 +1083,7 @@ def optimize_components(
             )
             generate_time = perf_counter() - start
             start = perf_counter()
-            try:
-                with _model_work_operation(config.model_work, model_ledger):
-                    evaluation_data = evaluate(evaluator, samples)
-            except ModelWorkLimitError:
-                work_stop_reason = SsoTerminationReason.WORK_LIMIT
-                break
+            evaluation_data = evaluate(evaluator, samples)
             evaluate_time = perf_counter() - start
             total_evaluations += requested
             phase_evaluations[phase] += samples.shape[0]
@@ -1206,7 +1201,7 @@ def optimize_components(
                 except SamplingLimitError as error:
                     # Shape completion used its proposal or batch budget. This iteration
                     # cannot trim, so stop with the last accepted regions. Its evaluated
-                    # rows stay counted in model_work; charge its sampler work as well.
+                    # Charge the sampler proposals of the interrupted iteration as well.
                     sampler_counts.charge(error.attempted_count, error.batches)
                     work_stop_reason = SsoTerminationReason.WORK_LIMIT
                     if config.allows_logging(logging.WARNING):
@@ -1387,6 +1382,8 @@ def optimize_components(
                 and (can_converge or config.save_geometry_change)
                 else ()
             )
+            if can_converge and geometry_evidence:
+                geometry_incomplete = any(not item.complete for item in geometry_evidence)
             converged = _component_converged(
                 phase=phase,
                 performed_trim=performed_trim
@@ -1552,6 +1549,7 @@ def optimize_components(
         total_cap_refused=total_cap_refused,
         exploration_cap_refused=phase_cap_refused[OptimizationPhase.EXPLORATION],
         consolidation_cap_refused=phase_cap_refused[OptimizationPhase.CONSOLIDATION],
+        geometry_incomplete=geometry_incomplete,
     )
     termination_reason = termination_reasons[0]
     if (
@@ -1568,7 +1566,6 @@ def optimize_components(
         design_space=design_space,
         options=config,
         initial_rng_state=initial_state,
-        model_work=model_ledger.summary(),
         has_useful_retained_evidence=has_useful_retained_evidence,
         iterations=tuple(records),
         candidate_regions=tuple(regions),
@@ -1609,9 +1606,8 @@ def postprocess_components(result: ComponentOptimizationResult) -> ComponentRunM
 
     Notes
     -----
-    Change ratios divide each iteration by its predecessor with a zero
-    predecessor for the first iteration, so the leading entry is ``inf`` (or
-    ``nan`` for a zero measure).
+    Change ratios divide each iteration by its predecessor. The first iteration has a zero
+    predecessor, so the leading entry is ``inf`` (or ``nan`` for a zero measure).
     """
 
     records = result.iterations

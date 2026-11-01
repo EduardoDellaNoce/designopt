@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test multifidelity evaluators and refinement decisions.
 
 A multifidelity evaluator sends selected designs to a more accurate model. A decision function
 selects those designs. A low-fidelity deficit of positive infinity rejects a design without an
-estimate, for example outside a surrogate's trusted range, so such a design always goes to the
-more accurate model.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+estimate, for example outside a surrogate's trusted range. Such a design therefore always goes
+to the more accurate model.
 """
 
 from __future__ import annotations
@@ -22,12 +22,10 @@ from designopt.core.arrays import BoolArray, FloatArray
 from designopt.sso import (
     FastForwardEvaluator,
     MeasureDeficitOptions,
-    ModelWorkLimitError,
-    ModelWorkPolicy,
     MultiFidelityEvaluator,
     score_threshold_decision,
 )
-from designopt.sso.evaluation import MultiFidelityOutput
+from designopt.sso.evaluation import MultiFidelityEvaluationMetadata
 
 
 class CircleEvaluator:
@@ -174,6 +172,8 @@ def test_multifidelity_substitution() -> None:
     low = CircleEvaluator()
 
     class High:
+        """Return a satisfied -2 deficit to identify rows replaced by high-fidelity evaluation."""
+
         def evaluate(self, samples: FloatArray) -> DesignEvaluation:
             """Return a satisfied deficit of -2 for each selected high-fidelity row.
 
@@ -226,6 +226,8 @@ def test_multifidelity_calls_every_decision_with_sample_and_evaluation() -> None
     """
 
     class Fixed:
+        """Shift the first coordinate into opposite performance and physical deficit signs."""
+
         def __init__(self, offset: float) -> None:
             """Store the controlled offset used by both requirement channels.
 
@@ -302,7 +304,7 @@ def test_multifidelity_calls_every_decision_with_sample_and_evaluation() -> None
     output = MultiFidelityEvaluator(Fixed(0.0), Fixed(10.0), decision).evaluate(design_sample)
     np.testing.assert_allclose(output.performance_deficit, [[0.0], [12.0]])
     np.testing.assert_allclose(output.physical_feasibility_deficit, [[0.0], [-12.0]])
-    assert isinstance(output.metadata, MultiFidelityOutput)
+    assert isinstance(output.metadata, MultiFidelityEvaluationMetadata)
     np.testing.assert_array_equal(output.metadata.is_uncertain, [False, True])
     np.testing.assert_allclose(seen["samples"], design_sample)
 
@@ -453,69 +455,6 @@ def test_multifidelity_rejects_invalid_samples_before_any_model_work(
         ).evaluate(np.array([[value]]))
 
 
-def test_multifidelity_work_cap_preflights_high_rows_and_reports_actual_low_work() -> None:
-    """A two-row cap permits low work and rejects selected high work before calling it.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value.
-
-    Notes
-    -----
-    Low and high rows share one ledger; selected high rows need remaining allowance before
-    evaluation.
-
-    Regression: High-fidelity work crossing the operation cap or erasing completed low work.
-    """
-
-    def unexpected(samples: FloatArray) -> Never:
-        """Fail if high-fidelity work crosses the hard operation cap.
-
-        Parameters
-        ----------
-        samples : ndarray of float
-            Finite real design matrix with one row per sample and one column per coordinate.
-            Ignored by this controlled callback.
-
-        Returns
-        -------
-        Never
-            No normal return; this controlled failure always raises the exception described
-            below.
-
-        Raises
-        ------
-        AssertionError
-            Always raised when this deliberately failing callback is invoked.
-
-        Notes
-        -----
-        Low and high rows share one ledger; selected high rows need remaining allowance before
-        evaluation.
-        """
-        raise AssertionError("unexpected high model work")
-
-    evaluator = MultiFidelityEvaluator(
-        _constant,
-        unexpected,
-        lambda samples, result: np.ones(2, dtype=bool),
-        model_work=ModelWorkPolicy(2),
-    )
-    with pytest.raises(ModelWorkLimitError) as caught:
-        evaluator.evaluate(np.array([[0.0], [1.0]]))
-    assert caught.value.summary.total_rows == 2
-    assert caught.value.summary.low_rows == 2
-    assert caught.value.summary.high_rows == 0
-    complete = MultiFidelityEvaluator(
-        _constant, _constant, lambda samples, result: np.array([True, False])
-    ).evaluate(np.array([[0.0], [1.0]]))
-    assert complete.metadata.model_work.total_rows == 3
-    assert complete.metadata.model_work.high_rows == 1
-
-
 def test_multifidelity_sends_rejected_low_fidelity_rows_to_high_fidelity() -> None:
     """A low-fidelity ``+inf`` row goes to high fidelity even when the decision skips it.
 
@@ -585,7 +524,7 @@ def test_multifidelity_sends_rejected_low_fidelity_rows_to_high_fidelity() -> No
     np.testing.assert_array_equal(result.metadata.is_uncertain, [False, True, False])
     np.testing.assert_allclose(np.vstack(high_rows), [[1.0]], atol=0)
     np.testing.assert_allclose(result.performance_deficit, [[-2.0], [-5.0], [3.0]], atol=0)
-    assert result.metadata.model_work.high_rows == 1
+    assert np.count_nonzero(result.metadata.is_uncertain) == 1
 
 
 def test_out_of_range_fast_forward_row_reaches_high_fidelity() -> None:
@@ -700,8 +639,7 @@ def test_empty_batch_calls_low_fidelity_but_no_decision() -> None:
     result = MultiFidelityEvaluator(_constant, _forbidden, _forbidden).evaluate(np.empty((0, 1)))
     assert result.performance_deficit.shape == (0, 1)
     assert result.physical_feasibility_deficit.shape == (0, 0)
-    assert result.metadata.high_output is None
-    assert result.metadata.model_work.total_rows == 0
+    assert result.metadata.high_fidelity_evaluation_metadata is None
 
 
 def test_explicit_rejected_design_signal_survives_selected_replacement() -> None:

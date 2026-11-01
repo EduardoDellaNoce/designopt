@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Create timestamped run directories, copy run inputs, and record console output.
 
 Console output is recorded while the run context is active. Each run creates its directory and
@@ -5,9 +8,6 @@ a log handler, which sends logging records to its output file. It closes that ha
 restores captured console streams when its ``with`` block ends. Archive updates use locks and
 temporary trees to preserve prior files if a copy or replacement fails. Interrupted archive
 updates recover from the stored transaction trees when the next update starts.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from typing import BinaryIO, TextIO
 from weakref import WeakValueDictionary
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.input_limits import InputLimits
 
@@ -48,13 +49,27 @@ class _TeeTextIO:
     """Copy written text to both the active console stream and the run archive."""
 
     def __init__(self, console: TextIO, archive: TextIO) -> None:
-        """Store the console and archive streams used by this context."""
+        """Store the streams that receive each console write.
+
+        Parameters
+        ----------
+        console, archive : typing.TextIO
+            Open writable text streams. The console supplies encoding and terminal status.
+            This wrapper borrows both streams and does not close them.
+
+        Returns
+        -------
+        None
+            Initialize stream references without writing or copying their contents.
+        """
         self._console = console
         self._archive = archive
 
     @property
     def encoding(self) -> str | None:
         """Return the original console encoding if the stream provides it.
+
+        No input arguments.
 
         Returns
         -------
@@ -86,6 +101,15 @@ class _TeeTextIO:
     def flush(self) -> None:
         """Flush the console stream and archive stream.
 
+        No input arguments.
+
+        Returns
+        -------
+        None
+            Forward ``flush()`` first to the console and then to the archive.
+
+        Notes
+        -----
         Flushing sends buffered text to each stream's destination instead of retaining it in
         memory.
         """
@@ -95,6 +119,8 @@ class _TeeTextIO:
 
     def isatty(self) -> bool:
         """Return whether the original console stream is a terminal.
+
+        No input arguments.
 
         Returns
         -------
@@ -136,7 +162,7 @@ def get_date_time(include_milliseconds: bool = False) -> str:
     return f"{timestamp}-{now.microsecond // 1000:03d}" if include_milliseconds else timestamp
 
 
-def get_number_digits_integer(values: object) -> np.ndarray:
+def get_number_digits_integer(values: ArrayLike) -> np.ndarray:
     """Count decimal digits in the integer magnitude, excluding the sign.
 
     Truncate finite fractions toward zero before counting. Zero, NaN, and infinity receive one
@@ -189,7 +215,21 @@ class ConsoleLoggingError(RuntimeError):
     """
 
     def __init__(self, message: str, *, diagnostic_identifier: str | None = None) -> None:
-        """Initialize the logging exception and store its optional diagnostic identifier."""
+        """Initialize a logging exception with its formatted message and diagnostic identifier.
+
+        Parameters
+        ----------
+        message : str
+            Human-readable message stored in the inherited exception arguments.
+        diagnostic_identifier : str or None, optional
+            Diagnostic identifier retained unchanged, or no identifier. This
+            constructor does not validate its colon-delimited format.
+
+        Returns
+        -------
+        None
+            Initialize this exception without raising it or emitting a log record.
+        """
         super().__init__(message)
         self.diagnostic_identifier = diagnostic_identifier
 
@@ -219,9 +259,10 @@ class ConsoleLogging:
 
     Notes
     -----
-    Compare the configured severity threshold with each message severity before emitting it.
-    The selected Python logger also applies its own filters. Explicit streams receive the
-    formatted message directly. The error method raises even when emission is disabled.
+    The object compares the configured severity threshold with each message severity before
+    emitting it. The selected Python logger also applies its own filters. Explicit streams
+    receive the formatted message directly. The error method raises even when emission is
+    disabled.
     """
 
     severity_level_names = ("ALL", "TRACE", "DEBUG", "INFO", "WARN", "ERROR", "OFF")
@@ -233,7 +274,30 @@ class ConsoleLogging:
         *,
         logger: logging.Logger | None = None,
     ) -> None:
-        """Validate the logging threshold and the supplied output streams."""
+        """Validate the logging threshold and retain the supplied output destinations.
+
+        Parameters
+        ----------
+        severity_log_level : str or int, default="INFO"
+            Case-insensitive name in :attr:`severity_level_names` or its one-based index
+            from one through seven. Unknown values raise ``ValueError``.
+        streams : iterable of typing.TextIO, default=()
+            Additional borrowed streams. Each must expose ``write`` or construction raises
+            ``TypeError``. The streams are retained as a tuple and are not closed here.
+        logger : logging.Logger or None, optional
+            Borrowed logger. None selects ``logging.getLogger("designopt.console")``.
+
+        Returns
+        -------
+        None
+            Store the threshold index, streams, and logger without emitting a message.
+
+        Notes
+        -----
+        The threshold controls which calls reach the logger and explicit streams. The
+        selected logger also applies its own filters. This constructor does not change those
+        filters, and the error method raises regardless of the threshold.
+        """
         if isinstance(severity_log_level, str):
             choices = [item.casefold() for item in self.severity_level_names]
             try:
@@ -270,6 +334,12 @@ class ConsoleLogging:
             ``message`` is written unchanged.
         diagnostic_identifier : str, optional
             Diagnostic identifier attached to the log record as ``diagnostic_identifier``.
+
+        Returns
+        -------
+        None
+            Write enabled messages to the logger and supplied streams. Disabled messages
+            produce no output. No newline is added to explicit streams.
 
         Notes
         -----
@@ -308,6 +378,11 @@ class ConsoleLogging:
             Format string written when the configured severity enables trace messages.
         *args : object
             Values interpolated into ``message`` with the percent operator.
+
+        Returns
+        -------
+        None
+            Emit an enabled trace message through :meth:`_emit`; otherwise do nothing.
         """
 
         self._emit(2, message, *args)
@@ -321,6 +396,11 @@ class ConsoleLogging:
             Format string written when the configured severity enables debug messages.
         *args : object
             Values interpolated into ``message`` with the percent operator.
+
+        Returns
+        -------
+        None
+            Emit an enabled debug message through :meth:`_emit`; otherwise do nothing.
         """
 
         self._emit(3, message, *args)
@@ -335,6 +415,11 @@ class ConsoleLogging:
             messages.
         *args : object
             Values interpolated into ``message`` with the percent operator.
+
+        Returns
+        -------
+        None
+            Emit an enabled information message through :meth:`_emit`; otherwise do nothing.
         """
 
         self._emit(4, message, *args)
@@ -350,6 +435,12 @@ class ConsoleLogging:
         *args : object
             Optional format string after an identifier and values interpolated with the
             percent operator.
+
+        Returns
+        -------
+        None
+            The method emits an enabled warning message through :meth:`_emit`; otherwise it
+            does nothing. It logs a message; it does not use Python warning filters.
 
         Notes
         -----
@@ -377,6 +468,12 @@ class ConsoleLogging:
         *args : object
             Optional format string after an identifier and values interpolated with the
             percent operator.
+
+        Returns
+        -------
+        None
+            No normal return. The method raises ``ConsoleLoggingError`` even when error emission
+            is disabled.
 
         Raises
         ------
@@ -419,7 +516,7 @@ def _split_diagnostic_identifier(
     -------
     message, args, identifier : tuple
         When ``message`` is a colon-delimited identifier such as ``"pkg:id"`` and ``args``
-        starts with text, the second argument becomes the message, the rest become the
+        starts with text, the second argument becomes the message. The rest become the
         formatting arguments, and ``message`` becomes the identifier. Otherwise the inputs
         are returned unchanged with identifier None.
     """
@@ -442,9 +539,12 @@ class RunArchive:
     Parameters
     ----------
     folder_name : str
-        Portable single directory name below ``root/RESULTS``.
+        Portable single directory name below the selected results parent.
     root : pathlib.Path, default=Path.cwd()
         Root under which the result hierarchy is created.
+    results_folder : pathlib.Path or None, optional
+        Direct parent of the named result hierarchy. None uses ``root/RESULTS``.
+        An explicit folder gives ``results_folder/folder_name/timestamp``.
     archive_files : tuple of path_like, optional
         Relative files copied into the run's ``Files`` folder on entry.
     search_folders : tuple of path_like, optional
@@ -474,7 +574,7 @@ class RunArchive:
         If an active instance is entered again, or console-capture contexts exit out of order.
     TypeError, ValueError
         If entry configuration, resource evidence, or archive inputs are invalid, or a
-        ``RESULTS`` level is a symbolic link or a Windows junction (see
+        named hierarchy level is a symbolic link or a Windows junction (see
         :func:`create_run_directory`).
     OSError
         If creating files, copying inputs, or opening logging streams fails.
@@ -496,6 +596,7 @@ class RunArchive:
     input_limits: InputLimits | None = None
     work_estimates: Mapping[str, int | float] = field(default_factory=dict)
     capture_console: bool = True
+    results_folder: Path | None = None
     path: Path | None = field(init=False, default=None)
     _handler: logging.FileHandler | None = field(init=False, default=None, repr=False)
     _console_stream: TextIO | None = field(init=False, default=None, repr=False)
@@ -506,6 +607,8 @@ class RunArchive:
 
     def __enter__(self) -> RunArchive:
         """Create the run folder, copy requested inputs, and attach logging resources.
+
+        No input arguments.
 
         Returns
         -------
@@ -529,7 +632,10 @@ class RunArchive:
         if self._active:
             raise RuntimeError("RunArchive instance is already active")
         resource_evidence = _resource_evidence_text(self.input_limits, self.work_estimates)
-        self.path = create_run_directory(self.root, self.folder_name)
+        self.path = create_run_directory(
+            self.root, self.folder_name, results_folder=self.results_folder
+        )
+        run_parent = self.path.parent.resolve(strict=True)
         self._active = True
         try:
             if self.archive_files:
@@ -562,7 +668,7 @@ class RunArchive:
                 self._release_stream_lock()
                 self._active = False
                 assert self.path is not None
-                _remove_failed_run_directory(self.path)
+                _remove_failed_run_directory(self.path, run_parent)
                 self.path = None
             raise
         return self
@@ -575,6 +681,11 @@ class RunArchive:
         exc_type, exc_value, traceback : object
             Exception details from the ``with`` block, or None values after a normal exit.
             They are not inspected.
+
+        Returns
+        -------
+        None
+            Restore resources and propagate any exception from the ``with`` block.
 
         Raises
         ------
@@ -598,7 +709,21 @@ class RunArchive:
             self._active = False
 
     def _close_logging_resources(self) -> None:
-        """Restore console streams and close the logging resources created by this archive."""
+        """Restore console streams and close the logging resources created by this archive.
+
+        No input arguments.
+
+        Returns
+        -------
+        None
+            Restore saved ``sys.stdout`` and ``sys.stderr`` references, detach and close the
+            owned handler, and close the owned console file. Clear each owned reference.
+
+        Notes
+        -----
+        Nested archive contexts restore their direct predecessor. A ``finally`` block closes
+        the console file even if handler cleanup fails. The stream lock is released separately.
+        """
         if self._stdout_previous is not None:
             sys.stdout = self._stdout_previous
             self._stdout_previous = None
@@ -618,7 +743,16 @@ class RunArchive:
                 console_stream.close()
 
     def _release_stream_lock(self) -> None:
-        """If this archive owns the process-wide stream lock, release it."""
+        """If this archive owns the process-wide stream lock, release it.
+
+        No input arguments.
+
+        Returns
+        -------
+        None
+            Clear this instance's ownership flag and release its lock acquisition, or do
+            nothing when it owns no acquisition. The flag prevents a second release.
+        """
         if self._owns_stream_lock:
             self._owns_stream_lock = False
             _STREAM_REDIRECTION_LOCK.release()
@@ -667,10 +801,10 @@ def save_diary_files(
 
     Notes
     -----
-    Use the returned object as a context manager. This gives Python callers the same
-    result-folder and console-diary lifetime as the ``with`` block, while keeping
-    responsibility for closing streams and handlers explicit. Standard output, standard error,
-    and records sent to the configured logger are retained until the context exits.
+    Use the returned object as a context manager. This ties the result folder and the console
+    diary to the lifetime of the ``with`` block and keeps responsibility for closing streams
+    and handlers explicit. Standard output, standard error, and records sent to the configured
+    logger are retained until the context exits.
     """
 
     return RunArchive(
@@ -733,30 +867,47 @@ def _resource_evidence_text(
     return json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
 
-def _remove_failed_run_directory(path: Path) -> None:
+def _remove_failed_run_directory(path: Path, expected_parent: Path) -> None:
     """After context entry fails, remove the new run directory created by that entry.
 
     Parameters
     ----------
     path : pathlib.Path
         Run directory that the failed entry created. A missing path is ignored.
+    expected_parent : pathlib.Path
+        Resolved parent recorded immediately after creating the run directory.
+
+    Returns
+    -------
+    None
+        Remove the guarded run directory and its contents, or do nothing if it is absent.
 
     Raises
     ------
     RuntimeError
-        If the resolved path is not a directory two levels below a ``RESULTS`` folder. This
-        guard keeps the recursive removal away from any other directory.
+        If the run path is redirected or its resolved parent changed. This guard limits
+        recursive removal to the directory created by this entry.
     """
 
     if not path.exists():
         return
     resolved = path.resolve(strict=True)
-    if resolved.parent.parent.name != "RESULTS" or not resolved.is_dir():
-        raise RuntimeError("refusing to clean a failed run directory outside RESULTS")
+    if (
+        path.is_symlink()
+        or path.is_junction()
+        or resolved.parent != expected_parent
+        or not resolved.is_dir()
+    ):
+        raise RuntimeError("refusing to clean a failed run directory outside its recorded parent")
     shutil.rmtree(resolved)
 
 
-def create_run_directory(root: Path | str, folder_name: str) -> Path:
+def create_run_directory(
+    root: Path | str,
+    folder_name: str,
+    *,
+    results_folder: Path | str | None = None,
+) -> Path:
     """Create a unique timestamped result directory under the supplied root.
 
     A single operating-system directory-creation operation and numbered suffixes prevent
@@ -768,6 +919,8 @@ def create_run_directory(root: Path | str, folder_name: str) -> Path:
         Parent of the ``RESULTS`` hierarchy.
     folder_name : str
         Portable single path component.
+    results_folder : path_like or None, optional
+        Direct results parent. None uses ``root/RESULTS``.
 
     Returns
     -------
@@ -777,36 +930,39 @@ def create_run_directory(root: Path | str, folder_name: str) -> Path:
     Raises
     ------
     ValueError
-        If folder_name is not one portable directory component, or if ``RESULTS`` or
-        ``RESULTS/folder_name`` is a symbolic link or a Windows junction.
+        If folder_name is not one portable directory component, or a hierarchy level below
+        the resolved results parent is a symbolic link or a Windows junction.
     OSError
         If filesystem directory creation fails.
 
     Notes
     -----
-    Returns ``root/RESULTS/folder_name/timestamp``. Existing timestamps receive ``_001``,
+    The function returns ``root/RESULTS/folder_name/timestamp`` by default. An explicit results
+    folder
+    gives ``results_folder/folder_name/timestamp``. Existing timestamps receive ``_001``,
     ``_002``, and subsequent collision suffixes.
 
     The root is resolved first and created if it is missing, so a link in the root path is
-    accepted. Each later level is checked and then created or reused one at a time. A level
-    that is a symbolic link or a Windows junction, a directory redirection, raises
-    ``ValueError`` before anything is written through it, also when the link target is
-    missing. This keeps every created directory inside the resolved root. It also matches
-    the cleanup rule of a failed :class:`RunArchive` entry, which removes only a run directory
-    below a ``RESULTS`` folder.
+    accepted. An explicit results folder is resolved in the same way. Each later level is
+    checked and then created or reused one at a time. A level that is a symbolic link or a
+    Windows junction (a directory redirection) raises ``ValueError``. It does so before
+    anything is written through it, also when the link target is missing. This keeps every
+    created directory inside the resolved root. It also matches the cleanup rule of a failed
+    :class:`RunArchive` entry, which checks its recorded parent.
     """
 
     _validate_folder_name(folder_name)
-    parent = Path(root).resolve()
+    parent = Path(root if results_folder is None else results_folder).resolve()
     parent.mkdir(parents=True, exist_ok=True)
-    for component in ("RESULTS", folder_name):
+    components = ("RESULTS", folder_name) if results_folder is None else (folder_name,)
+    for component in components:
         parent = parent / component
         # Check before mkdir: mkdir(exist_ok=True) silently reuses a link to a directory and
         # raises FileExistsError for a link whose target is missing.
         if parent.is_symlink() or parent.is_junction():
             raise ValueError(
                 f"run directory level {parent} is a link to {parent.resolve()}; "
-                "use a root whose RESULTS hierarchy contains no links"
+                "use a result hierarchy without links"
             )
         parent.mkdir(exist_ok=True)
     base = parent / datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
@@ -861,10 +1017,11 @@ def archive_files(
 
     Notes
     -----
-    Accept only relative names that remain inside the selected directory. Search folders are
-    tried in order, and the first folder that contains the file supplies it. A missing file
-    produces a logged warning and no destination path. ``shutil.copy2`` preserves source
-    metadata. Copy the prior archive and additions to a temporary tree before replacing Files.
+    The function accepts only relative names that remain inside the selected directory. Search
+    folders are tried in order, and the first folder that contains the file supplies it. A
+    missing file produces a logged warning and no destination path. ``shutil.copy2`` preserves
+    source metadata. The function copies the prior archive and additions to a temporary tree
+    before replacing ``Files``.
     The lock serializes updates so concurrent additions cannot replace each other's state.
     Stored stage and backup trees permit recovery when the next update follows an interruption.
     """
@@ -911,8 +1068,9 @@ def _archive_files_transaction(
     Notes
     -----
     The lock permits only one update at a time. Temporary copies retain prior files for
-    recovery. Validate all requested destinations before copying. After a failed replacement,
-    restore the prior Files tree; a cleanup failure after commit emits a warning.
+    recovery. The function validates all requested destinations before copying. After a failed
+    replacement, it restores the prior ``Files`` tree. A cleanup failure after commit emits a
+    warning.
     """
     resolved_run_directory = run_directory.resolve(strict=True)
     archive_directory = run_directory / "Files"
@@ -1013,6 +1171,11 @@ def _recover_interrupted_archive_transaction(
         Existing run directory, inspected while its archive lock is held.
     archive_directory : pathlib.Path
         Files destination below run_directory.
+
+    Returns
+    -------
+    None
+        Restore or remove eligible transaction trees in place. A stage is never committed.
 
     Raises
     ------
@@ -1126,18 +1289,24 @@ def _validate_archive_lock_file(path: Path, stream: BinaryIO) -> None:
     stream : BinaryIO
         Stream opened on ``path``.
 
+    Returns
+    -------
+    None
+        The call returns only when the path and stream identify the same regular file with one
+        hard link. The file and stream remain unchanged.
+
     Raises
     ------
     ValueError
-        If the path is a symbolic link, a Windows path redirection (reparse point), not a
-        regular file, a file with more than one hard link, or a different file than the
+        If the path is a symbolic link or a Windows path redirection (reparse point). Also if
+        it is not a regular file, has more than one hard link, or is a different file than the
         opened stream.
 
     Notes
     -----
-    A link could redirect the lock to a file outside the run directory, and a second hard
-    link could let another path share the same lock state. Both would break the guarantee
-    that one lock file serializes one archive.
+    A link could redirect the lock to a file outside the run directory. A second hard link
+    could let another path share the same lock state. Both would break the guarantee that one
+    lock file serializes one archive.
     """
     metadata = path.lstat()
     descriptor_metadata = os.fstat(stream.fileno())
@@ -1159,6 +1328,12 @@ def _lock_one_byte(stream: BinaryIO) -> None:
     ----------
     stream : BinaryIO
         Open lock-file stream with at least one byte.
+
+    Returns
+    -------
+    None
+        Keep the acquired operating-system lock on ``stream``. The caller must release it.
+        The stream position moves to byte zero.
 
     Raises
     ------
@@ -1191,6 +1366,11 @@ def _unlock_one_byte(stream: BinaryIO) -> None:
     stream : BinaryIO
         The stream that holds the lock.
 
+    Returns
+    -------
+    None
+        Release the operating-system lock. The stream remains open at byte zero.
+
     Raises
     ------
     OSError
@@ -1217,6 +1397,12 @@ def _reject_archive_links(root: Path) -> None:
     ----------
     root : pathlib.Path
         Root of the tree to scan, included in the check.
+
+    Returns
+    -------
+    None
+        Return when the inspected tree contains no links or Windows reparse points.
+        No entry is changed. Filesystem changes during traversal are outside this check.
 
     Raises
     ------
@@ -1248,6 +1434,12 @@ def _validate_folder_name(value: str) -> None:
     ----------
     value : str
         Candidate result-folder name.
+
+    Returns
+    -------
+    None
+        Return when the candidate passes the single-component name check. No path is created.
+        Operating-system restrictions beyond this check can still reject directory creation.
 
     Raises
     ------

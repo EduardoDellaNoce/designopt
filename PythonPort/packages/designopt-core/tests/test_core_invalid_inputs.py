@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check that construction and evaluation reject inputs that would silently change a result.
 
 Each invalid input fails at the public boundary and names its parameter. Fractional or logical
@@ -5,9 +8,6 @@ indices could select another variable. Inconsistent facets could misclassify des
 unrepresentable state or a not-a-number (NaN) option could disable a numerical safeguard.
 An option name that is not a string raises TypeError instead of an attribute error.
 Valid archive members pass the same metadata check.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

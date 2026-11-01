@@ -1,7 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Sample benchmark functions, report output statistics, and plot one- or two-variable examples.
 
-Compute means, medians, standard deviations, minima, maxima, and the percentage of samples that
-satisfy every output limit.
+The module computes means, medians, standard deviations, minima, maxima, and the percentage of
+samples that satisfy every output limit.
 One-dimensional plots show function curves. Two-dimensional plots show surfaces and sample
 classifications.
 The module works on selected ``BENCHMARK_REGISTRY`` entries.
@@ -9,9 +12,6 @@ The module does not write figure files or produce three-dimensional and multi-ou
 comparisons.
 This module keeps the statistics and the one- and two-dimensional plots without those archive
 side effects.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -38,10 +38,11 @@ DEFAULT_BENCHMARK_KEYS: tuple[str, ...] = (
 DEFAULT_N_SAMPLES_1D = 100
 
 #: Levels per axis in the regular two-dimensional grid. The default grid has 100 x 100 =
-#: 10000 points, equal to this value squared.
+#: 10000 samples.
 DEFAULT_N_LEVELS_2D = 100
 
-#: Random higher-dimensional sample count (a small count that limits the example work).
+#: Random higher-dimensional sample count. This value limits the example work; a larger
+#: value limits the example work.
 DEFAULT_N_SAMPLES_HIGH_D = 20_000
 
 
@@ -95,9 +96,20 @@ class BenchmarkStatistics(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Check sample dimensions against the benchmark before copying its arrays into the result.
 
-        Require one label per sample and one statistics record per output.
+        No explicit inputs.
+
+        The method reads benchmark_key, design_samples, output_values,
+        is_within_desired_limits, and per_output from the new record. The benchmark registry
+        determines the required matrix widths.
+
+        It requires one label per sample and one statistics record per output.
         Independent read-only arrays prevent later source-array edits from changing the
         retained results.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Raises
         ------
@@ -127,7 +139,8 @@ class BenchmarkStatistics(ImmutableArrayRecord):
 def _plot_entry(statistics: BenchmarkStatistics, dimensions: int) -> BenchmarkDefinition:
     """Resolve the benchmark record and validate the dimensions required by the plot.
 
-    Require the requested design width and one output column before creating a figure.
+    The function requires the requested design width and one output column before creating a
+    figure.
 
     Parameters
     ----------
@@ -246,9 +259,9 @@ def compute_benchmark_statistics(
 ) -> BenchmarkStatistics:
     """Return sampled benchmark outputs, descriptive statistics, and accepted-sample labels.
 
-    Evaluate a complete regular grid in one or two dimensions and uniform random designs in
-    higher dimensions, in one call of the benchmark function.
-    Classify a sample as accepted only when every output satisfies its inclusive limits.
+    The function evaluates a complete regular grid in one or two dimensions and uniform random
+    designs in higher dimensions, in one call of the benchmark function.
+    A sample is accepted only when every output satisfies its inclusive limits.
 
     Parameters
     ----------
@@ -364,11 +377,12 @@ def print_benchmark_statistics_table(
     print(header)
     print("-" * len(header))
     for result in results:
+        entry = BENCHMARK_REGISTRY[result.benchmark_key]
         for index, stats in enumerate(result.per_output):
             label = (
                 result.display_name
                 if len(result.per_output) == 1
-                else f"{result.display_name} [{index + 1}]"
+                else f"{result.display_name} [{entry.output_names[index]}]"
             )
             print(
                 f"{label:<{name_width}} {stats.mean:>10.3g} {stats.median:>10.3g} "
@@ -431,7 +445,10 @@ def plot_benchmark_1d(statistics: BenchmarkStatistics, *, figure: Figure | None 
         )
     axes.set_xlim(entry.design_space_lower_bound[0], entry.design_space_upper_bound[0])
     axes.set_xlabel("x")
-    axes.set_ylabel("f(x)")
+    output_name, output_unit = entry.output_names[0], entry.output_units[0]
+    axes.set_ylabel(
+        output_name if output_unit == "dimensionless" else f"{output_name} [{output_unit}]"
+    )
     axes.set_title(statistics.display_name)
     axes.grid(True, alpha=0.25)
     if np.isfinite(lower_limit) or np.isfinite(upper_limit):
@@ -447,9 +464,8 @@ def plot_benchmark_2d_surface(
     Parameters
     ----------
     statistics : BenchmarkStatistics
-        Result of :func:`compute_benchmark_statistics` for a benchmark whose
-        design space has exactly two dimensions, sampled on its regular
-        grid with at least two levels per axis.
+        Result of :func:`compute_benchmark_statistics`. The benchmark design space must have
+        exactly two dimensions, sampled on its regular grid with at least two levels per axis.
 
     figure : matplotlib.figure.Figure, optional
         Add the plot to this caller-owned figure without clearing existing content.
@@ -508,7 +524,10 @@ def plot_benchmark_2d_surface(
     axes.set_ylim(entry.design_space_lower_bound[1], entry.design_space_upper_bound[1])
     axes.set_xlabel("$x_1$")
     axes.set_ylabel("$x_2$")
-    axes.set_zlabel("$f(x_1, x_2)$")
+    output_name, output_unit = entry.output_names[0], entry.output_units[0]
+    axes.set_zlabel(
+        output_name if output_unit == "dimensionless" else f"{output_name} [{output_unit}]"
+    )
     axes.set_title(statistics.display_name)
     axes.view_init(30, 45)
     return figure
@@ -530,7 +549,6 @@ def plot_benchmark_2d_projection(
     max_points : int, default=2000
         Maximum number of points shown; a random subset is drawn when the
         sample count exceeds this limit.
-        ``maxProjectionPoints``.
     rng : numpy.random.Generator | int | None
         Generator used to draw the point subset: a Generator, an integer seed, or None for a
         fresh generator. ``numpy.random.default_rng`` converts it.
@@ -599,10 +617,11 @@ def plot_benchmark(
 ) -> tuple[Figure, ...]:
     """Return plots supported by the benchmark's design and output dimensions.
 
-    With one design variable and one output, return a function curve.
-    With two design variables and one output, return a surface and a classification scatter plot.
-    For more variables or outputs, return an empty tuple; statistics remain available.
-    Require a supplied statistics record to match key before creating figures.
+    With one design variable and one output, the function returns a function curve.
+    With two design variables and one output, it returns a surface and a classification
+    scatter plot.
+    For more variables or outputs, it returns an empty tuple; statistics remain available.
+    It requires a supplied statistics record to match key before creating figures.
 
     Parameters
     ----------

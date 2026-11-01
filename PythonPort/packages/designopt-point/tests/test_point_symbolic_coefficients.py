@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check exact symbolic recovery of linear and quadratic program coefficients.
 
 Callbacks written with arithmetic operations receive real SymPy symbols. A constant gradient
@@ -5,9 +8,6 @@ proves an affine expression, and a constant Hessian proves a quadratic expressio
 design. Finite numeric probes cannot prove the degree: a degree-5 polynomial that vanishes at
 every numeric probe and validation point passes the numeric route but fails the symbolic route.
 The tests that run SymPy fail with a message that names it when the optional extra is absent.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -95,8 +95,8 @@ def test_symbolic_route_recovers_the_hessian_and_affine_constraint_rows() -> Non
     Notes
     -----
     The objective x0**2 + x0*x1 + 3 has the Hessian [[2, 1], [1, 0]]. The residuals
-    x0 - 2 and -x1 - 1 give the rows of A @ x <= b with b = (2, 1); x0 + x1 - 4
-    gives one equality row.
+    x0 - 2 and -x1 - 1 give the rows of A @ x <= b with b = (2, 1). The residual
+    x0 + x1 - 4 gives one equality row.
 
     The sympy_installed fixture requires the optional SymPy dependency and fails
     with installation guidance when it is unavailable.

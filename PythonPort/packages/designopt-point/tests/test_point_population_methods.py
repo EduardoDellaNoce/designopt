@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check genetic algorithm, differential evolution, and particle swarm optimization.
 
 Literal populations expose fitness, parent selection, crossover, mutation, and survivor decisions.
@@ -5,8 +8,7 @@ Explicit random number generators reproduce runs without changing shared random 
 Every evaluated and retained population stays in the box and keeps declared integer coordinates.
 Callback arguments and zero variation rates must keep operator inputs and evaluated work.
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -2135,9 +2137,9 @@ def test_one_member_population_converges_on_best_objective_change() -> None:
 
     Notes
     -----
-    A mutation that moves the member by -0.1 improves the objective in every generation, so
-    the run continues to its iteration limit instead of claiming convergence after one
-    generation.
+    A mutation that moves the member by -0.1 improves the objective in every generation.
+    The run therefore continues to its iteration limit. It does not claim convergence
+    after one generation.
     """
 
     problem = OptimizationProblem.from_bounds(lambda points: points[:, 0], [[0.9]], [0.0], [1.0])

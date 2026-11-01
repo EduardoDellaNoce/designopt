@@ -1,18 +1,18 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Construct rotated ellipses and ellipsoids and test point membership.
 
-Rotate each centered point into the principal-axis frame. Divide each coordinate by its
-semi-axis length. The sum of squared normalized coordinates is at most one for points inside the
-ellipsoid.
+The functions rotate each centered point into the principal-axis frame and divide each
+coordinate by its semi-axis length. The sum of squared normalized coordinates is at most one
+for points inside the ellipsoid.
 
 Supported numeric domain: ordinary engineering magnitudes in double precision.
 The radius uses the plain formula sum(((x - center) @ rotation / semi_axes)**2).
 It does not rescale coordinates, offsets, or squares that leave the float64 range.
-Outside the domain, a local check raises ValueError that names the quantity:
+Outside the domain, a local check raises ValueError that names the quantity. The quantity is
 a squared normalized radius or a quadratic_form matrix that is not finite, or an inverse
 squared semi-axis that underflows to zero.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import (
     BoolArray,
@@ -65,7 +66,25 @@ class Ellipsoid(ImmutableArrayRecord):
     rotation: FloatArray
 
     def __post_init__(self) -> None:
-        """Validate the ellipsoid geometry and store read-only array copies."""
+        """Validate ellipsoid geometry and store independent, read-only array copies.
+
+        No input arguments. The method reads ``center``, ``semi_axes``, and ``rotation`` from
+        this record.
+
+        Returns
+        -------
+        None
+            The method stores finite real center and semi-axis vectors of length
+            ``dimension``, plus a finite ``(dimension, dimension)`` rotation matrix. Invalid
+            geometry raises ``ValueError``.
+
+        Notes
+        -----
+        Every semi-axis must be positive. The check ``rotation.T @ rotation == I`` uses
+        absolute tolerance ``1e-12`` and zero relative tolerance. Orthonormal columns preserve
+        lengths before axis scaling; rotations and reflections both satisfy this condition.
+        Copies prevent later input writes from changing the geometry.
+        """
         center = as_vector(self.center, name="center")
         axes = as_vector(self.semi_axes, name="semi_axes", size=center.size)
         rotation = as_float_array(self.rotation, name="rotation")
@@ -84,6 +103,8 @@ class Ellipsoid(ImmutableArrayRecord):
     def dimension(self) -> int:
         """Count the coordinates in the ellipsoid center.
 
+        No input arguments.
+
         Returns
         -------
         int
@@ -95,6 +116,8 @@ class Ellipsoid(ImmutableArrayRecord):
     @property
     def quadratic_form(self) -> FloatArray:
         """Return the matrix ``Q`` for the normalized squared radius ``offset.T @ Q @ offset``.
+
+        No input arguments.
 
         It is positive definite: every nonzero offset gives a positive squared radius.
         Membership does not use this matrix; it uses local coordinates instead.
@@ -123,10 +146,11 @@ class Ellipsoid(ImmutableArrayRecord):
             )
         return result
 
-    def normalized_radius_squared(self, samples: object) -> FloatArray:
+    def normalized_radius_squared(self, samples: ArrayLike) -> FloatArray:
         """Return the squared normalized radius for each sample.
 
-        Compute in the principal-axis frame. This does not need the quadratic-form matrix.
+        The method computes in the principal-axis frame, so it does not need the
+        quadratic-form matrix.
 
         The principal axes are perpendicular directions aligned with the ellipsoid. Centering,
         rotating, and scaling each point is an affine transformation that maps its boundary to
@@ -168,7 +192,9 @@ class Ellipsoid(ImmutableArrayRecord):
             )
         return np.asarray(radius_squared, dtype=np.float64)
 
-    def classify(self, samples: object, *, tolerance: float = 0.0) -> tuple[BoolArray, FloatArray]:
+    def classify(
+        self, samples: ArrayLike, *, tolerance: float = 0.0
+    ) -> tuple[BoolArray, FloatArray]:
         """Return inclusive membership and the squared normalized radius minus one.
 
         Parameters
@@ -200,7 +226,7 @@ class Ellipsoid(ImmutableArrayRecord):
         return np.asarray(score <= tolerance, dtype=np.bool_), score
 
 
-def ellipse_2d(center: object, semi_axes: object, theta: float = 0.0) -> Ellipsoid:
+def ellipse_2d(center: ArrayLike, semi_axes: ArrayLike, theta: float = 0.0) -> Ellipsoid:
     """Construct an ellipse from its center, semi-axes, and rotation angle.
 
     A planar rotation maps principal-axis coordinates into world coordinates.
@@ -237,16 +263,16 @@ def ellipse_2d(center: object, semi_axes: object, theta: float = 0.0) -> Ellipso
 
 
 def ellipsoid_3d(
-    center: object,
-    semi_axes: object,
+    center: ArrayLike,
+    semi_axes: ArrayLike,
     alpha: float = 0.0,
     beta: float = 0.0,
     gamma: float = 0.0,
 ) -> Ellipsoid:
     """Construct a three-dimensional ellipsoid with rotation ``Rz @ Ry @ Rx``.
 
-    Apply the x, y, and z rotations in that order to map local coordinates into world
-    coordinates.
+    The rotation applies the x, y, and z rotations in that order to map local coordinates
+    into world coordinates.
 
     Parameters
     ----------
@@ -285,7 +311,7 @@ def ellipsoid_3d(
     )
 
 
-def circle_2d(center: object, radius: object) -> Ellipsoid:
+def circle_2d(center: ArrayLike, radius: object) -> Ellipsoid:
     """Construct a circle as an ellipse with two equal semi-axes.
 
     Equal semi-axes make the boundary independent of rotation.
@@ -313,7 +339,7 @@ def circle_2d(center: object, radius: object) -> Ellipsoid:
     return ellipse_2d(center, np.full(2, radius_value, dtype=np.float64))
 
 
-def sphere_3d(center: object, radius: object) -> Ellipsoid:
+def sphere_3d(center: ArrayLike, radius: object) -> Ellipsoid:
     """Construct a sphere as an ellipsoid with three equal semi-axes.
 
     Equal semi-axes make the boundary independent of rotation.

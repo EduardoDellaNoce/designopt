@@ -1,10 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Evaluate user functions with one design sample per array row.
 
-Call a function with the complete sample matrix or separately with each row. Validate returned
-row counts and finite values so outputs remain paired with their input samples.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+The module calls a function with the complete sample matrix or separately with each row. It
+validates returned row counts and finite values, so outputs remain paired with their input
+samples.
 """
 
 from __future__ import annotations
@@ -12,22 +13,24 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import FloatArray, as_float_array, as_integer_array, as_samples
 
 
 def evaluate_samples(
     function: Callable[[FloatArray], object],
-    samples: object,
+    samples: ArrayLike,
     *,
     vectorized: bool = True,
     output_shape: tuple[int, ...] | None = None,
 ) -> FloatArray:
     """Evaluate a function with the full design matrix or separately with each sample.
 
-    Adjust output shapes so each result row remains paired with its input design. Calling the
-    function once with all rows is vectorized evaluation; per-row evaluation calls it separately.
-    This interface does not require any particular implementation inside the supplied function.
+    The function adjusts output shapes, so each result row remains paired with its input
+    design. Calling the function once with all rows is vectorized evaluation; per-row
+    evaluation calls it separately. This interface does not require any particular
+    implementation inside the supplied function.
 
     The supplied function is a callback: this evaluator invokes it on the caller's behalf.
     Promoting a response vector to a column adds an axis of length one, called a singleton
@@ -53,21 +56,23 @@ def evaluate_samples(
     -------
     numpy.ndarray
         Finite floating-point values with shape ``(n_samples, n_outputs)`` (or additional
-        trailing output dimensions returned by a vectorized function). A one-dimensional
-        result is promoted to a single column.
+        trailing output dimensions returned by the function). For multiple samples, a
+        one-dimensional result becomes one column. For one sample, it becomes one row.
 
     Raises
     ------
     ValueError
-        If the samples are invalid, the function returns a mismatched number of rows, any
-        returned value is nonfinite (NaN or infinite), or an empty per-row batch has no
-        declared output dimensions.
+        If the samples are invalid, or the function returns a mismatched number of rows. Also
+        if any returned value is nonfinite (NaN or infinite). Also if an empty per-row batch
+        has no declared output dimensions.
     TypeError
         If the function is not callable or vectorized is not Boolean.
 
     Notes
     -----
     A scalar result is accepted only when exactly one sample is evaluated.
+    Output reshaping preserves the sample axis. For one sample, a response vector contains
+    that sample's outputs; for multiple samples, each vector entry belongs to one sample.
     """
 
     if not callable(function):

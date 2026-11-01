@@ -1,18 +1,21 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Find one design shared by several component regions, and answer such queries for subsets.
 
 A product family can use one component design for several variants only if that design lies in
 every variant's region. Such a design is a witness of the shared feasibility.
 :func:`find_common_design` searches for a witness in four steps:
 
-1. Intersect the declared design bounds and the membership boxes of the regions. An empty box
-   certifies that the regions share no admissible design.
-2. Verify known designs and retained inside samples. Keep the best-ranked verified row as the
-   retained witness.
-3. Unless disabled, run one local solve inside the box, by default SciPy Sequential Least Squares
-   Programming (SLSQP). The solver minimizes the membership-signed cumulative score subject to
-   the user constraints and the same score as a membership inequality. Then verify the start and
-   the proposal independently.
-4. Keep the retained witness unless the verified refinement has a strictly lower score.
+1. The search intersects the declared design bounds and the membership boxes of the regions.
+   An empty box certifies that the regions share no admissible design.
+2. It verifies known designs and retained inside samples. It keeps the best-ranked verified
+   row as the retained witness.
+3. Unless disabled, it runs one local solve inside the box, by default SciPy Sequential Least
+   Squares Programming (SLSQP). The solver minimizes the membership-signed cumulative score
+   subject to the user constraints and the same score as a membership inequality. The search
+   then verifies the start and the proposal independently.
+4. It keeps the retained witness unless the verified refinement has a strictly lower score.
 
 A product's solution space lies inside its declared design space, so a shared design must lie in
 every member's declared ``bounds``. A membership box is a box outside which a region's
@@ -31,9 +34,6 @@ witness, and stores conclusive answers in a per-call memo. Nothing is reused acr
 Every family workflow accepts regions that implement
 :class:`~designopt.sso.regions.base.RegionQuery`: ``bounds``, ``membership_box``, and
 ``classify``. Built-in regions implement it, and a small adapter can too.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ from dataclasses import dataclass, replace
 from typing import Literal, Protocol
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designopt.core.evaluation import deficit_to_label_score
@@ -122,8 +122,9 @@ def _validate_regions(regions: Sequence[RegionQuery]) -> int:
 def common_bounds(regions: Sequence[RegionQuery]) -> tuple[FloatArray, FloatArray] | None:
     """Return the box that contains every admissible shared design, or ``None`` when it is empty.
 
-    Intersect the declared design bounds of every region and every available membership box:
-    take the largest lower and the smallest upper bound of each coordinate. A region whose
+    The function intersects the declared design bounds of every region and every available
+    membership box. It takes the largest lower and the smallest upper bound of each
+    coordinate. A region whose
     ``membership_box`` is ``None`` still contributes its declared bounds, so the result is always
     finite. An empty intersection certifies that the regions share no admissible design. For
     nonconvex regions, a nonempty intersection does not prove that one exists.
@@ -147,7 +148,7 @@ def common_bounds(regions: Sequence[RegionQuery]) -> tuple[FloatArray, FloatArra
 
     Notes
     -----
-    The declared domain is a family requirement. In solution-space design, a product's solution
+    The declared domain is a family requirement. In solution space design, a product's solution
     space lies inside its declared design space, so a shared component design must lie in every
     member's design space. An analytical region with ``consider_sampling_box=False`` can accept a
     design outside its declared bounds, but that design is not admissible for this product. The
@@ -401,7 +402,8 @@ def _membership_signed(values: FloatArray, inside: NDArray[np.bool_]) -> FloatAr
 
     A row inside every region receives ``-|s|``; any other row receives
     ``max(|s|, tiny)``, where ``tiny`` is the smallest positive normal float,
-    ``realmin``). A positive-infinity score rejects its row, also when every region accepts it.
+    ``numpy.finfo(numpy.float64).tiny``. A positive-infinity score rejects its row, also when
+    every region accepts it.
 
     Parameters
     ----------
@@ -443,21 +445,21 @@ def _outside_signed(values: FloatArray, inside: NDArray[np.bool_]) -> FloatArray
 
 
 def component_cumulative_score(
-    designs: object,
+    designs: ArrayLike,
     regions: Sequence[RegionQuery],
     *,
     use_variant_score: bool = True,
 ) -> FloatArray:
     """Aggregate the region scores of each design row into one membership-signed score.
 
-    With ``use_variant_score=False``, rank by the worst (largest) region score. With
-    ``use_variant_score=True``, treat region scores as deficits and apply the toolbox's good/bad
-    score transform: positive deficits contribute their Euclidean norm; satisfied finite deficits
-    give the negative geometric mean of their margins. Negative infinity is inactive, and an
-    all-inactive row receives ``-1``. Positive infinity rejects the row. Region membership then
-    fixes the sign: a row inside every region receives ``-|s|``, any other row
-    ``max(|s|, tiny)`` with the smallest positive normal float ``tiny``. The score is therefore
-    at most zero exactly when every region accepts the row.
+    With ``use_variant_score=False``, the function ranks by the worst (largest) region score.
+    With ``use_variant_score=True``, it treats region scores as deficits and applies the
+    toolbox's good/bad score transform. Positive deficits contribute their Euclidean norm.
+    Satisfied finite deficits give the negative geometric mean of their margins. Negative
+    infinity is inactive, and an all-inactive row receives ``-1``. Positive infinity rejects
+    the row. Region membership then fixes the sign: a row inside every region receives
+    ``-|s|``, any other row ``max(|s|, tiny)`` with the smallest positive normal float
+    ``tiny``. The score is therefore at most zero exactly when every region accepts the row.
 
     Parameters
     ----------
@@ -483,8 +485,8 @@ def component_cumulative_score(
     Notes
     -----
     The ranking formula orders designs; membership decides feasibility. Fixing the sign by
-    membership keeps both roles in one value: a ranking function cannot certify a rejected
-    design, and the magnitude still changes continuously near a smooth region boundary, so a
+    membership keeps both roles in one value. A ranking function cannot certify a rejected
+    design. The magnitude still changes continuously near a smooth region boundary, so a
     gradient-based solver receives information that leads toward the shared region. A step
     function such as ``-1`` inside and ``+1`` outside has zero gradient almost everywhere.
     """
@@ -545,7 +547,7 @@ class CommonDesignOptions(ImmutableArrayRecord):
         Function returning one score per design row; a row needs a score at most zero. Positive
         infinity rejects a row; negative infinity is an inactive score; NaN is an error. A row
         outside a region receives the positive score ``max(|s|, tiny)``, so the function cannot
-        certify a rejected row; inside every region the function keeps its sign and can add
+        certify a rejected row. Inside every region the function keeps its sign and can add
         requirements. ``None`` uses the membership-signed :func:`component_cumulative_score`.
     check_existing_samples : bool, default=True
         Whether retained inside samples of the regions join the known designs.
@@ -630,7 +632,22 @@ class CommonDesignOptions(ImmutableArrayRecord):
     cancellation: Callable[[], bool] | None = None
 
     def __post_init__(self) -> None:
-        """Validate the search controls and store read-only copies of option data."""
+        """Validate the search controls and store read-only copies of option data.
+
+        No call-time inputs.
+
+        The method reads ``score_optimizer``, optional ``membership_residual_function`` and
+        ``cancellation``, ``existing_sample_ranking``, optional ``initial_design``, and
+        ``feasibility_tolerance``. Collaborators must be callable when supplied. Ranking
+        is worst-case or cumulative; an initial design is a finite vector. The method
+        normalizes the finite nonnegative feasibility tolerance and stores independent
+        read-only option data. Valid settings alone do not prove a common design exists.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if not callable(self.score_optimizer):
             raise TypeError("score_optimizer must be callable")
         for name in ("membership_residual_function", "cancellation"):
@@ -661,25 +678,26 @@ def find_common_design(
 ) -> CommonDesignResult:
     """Find a design that lies in every region, or report why none was established.
 
-    Steps:
+    The function works in four steps:
 
-    1. Intersect the declared bounds and the membership boxes of the regions (see
-       :func:`common_bounds`). An empty intersection returns ``CERTIFIED_INFEASIBLE`` with reason
-       ``"disjoint-bounds"``.
-    2. Pool ``known_designs`` and, optionally, the retained inside samples. Verify every row: it
-       lies in the exact common bounds, every region accepts it, and its physical inequalities
-       are at most ``feasibility_tolerance``. Rank the verified rows by
-       ``existing_sample_ranking`` and keep the first best row as the retained witness. When no
-       row passes, keep the first pooled row as an unverified diagnostic row. With
-       ``stop_when_existing_feasible``, a retained witness ends the search.
-    3. Unless disabled, run the score search through the shared solve-and-verify step of
+    1. It intersects the declared bounds and the membership boxes of the regions (see
+       :func:`common_bounds`). An empty intersection returns ``CERTIFIED_INFEASIBLE`` with
+       reason ``"disjoint-bounds"``.
+    2. It pools ``known_designs`` and, optionally, the retained inside samples. It verifies
+       every row: the row lies in the exact common bounds, every region accepts it, and its
+       physical inequalities are at most ``feasibility_tolerance``. It ranks the verified rows
+       by ``existing_sample_ranking`` and keeps the first best row as the retained witness.
+       When no row passes, it keeps the first pooled row as an unverified diagnostic row.
+       With ``stop_when_existing_feasible``, a retained witness ends the search.
+    3. Unless disabled, it runs the score search through the shared solve-and-verify step of
        :mod:`.search_adapters`. The start is ``initial_design``, else the retained witness or
        the diagnostic row clipped to the bounds, else the bound midpoint. The solver objective
        is the membership-signed optimization score. The solver inequalities are the physical
        residuals, the same signed score, and the optional membership guidance columns, in this
-       order. The start and the solver proposal are verified independently: exact bounds,
-       membership in every region, and inequality residuals at most ``feasibility_tolerance``.
-    4. Keep the retained witness unless the verified refinement has a strictly lower
+       order. The function verifies the start and the solver proposal independently: exact
+       bounds, membership in every region, and inequality residuals at most
+       ``feasibility_tolerance``.
+    4. It keeps the retained witness unless the verified refinement has a strictly lower
        optimization score.
 
     Parameters
@@ -707,8 +725,8 @@ def find_common_design(
     ValueError
         Region data, known designs, scores, constraints, guidance residuals, solver proposals,
         or ``initial_design`` are invalid. ``initial_design`` must be a finite vector inside the
-        common bounds; it is checked after step 2, so an early stop at a retained witness does
-        not check it.
+        common bounds. The function checks it after step 2, so an early stop at a retained
+        witness does not check it.
 
     Notes
     -----
@@ -720,7 +738,7 @@ def find_common_design(
     membership check without tolerance decides every witness.
 
     The default solver runs one local SLSQP solve from the start. It is cheap, but it can miss a
-    witness of a nonconvex or disconnected intersection; a global optimizer supplied as
+    witness of a nonconvex or disconnected intersection. A global optimizer supplied as
     ``score_optimizer`` searches such intersections more thoroughly at a much higher cost. A
     failed search is a search miss, never an infeasibility proof.
 
@@ -803,7 +821,19 @@ def find_common_design(
         return _outside_signed(values, inside), region_scores
 
     def physical(design: FloatArray) -> FloatArray:
-        """Return the raw physical inequality residuals of one design (empty without them)."""
+        """Return the raw physical inequality residuals of one design (empty without them).
+
+        Parameters
+        ----------
+        design : ndarray of shape (n_dimensions,)
+            One common-design candidate in the physical callback's coordinate units.
+
+        Returns
+        -------
+        ndarray
+            Flat physical inequality residuals; nonpositive values satisfy constraints.
+            The result is an empty float64 vector when no constraint callback is configured.
+        """
         if constraint_function is None:
             return np.empty(0, dtype=np.float64)
         return _inequality_values(
@@ -811,12 +841,38 @@ def find_common_design(
         )
 
     def solver_score(design: FloatArray) -> float:
-        """Return the signed score of one design with ``+inf`` as ``1`` and ``-inf`` as ``-1``."""
+        """Return the signed score of one design with ``+inf`` as ``1`` and ``-inf`` as ``-1``.
+
+        Parameters
+        ----------
+        design : ndarray of shape (n_dimensions,)
+            One common-design candidate.
+
+        Returns
+        -------
+        float
+            Signed maximum region score, with positive and negative infinity mapped to
+            +1 and -1 for the numerical solver. This finite transform keeps the sign;
+            it does not replace the exact membership check used for acceptance.
+        """
         score = float(scored_rows(np.asarray(design, dtype=np.float64)[None, :])[0][0])
         return _finite_score(score)
 
     def solver_inequality(design: FloatArray) -> FloatArray:
-        """Return the raw physical residuals, the signed score, and the guidance columns."""
+        """Return the raw physical residuals, the signed score, and the guidance columns.
+
+        Parameters
+        ----------
+        design : ndarray of shape (n_dimensions,)
+            One common-design candidate.
+
+        Returns
+        -------
+        ndarray
+            Concatenated physical residuals, region score, and optional finite guidance
+            residuals. Nonpositive entries are feasible. Guidance adds search direction;
+            final acceptance still checks exact region membership.
+        """
         values = np.asarray(design, dtype=np.float64)
         parts = [physical(values), scored_rows(values[None, :])[0]]
         if guidance_function is not None:
@@ -830,7 +886,19 @@ def find_common_design(
         return np.concatenate(parts)
 
     def membership(design: FloatArray) -> bool:
-        """Return whether every region accepts one design; this check has no tolerance."""
+        """Return whether every region accepts one design; this check has no tolerance.
+
+        Parameters
+        ----------
+        design : ndarray of shape (n_dimensions,)
+            One candidate in the shared region coordinates.
+
+        Returns
+        -------
+        bool
+            True only when every selected region accepts the candidate through its
+            membership contract. The check applies no additional optimization tolerance.
+        """
         return bool(_memberships_and_scores(selected, design[None, :])[0][0])
 
     # Step 2: verify known designs and retained inside samples, then rank the verified rows.
@@ -849,7 +917,20 @@ def find_common_design(
         )
 
     def stopped(reason: str) -> CommonDesignResult:
-        """Return the retained witness after a stop, or else an unresolved search miss."""
+        """Return the retained witness after a stop, or else an unresolved search miss.
+
+        Parameters
+        ----------
+        reason : str
+            Stop-reason token, such as a work limit or cancellation.
+
+        Returns
+        -------
+        CommonDesignResult
+            A feasible result containing the retained witness, when one exists. Otherwise
+            the result is SEARCH_MISS with the retained diagnostic candidate and work counts.
+            Stopping the search does not certify infeasibility.
+        """
         if retained is not None:
             return CommonDesignResult(
                 True, retained, retained_score, evaluations, lower, upper, reason=reason
@@ -1145,6 +1226,11 @@ class _SubsetSearch:
         before_search : bool
             Whether a new common-design search follows. Only a search uses the budget.
 
+        Returns
+        -------
+        None
+            No return value.
+
         Raises
         ------
         GroupingLimitReachedError
@@ -1222,10 +1308,10 @@ class _SubsetSearch:
     ) -> CommonDesignResult:
         """Check a claimed witness and attach its recomputed score and common bounds.
 
-        The witness must be finite, lie in the exact common bounds and in every region, have a
-        membership-signed score of at most zero, and satisfy the configured physical inequalities
-        within the feasibility tolerance. A caller-supplied finder is checked with the default
-        cumulative score and no constraints.
+        The witness must meet four conditions. It is finite. It lies in the exact common bounds
+        and in every region. It has a membership-signed score of at most zero. It satisfies the
+        configured physical inequalities within the feasibility tolerance. A caller-supplied
+        finder is checked with the default cumulative score and no constraints.
 
         Parameters
         ----------

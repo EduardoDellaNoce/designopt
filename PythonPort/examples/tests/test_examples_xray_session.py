@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check workbook-configured car-crash projections, box optimization, and failure signals.
 
 The X-Ray session example reads a car-crash problem from a workbook, evaluates every requested
@@ -5,9 +8,6 @@ projection without a display, and can optimize the solution box and export its e
 Crash formulas give the expected deficits. A failed model run must raise its own error.
 Optimization is slow, so it runs in the dedicated slow-test group. The X-Ray application tests
 check the export files.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -33,8 +33,9 @@ def test_headless_run_parses_workbook_and_evaluates_all_projections() -> None:
 
     Notes
     -----
-    The deficits are kinetic energy minus absorbed work, the excess of the peak acceleration
-    max(F1, F2) / m over 320 divided by 320, and the force order F1 - F2.
+    The deficits are three quantities. The first is kinetic energy minus absorbed work. The
+    second is the excess of the peak acceleration max(F1, F2) / m over 320, divided by 320.
+    The third is the force order F1 - F2.
 
     Regression: the workbook example losing projection pairs or crash-limit conversion.
     """

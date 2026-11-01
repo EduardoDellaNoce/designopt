@@ -1,7 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Select Gaussian process families with explicit validation partitions and scoring.
 
-Fit on training partitions and predict held-out rows in their original order.
-Minimize the configured loss in original response units.
+The module fits on training partitions and predicts held-out rows in their original order.
+It minimizes the configured loss in original response units.
 Default partitions and scores are deterministic (reproducible for the same inputs) and
 unweighted.
 
@@ -9,9 +12,6 @@ A validation fold is a group of observations withheld from fitting and then used
 assess the model. Repeating this with different withheld folds is cross-validation.
 A loss is a scalar measure of prediction error; smaller values receive priority during
 selection.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 from designopt.surrogate.model_protocols import _real_numeric_array
@@ -43,18 +44,18 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
         rows must cover every observation exactly once.
     scorer : callable, optional
         Receives complete original-order true and out-of-fold predicted measures of
-        the selected output, each of shape ``(n_samples, 1)``, and scoring_options.
+        the selected output, each of shape ``(n_samples, 1)``, and score_options.
         Returns one finite scalar loss, minimized by search.
-    scoring_options : mapping, optional
+    score_options : mapping, optional
         Keyword options for the scorer.
     sample_weight : ndarray, optional
         Nonnegative observation weights for the default mean squared error (MSE).
-        Explicit scorer owns its own weighting through scoring_options.
+        Explicit scorer owns its own weighting through score_options.
 
     Raises
     ------
     ValueError
-        If both ``partition`` and ``splitter`` are supplied, or ``scoring_options`` is
+        If both ``partition`` and ``splitter`` are supplied, or ``score_options`` is
         supplied without a ``scorer``.
 
     Notes
@@ -68,8 +69,9 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
     scores one output at a time. A weight across outputs would not change any
     selection, so the policy has none.
 
-    Keep grouped observations in the same held-out fold. Reconstruct predictions in
-    original row order before scoring, so observation weights remain aligned.
+    The policy keeps grouped observations in the same held-out fold. It reconstructs
+    predictions in original row order before scoring, so observation weights remain
+    aligned.
 
     A fold is a group of observations withheld from fitting and then used to assess the
     model. Comparing results across these fits is cross-validation.
@@ -80,17 +82,32 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
     Option mappings store names as keys and their values as settings.
     """
 
-    partition: object | None = None
+    partition: ArrayLike | None = None
     splitter: SelectionSplitter | None = None
     scorer: SelectionScorer | None = None
-    scoring_options: Mapping[str, object] = field(default_factory=dict)
+    score_options: Mapping[str, object] = field(default_factory=dict)
     sample_weight: FloatArray | None = None
 
     def __post_init__(self) -> None:
+        """Validate model-selection routing and freeze its metadata.
+
+        No call-time inputs.
+
+        The method reads the optional ``partition``, ``splitter``, ``scorer``, and
+        ``score_options``. A fixed partition and a splitter are mutually exclusive.
+        Scoring options require a scorer. The method copies retained data into read-only
+        storage. This check prevents ambiguous validation routing; it does not execute a
+        split or estimate generalization error.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if self.partition is not None and self.splitter is not None:
             raise ValueError("model_selection partition and splitter are mutually exclusive")
-        if self.scorer is None and self.scoring_options:
-            raise ValueError("scoring_options require a model_selection scorer")
+        if self.scorer is None and self.score_options:
+            raise ValueError("score_options require a model_selection scorer")
         ImmutableArrayRecord.__post_init__(self)
 
     def splits(
@@ -183,8 +200,9 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
         Raises
         ------
         ValueError
-            If the matrices are not finite and aligned, the weight vector is misaligned,
-            negative, non-finite, or all zero, or the loss is not a finite scalar.
+            If the matrices are not finite and aligned. If the weight vector is
+            misaligned, negative, non-finite, or all zero. If the loss is not a finite
+            scalar.
 
         Notes
         -----
@@ -206,7 +224,7 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
             raise ValueError("model_selection scoring requires finite aligned measure matrices")
         if self.scorer is not None:
             value = _real_numeric_array(
-                self.scorer(true, predicted, **dict(self.scoring_options)), "model_selection score"
+                self.scorer(true, predicted, **dict(self.score_options)), "model_selection score"
             )
             if value.ndim != 0 or not np.isfinite(value):
                 raise ValueError("model_selection scorer must return a finite scalar")

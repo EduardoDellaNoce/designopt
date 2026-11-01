@@ -1,17 +1,17 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test requirement labels, measure deficits, and the mapping and fast-forward evaluators.
 
 A deficit at or below zero satisfies a requirement; a positive deficit violates it. Positive
 infinity marks an explicit model rejection, and negative infinity marks an inactive requirement.
 Evaluators convert model results into these deficit matrices.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
 
 import pickle
-from typing import Never, cast
+from typing import cast
 
 import numpy as np
 import pytest
@@ -28,20 +28,19 @@ from designopt.core import (
 from designopt.core.arrays import FloatArray
 from designopt.sso import (
     CompensationScoring,
-    FastForwardEvaluationOutput,
+    FastForwardEvaluationMetadata,
     FastForwardEvaluator,
-    MappingEvaluationOutput,
+    MappingEvaluationMetadata,
     MappingEvaluator,
     MeasureDeficitOptions,
-    ModelWorkLimitError,
-    ModelWorkPolicy,
-    evaluate,
     label_evaluation,
 )
 
 
 def test_requirement_space_labels() -> None:
     """Keep acceptance and usefulness distinct for both requirement spaces.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -75,6 +74,8 @@ def test_requirement_space_labels() -> None:
 def test_measure_deficit_and_score() -> None:
     """Normalize deficits to -0.5 and 0.5 and preserve their satisfaction signs.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -102,6 +103,8 @@ def test_measure_deficit_and_score() -> None:
 def test_custom_score_reverses_ranking_without_changing_labels() -> None:
     """Worst-case ranking changes the controlled violation order while deficits own labels.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -127,6 +130,8 @@ def test_custom_score_reverses_ranking_without_changing_labels() -> None:
 
 def test_custom_score_sign_does_not_own_satisfaction_labels() -> None:
     """An arbitrary ranking sign cannot turn satisfied deficits into violations.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -167,43 +172,10 @@ def test_custom_score_sign_does_not_own_satisfaction_labels() -> None:
     np.testing.assert_allclose(labels.score, [10, -10], atol=1e-12, rtol=0)
 
 
-def test_plain_evaluation_model_work_cap_precedes_leaf_model_call() -> None:
-    """An underlying-model batch exceeding its model-row allowance is rejected without work.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents unfunded model batches from reaching the leaf evaluator.
-    """
-
-    def unexpected(samples: np.ndarray) -> Never:
-        """Fail if an inadmissible underlying-model batch reaches its model.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite real design matrix with one design per row. Unused by this callback.
-
-        Returns
-        -------
-        Never
-            No return value. This controlled callback always raises the stated exception.
-        """
-        raise AssertionError("unexpected leaf work")
-
-    with pytest.raises(ModelWorkLimitError) as caught:
-        evaluate(unexpected, np.array([[0.0], [1.0]]), model_work=ModelWorkPolicy(1))
-    assert caught.value.summary.total_rows == 0
-
-
 def test_mapping_object_preserves_separate_measures_and_metadata() -> None:
     """A BottomUpMapping object keeps performance, physical, and metadata separate.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -224,10 +196,10 @@ def test_mapping_object_preserves_separate_measures_and_metadata() -> None:
     evaluation = MappingEvaluator(mapping).evaluate(np.array([[-1.0, 2.0], [1.0, -2.0]]))
     assert_allclose(evaluation.performance_deficit, [[-1.0], [1.0]])
     assert_allclose(evaluation.physical_feasibility_deficit, [[2.0], [-2.0]])
-    output = cast(MappingEvaluationOutput, evaluation.metadata)
+    output = cast(MappingEvaluationMetadata, evaluation.metadata)
     assert_allclose(output.performance_measure, [[-1.0], [1.0]])
     assert_allclose(output.physical_feasibility_measure, [[2.0], [-2.0]])
-    assert output.bottom_up_mapping_output is metadata
+    assert output.response_metadata is metadata
     assert_allclose(output.performance_normalization_factor, [1.0])
     assert_allclose(output.physical_feasibility_normalization_factor, [1.0])
 
@@ -235,6 +207,8 @@ def test_mapping_object_preserves_separate_measures_and_metadata() -> None:
 def test_callable_preserves_response_tuple_and_applies_deficit_options() -> None:
     """Ordinary functions or objects that can be called use tuple outputs plus asymmetric
     normalized weights.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -269,13 +243,15 @@ def test_callable_preserves_response_tuple_and_applies_deficit_options() -> None
     evaluation = evaluator.evaluate(np.array([[2.0, -1.0]]))
     assert_allclose(evaluation.performance_deficit, [[1.5]])
     assert_allclose(evaluation.physical_feasibility_deficit, [[2.0]])
-    output = cast(MappingEvaluationOutput, evaluation.metadata)
+    output = cast(MappingEvaluationMetadata, evaluation.metadata)
     assert_allclose(output.performance_normalization_factor, [2.0])
     assert_allclose(output.physical_feasibility_normalization_factor, [1.0])
 
 
 def test_mapping_evaluator_deficits_do_not_depend_on_batch_membership() -> None:
     """Zero limits define no scale, so the factor is one in every batch.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -305,6 +281,8 @@ def test_mapping_evaluator_deficits_do_not_depend_on_batch_membership() -> None:
 def test_response_method_accepts_the_tuple_form_of_a_mapping_function() -> None:
     """Default limits (-inf, 0] give normalization factor one, so deficits equal measures.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -318,6 +296,8 @@ def test_response_method_accepts_the_tuple_form_of_a_mapping_function() -> None:
     """
 
     class TupleMapping:
+        """Return a raw tuple of the first measure column and the remaining measure columns."""
+
         def response(self, samples: FloatArray) -> tuple[FloatArray, FloatArray]:
             """Return the first coordinate as performance and remaining coordinates as physical
             measures.
@@ -343,6 +323,8 @@ def test_response_method_accepts_the_tuple_form_of_a_mapping_function() -> None:
 def test_response_method_that_returns_deficits_raises_type_error() -> None:
     """Reject a response method that returns a deficit record instead of mapping measures.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -359,6 +341,8 @@ def test_response_method_that_returns_deficits_raises_type_error() -> None:
     """
 
     class DeficitMapping:
+        """Return a deficit record where raw measures are required to test contract rejection."""
+
         def response(self, samples: FloatArray) -> DesignEvaluation:
             """Return an intentionally incompatible deficit record from a mapping response method.
 
@@ -387,6 +371,8 @@ def test_response_method_that_returns_deficits_raises_type_error() -> None:
 def test_unbounded_mapping_columns_retain_raw_rejection() -> None:
     """A fully inactive requirement cannot make a rejected mapping row acceptable.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -407,7 +393,7 @@ def test_unbounded_mapping_columns_retain_raw_rejection() -> None:
     assert np.isneginf(result.performance_deficit[[0, 2]]).all()
     assert np.isposinf(result.performance_deficit[1]).all()
     assert np.isposinf(result.metadata.performance_measure[1]).all()
-    assert result.metadata.bottom_up_mapping_output is None
+    assert result.metadata.response_metadata is None
     labels = label_evaluation(result)
     np.testing.assert_array_equal(labels.is_good_performance, [True, False, True])
     assert np.isposinf(labels.score[1])
@@ -415,6 +401,8 @@ def test_unbounded_mapping_columns_retain_raw_rejection() -> None:
 
 def test_physical_rejection_keeps_separate_performance_score() -> None:
     """Group scoring remains separate while compensation rejects either model group.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -468,9 +456,7 @@ def test_invalid_conversion_settings_raise_before_any_mapping_work(
     Regression: Prevents invalid conversion settings from triggering mapping work.
 
     A configuration error must fail at construction, before any model work. The
-    ``MappingEvaluator`` validates its conversion settings with a zero-row
-    batch. The fast-forward evaluator applies the same check to its limits and deficit
-    options.
+    fast-forward evaluator applies the same check to its limits and deficit options.
     """
     calls: list[int] = []
 
@@ -501,6 +487,8 @@ def test_invalid_conversion_settings_raise_before_any_mapping_work(
 def test_fast_forward_evaluator_supports_default_deficits() -> None:
     """Absent fast-forward models repeat explicitly supplied default deficits.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -523,6 +511,8 @@ def test_fast_forward_evaluator_supports_default_deficits() -> None:
 
 def test_fast_forward_numeric_config_is_snapshotted_and_pickle_remains_read_only() -> None:
     """Changes to caller arrays cannot alter the read-only evaluator's effective deficits.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -551,6 +541,8 @@ def test_fast_forward_numeric_config_is_snapshotted_and_pickle_remains_read_only
 def test_array_record_equality_compares_numeric_content_and_shape() -> None:
     """Read-only numeric evaluator options have exact, unambiguous value equality.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -575,6 +567,8 @@ def test_array_record_equality_compares_numeric_content_and_shape() -> None:
 
 def test_default_numeric_config_equality_treats_matching_unavailable_markers_consistently() -> None:
     """Independent default snapshots compare equal despite matching normalization sentinels.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -642,7 +636,7 @@ def test_out_of_range_fast_forward_row_is_rejected_with_positive_infinity(physic
         performance_trusted_range=None if physical else _UNIT_RANGE,
     )
     result = evaluator.evaluate(np.array([[2.0]]))
-    metadata = cast(FastForwardEvaluationOutput, result.metadata)
+    metadata = cast(FastForwardEvaluationMetadata, result.metadata)
     deficit = result.physical_feasibility_deficit if physical else result.performance_deficit
     validity = (
         metadata.physical_prediction_range_valid
@@ -657,6 +651,8 @@ def test_out_of_range_fast_forward_row_is_rejected_with_positive_infinity(physic
 
 def test_out_of_range_rejection_also_covers_disabled_requirements() -> None:
     """A skipped row gets ``+inf`` even when its requirement has no active limit.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -705,6 +701,8 @@ class _RangeLimitedPredictor:
 def test_fast_forward_range_masks_mark_the_predicted_rows() -> None:
     """Only the in-range row reaches the refusing predictor; the other row is rejected.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -723,7 +721,7 @@ def test_fast_forward_range_masks_mark_the_predicted_rows() -> None:
         performance_deficit_options=MeasureDeficitOptions(normalization_factor=1.0),
         performance_trusted_range=_UNIT_RANGE,
     ).evaluate(np.array([[0.5], [2.0]]))
-    metadata = cast(FastForwardEvaluationOutput, result.metadata)
+    metadata = cast(FastForwardEvaluationMetadata, result.metadata)
     np.testing.assert_array_equal(metadata.performance_prediction_range_valid, [True, False])
     assert metadata.physical_prediction_range_valid is None
     np.testing.assert_allclose(result.performance_deficit, [[-4.0], [np.inf]], atol=1e-12)
@@ -735,6 +733,8 @@ def test_fast_forward_range_masks_mark_the_predicted_rows() -> None:
 
 def test_empty_trusted_range_rejects_every_design_and_invalid_ranges_raise() -> None:
     """The box [inf; -inf] contains no design; NaN or a wrong width is malformed.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -751,7 +751,7 @@ def test_empty_trusted_range_rejects_every_design_and_invalid_ranges_raise() -> 
         performance_model=_RangeLimitedPredictor(),
         performance_trusted_range=np.array([[np.inf], [-np.inf]]),
     ).evaluate(np.array([[0.5]]))
-    metadata = cast(FastForwardEvaluationOutput, result.metadata)
+    metadata = cast(FastForwardEvaluationMetadata, result.metadata)
     np.testing.assert_array_equal(metadata.performance_prediction_range_valid, [False])
     assert np.isposinf(result.performance_deficit[0, 0])
     with pytest.raises(ValueError, match="without NaN"):

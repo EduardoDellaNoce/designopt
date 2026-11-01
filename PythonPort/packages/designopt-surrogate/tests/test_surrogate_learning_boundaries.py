@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test shared active-learning rules for evaluation eligibility, budgets, and traces.
 
 The top-down, Bayesian, basic, and classifier trainers share these rules.
 An evaluation ledger holds known design coordinates without responses. Controlled
 evaluators expose which designs receive physical observations. Formula predictors
 isolate selection from fitting.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -51,7 +51,8 @@ Result = TopDownActiveLearningResult | BayesianUncertaintyResult | SvmActiveLear
 class ResponseModel:
     """Retain observations and predict y = x in every output with unit uncertainty.
 
-    Update changes this model in place, so only an independent copy keeps earlier state.
+    The ``update`` method changes this model in place, so only an independent copy keeps
+    earlier state.
     """
 
     def __init__(self) -> None:
@@ -415,7 +416,7 @@ def keep_starts(
 
 @pytest.mark.parametrize("workflow", ["topdown", "bayesian"])
 def test_regression_workflows_fit_only_the_finite_selected_rows(workflow: str) -> None:
-    """A rejected design leaves the fit, and the unused channel may hold signed infinities.
+    """A rejected design leaves the fit, and the unselected measures may hold signed infinities.
 
     Parameters
     ----------
@@ -430,9 +431,9 @@ def test_regression_workflows_fit_only_the_finite_selected_rows(workflow: str) -
     Notes
     -----
     The initial designs are 0.25, 0.5, and 0.75. The selected performance is x, except +Inf at the
-    rejected design 0.75. The linear model fits the two finite rows, and the initial records keep
-    +Inf, while the complete-row filter drops the row. The unused physical-feasibility channel
-    keeps its signed infinities. A batch whose selected values are all infinite has no finite row,
+    rejected design 0.75. The training step drops the infinite row, so the linear model fits the
+    two finite rows. The initial records keep +Inf. The unused physical feasibility measures
+    keep their signed infinities. A batch whose selected values are all infinite has no finite row,
     so the fit raises.
 
     Regression: Prevent selected infinite rejection signals from entering regression fits or
@@ -1011,8 +1012,8 @@ def test_top_down_continues_after_a_round_without_novel_designs() -> None:
 
     Notes
     -----
-    The top-down cadences can change the sampler and every round draws new candidates, so an empty
-    round keeps its record and the run continues. Only the iteration count ends this
+    The top-down cadences can change the sampler, and every round draws new candidates. An empty
+    round therefore keeps its record, and the run continues. Only the iteration count ends this
     run.
 
     Regression: Prevent top-down learning from stopping before a later cadence can find novel
@@ -1078,7 +1079,8 @@ def test_mapping_streaming_emits_complete_channels_without_retaining_records() -
     -----
     The physical feasibility group has 1000 columns of 2x, so x = 0.75 gives 1.5.
 
-    Regression: Prevent streamed mapping records from dropping channels or requiring retained
+    Regression: Prevent streamed mapping records from dropping performance or physical feasibility
+    measures or requiring retained
     trace storage.
     """
     records: list[TopDownIteration] = []
@@ -1120,7 +1122,7 @@ def test_mapping_streaming_emits_complete_channels_without_retaining_records() -
     assert result.final_checkpoint.iteration == 1
     assert_allclose(records[0].performance, [[0.75]], atol=1e-12)
     assert_allclose(records[0].physical_feasibility, np.full((1, 1_000), 1.5), atol=1e-12)
-    assert records[0].mapping_metadata["sensor"] == "controlled"
+    assert records[0].response_metadata["sensor"] == "controlled"
 
 
 def test_streamed_learning_matches_retained_learning_outcomes() -> None:

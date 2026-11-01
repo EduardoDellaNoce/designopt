@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check that fitted surrogate models compose with the core mapping and the SSO evaluators.
 
 A surrogate model from designopt.surrogate predicts measures. designopt.core wraps it as a
@@ -5,9 +8,6 @@ mapping, and designopt.sso converts the predictions into normalized deficits. Th
 response is y = 2x, so its normalized deficits have independent analytic values. The fast-forward
 evaluator rejects extrapolated designs outside a trusted range built from the model's training
 rows.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -17,13 +17,13 @@ from typing import cast
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
-from designopt.core import SurrogateMapping, SurrogateMappingOutput, measure_to_deficit
+from designopt.core import SurrogateMapping, SurrogateMappingMetadata, measure_to_deficit
 from designopt.core.arrays import FloatArray
 from designopt.core.geometry import bounding_boxes
 from designopt.sso import (
-    FastForwardEvaluationOutput,
+    FastForwardEvaluationMetadata,
     FastForwardEvaluator,
-    MappingEvaluationOutput,
+    MappingEvaluationMetadata,
     MappingEvaluator,
 )
 from designopt.surrogate import LinearSurrogate, Prediction
@@ -68,10 +68,10 @@ def test_surrogate_mapping_retains_prediction_details_through_mapping_evaluator(
     evaluation = MappingEvaluator(mapping, performance_upper=3.0).evaluate(np.array([[1.0], [2.0]]))
     assert_allclose(evaluation.performance_deficit, [[-1.0 / 3.0], [1.0 / 3.0]])
     assert_allclose(evaluation.physical_feasibility_deficit, [[-1.0], [-1.0]])
-    output = cast(MappingEvaluationOutput, evaluation.metadata)
-    surrogate_output = cast(SurrogateMappingOutput, output.bottom_up_mapping_output)
-    assert isinstance(surrogate_output.performance_output, Prediction)
-    assert surrogate_output.physical_feasibility_output is None
+    metadata = cast(MappingEvaluationMetadata, evaluation.metadata)
+    response_metadata = cast(SurrogateMappingMetadata, metadata.response_metadata)
+    assert isinstance(response_metadata.performance_prediction_metadata, Prediction)
+    assert response_metadata.physical_feasibility_prediction_metadata is None
 
 
 def test_fast_forward_evaluator_rejects_an_extrapolated_good_prediction() -> None:
@@ -103,6 +103,6 @@ def test_fast_forward_evaluator_rejects_an_extrapolated_good_prediction() -> Non
         performance_upper=4.0,
         performance_trusted_range=trusted_range,
     ).evaluate(np.array([[1.0], [-1.0]]))
-    metadata = cast(FastForwardEvaluationOutput, evaluation.metadata)
+    metadata = cast(FastForwardEvaluationMetadata, evaluation.metadata)
     assert_array_equal(metadata.performance_prediction_range_valid, [True, False])
     assert_allclose(evaluation.performance_deficit, [[-0.5], [np.inf]], atol=1e-12)

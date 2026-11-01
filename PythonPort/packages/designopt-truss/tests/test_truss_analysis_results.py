@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check stress under stiffness changes and result array ownership.
 
 A statically determinate truss carries its loads by equilibrium alone, so a stiffer material
 changes displacements but not stresses. A result stores read-only copies of caller arrays.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

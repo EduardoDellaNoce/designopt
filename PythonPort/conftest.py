@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Configure every DesignOpt pytest run: headless plotting and complete execution.
 
 Pytest reads this root configuration file before it imports any test module.
@@ -15,9 +18,6 @@ Pytest reads this root configuration file before it imports any test module.
 Figure cleanup is not here. Each component whose tests create pyplot figures closes them in
 its own ``tests/conftest.py``, because a component source distribution contains that file
 but not this one.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 import os

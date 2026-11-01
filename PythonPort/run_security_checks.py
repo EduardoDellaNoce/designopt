@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Run the security checks of the Python workspace.
 
 The command runs three checks and fails when any of them fails:
@@ -12,7 +15,7 @@ The command runs three checks and fails when any of them fails:
 
 Without arguments, the scan covers the source of every workspace project, ``tooling``, and
 the root scripts, and the dependency audit runs. With file or folder arguments, only those
-paths are scanned and the dependency audit does not run, because the lock belongs to the
+paths are scanned. The dependency audit does not run, because the lock belongs to the
 workspace, not to the selected paths.
 
 Bandit's hard-coded password rules (B105, B106, and B107) match names that contain
@@ -21,9 +24,6 @@ of check 2, so that check closes the gap. The reviewed Bandit exclusions are B10
 statements), B404 (importing ``subprocess``), and B603 (``subprocess`` without a shell).
 Changing them requires security review. A pass shows that these rules and the advisory data
 found nothing. It does not show that the code or its dependencies have no vulnerabilities.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -45,7 +45,16 @@ BANDIT_EXCLUSIONS = "B101,B404,B603"
 
 
 def workspace_scope() -> tuple[Path, ...]:
-    """Return project source folders, the tooling folder, and the root scripts."""
+    """Return project source folders, the tooling folder, and the root scripts.
+
+    No inputs.
+
+    Returns
+    -------
+    tuple[Path, ...]
+        Current project src folders, tooling, and sorted authored root Python scripts, as
+        absolute paths.
+    """
     return (
         *(
             project.root / "src"
@@ -63,6 +72,19 @@ def credential_errors(source: str, path: Path) -> list[str]:
     Parse the source into an abstract syntax tree (AST) and inspect plain and annotated
     assignments to simple names; the source is not executed. An empty string and a value
     read at run time, such as ``os.environ["API_KEY"]``, are allowed.
+
+    Parameters
+    ----------
+    source : str
+        Python source text inspected without execution.
+    path : Path
+        Source label included in parse-error and credential-assignment diagnostics.
+
+    Returns
+    -------
+    list[str]
+        Credential-assignment findings with path and line number, or a parse-error finding
+        when source is invalid.
     """
     try:
         tree = ast.parse(source, filename=str(path))
@@ -88,7 +110,19 @@ def credential_errors(source: str, path: Path) -> list[str]:
 
 
 def _python_files(paths: Sequence[Path]) -> list[Path]:
-    """Return the Python files of the given files and folders, in path order."""
+    """Return the Python files of the given files and folders, in path order.
+
+    Parameters
+    ----------
+    paths : Sequence[Path]
+        Files or directories to select. Directories are searched recursively for *.py files.
+
+    Returns
+    -------
+    list[Path]
+        Unique selected paths in sorted order. Explicit files are retained without suffix
+        filtering.
+    """
     return sorted(
         {file for path in paths for file in (path.rglob("*.py") if path.is_dir() else [path])}
     )
@@ -97,8 +131,17 @@ def _python_files(paths: Sequence[Path]) -> list[Path]:
 def _dependency_audit() -> int:
     """Audit the hashed third-party requirements of ``uv.lock`` and return pip-audit's status.
 
+    No inputs.
+
     ``uv export`` writes the locked requirements of every extra and dependency group, without
     the workspace projects themselves, because pip-audit checks published packages.
+
+    Returns
+    -------
+    int
+        uv's nonzero export status, or pip-audit's status after export succeeds.
+        The status is one when uv is missing. A zero audit status describes the checked
+        advisory data only.
     """
     uv = shutil.which("uv")
     if uv is None:

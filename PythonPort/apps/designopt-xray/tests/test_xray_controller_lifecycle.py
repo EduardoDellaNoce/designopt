@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check X-Ray controller creation, retained failures, asynchronous startup, and closure.
 
 The controller requires a domain with at least one design variable. A model failure leaves a
 usable controller and keeps the original exception as its last error. Window closure shuts down
 the background job service, which runs model work on a worker thread.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ class _SwitchableEvaluator(RadialDeficits):
     """Provide valid initial data or one controlled model failure without patching methods."""
 
     def __init__(self, *, fail: bool = False) -> None:
-        """Select initial availability and retain the exception returned to the controller.
+        """Select initial availability and retain the exception raised during evaluation.
 
         Parameters
         ----------
@@ -62,7 +62,12 @@ class _SwitchableEvaluator(RadialDeficits):
         Returns
         -------
         DesignEvaluation
-            The parent DesignEvaluation, or the stored RuntimeError when fail is true.
+            The parent's radial DesignEvaluation when fail is False.
+
+        Raises
+        ------
+        RuntimeError
+            The retained exception when fail is True.
 
         Notes
         -----
@@ -261,8 +266,12 @@ def test_async_startup_uses_worker_and_exposes_cancel() -> None:
         Returns
         -------
         np.ndarray
-            One zero raw-response column per design, or RuntimeError if release is absent
-            after five seconds.
+            One zero raw-response column per design, with shape (n_samples, 1).
+
+        Raises
+        ------
+        RuntimeError
+            If the controlled release event remains unset after five seconds.
 
         Notes
         -----

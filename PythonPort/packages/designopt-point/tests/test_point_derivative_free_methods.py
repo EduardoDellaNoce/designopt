@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check Nelder-Mead, covariance matrix adaptation, pattern search, and sampling optimization.
 
 Covariance matrix adaptation evolution strategy (CMA-ES) samples a Gaussian search distribution.
@@ -7,8 +10,7 @@ Complete polls rank qualified candidates. Incomplete polls cannot claim mesh con
 Evaluation budgets and retention limits must keep the actual work and termination cause.
 The final feasibility verdict uses the constraint values observed with the accepted objective value.
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from collections.abc import Callable
@@ -101,8 +103,8 @@ def test_nelder_mead_and_cma_reach_a_rotated_quadratic_minimum(
         Returns
         -------
         NDArray[np.float64]
-            Callback values ``(centered[:, 0] + centered[:, 1]) ** 2 + 30 * (centered[:,
-            0] - centered[:, 1]) ** 2``, with one output row per input design.
+            One output row per input design. The values are ``(centered[:, 0] + centered[:, 1])
+            ** 2 + 30 * (centered[:, 0] - centered[:, 1]) ** 2``.
 
         Notes
         -----
@@ -417,8 +419,8 @@ def test_cma_complete_generation_budget_and_initial_incumbent() -> None:
 
     Notes
     -----
-    Admit generation work as a complete batch. Keep the incumbent (best candidate so
-    far) independently of newly sampled candidates.
+    The method admits generation work only as a complete batch. It keeps the incumbent
+    (best candidate so far) independently of newly sampled candidates.
 
     Regression: Prevent incomplete generations or lost superior initial incumbents.
     """
@@ -806,7 +808,7 @@ def test_nelder_mead_qualifies_a_repeated_vertex_by_its_accepted_observation() -
     the vertex and is the accepted observation of the returned design. That
     observation violates the constraint. The earlier feasible observation at the
     same coordinates must not qualify it. The cap of six rows admits the two batches
-    cap of six rows admits the two batches and no final query.
+    and no final query.
 
     Regression: Prevent old feasible observations from qualifying accepted infeasible vertices.
     """

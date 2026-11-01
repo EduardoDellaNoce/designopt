@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check the compensation and surrogate benchmark studies and their live progress reports.
 
 The compensation study counts feasible and infeasible compensations for two search policies.
 The surrogate study compares random sampling with active learning at each training budget.
 Requested and observed training counts stay distinct when an injected active learner stops
 early. Progress events arrive while work occurs, not after the study completes.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

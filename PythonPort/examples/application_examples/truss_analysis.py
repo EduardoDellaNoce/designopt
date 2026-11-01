@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Analyze a planar three-bar truss and check its bar forces against hand statics.
 
 ``run`` solves the supported three-bar structure with the stiffness solver.
@@ -6,16 +9,17 @@ two answers can be compared. ``run_tube_designs`` evaluates sampled two-bar tube
 ``meets_strength_limits`` marks the designs whose stress and buckling ratios are at most one.
 Running the module prints the displacements, the stresses, the computed and hand-derived bar
 forces side by side, and the number of sampled tube designs that meet both limits.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+from pathlib import Path
+
 import numpy as np
 
 from designopt.core.arrays import BoolArray, FloatArray
+from designopt.core.io import RunArchive
 from designopt.core.mapping import MappingResult
 from designopt.truss import (
     TrussModel,
@@ -26,8 +30,14 @@ from designopt.truss import (
 )
 
 
-def run() -> TrussResult:
+def run(*, results_folder: str | Path | None = None) -> TrussResult:
     """Solve a stable planar three-bar truss under a downward point load.
+
+    Parameters
+    ----------
+    results_folder : str | pathlib.Path | None, default=None
+        Optional run root. A timestamped ``truss_analysis`` folder records console output.
+        None creates no files. The console prints the run folder when one is created.
 
     The bottom bar joins the supports at (0, 0) m and (1, 0) m. Two inclined bars join the
     supports to the apex at (0.5, 0.75) m. Every bar has a ``1e-4 m²`` area and a 210
@@ -52,15 +62,27 @@ def run() -> TrussResult:
     assumes pin joints, axial bar action, linear elasticity, and small displacements.
     Bending and large changes in geometry require a different structural model.
     """
-    model = TrussModel(
-        node_positions=np.array([[0.0, 0.0], [1.0, 0.0], [0.5, 0.75]]),
-        connectivity=np.array([[0, 1], [0, 2], [1, 2]]),
-        cross_section_areas=np.full(3, 1.0e-4),
-        young_moduli=np.full(3, 210.0e9),
-        node_forces=np.array([[0.0, 0.0], [0.0, 0.0], [0.0, -10_000.0]]),
-        prescribed_displacements=np.array([[0.0, 0.0], [np.nan, 0.0], [np.nan, np.nan]]),
-    )
-    return analyze_truss(model)
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive(folder_name="truss_analysis", results_folder=Path(results_folder))
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}")
+        model = TrussModel(
+            node_positions=np.array([[0.0, 0.0], [1.0, 0.0], [0.5, 0.75]]),
+            connectivity=np.array([[0, 1], [0, 2], [1, 2]]),
+            cross_section_areas=np.full(3, 1.0e-4),
+            young_moduli=np.full(3, 210.0e9),
+            node_forces=np.array([[0.0, 0.0], [0.0, 0.0], [0.0, -10_000.0]]),
+            prescribed_displacements=np.array([[0.0, 0.0], [np.nan, 0.0], [np.nan, np.nan]]),
+        )
+        result = analyze_truss(model)
+        if archive is not None:
+            print("Nodal displacements (m):", result.displacements)
+            print("Bar axial forces (N), tension positive:", result.axial_force)
+            print("Bar stresses (MPa), tension positive:", result.stress / 1e6)
+        return result
 
 
 def three_bar_member_forces(
@@ -88,7 +110,7 @@ def three_bar_member_forces(
     Each inclined bar has length ``L = sqrt(half_span**2 + height**2)``. By symmetry, each
     inclined bar carries half of the load vertically, so its force ``N`` satisfies
     ``N * height / L = -load / 2``. This gives ``N = -load * L / (2 * height)``. The roller
-    support has no horizontal reaction, so at that support the bottom bar balances the
+    support has no horizontal reaction. At that support the bottom bar therefore balances the
     horizontal part of the inclined-bar force: ``T = load * half_span / (2 * height)``.
     """
     length = np.hypot(half_span, height)
@@ -100,9 +122,9 @@ def three_bar_member_forces(
 def run_tube_designs(*, number_samples: int = 4) -> MappingResult:
     """Sample tube designs and return their truss performance and feasibility measures.
 
-    Draw radii in ``[0.01, 0.02]`` metres and wall-thickness/radius fractions in
+    The function draws radii in ``[0.01, 0.02]`` metres and wall-thickness/radius fractions in
     ``[0.05, 0.30]``. These ranges give a positive area and a wall thinner than the radius.
-    Use a 210 gigapascal (GPa) Young's modulus, a 7800 kg/m³ density, and a 250 megapascal
+    It uses a 210 gigapascal (GPa) Young's modulus, a 7800 kg/m³ density, and a 250 megapascal
     (MPa) yield strength. The structure is :func:`~designopt.truss.two_bar_definition`, two
     bars under a 60 kilonewton (kN) downward load.
 
@@ -170,14 +192,14 @@ def meets_strength_limits(evaluation: MappingResult) -> BoolArray:
     -------
     ndarray of bool, shape (n_samples,)
         True when every ``stress_to_yield_ratio`` and ``buckling_ratio`` column is at most one
-        and every physical-feasibility deficit is nonpositive.
+        and every physical feasibility deficit is nonpositive.
 
     Raises
     ------
     ValueError
-        If the evaluation has no performance or no physical feasibility, if ``metadata`` does
-        not name every performance column, or if it names no ``stress_to_yield_ratio`` or no
-        ``buckling_ratio`` column.
+        If the evaluation has no performance or no physical feasibility. Also if ``metadata``
+        does not name every performance column, or if it names no ``stress_to_yield_ratio`` or
+        no ``buckling_ratio`` column.
 
     Notes
     -----

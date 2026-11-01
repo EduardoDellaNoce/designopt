@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check that records and operations leave caller-owned arrays, payloads, and streams unchanged.
 
 A record stores an independent, read-only snapshot of each array it receives. Later caller edits
 therefore cannot change a stored result. A field marked opaque keeps the caller's object, because
 the caller owns that payload. Serialization converts object state into saved data; pickle is
 Python's object serialization format.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -32,7 +32,21 @@ from designopt.core.io import RunArchive, WorkbookModelData
 
 @dataclass(frozen=True, slots=True)
 class _NestedRecord(ImmutableArrayRecord):
-    """Store nested snapshot containers and one payload that retains caller ownership."""
+    """Store owned array and container snapshots beside one borrowed payload.
+
+    Parameters
+    ----------
+    samples : FloatArray
+        Real sample matrix copied into read-only storage.
+    payload : object
+        Controlled acyclic container copied recursively by ``ImmutableArrayRecord``.
+    opaque : object
+        Caller-owned object retained by identity, including any nested mutable values.
+
+    Notes
+    -----
+    The ownership regression contrasts recursive copying with explicitly borrowed metadata.
+    """
 
     samples: FloatArray
     payload: object
@@ -184,7 +198,7 @@ def test_records_keep_independent_read_only_arrays_before_and_after_pickle(
             assert_array_equal(array, expected[name])
 
 
-def test_grid_evaluation_data_retains_the_callback_payload_identity() -> None:
+def test_grid_function_metadata_retains_the_callback_payload_identity() -> None:
     """Check grid evaluation data retains the callback payload identity.
 
     No input arguments.
@@ -201,8 +215,10 @@ def test_grid_evaluation_data_retains_the_callback_payload_identity() -> None:
     Regression: Grid records must retain borrowed callback metadata by identity.
     """
     callback_data = {"raw": np.array([1.0])}
-    grid = DesignSpaceGridData(np.array([[0.0]]), np.array([[0.0]]), evaluation_data=callback_data)
-    assert grid.evaluation_data is callback_data
+    grid = DesignSpaceGridData(
+        np.array([[0.0]]), np.array([[0.0]]), function_metadata=callback_data
+    )
+    assert grid.function_metadata is callback_data
 
 
 def test_automatic_normalization_does_not_mutate_readonly_template() -> None:

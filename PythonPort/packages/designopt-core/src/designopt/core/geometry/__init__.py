@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Construct geometric regions and classify points against their boundaries.
 
 Boxes use coordinate limits. A facet is a hull boundary face. Barycentric coordinates are
 nonnegative point weights that sum to one and reconstruct a query point. Ellipsoids use
 normalized principal-axis distances. Design-space grids are in :mod:`designopt.core.grid`.
 Labeled-sample region operations are in :mod:`designopt.core.regions`.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Draw Bayesian surrogate predictions, uncertainty, and acquisition curves.
 
 The functions require one design variable and saved predictive models.
@@ -6,9 +9,6 @@ Progress figures use the previous model for acquisition and the updated model fo
 
 A surrogate is a model fitted to recorded observations.
 Acquisition is the score used to select the next evaluation.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -71,8 +71,8 @@ def plot_bayesian(
 
     Notes
     -----
-    Predict on 400 equally spaced points across the design bounds.
-    Draw the mean and ``mean +/- 1.96 * standard_deviation``.
+    The function predicts on 400 equally spaced points across the design bounds.
+    It draws the mean and ``mean +/- 1.96 * standard_deviation``.
     This approximates a central 95-percent interval for a Gaussian predictive response.
     It is not the one-standard-deviation display used by the progress plot.
     """
@@ -105,7 +105,17 @@ def plot_bayesian(
 def _tol_color(name: str) -> tuple[float, float, float]:
     """Return a named Paul Tol bright color as three red, green, and blue component values.
 
-    Convert the palette's three components into a red, green, blue (RGB) tuple.
+    The function converts the palette's three components into a red, green, blue (RGB) tuple.
+
+    Parameters
+    ----------
+    name : str
+        Named color accepted by color_palette_tol in the Paul Tol palette.
+
+    Returns
+    -------
+    tuple[float, float, float]
+        Red, green, and blue components in the interval [0, 1].
     """
     channels = np.asarray(color_palette_tol(name), dtype=np.float64).reshape(-1)
     return float(channels[0]), float(channels[1]), float(channels[2])
@@ -145,9 +155,9 @@ def _bayesian_progress_frame(
 ) -> tuple[Figure, Axes]:
     """Draw the objective, surrogate mean, and uncertainty band of one frame.
 
-    Call the saved model's ``predict`` method on the supplied grid.
-    Draw dotted limits one prediction standard deviation above and below the mean.
-    Reject a frame whose model does not retain prediction support.
+    The function calls the saved model's ``predict`` method on the supplied grid.
+    It draws dotted limits one prediction standard deviation above and below the mean.
+    It rejects a frame whose model does not retain prediction support.
 
     Parameters
     ----------
@@ -223,8 +233,8 @@ def plot_bayesian_progress_1d(
 ) -> tuple[PlotResult, ...]:
     """Plot saved one-variable Bayesian models before and after selected iterations.
 
-    Draw objective values, prediction means, and one-standard-deviation limits.
-    Show previous and newly evaluated points separately. The record of an iteration that found
+    The function draws objective values, prediction means, and one-standard-deviation limits.
+    It shows previous and newly evaluated points separately. The record of an iteration that found
     no new candidate has no newly evaluated point, so its frame omits that series.
     Each iteration also shows the previous model's expected improvement.
     The initial figure shows the initial data and its model.
@@ -265,15 +275,15 @@ def plot_bayesian_progress_1d(
 
     Notes
     -----
-    Evaluate the objective once on the shared grid. The initial figure uses the initial design of
-    experiments and its saved model. Each selected iteration uses its updated model for prediction.
-    Expected improvement uses the previous model, previous best value, and that iteration's
-    exploration setting. A separate y-axis prevents acquisition values from being interpreted as
-    objective values. Frame stride reduces rendered iteration figures and always includes the final
-    retained iteration. Enable BayesianOptions.retain_surrogates to retain the prediction models
-    required by these views. Keep iteration history when per-iteration views are needed; its stride
-    and cap limit the available chronology. Retaining figures here controls rendered figures,
-    independently of solver evidence retention.
+    The function evaluates the objective once on the shared grid. The initial figure uses the
+    initial design of experiments and its saved model. Each selected iteration uses its updated
+    model for prediction. Expected improvement uses the previous model, previous best value, and
+    that iteration's exploration setting. A separate y-axis prevents acquisition values from being
+    interpreted as objective values. Frame stride reduces rendered iteration figures and always
+    includes the final retained iteration. Enable BayesianOptions.retain_surrogates to retain the
+    prediction models required by these views. Keep iteration history when per-iteration views are
+    needed; its stride and cap limit the available chronology. Retaining figures here controls
+    rendered figures, independently of solver evidence retention.
     """
 
     if (
@@ -318,7 +328,24 @@ def plot_bayesian_progress_1d(
     plots: list[PlotResult] = []
 
     def finish(figure: Figure, axis: Axes, filename: str) -> None:
-        """Add the legend, then save, retain, or release one completed frame."""
+        """Add the legend, then save, retain, or release one completed frame.
+
+        Parameters
+        ----------
+        figure : Figure
+            Completed frame figure to save, retain, or close under the enclosing plot options.
+        axis : Axes
+            Frame axes receiving an optional lower-left legend.
+        filename : str
+            Frame filename relative to the configured output folder; unused when no folder is
+            configured.
+
+        Returns
+        -------
+        None
+            The function optionally saves the frame through a temporary sibling file. It appends
+            retained figure handles or closes the figure according to the configured policy.
+        """
         if include_legend:
             axis.legend(loc="lower left")
         if folder is not None:

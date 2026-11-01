@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Run a command in its own process tree and kill the whole tree when the caller is done.
 
 The test runner and the check runners start pytest, Nox, and static checkers through
@@ -13,9 +16,6 @@ kill-on-close limit, so Windows kills the tree if the runner itself exits abnorm
 On Portable Operating System Interface (POSIX) systems, the command starts a new session.
 Its children inherit the session's process group, and one signal to the group kills them.
 A descendant that deliberately leaves the group or job is outside this cleanup.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from ctypes import wintypes
 from pathlib import Path
-from typing import IO, Any
+from typing import IO
 
 # The bootstrap starts the command only after it reads one byte from standard input.
 # The parent sends that byte after the bootstrap has joined the job. Thus no child of the
@@ -105,7 +105,7 @@ def owned_process(
     *,
     cwd: Path,
     env: Mapping[str, str],
-    stdout: IO[Any] | int | None = None,
+    stdout: IO[bytes] | IO[str] | int | None = None,
 ) -> Iterator[subprocess.Popen[bytes]]:
     """Start ``command`` in a new process tree and kill the tree when the block exits.
 
@@ -200,7 +200,17 @@ def owned_process(
 
 
 def _kernel32() -> ctypes.WinDLL:
-    """Return the Windows kernel library with the argument types of the job functions."""
+    """Return the Windows kernel library with the argument types of the job functions.
+
+    No inputs.
+
+    Returns
+    -------
+    ctypes.WinDLL
+        Windows kernel library with ctypes argument and result types configured for job
+        operations.
+        This helper requires Windows.
+    """
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     handle, dword = wintypes.HANDLE, wintypes.DWORD
     for name, arguments, result in (
@@ -231,6 +241,19 @@ def _terminate_job(kernel: ctypes.WinDLL, job: int) -> None:
     Therefore open a handle to each listed member before the termination and wait until each
     handle reports the exit. Then wait until the accounting reports no active member; this
     covers members that joined after the list was read or did not fit in it.
+
+    Parameters
+    ----------
+    kernel : ctypes.WinDLL
+        Windows kernel library configured by _kernel32.
+    job : int
+        Open Windows job handle owned by the caller. This helper does not close the job
+        handle.
+
+    Returns
+    -------
+    None
+        No return value.
     """
     members = _ProcessIds()
     # The list holds the first members even when the job has more than the record can hold.

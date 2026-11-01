@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Select, rename, and flatten mapping fields without executing their values.
 
-Return references to selected values. Apply explicit policies when a field is missing or two
-fields share a destination name. Separating field selection from value evaluation prevents
-supplied functions from running during configuration extraction.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+The functions return references to selected values. They apply explicit policies when a
+field is missing or two fields share a destination name. Separating field selection from
+value evaluation prevents supplied functions from running during configuration extraction.
 """
 
 from __future__ import annotations
@@ -187,6 +187,11 @@ def _put(output: dict[str, object], name: str, value: object, policy: str) -> No
     policy : {"error", "warning", "overwrite"}
         Collision response: reject the collision, warn and replace, or replace silently.
 
+    Returns
+    -------
+    None
+        Update ``output`` in place with the selected value. No independent value copy is made.
+
     Raises
     ------
     ValueError
@@ -219,6 +224,11 @@ def _missing(name: str, policy: str) -> None:
         Name of the absent field.
     policy : {"error", "warning", "ignore"}
         Missing-field response: raise, warn, or retain no field silently.
+
+    Returns
+    -------
+    None
+        Leave the result without the missing field, unless the selected policy raises.
 
     Raises
     ------

@@ -1,35 +1,46 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Minimize a bounded scalar objective with modified Newton directions.
 
 The solver starts from one continuous design and returns the final design, status, counts, and
 retained transitions. It computes a gradient and Hessian at each starting point, then solves a
 shifted Newton system on the free coordinates. Bounds can be infinite.
 
-At x_k compute g_k and the Hessian B_k of the ObjectiveEvaluator scalar. The free set F holds the
-coordinates that are not blocked (at a bound with the negative gradient pointing out) and not
-fixed. Solve (B_FF + tau*I) d_F = -g_F and set d = 0 on the other coordinates. The shift tau is the
-smallest tried multiple of the identity that makes the matrix positive definite (Nocedal and
-Wright, Numerical Optimization, Algorithm 3.3, with beta = 1e-3): tau = 0 when the smallest
-diagonal entry is positive, otherwise beta - min(diag(B_FF)); after a failed Cholesky
-factorization tau = max(2*tau, beta). The shifted system is positive definite, so d is a descent
-direction that keeps the curvature of B. A large shift approaches a scaled gradient step, so a
-separate gradient fallback is not needed. Each shift costs one more Cholesky factorization and no
-callback row. The reduced system minimizes the quadratic model with the active coordinates fixed,
-which is the projected-Newton step of Bertsekas, so the unit step stays meaningful at active
-bounds. Bound-aware finite differences are the defaults. Analytic gradient and Hessian callbacks
-can replace them. When gradient_step equals hessian_step and no callback is supplied, the gradient
+At x_k the solver computes g_k and the Hessian B_k of the ObjectiveEvaluator scalar. The free set
+F holds the coordinates that are not blocked (at a bound with the negative gradient pointing
+out) and not fixed. The solver solves (B_FF + tau*I) d_F = -g_F and sets d = 0 on the other
+coordinates.
+
+The shift tau is the smallest tried multiple of the identity that makes the matrix positive
+definite (Nocedal and Wright, Numerical Optimization, Algorithm 3.3, with beta = 1e-3). tau = 0
+when the smallest diagonal entry is positive, otherwise beta - min(diag(B_FF)). After a failed
+Cholesky factorization tau = max(2*tau, beta). The shifted system is positive definite, so d is
+a descent direction that keeps the curvature of B. A large shift approaches a scaled gradient
+step, so a separate gradient fallback is not needed. Each shift costs one more Cholesky
+factorization and no callback row.
+
+The reduced system minimizes the quadratic model with the active coordinates fixed. This is the
+projected-Newton step of Bertsekas, so the unit step stays meaningful at active bounds.
+
+Bound-aware finite differences are the defaults. Analytic gradient and Hessian callbacks can
+replace them. When gradient_step equals hessian_step and no callback is supplied, the gradient
 comes from the probes of the Hessian stencil and costs no extra row.
 
 The solver projects the direction at active bounds, optionally normalizes it, and applies bounded
 golden-section search. After every gradient evaluation, before the Hessian and the line search,
 the solver reports CONVERGED when the projected gradient norm is at most
-gradient_tolerance * max(1, ||pg_0||_inf). The default stopping test measures absolute objective
-change. It measures progress, not stationarity. When it fires, the next pass decides the status
-by the stationarity test: CONVERGED, otherwise STALLED, which is not a success. A stationary pass
-computes no Hessian unless the shared stencil supplies the gradient. A rejected line search keeps
-the current design and reports NO_FEASIBLE_STEP. An accepted step that cannot change the stored
-coordinates reports NO_REPRESENTABLE_PROGRESS. A budget denial reports MAX_EVALUATIONS at the last
-accepted design. Each retained NewtonIteration stores the starting Hessian and gradient, accepted
-point, and the Hessian shift.
+gradient_tolerance * max(1, ||pg_0||_inf).
+
+The default stopping test measures absolute objective change. It measures progress, not
+stationarity. When it fires, the next pass decides the status by the stationarity test:
+CONVERGED, otherwise STALLED, which is not a success. A stationary pass computes no Hessian
+unless the shared stencil supplies the gradient.
+
+A rejected line search keeps the current design and reports NO_FEASIBLE_STEP. An accepted step
+that cannot change the stored coordinates reports NO_REPRESENTABLE_PROGRESS. A budget denial
+reports MAX_EVALUATIONS at the last accepted design. Each retained NewtonIteration stores the
+starting Hessian and gradient, accepted point, and the Hessian shift.
 
 Positive definite means positive curvature in every nonzero direction.
 Cholesky factorization tests this by forming a triangular factor and its transpose.
@@ -52,8 +63,7 @@ True
 >>> np.allclose(first.gradient, [-2.0], atol=1e-5)
 True
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -131,10 +141,11 @@ HessianFunction = Callable[[Callable[[FloatArray], float], FloatArray], FloatArr
 def _cholesky_with_added_identity(matrix: FloatArray) -> tuple[FloatArray, float]:
     """Factor ``matrix + shift * I`` with the smallest tried shift.
 
-    Return the lower Cholesky factor L, with ``L @ L.T = matrix + shift * I``, and the shift.
-    Implement Nocedal and Wright, Algorithm 3.3 (Cholesky with added multiple of the identity)
-    with ``beta = 1e-3``: start at zero when the smallest diagonal entry is positive, otherwise
-    at ``beta - min(diag(matrix))``; after a failed factorization use ``max(2 * shift, beta)``.
+    The function returns the lower Cholesky factor L, with ``L @ L.T = matrix + shift * I``, and
+    the shift. It implements Nocedal and Wright, Algorithm 3.3 (Cholesky with added multiple of
+    the identity) with ``beta = 1e-3``. It starts at zero when the smallest diagonal entry is
+    positive, otherwise at ``beta - min(diag(matrix))``. After a failed factorization it uses
+    ``max(2 * shift, beta)``.
 
     A symmetric matrix is positive definite exactly when its Cholesky factorization succeeds.
     Adding ``tau * I`` raises every eigenvalue by tau, so some finite tau always succeeds.
@@ -217,7 +228,8 @@ def modified_newton(
 ) -> GradientOptimizationResult:
     """Minimize a bounded problem using shifted Newton directions on the free coordinates.
 
-    Use one initial continuous design; bounds can be finite or outward infinite. After each
+    The function uses one initial continuous design; bounds can be finite or outward infinite.
+    After each
     gradient evaluation the solver tests stationarity first: CONVERGED when the projected
     gradient norm is at most ``options.gradient_tolerance * max(1, ||pg_0||_inf)``. Otherwise it
     computes the Hessian, adds the smallest tried multiple of the identity that makes the
@@ -244,29 +256,29 @@ def modified_newton(
         defaults are used when omitted.
     line_search : LineSearch | None
         Optional ``(scalar, point, direction, maximum_step) -> LineSearchResult``
-        callback. Treat point and direction as read-only design vectors.
-        Return a finite step_size within ``[0, maximum_step]``; ``maximum_step`` is infinite on
-        an unbounded ray. ``converged=True`` accepts the step. ``converged=False`` rejects it:
+        callback. The callback must treat point and direction as read-only design vectors.
+        It returns a finite step_size within ``[0, maximum_step]``; ``maximum_step`` is infinite
+        on an unbounded ray. ``converged=True`` accepts the step. ``converged=False`` rejects it:
         the solver keeps the current design and stops with NO_FEASIBLE_STEP.
     gradient_function : GradientFunction | None
         Optional ``(scalar, copied_point) -> gradient`` callback.
-        Differentiate the complete evaluator scalar, including configured
-        scalarization and constraint terms. Return one finite real component
+        The callback must differentiate the complete evaluator scalar, including configured
+        scalarization and constraint terms. It returns one finite real component
         per design variable; the result is flattened to shape ``(n_variables,)``.
-        If omitted, use bound-aware finite differences.
+        If omitted, the solver uses bound-aware finite differences.
     hessian_function : HessianFunction | None
         Optional ``(scalar, copied_point) -> Hessian`` callback for the same
-        complete evaluator scalar. Return a finite real symmetric matrix with shape
+        complete evaluator scalar. The callback returns a finite real symmetric matrix with shape
         ``(n_variables, n_variables)``. The solver accepts an asymmetry
         ``max|H - H.T|`` up to ``1e-8 * max|H|``, the rounding of mixed second derivatives
         evaluated in floating point, and uses the symmetric part ``0.5 * H + 0.5 * H.T``, the
-        nearest symmetric matrix. A larger asymmetry
-        shows a matrix that is not a Hessian. If omitted, use bound-aware finite differences.
+        nearest symmetric matrix. A larger asymmetry shows a matrix that is not a Hessian. If
+        omitted, the solver uses bound-aware finite differences.
     convergence_function : ConvergenceFunction | None
         Optional ``(previous_value, next_value, iteration) -> bool`` callback that replaces
         the objective-change rule. Values are consecutive evaluator scalars; iteration starts
-        at one. Return true to request a stop. The stationarity test of the next pass then
-        decides between CONVERGED and STALLED. The final feasibility check can override that
+        at one. The callback returns true to request a stop. The stationarity test of the next pass
+        then decides between CONVERGED and STALLED. The final feasibility check can override that
         decision.
 
     Returns

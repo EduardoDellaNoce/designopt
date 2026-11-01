@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Search bounded integer product-family assignments with a genetic algorithm.
 
 The solver returns its best assignment variables, objective value, and search trace.
@@ -7,9 +10,6 @@ The nested objective normalizes group labels and caches component subproblems.
 A chromosome is one assignment-label vector; each entry is a gene.
 Crossover combines parent entries. Mutation changes entries. Elitism copies the best candidates into
 the next generation.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -44,7 +44,20 @@ class AssignmentMetaheuristicResult(ImmutableArrayRecord):
     output: object | None = field(default=None, metadata={"immutable": "opaque"})
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data.
+
+        No call-time inputs.
+
+        The method reads ``assignment_values`` from this result. It requires a
+        one-dimensional finite real non-Boolean vector whose values are exact integers in the
+        int64 range. It copies the vector to a read-only int64 array. This validates stored
+        integer labels; the assignment problem owns label bounds, decoding, and feasibility.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         raw = np.asarray(self.assignment_values)
         if raw.ndim != 1:
             raise ValueError("assignment_values must be one-dimensional")
@@ -101,7 +114,7 @@ class AssignmentGeneticOptions:
     A chromosome is a vector of integer assignment values. Selection favors low-cost chromosomes,
     crossover combines parents, mutation changes entries, and elitism retains the best candidates.
 
-    The defaults use a population of 10 candidates and 100 generations.  The
+    The defaults are ``population_size=10`` and ``generations=100``.  The
     remaining controls expose the selection, crossover, mutation, elitism,
     and early-stopping choices needed by a production outer search.
 
@@ -143,7 +156,22 @@ class AssignmentGeneticOptions:
     function_tolerance: float = 0.0
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data.
+
+        No call-time inputs.
+
+        The method reads population, generation, tournament, crossover, mutation, elite,
+        stall, and function-tolerance controls. Population and tournament sizes are at least two;
+        generations are positive. Tournament size cannot exceed population size. Elite
+        count is nonnegative and below population size. Probabilities lie in [0, 1];
+        mutation may be None. A supplied stall cap is positive; function tolerance is
+        finite and nonnegative. Valid settings do not certify a globally optimal assignment.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         for name, value, minimum in (
             ("population_size", self.population_size, 2),
             ("generations", self.generations, 1),
@@ -219,9 +247,9 @@ def genetic_assignment_metaheuristic(
 ) -> AssignmentMetaheuristicResult:
     """Minimize a bounded integer assignment objective with an elitist genetic algorithm (GA).
 
-    Evaluate bounded integer chromosomes, then evolve the population through selection, crossover,
-    mutation, and elitism. Group-label normalization belongs to the supplied objective, so
-    equivalent chromosomes can reuse the same component subproblem.
+    The function evaluates bounded integer chromosomes, then evolves the population through
+    selection, crossover, mutation, and elitism. Group-label normalization belongs to the
+    supplied objective, so equivalent chromosomes can reuse the same component subproblem.
 
     This solver operates on the reduced assignment representation used by
     :func:`optimize_component_product_family_metaheuristic`: the first
@@ -245,8 +273,8 @@ def genetic_assignment_metaheuristic(
         Population, generation, variation, elitism, and stall controls for the
         built-in Python integer genetic search; ``None`` uses their defaults.
     rng : numpy.random.Generator | int | None
-        Random generator used for sampling. Sampling advances its state. If omitted, create a new
-        generator without a specified seed.
+        Random generator used for sampling. Sampling advances its state. If omitted, the
+        function creates a new generator without a specified seed.
         An integer seed creates a new generator through ``numpy.random.default_rng``.
 
     Returns
@@ -271,8 +299,9 @@ def genetic_assignment_metaheuristic(
     def evaluate(population: IntArray) -> FloatArray:
         """Evaluate one objective cost per candidate chromosome.
 
-        Call the objective with a copy of each chromosome and count the evaluated rows. Reject NaN
-        costs so tournament comparisons have defined outcomes.
+        The function calls the objective with a copy of each chromosome and counts the
+        evaluated rows. It rejects NaN costs so that tournament comparisons have defined
+        outcomes.
 
         Parameters
         ----------
@@ -333,9 +362,11 @@ def genetic_assignment_metaheuristic(
     def tournament() -> IntArray:
         """Select a parent chromosome by tournament from the current population.
 
-        Sample competitor indices and return the lowest-cost competitor's chromosome. Sampling can
-        select an index more than once; selection favors lower cost without requiring a full
-        population ranking.
+        No call-time inputs.
+
+        The function samples competitor indices and returns the lowest-cost competitor's
+        chromosome. Sampling can select an index more than once. Selection favors lower cost
+        without requiring a full population ranking.
 
         Returns
         -------

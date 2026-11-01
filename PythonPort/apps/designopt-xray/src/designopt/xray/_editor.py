@@ -1,10 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Construct validated design and quantity records from complete editor rows.
 
-Keep text conversion independent of widgets. Return a new record only after every field validates.
+The module keeps text conversion independent of widgets. It returns a new record only after
+every field validates.
 The controller decides when to install it, rebuild controls, and submit model work.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

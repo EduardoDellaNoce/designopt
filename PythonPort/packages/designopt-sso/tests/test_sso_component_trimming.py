@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test component trimming, leanness trimming, and trimming-choice criteria.
 
 Component trimming removes requested sample rows by cutting one component region at a time.
 Leanness trimming removes unsupported geometry and keeps every protected kept row. Selection
 criteria rank the proposed cuts.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -42,6 +42,7 @@ from designopt.sso import (
     RegionDefinition,
     RegionQuery,
     TrimmingPasses,
+    balanced_component_choice,
     choose_component_trim_result,
     component_trimming_leanness,
     preserve_viable_cut_cost,
@@ -54,6 +55,92 @@ from designopt.sso.regions.base import TrimmingGeometryUnavailableError
 
 _UNIT_REGION = PlanarRegion(Box(np.zeros(1), np.ones(1)))
 _UNIT_LAYOUT = ComponentLayout((np.array([0]),), 1)
+
+
+def test_local_exclusion_count_ignores_rows_already_outside_the_component() -> None:
+    """A component gets no credit for an excluded row that it already excludes.
+
+    No inputs. No return value.
+
+    Notes
+    -----
+    Both components can remove the first row from the product, and only the second row is
+    viable. The third row lies outside the second component's interval [0.2, 1] from the start.
+    Both proposals therefore remove the same rows, so the tie keeps the first component.
+
+    Regression: Prevents the default ranking from trimming the component with the stale credit.
+    """
+    layout = ComponentLayout((np.array([0]), np.array([1])), 2)
+    bounds = Box([0], [1])
+    regions = (
+        PlanarRegion(bounds).initialize_from_box(bounds),
+        PlanarRegion(bounds).initialize_from_box(Box([0.2], [1])),
+    )
+    result = trim_components(
+        np.array([[0.4, 0.4], [0.8, 0.8], [0.9, 0.1]]),
+        np.array([False, True, False]),
+        np.array([0, 2]),
+        regions,
+        layout,
+        passes=TrimmingPasses.SINGLE,
+    )
+    assert [len(region.cuts) for region in result.regions] == [1, 0]
+
+
+@pytest.mark.parametrize("pass_cap", [None, 3, 8])
+def test_anchored_replay_preserves_complete_pass_choices(pass_cap: int | None) -> None:
+    """Keep the regions and cut history of independent anchored passes.
+
+    Parameters
+    ----------
+    pass_cap : int or None
+        Stop after this many passes, or search every anchor and order.
+
+    Returns
+    -------
+    None
+        Assertions protect the selected geometry, anchor coverage, and retained cut
+        consequences when an anchored pass reuses an unanchored prefix.
+    """
+    samples = np.random.default_rng(21).uniform(0, 1, (15, 2))
+    viable = np.arange(15) < 5
+    excluded = np.flatnonzero(~viable)
+    order = np.column_stack((excluded, excluded[::-1]))
+    regions = (PlanarRegion(Box([0], [1])), PlanarRegion(Box([0], [1])))
+    layout = ComponentLayout(([0], [1]), 2)
+    controls = ComponentTrimmingControls(maximum_passes=pass_cap)
+    optimized = trim_components(
+        samples,
+        viable,
+        order,
+        regions,
+        layout,
+        passes=TrimmingPasses.FULL,
+        controls=controls,
+    )
+    # Wrappers retain the mathematical rankings and request independent pass execution.
+    reference = trim_components(
+        samples,
+        viable,
+        order,
+        regions,
+        layout,
+        passes=TrimmingPasses.FULL,
+        controls=controls,
+        cut_cost=lambda diagnostic: preserve_viable_cut_cost(diagnostic),
+        component_choice=lambda diagnostic: balanced_component_choice(diagnostic),
+    )
+    np.testing.assert_array_equal(
+        _inside(optimized.regions, layout, samples), _inside(reference.regions, layout, samples)
+    )
+    np.testing.assert_array_equal(optimized.component_measure, reference.component_measure)
+    assert optimized.passes_completed == reference.passes_completed
+    assert optimized.search_complete == reference.search_complete
+    assert len(optimized.diagnostics) == len(reference.diagnostics)
+    for actual, expected in zip(optimized.diagnostics, reference.diagnostics, strict=True):
+        assert actual.component_index == expected.component_index
+        assert actual.viable_inside == expected.viable_inside
+        assert actual.excluded_inside == expected.excluded_inside
 
 
 def _inside(
@@ -1416,7 +1503,7 @@ def test_exact_pass_tie_keeps_the_first_pass() -> None:
 
     Notes
     -----
-    Order (2, 1) first removes (0.9, 0.3) with component 1 at 0.3 - 0.05 = 0.25; order (1, 2)
+    Order (2, 1) first removes (0.9, 0.3) with component 1 at 0.3 - 0.05 = 0.25. Order (1, 2)
     first removes (0.3, 0.9) with component 0 at 0.25. The pass rankings tie, so the first pass
     wins although the second has the smaller endpoint of the first variable.
 

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Extract level-set triangles of a gridded score with marching tetrahedra.
 
 Subdivide each grid cube, interpolate crossed edges, and order the resulting planar polygons.
@@ -6,9 +9,6 @@ The surrogate boundary plots and the solution space candidate-region plots share
 A level set contains the points where a score equals one value. In three dimensions, this
 set is a surface, called an isosurface. Marching tetrahedra splits each grid cube into
 four-corner solids and interpolates the edges that cross the level.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -93,8 +93,8 @@ def marching_tetrahedra(
         Coordinate grids, as ``numpy.meshgrid(..., indexing="ij")`` returns them. Each
         dimension has at least two nodes with distinct coordinates. A caller with a
         zero-width axis extracts the surface on a unit fraction grid and then maps the
-        vertices to physical coordinates, because a collapsed quadrilateral has no plane
-        normal for its vertex ordering.
+        vertices to physical coordinates. A collapsed quadrilateral has no plane normal for
+        its vertex ordering.
     scores : ndarray of shape (nx, ny, nz)
         Finite score at each grid node.
     level : float

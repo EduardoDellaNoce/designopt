@@ -1,17 +1,19 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Minimize a bounded scalar objective with steepest descent.
 
 The solver starts from one continuous design and returns the final design, status, counts, and
 retained transitions. It removes outward direction components at active bounds before the line
 search. Direction normalization is optional and disabled by default. Bounds can be infinite.
 
-At x_k, evaluate g_k = grad(phi)(x_k), set d_k = -pg_k, the negative projected gradient, and choose
-alpha_k by a bounded golden-section line search. The accepted point is
+At x_k, the solver evaluates g_k = grad(phi)(x_k), sets d_k = -pg_k, the negative projected
+gradient, and chooses alpha_k by a bounded golden-section line search. The accepted point is
 x_(k+1) = clip(x_k + alpha_k*d_k); a coordinate that lands within rounding of the bound ahead of
 it is placed on that bound, so the next pass finds it blocked. The negative gradient gives the
-direction of greatest local
-decrease in the Euclidean norm. Here phi is the ObjectiveEvaluator scalar, including the
-configured scalarization and constraint terms. Finite differences use probes inside the bounds.
-Caller-supplied gradients must differentiate the same scalar.
+direction of greatest local decrease in the Euclidean norm. Here phi is the ObjectiveEvaluator
+scalar, including the configured scalarization and constraint terms. Finite differences use
+probes inside the bounds. Caller-supplied gradients must differentiate the same scalar.
 
 Stationarity requires no first-order decrease along directions permitted by the bounds. After
 every gradient evaluation, before the line search, the solver measures the infinity norm of the
@@ -20,14 +22,15 @@ when the norm is at most gradient_tolerance * max(1, ||pg_0||_inf), with pg_0 at
 design. The default stopping test measures absolute objective change and does not establish
 stationarity. When it fires, the next pass computes the gradient at the accepted design: the
 stationarity test then gives CONVERGED, otherwise STALLED, which is not a success. This pass runs
-also after the last permitted iteration. If the line search rejects its step, the solver keeps the
-current design and reports NO_FEASIBLE_STEP. If an accepted step cannot change the stored
-coordinates, the solver reports NO_REPRESENTABLE_PROGRESS instead of convergence. When the
-evaluation budget denies a callback batch, the solver returns the last accepted design with
-MAX_EVALUATIONS. Each retained record stores the starting gradient and direction, followed by the
-accepted point and scalar value. The value of an accepted point is the line-search trial at
-exactly that point when one exists. LocalOptions and GradientIteration define the shared controls
-and record fields.
+also after the last permitted iteration.
+
+If the line search rejects its step, the solver keeps the current design and reports
+NO_FEASIBLE_STEP. If an accepted step cannot change the stored coordinates, the solver reports
+NO_REPRESENTABLE_PROGRESS instead of convergence. When the evaluation budget denies a callback
+batch, the solver returns the last accepted design with MAX_EVALUATIONS. Each retained record
+stores the starting gradient and direction, followed by the accepted point and scalar value. The
+value of an accepted point is the line-search trial at exactly that point when one exists.
+LocalOptions and GradientIteration define the shared controls and record fields.
 
 Examples
 --------
@@ -47,8 +50,7 @@ True
 >>> np.allclose(first.gradient, [-2.0], atol=1e-5)
 True
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -99,8 +101,8 @@ def steepest_descent(
 ) -> GradientOptimizationResult:
     """Minimize a bounded problem using steepest descent.
 
-    Use one initial continuous design; bounds can be finite or outward infinite. After each
-    gradient evaluation the solver tests stationarity first: CONVERGED when the projected
+    The method uses one initial continuous design; bounds can be finite or outward infinite.
+    After each gradient evaluation the solver tests stationarity first: CONVERGED when the projected
     gradient norm is at most ``options.gradient_tolerance * max(1, ||pg_0||_inf)``. Otherwise
     the line search uses the projected negative gradient. The default stop rule compares
     successive evaluator scalar values, which include configured objective and constraint terms.
@@ -115,8 +117,7 @@ def steepest_descent(
     The projected gradient, the gradient with blocked components zero, measures the
     first-order descent that the bounds still permit; its infinity norm is zero at a
     first-order stationary point. Testing it before every search is the textbook first-order
-    stopping test (Nocedal and Wright) and costs no extra
-    gradient.
+    stopping test (Nocedal and Wright) and costs no extra gradient.
 
     Parameters
     ----------
@@ -127,20 +128,20 @@ def steepest_descent(
         controls; :class:`LocalOptions` defaults are used when omitted.
     line_search : LineSearch | None
         Optional ``(scalar, point, direction, maximum_step) -> LineSearchResult``
-        callback. Treat point and direction as read-only design vectors.
-        Return a finite step_size within ``[0, maximum_step]``; ``maximum_step`` is infinite on
-        an unbounded ray. ``converged=True`` accepts the step. ``converged=False`` rejects it:
+        callback. The callback must treat point and direction as read-only design vectors.
+        It returns a finite step_size within ``[0, maximum_step]``; ``maximum_step`` is infinite
+        on an unbounded ray. ``converged=True`` accepts the step. ``converged=False`` rejects it:
         the solver keeps the current design and stops with NO_FEASIBLE_STEP.
     gradient_function : GradientFunction | None
         Optional ``(scalar, copied_point) -> gradient`` callback.
-        Differentiate the complete evaluator scalar, including configured
-        scalarization and constraint terms. Return one finite real component
-        per design variable; the result is flattened to shape ``(n_variables,)``.
-        If omitted, use bound-aware finite differences.
+        The callback differentiates the complete evaluator scalar, including configured
+        scalarization and constraint terms. It returns one finite real component
+        per design variable; the method flattens the result to shape ``(n_variables,)``.
+        If omitted, the method uses bound-aware finite differences.
     convergence_function : ConvergenceFunction | None
         Optional ``(previous_value, next_value, iteration) -> bool`` callback that replaces
         the objective-change rule. Values are consecutive evaluator scalars; iteration starts
-        at one. Return true to request a stop. The stationarity test of the next pass then
+        at one. A true return value requests a stop. The stationarity test of the next pass then
         decides between CONVERGED and STALLED. The final feasibility check can override that
         decision.
 

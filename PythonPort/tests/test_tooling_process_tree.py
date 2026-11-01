@@ -1,8 +1,7 @@
-"""Check that an owned process tree is killed on every exit path of its block.
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
-"""
+"""Check that an owned process tree is killed on every exit path of its block."""
 
 from __future__ import annotations
 

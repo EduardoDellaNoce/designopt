@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check golden-section and backtracking line searches against analytic line minima.
 
 Controlled quadratics give known minimizers along a line and known curvature at several scales.
@@ -5,9 +8,6 @@ Each trace must pair every evaluated trial design with its recorded objective.
 A failed search must return the evaluated start, not an unevaluated or worsening step.
 Both searches start at the absolute first trial ``initial_step``; both can keep their trials,
 and backtracking also its derivative probes, inside a box.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

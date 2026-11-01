@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check nearest-sample selection, its displayed quantities, and its independent storage.
 
 A click selects the nearest current sample in normalized coordinates. The status text shows
 the clicked projection coordinates and their quantities with physical units, or dimensionless
 deficits for normalized evaluators. Selection never evaluates the model again, and it is
 suppressed while the displayed samples are stale or being replaced.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from dataclasses import replace
 from threading import Event
 
 import numpy as np
+import pytest
 from matplotlib.backend_bases import KeyEvent, MouseEvent
 from xray_domains import (
     mixed_unit_domain,
@@ -27,6 +28,63 @@ from designopt.core import DesignEvaluation
 from designopt.core.geometry import Box
 from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain
 from designopt.xray import XRayRenderPolicy, create_xray_gui
+
+
+@pytest.mark.parametrize(
+    ("physical", "rejected", "expected_physical"),
+    [
+        (None, False, "not required"),
+        (-1.0, False, "feasible"),
+        (1.0, False, "infeasible"),
+        (-1.0, True, "unavailable"),
+    ],
+)
+def test_selection_separates_model_response_from_physical_feasibility(
+    physical: float | None, rejected: bool, expected_physical: str
+) -> None:
+    """Selected cached deficits distinguish model rejection from physical requirements.
+
+    Parameters select one physical deficit or no requirement, and a model rejection flag.
+    The test returns None. It protects the separate physical classification and prevents a
+    rejected model response from appearing physically feasible.
+    """
+
+    class StateEvaluator:
+        """Supply constant deficits with independently controlled physical feasibility."""
+
+        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+            """Return three performance columns and zero or one physical deficit column.
+
+            Finite sample rows determine the output row count. A rejected response has a
+            positive infinite performance deficit. Other performance deficits equal -1.
+            """
+            performance = np.full((len(samples), 3), -1.0)
+            if rejected:
+                performance[:, 0] = np.inf
+            physical_deficit = (
+                np.empty((len(samples), 0))
+                if physical is None
+                else np.full((len(samples), 1), physical)
+            )
+            return DesignEvaluation(performance, physical_deficit)
+
+    domain = _selection_domain(normalized=True)
+    domain.evaluator = StateEvaluator()
+    controller = create_xray_gui(domain, show=False, render_policy=XRayRenderPolicy(render_dpi=40))
+    try:
+        assert controller.select_nearest((1, 2), 12.5, 125) is not None
+        displayed = " ".join(artist.get_text() for artist in controller.figure.texts)
+        expected_response = "rejected" if rejected else "available"
+        assert f"Model response: {expected_response}" in displayed
+        assert f"Physical feasibility: {expected_physical}" in displayed
+        controller.refresh()
+        assert controller.runtime.selected_values is None
+        assert not controller.runtime.selected_quantities
+        displayed = " ".join(artist.get_text() for artist in controller.figure.texts)
+        assert "Model response:" not in displayed
+        assert "Physical feasibility:" not in displayed
+    finally:
+        controller.close()
 
 
 def _selection_samples(box: Box, count: int, rng: np.random.Generator) -> np.ndarray:
@@ -92,7 +150,7 @@ class _SelectionDeficits:
     """
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Return normalized midpoint deficits and a zero-column physical-feasibility array.
+        """Return normalized midpoint deficits and a zero-column physical feasibility array.
 
         Parameters
         ----------
@@ -103,7 +161,7 @@ class _SelectionDeficits:
         Returns
         -------
         DesignEvaluation
-            Three dimensionless deficit columns and a zero-column physical-feasibility
+            Three dimensionless deficit columns and a zero-column physical feasibility
             array.
 
         Notes
@@ -132,8 +190,7 @@ def _selection_domain(*, normalized: bool = False) -> XRayDomain:
     Notes
     -----
     Raw functions produce physical measures. An evaluate method supplies normalized
-    deficits. Keep the same quantity metadata in both modes to detect physical-unit labels
-    on deficits.
+    deficits. Both modes keep the same quantity metadata.
 
     Both modes share unit metadata so tests can detect physical units incorrectly attached
     to dimensionless deficits.

@@ -1,17 +1,18 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Tutorial 09: search separate candidate regions for two groups of design variables.
 
 Solution Space Optimization (SSO) evaluates the combined designs while retaining each
 component's geometry. The combined designs are all combinations of one value from each
 component region: their Cartesian product.
 The exact acceptable intervals ``[-1, 1]`` and ``[-0.5, 0.5]`` are the analytic reference.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 from typing import cast
@@ -19,7 +20,9 @@ from typing import cast
 import numpy as np
 from matplotlib.figure import Figure
 
+from designopt.core.arrays import FloatArray
 from designopt.core.geometry import Box
+from designopt.core.io import RunArchive
 from designopt.sso import (
     CandidateRegion,
     ComponentLayout,
@@ -45,8 +48,9 @@ def sampled_purity(
 ) -> float:
     """Return the fraction of sampled combined designs that meet both requirements.
 
-    Draw ``number_samples`` values uniformly from each component region, pair them into
-    combined designs ``[x0, x1]``, and test ``x0**2 <= 1`` and ``x1**2 <= 0.25`` directly.
+    The function draws ``number_samples`` values uniformly from each component region, pairs
+    them into combined designs ``[x0, x1]``, and tests ``x0**2 <= 1`` and ``x1**2 <= 0.25``
+    directly.
 
     Parameters
     ----------
@@ -97,22 +101,40 @@ def sampled_purity(
     return float(np.mean((designs[:, 0] ** 2 <= 1.0) & (designs[:, 1] ** 2 <= 0.25)))
 
 
-def run(*, figure_path: str | Path | None = None) -> ComponentOptimizationResult:
+def run(
+    *,
+    options: ComponentSsoOptions | None = None,
+    rng: np.random.Generator | int | None = 19,
+    figure_path: str | Path | None = None,
+    results_folder: str | Path | None = None,
+) -> ComponentOptimizationResult:
     """Return two component regions for a system with separable squared-variable measures.
 
-    Require ``x[0] ** 2`` no greater than one and ``x[1] ** 2`` no greater than 0.25.
+    The requirements are ``x[0] ** 2 <= 1`` and ``x[1] ** 2 <= 0.25``.
     ComponentLayout places each variable in its own group.
     Solution Space Optimization (SSO) assesses the combined designs while each region uses its
     own trimming geometry.
     Factories initialize those geometries from local seed boxes.
-    The random generator starts from the fixed seed 19, so every run gives the same regions.
+    The default generator starts from seed 19, so default runs give the same regions.
 
     Parameters
     ----------
+    results_folder : str or pathlib.Path, optional
+        Parent of a new timestamped run folder with a console log. No files are
+        written by this option when omitted. Source files are never copied.
+    options : ComponentSsoOptions, optional
+        Component factories, search limits, sampling policy, and saved diagnostics.
+        Omitted compares planar trimming and corner removal with 100 samples and eight
+        iterations, split into five exploration iterations and three consolidation iterations.
+        A supplied factory list must match the two one-variable component groups.
+    rng : numpy.random.Generator, int, or None, default=19
+        Random generator, integer seed, or None for fresh entropy. A supplied generator
+        advances directly. NumPy's global random state stays unchanged.
     figure_path : str or pathlib.Path, optional
         Save a Portable Network Graphics (PNG) figure at this path. It shows each component
         region (the library view ``plot_region``) over its exact acceptable interval.
-        Omitted draws no figure. The figure is cleared after saving, also after an error.
+        Omitted draws no figure unless results_folder is set.
+        The figure is cleared after saving, also after an error.
 
     Returns
     -------
@@ -136,47 +158,83 @@ def run(*, figure_path: str | Path | None = None) -> ComponentOptimizationResult
     Compare the region measures with the analytic interval lengths 2 and 1, and check the
     combined designs with :func:`sampled_purity`.
     """
-    evaluator = MappingEvaluator(
-        lambda designs: np.column_stack((designs[:, 0] ** 2, designs[:, 1] ** 2)),
-        performance_upper=np.array([1.0, 0.25]),
-    )
-    domain = Box(np.array([-2.0, -1.0]), np.array([2.0, 1.0]))
-    layout = ComponentLayout((np.array([0]), np.array([1])), dimension=2)
-    options = ComponentSsoOptions(
-        candidate_factories=(
-            partial(PlanarRegion, trimming_options=PlanarTrimmingOptions(trimming_slack=0.5)),
-            CornerRemovalRegion,
-        ),
-        number_samples=100,
-        maximum_iterations=8,
-        maximum_exploration_iterations=5,
-        maximum_consolidation_iterations=3,
-    )
-    result = optimize_components(
-        evaluator,
-        np.array([0.0, 0.0]),
-        domain,
-        layout,
-        options=options,
-        rng=np.random.default_rng(19),
-    )
-    if figure_path is not None:
-        figure = Figure(figsize=(6.0, 3.0))
-        try:
-            axes = figure.subplots()
-            for level, (item, (lower, upper)) in enumerate(
-                zip(result.candidate_regions, ANALYTIC_INTERVALS, strict=True)
-            ):
-                axes.plot([lower, upper], [level, level], color="tab:gray", linewidth=8, alpha=0.4)
-                plot_region(axes, cast(CandidateRegion, item), y_value=float(level))
-            axes.set_yticks([0, 1], ["x[0]", "x[1]"])
-            axes.set_ylim(-0.5, 1.5)
-            axes.set_xlabel("Component value")
-            axes.set_title("Component regions (black) over exact intervals (gray)")
-            figure.savefig(figure_path, dpi=150)
-        finally:
-            figure.clear()
-    return result
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("tutorial_09_component_solution_space", results_folder=Path(results_folder))
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}", flush=True)
+            if figure_path is None:
+                assert archive.path is not None
+                figure_path = archive.path / "figure.png"
+
+        def component_measures(designs: FloatArray) -> FloatArray:
+            """Return [x0**2, x1**2] as an (n_samples, 2) performance matrix.
+
+            Parameters
+            ----------
+            designs : FloatArray
+                Finite real design matrix of shape (n_samples, 2), one design per row.
+
+            Returns
+            -------
+            FloatArray
+                [x0**2, x1**2] as an (n_samples, 2) performance matrix.
+
+            Notes
+            -----
+            Each response depends on one component, so the exact acceptable product has
+            separable interval bounds.
+            """
+            return np.column_stack((designs[:, 0] ** 2, designs[:, 1] ** 2))
+
+        evaluator = MappingEvaluator(
+            component_measures,
+            performance_upper=np.array([1.0, 0.25]),
+        )
+        domain = Box(np.array([-2.0, -1.0]), np.array([2.0, 1.0]))
+        layout = ComponentLayout((np.array([0]), np.array([1])), dimension=2)
+        if options is None:
+            options = ComponentSsoOptions(
+                candidate_factories=(
+                    partial(
+                        PlanarRegion, trimming_options=PlanarTrimmingOptions(trimming_slack=0.5)
+                    ),
+                    CornerRemovalRegion,
+                ),
+                number_samples=100,
+                maximum_iterations=8,
+                maximum_exploration_iterations=5,
+                maximum_consolidation_iterations=3,
+            )
+        result = optimize_components(
+            evaluator,
+            np.array([0.0, 0.0]),
+            domain,
+            layout,
+            options=options,
+            rng=np.random.default_rng(rng),
+        )
+        if figure_path is not None:
+            figure = Figure(figsize=(6.0, 3.0))
+            try:
+                axes = figure.subplots()
+                for level, (item, (lower, upper)) in enumerate(
+                    zip(result.candidate_regions, ANALYTIC_INTERVALS, strict=True)
+                ):
+                    axes.plot(
+                        [lower, upper], [level, level], color="tab:gray", linewidth=8, alpha=0.4
+                    )
+                    plot_region(axes, cast(CandidateRegion, item), y_value=float(level))
+                axes.set_yticks([0, 1], ["x[0]", "x[1]"])
+                axes.set_ylim(-0.5, 1.5)
+                axes.set_xlabel("Component value")
+                axes.set_title("Component regions (black) over exact intervals (gray)")
+                figure.savefig(figure_path, dpi=150)
+            finally:
+                figure.clear()
+        return result
 
 
 if __name__ == "__main__":

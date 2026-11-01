@@ -1,25 +1,28 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Fit a surrogate to noisy data, search a solution box, and check it on the true system.
 
-The check uses the noise-free system, so it measures the real feasibility of the box.
+The check uses the noise-free system, so it measures how many designs of the box are good.
 
 Generate reproducible measurements and cross-validate a linear fast-forward model.
-Find a feasible seed with margin from the requirement
+Find a good seed with margin from the requirement
 boundaries, then grow a box using the surrogate.
 Draw separate validation samples and evaluate the noise-free system.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
 
 from designopt.core.arrays import ImmutableArrayRecord, as_samples
 from designopt.core.geometry import Box
+from designopt.core.io import RunArchive
 from designopt.point import MappedOptimizationResult, optimize_performance_score
 from designopt.sso import (
     BoxOptimizationResult,
@@ -162,11 +165,15 @@ def run(
     sso_iterations: int = 8,
     sso_samples: int = 200,
     validation_samples: int = 5_000,
+    number_training_samples: int = 80,
+    noise_standard_deviation: float = 0.025,
+    cross_validation_folds: int = 5,
+    results_folder: str | Path | None = None,
 ) -> DataToSolutionSpaceResult:
     """Generate measurements, fit a model, search a box, and validate it independently.
 
     Cross-validate a linear surrogate and optimize a
-    feasible seed with margin from requirement limits.
+    good seed with margin from requirement limits.
     Use Solution Space Optimization (SSO) to grow a box from that seed.
     SSO is stochastic: it uses random samples and choices.
     Check new samples against the noise-free system rather than the learned surrogate.
@@ -175,6 +182,9 @@ def run(
 
     Parameters
     ----------
+    results_folder : str or pathlib.Path, optional
+        Parent of a new timestamped run folder with a console log. No files are
+        written by this option when omitted. Source files are never copied.
     rng : numpy.random.Generator, int, or None, default=4
         Source of the single random number generator (RNG) shared by data generation,
         cross-validation, SSO, and independent validation, converted once by
@@ -188,6 +198,12 @@ def run(
     validation_samples : int, default=5000
         Uniform samples drawn from the final candidate box for the independent
         noise-free purity estimate.
+    number_training_samples : int, default=80
+        At least four uniformly sampled design rows for fitting and cross-validation.
+    noise_standard_deviation : float, default=0.025
+        Nonnegative standard deviation of independent measurement noise.
+    cross_validation_folds : int, default=5
+        Number of held-out observation groups used to compare predictions with data.
 
     Returns
     -------
@@ -206,70 +222,81 @@ def run(
     ``rng`` sets the random-generator initial state. Monte Carlo validation estimates
     use random samples.
     """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("data_to_model_to_solution_space", results_folder=Path(results_folder))
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}", flush=True)
 
-    if isinstance(validation_samples, bool) or not isinstance(validation_samples, int):
-        raise TypeError("validation_samples must be a positive integer")
-    if validation_samples <= 0:
-        raise ValueError("validation_samples must be a positive integer")
-    generator = np.random.default_rng(rng)
-    designs, measures = training_data(rng=generator)
-    cross_validation = cross_validate(
-        LinearSurrogate,
-        designs,
-        measures,
-        data_validation_partition=5,
-        rng=generator,
-    )
-    lower_limits = np.array([0.70, 0.70])
-    upper_limits = np.array([1.30, 1.30])
-    evaluator = FastForwardEvaluator(
-        performance_model=cross_validation.model,
-        performance_lower=lower_limits,
-        performance_upper=upper_limits,
-        physical_default_deficit=-1.0,
-    )
-    design_space = Box(np.full(3, -1.0), np.full(3, 1.0))
-    optimum = optimize_performance_score(
-        evaluator,
-        np.zeros(3),
-        design_space.lower,
-        design_space.upper,
-    )
-    initial_box = Box(optimum.design, optimum.design)
-    solution_space = optimize_box(
-        evaluator,
-        initial_box,
-        design_space,
-        options=BoxSsoOptions(
-            number_samples=sso_samples,
-            maximum_iterations=sso_iterations,
-            maximum_exploration_iterations=sso_iterations // 2,
-            maximum_consolidation_iterations=sso_iterations - sso_iterations // 2,
-            logging_level="off",
-        ),
-        rng=generator,
-    )
-    # Validate with the noise-free system, not the learned surrogate: fresh uniform draws
-    # from the returned box, their accepted fraction, and its 95 percent Wilson interval.
-    true_system = MappingEvaluator(
-        noise_free_system,
-        performance_lower=lower_limits,
-        performance_upper=upper_limits,
-    )
-    validation = estimate_solution_space_purity(
-        true_system,
-        solution_space.candidate_box,
-        solution_space.candidate_box,
-        validation_samples,
-        rng=generator,
-    )
-    assert validation is not None
-    return DataToSolutionSpaceResult(
-        cross_validation,
-        optimum,
-        solution_space,
-        validation,
-    )
+        if isinstance(validation_samples, bool) or not isinstance(validation_samples, int):
+            raise TypeError("validation_samples must be a positive integer")
+        if validation_samples <= 0:
+            raise ValueError("validation_samples must be a positive integer")
+        generator = np.random.default_rng(rng)
+        designs, measures = training_data(
+            number_samples=number_training_samples,
+            noise_standard_deviation=noise_standard_deviation,
+            rng=generator,
+        )
+        cross_validation = cross_validate(
+            LinearSurrogate,
+            designs,
+            measures,
+            data_validation_partition=cross_validation_folds,
+            rng=generator,
+        )
+        lower_limits = np.array([0.70, 0.70])
+        upper_limits = np.array([1.30, 1.30])
+        evaluator = FastForwardEvaluator(
+            performance_model=cross_validation.model,
+            performance_lower=lower_limits,
+            performance_upper=upper_limits,
+            physical_default_deficit=-1.0,
+        )
+        design_space = Box(np.full(3, -1.0), np.full(3, 1.0))
+        optimum = optimize_performance_score(
+            evaluator,
+            np.zeros(3),
+            design_space.lower,
+            design_space.upper,
+        )
+        initial_box = Box(optimum.design, optimum.design)
+        solution_space = optimize_box(
+            evaluator,
+            initial_box,
+            design_space,
+            options=BoxSsoOptions(
+                number_samples=sso_samples,
+                maximum_iterations=sso_iterations,
+                maximum_exploration_iterations=sso_iterations // 2,
+                maximum_consolidation_iterations=sso_iterations - sso_iterations // 2,
+                logging_level="off",
+            ),
+            rng=generator,
+        )
+        # Validate with the noise-free system, not the learned surrogate: fresh uniform draws
+        # from the returned box, their accepted fraction, and its 95 percent Wilson interval.
+        true_system = MappingEvaluator(
+            noise_free_system,
+            performance_lower=lower_limits,
+            performance_upper=upper_limits,
+        )
+        validation = estimate_solution_space_purity(
+            true_system,
+            solution_space.candidate_box,
+            solution_space.candidate_box,
+            validation_samples,
+            rng=generator,
+        )
+        assert validation is not None
+        return DataToSolutionSpaceResult(
+            cross_validation,
+            optimum,
+            solution_space,
+            validation,
+        )
 
 
 if __name__ == "__main__":

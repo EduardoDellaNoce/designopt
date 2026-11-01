@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check coefficient recovery from callbacks and the callback linear and quadratic program solvers.
 
 Analytic polynomials give known constants, linear terms, and symmetric cross terms.
@@ -6,8 +9,7 @@ Callbacks receive bounded batches inside their domain. Reported counts include e
 Rounded probe offsets raise before a callback runs. Recovered models are finite and symmetric, or
 extraction raises; a dependence below the response resolution gives a warning.
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -226,8 +228,8 @@ def test_physical_domain_affine_and_quadratic_coefficients() -> None:
         Returns
         -------
         FloatArray
-            Numerical result ``points[:, 0] ** 2 + 2 * points[:, 0] * points[:, 1] + 3 *
-            points[:, 1] ** 2 + 4 * points[:, 0] - 5 * points[:, 1] + 6``.
+            Numerical result. The values are ``points[:, 0] ** 2 + 2 * points[:, 0] *
+            points[:, 1] + 3 * points[:, 1] ** 2 + 4 * points[:, 0] - 5 * points[:, 1] + 6``.
 
         Notes
         -----
@@ -526,8 +528,8 @@ def test_quadratic_recovery_returns_finite_symmetric_models_or_raises(
     the center value before the two probe values are added. Its value spacing exceeds the
     probe scale, so it also warns. The curvature 1e400 of (x / 1e-200)**2 is not
     representable. For 1e-250 * x1 * x2 with scales 1e-100 and 1e100, the row division of
-    the scaled entry 5e-251 by 1e100 underflows, so the two halves of the symmetric pair
-    would differ (5e-251 and 0).
+    the scaled entry 5e-251 by 1e100 underflows. The two halves of the symmetric pair
+    would then differ (5e-251 and 0).
     """
     options = CoefficientProbeOptions(scale=scale)
     if error is not None:
@@ -1109,7 +1111,7 @@ def test_low_level_validation_honors_objective_constraint_and_adapter_row_caps(
     Notes
     -----
     A one-row cap changes batching, while exact polynomial coefficients and constraint
-    channels remain unchanged.
+    callbacks remain unchanged.
     """
     bounds = Bounds([0.0], [1.0])
 
@@ -1269,8 +1271,8 @@ def _counted_wrapper(
 
         Notes
         -----
-        The captured batch-size cap bounds callback traffic. Return x + 5 or (x - 0.25)**2 and
-        increment the objective row counter.
+        The captured batch-size cap bounds callback traffic. The callback returns x + 5 or
+        (x - 0.25)**2 and increments the objective row counter.
         """
         if len(batch) > probes.batch_size:
             raise ValueError("callback row cap")

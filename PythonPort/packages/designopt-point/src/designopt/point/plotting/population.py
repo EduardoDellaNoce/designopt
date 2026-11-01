@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Draw population histories and the recorded decisions of population algorithms.
 
 Static plots show final generations. Animation frames show successive retained generations.
 Coordinate projections expose population movement. Stage plots also show the operators that produced
 each generation.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -61,9 +61,10 @@ def plot_population(
     result : PopulationOptimizationResult
         Population result providing initial/final populations and best-objective history.
     style_options : ProgressStyleOptions | None
-        Apply ``current_population`` styles to the initial population and ``final_population`` to
-        the final population. Apply ``objective_line`` styles to best-objective history. Caller
-        labels override the defaults. Omitted styles retain Matplotlib's styles.
+        The function applies ``current_population`` styles to the initial population and
+        ``final_population`` to the final population. It applies ``objective_line`` styles to
+        best-objective history. Caller labels override the defaults. Omitted styles retain
+        Matplotlib's styles.
 
     Returns
     -------
@@ -72,8 +73,8 @@ def plot_population(
 
     Notes
     -----
-    For one variable, place initial and final populations on separate horizontal rows.
-    Otherwise project the first two design coordinates.
+    For one variable, the function places initial and final populations on separate horizontal
+    rows. Otherwise it projects the first two design coordinates.
     The second panel uses recorded iteration numbers and best objective values.
     """
 
@@ -137,9 +138,9 @@ def animate_population(
 
     Notes
     -----
-    Project the first two coordinates of each retained population.
-    Convert the millisecond interval to frames per second and disable the slider.
-    Return the underlying Matplotlib animation object.
+    The function projects the first two coordinates of each retained population.
+    It converts the millisecond interval to frames per second and disables the slider.
+    It returns the underlying Matplotlib animation object.
     """
 
     if result.problem.bounds.dimension < 2:
@@ -176,9 +177,10 @@ def animate_population(
 
         Notes
         -----
-        Project one retained generation onto the first two coordinates. Update the shared scatter.
-        The record's iteration number can differ from its position in a sparse retained history.
-        Keep this callback nested because it owns this figure's scatter and selected frames.
+        The callback projects one retained generation onto the first two coordinates and updates
+        the shared scatter. The record's iteration number can differ from its position in a
+        sparse retained history. This callback stays nested because it owns this figure's
+        scatter and selected frames.
         """
         population = frames[frame].population
         scatter.set_offsets(population[:, :2])
@@ -246,7 +248,7 @@ def plot_population_progress(
     variable_names : tuple[str, ...] | None
         Optional labels for design variables.
     use_design_space_as_axis_limits : bool
-        Use problem bounds instead of observed data to set axis limits.
+        Whether to use problem bounds instead of observed data to set axis limits.
     show_grid : bool | str
         Whether to display axes grid lines.
     number_of_rows : int | None
@@ -276,11 +278,10 @@ def plot_population_progress(
     The generic view uses every ordered coordinate pair, so swapped axes receive separate panels.
 
     Differential evolution: saved donor indices and vectors show mutation. Binomial crossover
-    takes each trial coordinate from the donor or from the target, so the recombination panel
+    takes each trial coordinate from the donor or from the target. The recombination panel
     draws each target, its donor, and its saved trial vector, joined by a line from target to
-    trial. The saved coordinate mask and forced coordinates
-    hold the per-coordinate decisions. Survivor decisions distinguish retained targets from
-    accepted or rejected trials.
+    trial. The saved coordinate mask and forced coordinates hold the per-coordinate decisions.
+    Survivor decisions distinguish retained targets from accepted or rejected trials.
 
     Genetic algorithm: saved parent indices show selection. Offspring show crossover and mutation.
     Survivor evidence identifies which original and mutated candidates remain in the next
@@ -289,9 +290,10 @@ def plot_population_progress(
     Particle swarm: personal and global best positions provide the recorded attraction targets.
     Velocity arrows show the displacement information retained for that generation.
 
-    When no generation records exist, or the problem has one variable, return a static initial/final
-    population plot from ``plot_population``. That fallback uses ``current_population`` styles for
-    initial markers and ``final_population`` styles for final markers. Backgrounds prefer the saved
+    When no generation records exist, or the problem has one variable, the function returns a
+    static initial and final population plot from ``plot_population``. That fallback uses
+    ``current_population`` styles for initial markers and ``final_population`` styles for final
+    markers. Backgrounds prefer the saved
     ``result.merit_function`` and otherwise evaluate the problem objective. A merit value combines
     objectives into one scalar and applies the saved constraint penalty policy. See
     :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options`` contract.
@@ -467,9 +469,9 @@ def _current_next_panels(
 
         Notes
         -----
-        Compare the saved starting population with the generation's selected population.
-        Apply that same transition to every coordinate projection.
-        Keep this callback nested because it shares projection artists and coordinate pairs.
+        The callback compares the saved starting population with the generation's selected
+        population and applies that same transition to every coordinate projection. This
+        callback stays nested because it shares projection artists and coordinate pairs.
         """
         current = _population_start(result, frames, frame)
         following = frames[frame].population

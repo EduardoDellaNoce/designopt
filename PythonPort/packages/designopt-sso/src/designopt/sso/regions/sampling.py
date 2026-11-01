@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Generate feasible designs from component candidate regions.
 
 Uniform rejection sampling retains inside proposals and can preserve rejected rows as padding.
@@ -9,9 +12,6 @@ completed work. The proposal unit of every budget and count is one component-reg
 test.
 Supported numeric domain: ordinary engineering magnitudes in double precision, with plain
 formulas. The package README section "Supported numeric domain" lists the errors outside it.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -131,7 +131,34 @@ class SamplingLimitError(RuntimeError):
         limit: str,
         component: int | None = None,
     ) -> None:
-        """Keep the message and the completed-work counts listed in the class parameters."""
+        """Keep the message and the completed-work counts listed in the class parameters.
+
+        Parameters
+        ----------
+        message : str
+            Description of the exhausted sampling budget.
+        attempted_count : int
+            Completed component-region membership tests before stopping.
+        batches : int
+            Completed proposal batches.
+        accepted_count : int
+            Accepted complete-design rows, or local rows for the stopped component.
+        requested_count : int
+            Number of rows requested from the sampler.
+        limit : str
+            Exhausted control: maximum_evaluations, maximum_evaluations_per_component,
+            or maximum_batches.
+        component : int or None, default=None
+            Zero-based stopped component for independent sampling, or None for
+            complete-design sampling.
+
+        Returns
+        -------
+        None
+            The constructor returns no value. It stores the supplied counts and reason
+            unchanged. The sampler owns their consistency; constructing this error does not
+            run sampling.
+        """
         super().__init__(message)
         self.attempted_count = attempted_count
         self.batches = batches
@@ -205,17 +232,31 @@ class SamplingControls:
     -----
     Component SSO applies one pre-check to every sampler. It stops with ``work-limit``
     before the sampler call when ``number_samples * n_components`` exceeds
-    ``maximum_evaluations``. Both rejection samplers need at least that many membership tests:
-    each accepted complete design passed one test per component, and independent sampling
-    accepts ``number_samples`` local rows in every component. The rule does not depend on how
-    the sampler is wrapped.
+    ``maximum_evaluations``. Both rejection samplers need at least that many membership tests.
+    Each accepted complete design passed one test per component. Independent sampling accepts
+    ``number_samples`` local rows in every component. The rule does not depend on how the
+    sampler is wrapped.
     """
 
     maximum_evaluations: int | None = None
     maximum_padding: int | None = None
 
     def __post_init__(self) -> None:
-        """Require each cap to be an integer in its documented range or None."""
+        """Require each cap to be an integer in its documented range or None.
+
+        No call-time inputs.
+
+        The method reads ``maximum_evaluations`` and ``maximum_padding`` from this record.
+        A supplied evaluation cap is a positive integer; a supplied padding cap is a
+        nonnegative integer. None leaves that cap disabled. The method normalizes valid
+        values to integers. Construction neither generates proposals nor consumes these
+        budgets.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         for name, minimum in (("maximum_evaluations", 1), ("maximum_padding", 0)):
             value = getattr(self, name)
             if value is not None:
@@ -340,8 +381,12 @@ def _sample_from_method(
     -----
     Proposal validation protects layout assembly before any membership classification.
     The sampler's distribution remains the caller's scientific choice.
+    The built-in uniform sampler without options constructs the required shape and bounds
+    directly, so it needs no repeated output scan. Custom samplers retain every check.
     """
 
+    if sampler is _sample_uniform and not options:
+        return _sample_uniform(box, number_samples, rng)
     points = as_float_array(sampler(box, number_samples, rng, **options), name="sampler samples")
     if points.shape != (number_samples, box.dimension) or not np.all(np.isfinite(points)):
         raise ValueError("sampler must return finite samples with the requested shape")
@@ -365,8 +410,8 @@ def sample_all_feasible(
 ) -> SamplingResult:
     """Rejection-sample complete designs feasible in every component region.
 
-    Draw proposals from component boxes and keep only designs inside every component region. This is
-    rejection sampling.
+    The function draws proposals from component boxes and keeps only designs inside every
+    component region. This is rejection sampling.
     With uniform proposals, conditioning on acceptance gives a uniform distribution over the
     retained region.
 
@@ -1163,9 +1208,10 @@ def _region_chord(
 
     Notes
     -----
-    First find each box-ray endpoint. If it is outside, bisect between it and the inside seed.
-    Keep the inside half after each membership query. For a nonconvex region, this search does not
-    enumerate every disconnected interval on the line. Each sampled proposal is checked again.
+    The search first finds each box-ray endpoint. If the endpoint is outside, it bisects
+    between the endpoint and the inside seed. It keeps the inside half after each membership
+    query. For a nonconvex region, this search does not enumerate every disconnected interval
+    on the line. Each sampled proposal is checked again.
     """
     if not np.any(direction) or np.any(~np.isfinite(direction)):
         raise ValueError("direction must be finite and nonzero")

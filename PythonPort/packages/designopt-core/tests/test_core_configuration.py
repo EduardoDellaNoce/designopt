@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check configuration capture, provenance status, and configuration cloning.
 
 Small models declare the inputs that control their responses. Each test changes a declared or
 undeclared input and checks whether the status claims only what the capture can establish.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -137,19 +137,39 @@ class _Override(CallableMapping):
 
 @dataclass(frozen=True)
 class _ModeA:
+    """Store an integer coefficient in the first concrete configuration-record class.
+
+    Parameters
+    ----------
+    coefficient : int
+        Controlled value shared with ``_ModeB`` to isolate class identity from field equality.
+    """
+
     coefficient: int
 
 
 @dataclass(frozen=True)
 class _ModeB:
+    """Store an integer coefficient in a second concrete configuration-record class.
+
+    Parameters
+    ----------
+    coefficient : int
+        Controlled value equal to ``_ModeA``'s value, while its record class remains distinct.
+    """
+
     coefficient: int
 
 
 class _NumericMode(IntEnum):
+    """Define an integer-valued mode whose enum class differs from an ordinary integer."""
+
     ACTIVE = 1
 
 
 class _TextMode(StrEnum):
+    """Define a text-valued mode whose enum class differs from an ordinary string."""
+
     ACTIVE = "active"
 
 
@@ -411,6 +431,14 @@ def test_recreated_frozen_class_invalidates_a_type_dependent_response() -> None:
 
         @dataclass(frozen=True)
         class Mode:
+            """Store a coefficient in a newly created concrete class for each factory call.
+
+            Parameters
+            ----------
+            coefficient : int
+                Controlled equal value. Recreating the class must still change its identity.
+            """
+
             coefficient: int
 
         return Mode
@@ -551,6 +579,8 @@ def test_signed_nan_change_invalidates_a_declared_response(
     """
 
     class Model:
+        """Declare a signed-NaN input and expose its sign through a scalar response."""
+
         def __init__(self) -> None:
             """Initialize a positive signed NaN using the captured scalar constructor.
 
@@ -629,6 +659,8 @@ def test_nan_payload_change_invalidates_declared_binary_response_inputs() -> Non
     """
 
     class Model:
+        """Declare a float32 NaN input whose payload bits determine the scalar response."""
+
         def __init__(self) -> None:
             """Initialize a float32 NaN with the controlled payload bit pattern.
 
@@ -707,15 +739,23 @@ def test_undeclared_scalar_and_container_state_remains_unverifiable() -> None:
     """
 
     class Scalar(int):
+        """Attach undeclared state to an integer subclass for configuration-capture checks."""
+
         pass
 
     class Container(list):
+        """Attach undeclared state to a list subclass for configuration-capture checks."""
+
         pass
 
     class NumpyScalar(np.float64):
+        """Attach undeclared state to a NumPy scalar subclass for capture checks."""
+
         pass
 
     class NumpyArray(np.ndarray):
+        """Attach undeclared state to a NumPy array subclass for capture checks."""
+
         pass
 
     values = (
@@ -753,6 +793,8 @@ def test_declared_scalar_subclass_state_can_be_verified() -> None:
     """
 
     class Scalar(int):
+        """Declare both an integer base value and its additional offset as configuration."""
+
         def configuration_snapshot(self) -> tuple[dict[str, int | float], bool]:
             """Declare the scalar's base value and additional offset attribute.
 
@@ -798,6 +840,8 @@ def test_declared_mapping_key_with_unhashable_description_remains_unverifiable()
     """
 
     class Scalar(int):
+        """Supply an unhashable declared capture when used as a configuration mapping key."""
+
         def configuration_snapshot(self) -> tuple[dict[str, int], bool]:
             """Describe a scalar key with an intentionally unhashable mapping.
 
@@ -838,6 +882,8 @@ def test_unknown_runtime_state_is_not_a_known_input_change() -> None:
     """
 
     class Counter:
+        """Count calls without declaring inputs, so capture cannot certify its hidden state."""
+
         def __init__(self) -> None:
             """Initialize a runtime-only call counter.
 
@@ -1078,8 +1124,9 @@ def test_clone_keeps_the_response_and_captured_inputs_of_parameter_containers(
     -----
     Each container gives the gain 20, so the design x = 1 has the response 20.
 
-    A clone that rebuilt the dictionary subclass as a plain dictionary would return 2, also when the
-    subclass is an element of an object array or of a structured-array field. A plain tuple has no
+    A clone that rebuilt the dictionary subclass as a plain dictionary would return 2. The same
+    holds when the subclass is an element of an object array or of a structured-array field. A
+    plain tuple has no
     ``gain`` field. A capture of the clone must equal a capture of the original, so a result
     computed on the clone is not reported as stale.
 
@@ -1116,6 +1163,8 @@ def test_clone_rejects_a_different_model_class() -> None:
     """
 
     class BadClone(_Parameter):
+        """Return a base-class clone to exercise rejection of lost concrete model behavior."""
+
         def clone_configuration(self) -> _Parameter:
             """Return an intentionally invalid base-class replacement for a subclass clone.
 

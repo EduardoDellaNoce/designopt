@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test top-down active learning, its mapping facade, and its candidate strategies.
 
 A coordinate model predicts each response equal to its design coordinate, so limit and
 exploration regions have analytic members. Controlled strategies, samplers, and mappings
 expose selected designs, forwarded options, and retained evaluation results.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from designopt.surrogate import (
     Prediction,
     SnapshotMode,
     TopDownActiveLearningResult,
-    gaussian_misclassification_acquisition,
+    gaussian_straddle_acquisition,
     sample_limit_random,
     train_top_down,
     train_top_down_mapping,
@@ -477,7 +477,7 @@ def test_top_down_trains_on_finite_rows_and_records_a_rejected_design() -> None:
     The response is 1 + 2x, except +Inf at the rejected design 0.6. The round evaluates 0.3 and 0.6.
     The linear model update leaves the rejected row out, so the training data hold 0, 1, and 0.3.
     The round record and the ledger keep the rejected design with its raw +Inf response. The fit
-    response and drops the row from the fit.
+    drops that row.
 
     Regression: Prevent rejected new designs from entering regression fits or disappearing from
     raw records and the ledger.
@@ -880,6 +880,8 @@ def test_limit_strategy_selected_output_preserves_named_latent_uncertainty() -> 
     """
 
     class DecreasingUncertainty(CoordinateSurrogate):
+        """Return the first coordinate as mean and one minus it as latent deviation."""
+
         def predict(self, designs: FloatArray) -> Prediction:
             """Return mean x and latent deviation 1 - x.
 
@@ -898,10 +900,8 @@ def test_limit_strategy_selected_output_preserves_named_latent_uncertainty() -> 
     strategy = LimitCandidateStrategy(
         number_candidates=2,
         sampler=lambda box, count, rng: np.array([[0.25], [0.75]]),
-        acquisition_function=lambda prediction, lower, upper, factor: (
-            gaussian_misclassification_acquisition(
-                prediction, lower, upper, 1.0, uncertainty_kind="latent"
-            )
+        acquisition_function=lambda prediction, lower, upper, factor: gaussian_straddle_acquisition(
+            prediction, lower, upper, 1.0, uncertainty_kind="latent"
         ),
     )
     model = DecreasingUncertainty().fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]]))
@@ -964,10 +964,8 @@ def test_direct_candidate_strategies_request_latent_gp_acquisition_quantity() ->
     limit = LimitCandidateStrategy(
         sampler=lambda box, count, rng: starts,
         number_candidates=2,
-        acquisition_function=lambda prediction, lower, upper, factor: (
-            gaussian_misclassification_acquisition(
-                prediction, lower, upper, factor, uncertainty_kind="latent"
-            )
+        acquisition_function=lambda prediction, lower, upper, factor: gaussian_straddle_acquisition(
+            prediction, lower, upper, factor, uncertainty_kind="latent"
         ),
     )
     assert np.all(request.design_space.classify(limit(request).designs)[0])
@@ -1027,6 +1025,10 @@ def test_point_model_exploration_selects_analytic_maximin_design_from_large_pool
     """
 
     class PointSurrogate(CoordinateSurrogate):
+        """Reuse coordinate means without uncertainty to test rejection of uncertainty-only
+        strategies.
+        """
+
         def predict(self, designs: FloatArray) -> Prediction:
             """Return the coordinate prediction without a standard-deviation capability.
 
@@ -1339,7 +1341,7 @@ def test_top_down_mapping_facade_initializes_forwards_options_and_traces_mapping
 
     Notes
     -----
-    Regression: Prevent mapping initialization from losing selected channels, option precedence, or
+    Regression: Prevent mapping initialization from losing selected measures, option precedence, or
     trace metadata.
     """
     mapping = RecordingMapping()
@@ -1477,7 +1479,7 @@ def test_top_down_mapping_facade_initializes_forwards_options_and_traces_mapping
     assert_allclose(result.measures, [[0.6], [0.5]])
     assert result.measure_choice == "physical-feasibility"
     assert result.model_type == "point-prediction"
-    assert result.iterations[0].mapping_metadata == {"designs": [[0.5]]}
+    assert result.iterations[0].response_metadata == {"designs": [[0.5]]}
     assert_allclose(result.iterations[0].performance, [[0.5]], rtol=1e-12, atol=1e-12)
 
 
@@ -1494,8 +1496,8 @@ def test_point_prediction_route_with_its_default_model_fits_the_limit_contour() 
     Notes
     -----
     The route uses its default model, a cascade-forward network with 10 hidden units, and its
-    default 10 initial designs and 30 rounds. The test pins 1000 candidates per route, the pool with
-    which the tolerance was calibrated, so it stays fast; the default pool of one million
+    default 10 initial designs and 30 rounds. The test pins 1000 candidates per route, the pool
+    with which the tolerance was calibrated, so it stays fast. The default pool of one million
     candidates resolves the boundary more finely but costs more. With these settings, the contour
     error of seeds 0 to 5 stays below 0.04 at both the minimum and the locked dependency versions. A
     smaller network or fewer rounds missed the tolerance for some seeds at the minimum versions. The
@@ -1659,7 +1661,7 @@ def test_top_down_mapping_deduplicates_all_sampling_batches() -> None:
     Notes
     -----
     Regression: Prevent overlapping regional batches from evaluating duplicate designs or
-    misaligning mapping channels.
+    misaligning mapping measures.
     """
     mapping = RecordingMapping()
 

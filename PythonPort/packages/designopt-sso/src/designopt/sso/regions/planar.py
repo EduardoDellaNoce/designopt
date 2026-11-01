@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Represent candidate regions with a design box and planar cuts.
 
 Membership requires each point to satisfy every retained half-space and the applicable bounds.
@@ -8,9 +11,6 @@ Trimming proposals construct candidate planes and their removal masks from label
 Planar, bounding-box, and convex-hull regions use these proposals.
 Supported numeric domain: ordinary engineering magnitudes in double precision, with plain
 formulas. The package README section "Supported numeric domain" lists the errors outside it.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -128,7 +128,20 @@ class PlanarCut(ImmutableArrayRecord):
     normalization: FloatArray
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data.
+
+        No call-time inputs.
+
+        The method reads ``anchor``, ``inward_normal``, and ``normalization`` from the cut.
+        All are equal-width nonempty finite vectors and the normal is nonzero. The method
+        replaces zero normalization entries by one. The scaled normal must remain finite and
+        nonzero, so the half-space direction remains representable in double precision.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         anchor = as_vector(self.anchor, name="anchor")
         normal = as_vector(self.inward_normal, name="inward_normal")
         normalization = as_vector(self.normalization, name="normalization")
@@ -182,6 +195,8 @@ class PlanarCut(ImmutableArrayRecord):
     def direction(self) -> FloatArray:
         """Return the scaled inward direction used by the half-space test.
 
+        No call-time inputs.
+
         Returns
         -------
         FloatArray
@@ -194,6 +209,8 @@ class PlanarCut(ImmutableArrayRecord):
     @property
     def threshold(self) -> float:
         """Return the threshold in ``point @ direction >= threshold`` form.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -216,9 +233,10 @@ def prune_planar_cuts(
 
     First, half-spaces with exactly equal unit normals are compared directly: of such a
     group, only the strictest one, with the largest threshold, stays. When ``detailed`` is true,
-    each remaining half-space must then show that it is needed: some point of the bounds
-    satisfies every other remaining half-space and has a projection below this one's threshold
-    plus ``redundancy_margin``. A point with this property is a non-redundancy witness. A
+    each remaining half-space must then show that it is needed. This needs some point of the
+    bounds that satisfies every other remaining half-space and has a projection below this
+    one's threshold plus ``redundancy_margin``. A point with this property is a
+    non-redundancy witness. A
     supplied witness that still has the property keeps its cut directly. Otherwise a bounded
     linear program searches for a witness. If no witness exists, the half-space is redundant by
     at least the margin and is removed.
@@ -246,8 +264,8 @@ def prune_planar_cuts(
     cuts : tuple of PlanarCut
         Nonzero, nondominated cuts in stable input-derived order.
     witnesses : tuple of FloatArray or None
-        One entry per returned cut. After a detailed check, an array is a design point that
-        satisfies every other returned cut and whose projection on its own unit normal is
+        One entry per returned cut. After a detailed check, an array is a design point. It
+        satisfies every other returned cut. Its projection on its own unit normal is
         below its threshold plus ``redundancy_margin``. None means that no witness is known:
         the check failed or had no other cut to compare. Without a detailed check, the
         supplied entries are returned unchecked.
@@ -262,7 +280,7 @@ def prune_planar_cuts(
     -----
     Unit-box projection separates physical units from the comparison thresholds. Each cut
     ``x @ w >= a @ w`` becomes ``m @ u >= t`` with ``u = (x - lower) / widths`` and
-    ``m = widths * w``; division by ``|m|`` gives its unit normal and threshold. The unit normal
+    ``m = widths * w``. Division by ``|m|`` gives its unit normal and threshold. The unit normal
     comes from ``m`` alone, so cuts with equal coefficients, such as one cut moved to other
     anchors, get bitwise-equal unit normals. Only that exact equality groups cuts without a
     linear program: two cuts with equal normals keep the set of the stricter one exactly.
@@ -270,8 +288,8 @@ def prune_planar_cuts(
     necessary part of the region.
 
     A redundancy step must not change the represented set. Keeping a cut is always safe,
-    because a redundant cut excludes no point. Every tolerance therefore lies on the keep side:
-    detailed checks minimize each retained projection over the other bounded half-spaces, and a
+    because a redundant cut excludes no point. Every tolerance therefore lies on the keep side.
+    Detailed checks minimize each retained projection over the other bounded half-spaces. A
     successful minimum of at least the threshold plus the margin removes the cut. A smaller
     minimum keeps the cut, and its minimizer becomes the witness. Failed solves retain the cut
     without a witness.
@@ -395,7 +413,8 @@ class PlanarRegion(ImmutableArrayRecord):
     definition : RegionDefinition | None
         Retained region data. ``None`` means the region has not been generated.
     tolerance : float | None
-        Nonnegative numerical tolerance. If ``None``, use a default based on the numeric scale.
+        Nonnegative numerical tolerance. If ``None``, the region uses a default based on the
+        numeric scale.
         Proposals replay their removal masks with this membership tolerance.
     measure_samples : int | None
         Monte Carlo row count; ``None`` uses the configured factor times evidence rows.
@@ -409,9 +428,8 @@ class PlanarRegion(ImmutableArrayRecord):
         widths before Euclidean normalization.
     check_redundant_trimming_growth : bool
         If true, remove cuts with exactly equal unit normals, keeping the strictest, after
-        moving them during :meth:`expanded`.
-        Growth runs no detailed linear-program check, and the pruning event counts toward
-        ``check_redundancy_cadence``.
+        moving them during :meth:`expanded`. Growth runs no detailed linear-program check and
+        does not advance the check cadence.
     check_redundant_trimming_update : bool
         If true, honor ``prune_redundant`` during :meth:`updated`; if false,
         append cuts without update-time redundancy pruning.
@@ -422,14 +440,15 @@ class PlanarRegion(ImmutableArrayRecord):
         If true, remove duplicate evidence rows after merging an update with
         prior samples and cut anchors.
     check_redundancy_cadence : int
-        Number of pruning events between detailed-check opportunities, default one: every
-        update that adds cuts runs the detailed check. A pruning event is an
-        update or a pruning growth step of a region with at least two cuts. The counter resets
-        at each opportunity. A larger cadence saves linear programs.
+        Number of cut-adding updates between detailed-check opportunities, default five.
+        An update counts when the region has at least two cuts before equal-normal pruning.
+        Evidence refreshes and growth steps do not count. A larger cadence saves linear programs.
         Between checks, the region can then keep cuts that later cuts made redundant. Such a cut
-        excludes no point, but its anchor still joins later evidence, and growth moves it with
-        the other cuts, so a larger cadence can change later iterations. The stored witnesses
-        make the default cheap: a check usually solves linear programs only for the new cut.
+        excludes no point. Its anchor still joins later evidence, and growth moves it with
+        the other cuts. A larger cadence can therefore change later iterations and final region
+        quality. A cadence of one gives the earlier, more thorough policy. The default of
+        five is a time choice; no measurement in this package shows that it keeps the region
+        quality of a cadence of one.
     perform_detailed_redundancy_check : bool
         If true, run bounded half-space redundancy pruning after the cheap equal-normal check,
         at a cadence opportunity of an update that adds cuts. New cuts can make earlier cuts
@@ -442,29 +461,40 @@ class PlanarRegion(ImmutableArrayRecord):
         (see :meth:`expanded`). ``away-from-center`` uses the displacement from the inside
         centroid, in unit-domain or physical coordinates.
     compute_variant_score : bool
-        If false, use the largest cut deficit, default false. If true, score the cut deficits
-        with ``variant_score_policy``: by default the negative geometric mean of inside margins
-        or the Euclidean norm of positive outside violations. Both preserve membership;
-        :meth:`classify` combines the cut score with the selected box score.
+        If false (the default), the score is the largest cut deficit. If true,
+        ``variant_score_policy`` scores the cut deficits. By default, the score is the negative
+        geometric mean of inside margins or the Euclidean norm of positive outside violations.
+        Both preserve membership; :meth:`classify` combines the cut score with the selected
+        box score.
     variant_score_policy : DeficitScoringPolicy | None
         Weights and scorers of the variant score, used only when ``compute_variant_score`` is
         true. ``None``, the default, selects ``DeficitScoringPolicy()``. A per-requirement weight
         vector needs one weight per cut.
     redundancy_check_count : int
-        Number of completed growth or update checks since the detailed-check cadence restarted.
+        Number of cut-adding update checks since the detailed-check cadence restarted.
+    shape_definition : str
+        Rows marked as shape evidence: ``none`` (default), ``extremes``, or
+        ``extremes-and-anchors``. Matching ignores letter case. Shape rows are completed into
+        full designs that component trimming tries to retain. More shape rows can keep larger
+        regions and require more sampling work. This choice changes seeded search paths but
+        does not change the represented geometry. The value ``extremes-and-anchors`` selects the
+        earlier policy. The default ``none`` uses the least sampling work; another problem can
+        favor shape rows.
     trimming_options : PlanarTrimmingOptions
         Read-only validated removal-proposal settings owned by this region.
 
     Notes
     -----
     A region made by :meth:`updated` or :meth:`expanded` also keeps the non-redundancy
-    witnesses that its last redundancy pruning returned, one per cut or none at all
+    witnesses that its last redundancy pruning returned. It keeps one per cut, or none at all
     (see :func:`prune_planar_cuts`). This private state is set once when the region is made
     and is not compared. The next update passes the witnesses back, so a detailed check
     solves linear programs only for new cuts and for cuts whose witness a new cut excludes.
     Each witness is checked again before use, so in exact arithmetic the state changes only
     the run time, not the results.
-    ``dataclasses.replace`` and the other construction routes start without witnesses.
+    Coordinate-bound optima are also retained after a sampling-box solve, so later updates
+    can keep bounds with feasible optima. ``dataclasses.replace`` and the other construction
+    routes start without witnesses or coordinate-bound optima.
     """
 
     bounds: Box
@@ -478,7 +508,7 @@ class PlanarRegion(ImmutableArrayRecord):
     check_redundant_trimming_update: bool = True
     check_duplicate_points_growth: bool = False
     check_duplicate_points_update: bool = True
-    check_redundancy_cadence: int = 1
+    check_redundancy_cadence: int = 5
     perform_detailed_redundancy_check: bool = True
     measure_estimation_factor: int = 10
     growth_direction_type: str = "plane-direction"
@@ -486,6 +516,7 @@ class PlanarRegion(ImmutableArrayRecord):
     variant_score_policy: DeficitScoringPolicy | None = None
     redundancy_check_count: int = 0
     trimming_options: PlanarTrimmingOptions = field(default_factory=PlanarTrimmingOptions)
+    shape_definition: str = "none"
 
     _measure_cache: float | None = field(default=None, init=False, repr=False, compare=False)
     # Inside counts of the Monte Carlo estimates, keyed by sample count and seed.
@@ -497,12 +528,30 @@ class PlanarRegion(ImmutableArrayRecord):
         metadata={"immutable": "opaque"},
     )
     _sampling_cache: Box | None = field(default=None, init=False, repr=False, compare=False)
+    # Optimal points certify unchanged coordinate bounds after a cut-adding update.
+    _sampling_points: FloatArray | None = field(default=None, init=False, repr=False, compare=False)
+    _sampling_previous_box: Box | None = field(default=None, init=False, repr=False, compare=False)
     _redundancy_witnesses: tuple[FloatArray | None, ...] = field(
         default=(), init=False, repr=False, compare=False
     )
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data.
+
+        No call-time inputs.
+
+        The method reads the region bounds, definition, planar cuts, growth flags, and work
+        controls. It requires matching cut dimensions, an optional finite nonnegative
+        tolerance, positive work counts, and a nonnegative redundancy-check count. It
+        normalizes binary flags and the growth selector. A sampling box must lie inside the
+        domain. Read-only copies keep cut geometry stable; validation does not prove a
+        positive-volume intersection.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         _validate_region_fields(self.bounds, self.definition)
         if not isinstance(self.trimming_options, PlanarTrimmingOptions):
             raise TypeError("trimming_options must be PlanarTrimmingOptions")
@@ -536,6 +585,12 @@ class PlanarRegion(ImmutableArrayRecord):
         if normalized_growth not in {"plane-direction", "away-from-center"}:
             raise ValueError("growth_direction_type must be plane-direction or away-from-center")
         object.__setattr__(self, "growth_direction_type", normalized_growth)
+        if not isinstance(self.shape_definition, str):
+            raise TypeError("shape_definition must be a string")
+        shape_definition = self.shape_definition.casefold()
+        if shape_definition not in {"none", "extremes", "extremes-and-anchors"}:
+            raise ValueError("shape_definition must be none, extremes, or extremes-and-anchors")
+        object.__setattr__(self, "shape_definition", shape_definition)
         if self.sampling_bounds is not None:
             _validate_contained_box(self.bounds, self.sampling_bounds, "sampling_bounds")
         if any(not isinstance(cut, PlanarCut) for cut in self.cuts):
@@ -548,12 +603,13 @@ class PlanarRegion(ImmutableArrayRecord):
     def _envelope_box(self) -> Box:
         """Return the envelope box that the default membership requires.
 
+        No call-time inputs.
+
         Returns
         -------
         Box
             ``sampling_bounds`` when set. Otherwise the tight box of the in-domain inside
             evidence, or ``bounds`` without a definition.
-            (the domain when it is empty).
 
         Raises
         ------
@@ -570,6 +626,8 @@ class PlanarRegion(ImmutableArrayRecord):
     @property
     def sampling_box(self) -> Box:
         """Return the envelope tightened by available cut bounds.
+
+        No call-time inputs.
 
         The envelope is ``sampling_bounds`` when set. Otherwise it is the tight box of the
         in-domain inside evidence, or ``bounds`` without a definition.
@@ -593,20 +651,30 @@ class PlanarRegion(ImmutableArrayRecord):
         Membership still tests the cuts, so this fallback does not certify an empty region.
         Proposals, Monte Carlo measure samples, growth, updates, and plots use this box.
         Membership does not: :meth:`classify` tests the envelope itself. This box depends on
-        ``is_in_candidate_space`` tests ``EnvelopeBox``. This box depends on the configured
-        ``tolerance``, so a membership test against it would reject points that a larger query
-        tolerance accepts.
+        the configured ``tolerance``, so a membership test against it would reject points that
+        a larger query tolerance accepts.
 
         A positive ``tolerance`` accepts ``x @ w >= a @ w - tolerance`` at each cut. That is the
         half-space of the shifted anchor ``a - tolerance * w / (w @ w)``. The box is tightened
-        with these shifted cuts, so it keeps the whole accepted set of the default membership:
-        a row that every cut accepts within the tolerance is not outside the box. Proposals and
+        with these shifted cuts, so it keeps the whole accepted set of the default membership.
+        A row that every cut accepts within the tolerance is not outside the box. Proposals and
         measure samples drawn from the box therefore cover the region. An update keeps the
         envelope, not this box, and recomputes this box from the envelope and the new cuts. The
         linear-program rounding of this box therefore never changes a membership label.
+
+        Each successful linear program also stores its optimal point. After new cuts arrive,
+        a stored point that satisfies them still attains its coordinate bound. The new region
+        is a subset of the old one and contains that point. Only excluded optima need another
+        solve. Removing a cut with positive ``tolerance`` discards this proof state, since the
+        accepted set can then enlarge. Lazy construction without prior optima solves every
+        bound. This state affects the work and rounding of the bounds, not membership.
         """
         if self._sampling_cache is not None:
             return self._sampling_cache
+        previous_points = self._sampling_points
+        # Direct and fallback paths have no complete set of certified coordinate optima.
+        # Only a successful full-dimensional program path installs replacement proof points.
+        object.__setattr__(self, "_sampling_points", None)
         envelope = self._envelope_box()
         if not self.cuts:
             return envelope
@@ -648,26 +716,63 @@ class PlanarRegion(ImmutableArrayRecord):
         # Expand the numerical envelope by rounding allowance. The cuts
         # still determine membership; LP rounding cannot exclude a boundary.
         rounding = 10.0 * np.finfo(float).eps
+        previous_box = self._sampling_previous_box
+        # Reuse requires one optimum for every coordinate bound, in unchanged envelope units.
+        reuse = np.zeros(2 * active.size, dtype=bool)
+        unit_points = np.empty((2 * active.size, active.size))
+        if (
+            active.size == self.bounds.dimension
+            and previous_box is not None
+            and previous_points is not None
+        ):
+            # Use the explicit program tolerance, rather than membership's rounding allowance.
+            try:
+                reuse = np.all(planar_deficits(cuts, previous_points, 0.0) <= 0.0, axis=1)
+            except GeometryUnavailableError:
+                # Normalized linear programs may remain representable when the raw
+                # projection does not. The ordinary complete solve remains available.
+                reuse[:] = False
+            unit_points[reuse] = envelope.unit_coordinates(previous_points[reuse])
+        solved = np.ones((2, self.bounds.dimension), dtype=bool)
         for column, axis in enumerate(active):
             objective = np.eye(active.size)[column]
-            low = linprog(objective, A_ub=-matrix, b_ub=-thresholds, bounds=limits, method="highs")
-            high = linprog(
-                -objective, A_ub=-matrix, b_ub=-thresholds, bounds=limits, method="highs"
-            )
-            if not low.success or not high.success:
-                return envelope
-            lower_unit[axis], upper_unit[axis] = (
-                np.clip(low.fun - rounding, 0.0, 1.0),
-                np.clip(-high.fun + rounding, 0.0, 1.0),
-            )
+            if not reuse[column]:
+                low = linprog(
+                    objective, A_ub=-matrix, b_ub=-thresholds, bounds=limits, method="highs"
+                )
+                if not low.success:
+                    return envelope
+                lower_unit[axis] = np.clip(low.fun - rounding, 0.0, 1.0)
+                unit_points[column] = low.x
+            else:
+                solved[0, axis] = False
+            if not reuse[active.size + column]:
+                high = linprog(
+                    -objective, A_ub=-matrix, b_ub=-thresholds, bounds=limits, method="highs"
+                )
+                if not high.success:
+                    return envelope
+                upper_unit[axis] = np.clip(-high.fun + rounding, 0.0, 1.0)
+                unit_points[active.size + column] = high.x
+            else:
+                solved[1, axis] = False
         physical_limits = envelope.interpolate(np.vstack((lower_unit, upper_unit)))
+        if previous_box is not None:
+            physical_limits[~solved] = previous_box.as_array()[~solved]
         value = Box(physical_limits[0], physical_limits[1])
         object.__setattr__(self, "_sampling_cache", value)
+        if active.size == self.bounds.dimension:
+            optima = envelope.interpolate(unit_points)
+            if previous_points is not None:
+                optima[reuse] = previous_points[reuse]
+            object.__setattr__(self, "_sampling_points", read_only_array(optima, dtype=np.float64))
         return value
 
     @property
     def membership_box(self) -> Box:
         """Return the box outside which the default :meth:`classify` accepts no point.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -694,6 +799,8 @@ class PlanarRegion(ImmutableArrayRecord):
     def plot_envelope(self) -> Box:
         """Return the box that the candidate-space plotters cover with their grid.
 
+        No call-time inputs.
+
         Returns
         -------
         Box
@@ -716,6 +823,8 @@ class PlanarRegion(ImmutableArrayRecord):
     def active_design(self) -> FloatArray:
         """Return retained definition points currently classified inside.
 
+        No call-time inputs.
+
         Returns
         -------
         FloatArray
@@ -729,22 +838,24 @@ class PlanarRegion(ImmutableArrayRecord):
     def measure(self) -> float | None:
         """Return the region volume: exact without cuts, otherwise a Monte Carlo estimate.
 
+        No call-time inputs.
+
         Returns
         -------
         float | None
             The exact envelope measure of a region without cuts, such as a pending region
-            (no definition, no cuts, and ``sampling_bounds`` set), zero for a flat box. The
-            Monte Carlo estimate of :meth:`estimate_measure` for a region with cuts. ``None``
-            for an uninitialized region without ``sampling_bounds``.
+            (no definition, no cuts, and ``sampling_bounds`` set). It is zero for a flat box.
+            The Monte Carlo estimate of :meth:`estimate_measure` for a region with cuts.
+            ``None`` for an uninitialized region without ``sampling_bounds``.
 
         Notes
         -----
         A region without cuts classifies by its envelope box alone, so the box measure is its
         exact measure.
         The Monte Carlo estimate uses a local generator seeded with
-        :data:`MEASURE_ESTIMATION_SEED` rather than a caller-supplied one, so
-        querying the property is repeatable and free of side effects on any
-        caller-supplied generator.
+        :data:`MEASURE_ESTIMATION_SEED` rather than a caller-supplied one. Querying the
+        property is therefore repeatable and free of side effects on any caller-supplied
+        generator.
         The sample count is ``measure_samples`` when set. Otherwise it is
         ``measure_estimation_factor`` rows per evidence row, without an upper cap.
         """
@@ -774,8 +885,8 @@ class PlanarRegion(ImmutableArrayRecord):
         ``measure`` property's configured estimate. No caller random number generator (RNG) is
         consumed.
 
-        Uniformly sample the proposal box and scale its volume by the fraction inside the region.
-        This is Monte Carlo estimation.
+        The method samples the proposal box uniformly and scales its volume by the fraction
+        inside the region. This is Monte Carlo estimation.
         Reusing an estimate for the same count and seed is memoization.
 
         Parameters
@@ -788,7 +899,7 @@ class PlanarRegion(ImmutableArrayRecord):
         confidence_level : float, default=0.95
             Coverage of the Wilson score intervals, strictly between zero and one.
         refresh : bool
-            Recompute an existing count-and-seed estimate.
+            Whether to recompute an existing count-and-seed estimate.
 
         Returns
         -------
@@ -813,7 +924,6 @@ class PlanarRegion(ImmutableArrayRecord):
         certify an empty or a full proposal box. The Wilson interval keeps a positive width in
         these cases; see :class:`~designopt.sso.regions.base.MeasureEstimate`. Without cuts the
         region is exactly its envelope, so sampling would add only work.
-        ``estimate_measure``.
         """
         return _estimate_measure(self, number_samples, seed, confidence_level, refresh)
 
@@ -860,9 +970,10 @@ class PlanarRegion(ImmutableArrayRecord):
         -----
         Let ``d_j`` be the tolerance-adjusted deficit for cut j. With
         ``compute_variant_score=False``, the cut score is ``max(d_j)``.
-        With true, ``variant_score_policy`` scores the deficit row; by default inside rows use
-        the negative geometric mean of margins ``-d_j`` and outside rows the Euclidean norm of
-        positive ``d_j`` values. See :class:`designopt.core.evaluation.DeficitScoringPolicy`.
+        With true, ``variant_score_policy`` scores the deficit row. By default, an inside row
+        scores the negative geometric mean of the margins ``-d_j``. An outside row scores the
+        Euclidean norm of the positive ``d_j`` values. See
+        :class:`designopt.core.evaluation.DeficitScoringPolicy`.
         Both modes require every cut deficit to be nonpositive. The selected
         box also constrains membership and the final score. Cut scaling and
         the box maximum mean scores need not be physical distances.
@@ -911,8 +1022,8 @@ class PlanarRegion(ImmutableArrayRecord):
         """Replace cuts, envelope, and definition evidence in a new read-only region.
 
         Prior cuts and evidence are discarded. Every row is labeled by the default membership:
-        the domain, the envelope, and the cuts. Cut anchors contribute shape evidence to the new
-        definition; redundancy-check cadence restarts.
+        the domain, the envelope, and the cuts. ``shape_definition`` selects the shape evidence;
+        redundancy-check cadence restarts.
 
         Parameters
         ----------
@@ -938,7 +1049,9 @@ class PlanarRegion(ImmutableArrayRecord):
         """
         points = _points(samples, self.bounds.dimension)
         cuts = () if trimming_information is None else tuple(trimming_information)
-        return _with_geometric_labels(self, points, cuts, envelope, 0)
+        return _with_geometric_labels(
+            self, points, cuts, envelope, 0, shape_definition=self.shape_definition
+        )
 
     def update_candidate_space(
         self,
@@ -983,7 +1096,7 @@ class PlanarRegion(ImmutableArrayRecord):
         """Return a planar region with new cuts and refreshed evidence.
 
         The returned envelope is the envelope of this region, :attr:`membership_box`. The
-        ``update_candidate_space`` keeps ``EnvelopeBox``. The :attr:`sampling_box` of the result
+        :attr:`sampling_box` of the result
         is recomputed from this envelope and the combined cuts. An update therefore never
         enlarges the region, whatever new rows it receives, and its membership never depends on
         the linear-program rounding of a tightened box. A pending region (initialized from a
@@ -1021,8 +1134,9 @@ class PlanarRegion(ImmutableArrayRecord):
         Notes
         -----
         Pruning runs only when the combined cuts number at least two. Cheap pruning keeps the
-        strictest of the cuts whose unit normals are exactly equal, and it counts one pruning
-        event. Cadence and ``perform_detailed_redundancy_check`` control the detailed
+        strictest of the cuts whose unit normals are exactly equal. An update counts toward
+        the cadence only when it adds cuts and at least two cuts exist before cheap pruning.
+        Cadence and ``perform_detailed_redundancy_check`` control the detailed
         opportunity. That separate pass uses bounded half-space linear programs with
         ``redundancy_margin``. It runs only for an update that adds cuts, because only new cuts
         can make earlier cuts redundant at an update. An evidence refresh without
@@ -1030,14 +1144,16 @@ class PlanarRegion(ImmutableArrayRecord):
         every cut that the equal-normal check keeps.
         Finite sample evidence does not certify a cut as redundant.
         The detailed check reuses the non-redundancy witnesses of this region (see the class
-        notes), so a new cut usually costs one or a few linear programs instead of one per cut.
+        notes). A new cut therefore usually costs one or a few linear programs instead of one
+        per cut.
         The merged evidence keeps only the coordinate extrema of the earlier evidence (see
-        :func:`_extreme_evidence`), then adds the new samples and the anchors of the cuts that
-        remain after pruning. A pending region has no earlier evidence.
+        :func:`_extreme_evidence`). It then adds the new samples and the anchors of the cuts
+        that remain after pruning. A pending region has no earlier evidence.
         Every evidence row gets the label of the default membership of the result, so a row
         outside the kept envelope is labeled outside. The labels read only the envelope and the
-        cuts. The tightened :attr:`sampling_box` of the result costs ``2 * dimension`` bounded
-        linear programs at its first use when the cuts are not axis-aligned.
+        cuts. The tightened :attr:`sampling_box` costs up to ``2 * dimension`` bounded
+        linear programs at its first use when the cuts are not axis-aligned. Stored optima
+        that remain feasible keep their exact prior bounds and need no new solve.
         """
         combined = self.cuts + tuple(cuts)
         witnesses = (self._redundancy_witnesses or (None,) * len(self.cuts)) + (None,) * len(cuts)
@@ -1064,12 +1180,15 @@ class PlanarRegion(ImmutableArrayRecord):
             combined, witnesses = prune_planar_cuts(
                 combined, self.bounds, detailed=False, witnesses=witnesses
             )
-            check_count += 1
-            run_detailed = check_count >= self.check_redundancy_cadence
-            if run_detailed:
+            # Only new cuts can make earlier cuts redundant at an update.
+            check_count += int(bool(cuts))
+            if bool(cuts) and check_count >= self.check_redundancy_cadence:
                 check_count = 0
-                # Only new cuts can make earlier cuts redundant at an update.
-                if len(cuts) > 0 and detailed_redundancy and self.perform_detailed_redundancy_check:
+                if (
+                    len(combined) > 1
+                    and detailed_redundancy
+                    and self.perform_detailed_redundancy_check
+                ):
                     combined, witnesses = prune_planar_cuts(
                         combined,
                         self.bounds,
@@ -1081,10 +1200,28 @@ class PlanarRegion(ImmutableArrayRecord):
         evidence = np.vstack((earlier, new_points, *(cut.anchor[None, :] for cut in combined)))
         if self.check_duplicate_points_update:
             evidence = np.unique(evidence, axis=0)
-        # The result keeps the envelope of this region. Its
-        # sampling_box is recomputed from this envelope and the combined cuts.
-        region = _with_geometric_labels(self, evidence, combined, self.membership_box, check_count)
+        # The result keeps the envelope of this region. Its sampling_box is recomputed from
+        # this envelope and the combined cuts.
+        region = _with_geometric_labels(
+            self,
+            evidence,
+            combined,
+            self.membership_box,
+            check_count,
+            shape_definition=self.shape_definition,
+        )
         object.__setattr__(region, "_redundancy_witnesses", witnesses)
+        # A feasible old optimum still attains its old bound in the smaller region.
+        # Removing a cut with a positive tolerance can enlarge the accepted set, so that case
+        # starts without prior bounds. Without new cuts the geometry is unchanged.
+        removed_cut = len(combined) < len(self.cuts) + len(cuts)
+        can_reuse_bounds = not (removed_cut and self.tolerance is not None and self.tolerance > 0)
+        if can_reuse_bounds and self._sampling_cache is not None:
+            if not cuts:
+                object.__setattr__(region, "_sampling_cache", self._sampling_cache)
+            else:
+                object.__setattr__(region, "_sampling_previous_box", self._sampling_cache)
+            object.__setattr__(region, "_sampling_points", self._sampling_points)
         return region
 
     def initialize_from_box(self, initial_box: Box) -> PlanarRegion:
@@ -1113,6 +1250,8 @@ class PlanarRegion(ImmutableArrayRecord):
     def exact_proposal_masks(self) -> bool:
         """Return true: applying a planar proposal removes the rows of its mask.
 
+        No call-time inputs.
+
         A planar trial adds one half-space to the current cuts. Current members already pass
         the earlier cuts, and the mask marks the rows on the removed side of the new plane.
         :meth:`propose_trimming` computes each mask with :func:`planar_deficits` and this
@@ -1122,7 +1261,12 @@ class PlanarRegion(ImmutableArrayRecord):
         region. The applied region keeps the envelope of the current region, and redundancy
         pruning removes only cuts that the other cuts imply. A current member therefore leaves
         the applied region exactly when its mask entry is true.
-        ``has_exact_proposal_masks``.
+
+        Returns
+        -------
+        bool
+            Always True. A proposed half-space uses the same deficit and tolerance
+            test as region membership, so its mask identifies exactly the removed rows.
         """
         return True
 
@@ -1244,6 +1388,15 @@ class PlanarRegion(ImmutableArrayRecord):
         A moved cut that retains the whole domain is dropped. With
         ``check_redundant_trimming_growth``, cuts with exactly equal unit normals then keep only
         the strictest one. Growth runs no detailed linear-program check.
+
+        With ``plane-direction``, retained anchors that need no domain clipping move every
+        plane outward by the full step. Moving each old coordinate-bound optimum along its
+        coordinate axis by that step remains inside all moved planes, since every unit-normal
+        entry lies in [-1, 1]. These points reach the grown-envelope faces. The grown
+        envelope is therefore already the tightened box, up to its earlier rounding allowance.
+        Stored optima then avoid all linear programs. Clipped anchors or missing optima use the
+        ordinary sampling-box calculation.
+
         The grown evidence keeps every earlier row, the moved copies of the in-domain rows, and
         the anchors of the grown cuts. Every row gets the label of the default membership of the
         grown region. A pending region without evidence grows only its envelope. An
@@ -1288,24 +1441,26 @@ class PlanarRegion(ImmutableArrayRecord):
             anchor_direction = unit_directions(anchor_unit - center_unit)
         else:
             anchor_direction = unit_directions(anchor_points - center)
-        moved_anchors = self.bounds.interpolate(
-            np.clip(anchor_unit + growth_rate * anchor_direction, 0.0, 1.0)
-        )
+        moved_anchor_unit = anchor_unit + growth_rate * anchor_direction
+        clipped_anchor_unit = np.clip(moved_anchor_unit, 0.0, 1.0)
+        clipped_anchor = np.any(moved_anchor_unit != clipped_anchor_unit, axis=1)
+        moved_anchors = self.bounds.interpolate(clipped_anchor_unit)
         moved_cuts = tuple(
             PlanarCut(anchor, cut.inward_normal, cut.normalization)
             for anchor, cut in zip(moved_anchors, retained, strict=True)
         )
-        grown = tuple(cut for cut in moved_cuts if cut_restricts_box(cut, self.bounds))
+        keep_cut = [cut_restricts_box(cut, self.bounds) for cut in moved_cuts]
+        grown = tuple(cut for cut, keep in zip(moved_cuts, keep_cut, strict=True) if keep)
+        full_plane_growth = self.growth_direction_type == "plane-direction" and not np.any(
+            clipped_anchor[np.asarray(keep_cut, dtype=bool)]
+        )
         # Moved cuts are new half-spaces, so earlier witnesses do not apply to them.
         witnesses: tuple[FloatArray | None, ...] = ()
         check_count = self.redundancy_check_count
         if self.check_redundant_trimming_growth and len(grown) > 1:
-            # Growth applies only the exact equal-normal rule and counts one pruning event,
+            # Growth applies only the exact equal-normal rule. The detailed proof and its
             # cadence wait for an update that adds cuts.
             grown, witnesses = prune_planar_cuts(grown, self.bounds, detailed=False)
-            check_count += 1
-            if check_count >= self.check_redundancy_cadence:
-                check_count = 0
         # Only rows in the domain start a bounded domain ray; outside rows stay unchanged.
         movable = self.definition.samples[self.bounds.contains(self.definition.samples)]
         sample_unit = self.bounds.unit_coordinates(movable)
@@ -1325,8 +1480,31 @@ class PlanarRegion(ImmutableArrayRecord):
         )
         if self.check_duplicate_points_growth:
             evidence = np.unique(evidence, axis=0)
-        region = _with_geometric_labels(self, evidence, grown, grown_envelope, check_count)
+        region = _with_geometric_labels(
+            self,
+            evidence,
+            grown,
+            grown_envelope,
+            check_count,
+            shape_definition=self.shape_definition,
+        )
         object.__setattr__(region, "_redundancy_witnesses", witnesses)
+        if full_plane_growth and self._sampling_points is not None:
+            # Moving an old coordinate optimum along its axis by at most growth_rate remains
+            # inside every plane moved by growth_rate: a unit normal has no entry below -1.
+            # The point reaches the corresponding grown-envelope face, up to old rounding.
+            dimension = self.bounds.dimension
+            optima = self._sampling_points.copy()
+            axes = np.arange(dimension)
+            shift = growth_rate * self.bounds.lengths
+            optima[axes, axes] = np.maximum(optima[axes, axes] - shift, self.bounds.lower)
+            optima[dimension + axes, axes] = np.minimum(
+                optima[dimension + axes, axes] + shift, self.bounds.upper
+            )
+            object.__setattr__(region, "_sampling_cache", grown_envelope)
+            object.__setattr__(
+                region, "_sampling_points", read_only_array(optima, dtype=np.float64)
+            )
         return region
 
     def convex_hull(
@@ -1348,8 +1526,7 @@ class PlanarRegion(ImmutableArrayRecord):
             vertices contain only free coordinates.
         maximum_candidates : int | None, default=1_000_000
             Limit on plane intersections examined; ``None`` disables the guard. The default
-            equals the default
-            ``GeometryWorkPolicy.maximum_combinations``.
+            equals the default ``GeometryWorkPolicy.maximum_combinations``.
 
         Returns
         -------
@@ -1368,8 +1545,8 @@ class PlanarRegion(ImmutableArrayRecord):
         -----
         Reconstruction uses unit-box coordinates. Let d count free coordinates
         with nonzero proposal width. At a bounded-polytope vertex, d independent
-        boundary equations fix those coordinates. Enumerate d-plane combinations,
-        skip rank-deficient systems, and retain intersections satisfying every
+        boundary equations fix those coordinates. The method enumerates d-plane combinations,
+        skips rank-deficient systems, and retains intersections satisfying every
         half-space and box bound. With m remaining planes, this can require
         ``m choose d`` intersections. ``maximum_candidates`` bounds that work.
         Cuts satisfied throughout the proposal box are removed before counting.
@@ -1443,20 +1620,30 @@ class PlanarRegion(ImmutableArrayRecord):
         # A vertex on a box face can round just outside [0, 1]; this allowance keeps it.
         bound_tolerance = 10.0 * np.finfo(float).eps
         selections = combinations(range(matrix.shape[0]), active.size)
-        # Process the plane choices in batches. A stacked NumPy call applies the same LAPACK
-        # or BLAS routine to each system as a single call, so batching changes only run time.
+        # Process plane choices in bounded batches. A determinant sign excludes exactly
+        # singular systems before the stacked solve. Only feasible intersections need the
+        # more expensive numerical-rank check; infeasible ones cannot become vertices.
         # The batch length bounds the temporary memory to 4096 * d * d values.
         for _ in range(0, comb(matrix.shape[0], active.size), 4096):
             selected = np.asarray(list(islice(selections, 4096)), dtype=np.intp)
             equality = matrix[selected]
-            # Dependent plane normals have no single intersection point.
-            independent = np.linalg.matrix_rank(equality) == active.size
+            # A zero LU determinant has no unique solution. Near dependence is tested below.
+            independent = np.linalg.slogdet(equality)[0] != 0.0
             right_side = rhs[selected[independent]]
-            point = np.linalg.solve(equality[independent], right_side[..., None])[..., 0]
-            if np.any(~np.isfinite(point)):
-                raise GeometryUnavailableError(
-                    "planar intersection arithmetic is unavailable", status="arithmetic-unavailable"
-                )
+            solved_equality = equality[independent]
+            with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+                point = np.linalg.solve(solved_equality, right_side[..., None])[..., 0]
+            finite = np.all(np.isfinite(point), axis=1)
+            if np.any(~finite):
+                # Near-dependent planes can meet beyond the floating-point range. The earlier
+                # rank-first path skipped these choices. Preserve that rule without making
+                # every infeasible finite intersection pay for a numerical-rank check.
+                if np.any(np.linalg.matrix_rank(solved_equality[~finite]) == active.size):
+                    raise GeometryUnavailableError(
+                        "planar intersection arithmetic is unavailable",
+                        status="arithmetic-unavailable",
+                    )
+                point, solved_equality = point[finite], solved_equality[finite]
             # A vertex lies in the unit box and on the retained side of every cut.
             projections = np.matmul(matrix[:number_planes], point[..., None])[..., 0]
             feasible = (
@@ -1464,7 +1651,9 @@ class PlanarRegion(ImmutableArrayRecord):
                 & np.all(point <= 1.0 + bound_tolerance, axis=1)
                 & np.all(projections >= values - tolerance, axis=1)
             )
-            vertices.append(np.clip(point[feasible], 0.0, 1.0))
+            feasible_indices = np.flatnonzero(feasible)
+            stable = np.linalg.matrix_rank(solved_equality[feasible_indices]) == active.size
+            vertices.append(np.clip(point[feasible_indices[stable]], 0.0, 1.0))
         unit = np.unique(np.vstack(vertices), axis=0)
         if not unit.shape[0]:
             return empty_points, empty_facets, 0.0
@@ -1684,7 +1873,7 @@ def planar_trimming_candidates(
     -----
     Distances are ``(target - row) / scale`` in the selected variable normalization.
     Normals point from the target toward reference rows. For each normal ``n`` and row ``x``,
-    the raw projection is ``r = distance @ n``; it is positive beyond the target plane, on
+    the raw projection is ``r = distance @ n``. It is positive beyond the target plane, on
     the side to be removed. Rows with ``r - allowance <= 0`` are eligible, where the allowance
     is ``tolerance`` or the pairwise rounding allowance. With ``consider_only_keep_in_slack``,
     only eligible keep rows count. The slack is ``max(0, min(-r))`` over those rows, the raw
@@ -1772,7 +1961,12 @@ def planar_trimming_candidates(
         references = np.empty((0, points.shape[1]))
     references = np.vstack((references, np.mean(retained, axis=0)))
     remove = points[remove_index]
-    directions = (references - remove) / scale
+    with np.errstate(over="ignore", invalid="ignore"):
+        directions = (references - remove) / scale
+    if not np.all(np.isfinite(directions)):
+        raise TrimmingGeometryUnavailableError(
+            "planar trimming arithmetic is outside the floating-point range"
+        )
     normals = unit_directions(directions[np.any(directions != 0.0, axis=1)])
     if points.shape[1] == 1:
         normals = np.unique(np.sign(normals), axis=0)
@@ -1781,11 +1975,12 @@ def planar_trimming_candidates(
 
     # A nonfinite projection is reported below as unavailable arithmetic.
     with np.errstate(over="ignore", invalid="ignore"):
-        distance = (remove - points) / scale
+        distance = remove - points
+        coefficients = normals / scale
         # Raw projection beyond the target plane: positive on the side to be removed.
-        raw = distance @ normals.T
+        raw = distance @ coefficients.T
         allowance = (
-            10.0 * np.finfo(float).eps * (np.abs(distance) @ np.abs(normals).T)
+            10.0 * np.finfo(float).eps * (np.abs(distance) @ np.abs(coefficients).T)
             if tolerance is None
             else float(tolerance)
         )
@@ -1825,11 +2020,76 @@ def planar_trimming_candidates(
         PlanarCut._from_checked(anchor, normal, normalization)
         for anchor, normal in zip(anchors, normals, strict=True)
     )
-    # Replay each mask with the membership test that applying the cut uses.
+    # Most shifted distances follow from the first pass. Rows near a decision boundary use
+    # the installed membership test, so the shortcut cannot change a removal label.
     try:
-        removal = planar_deficits(cuts, points, membership_tolerance) > 0
+        removal = _shifted_plane_masks(raw, remove, cuts, points, membership_tolerance)
     except GeometryUnavailableError as error:
         raise TrimmingGeometryUnavailableError(
             "planar trimming arithmetic is outside the floating-point range"
         ) from error
     return np.asarray(removal, dtype=bool), cuts
+
+
+def _shifted_plane_masks(
+    first_distance: FloatArray,
+    first_anchor: FloatArray,
+    cuts: Sequence[PlanarCut],
+    points: FloatArray,
+    tolerance: float | None,
+) -> BoolArray:
+    """Return shifted-plane removal labels, recomputing rows inside a rounding band.
+
+    Parameters
+    ----------
+    first_distance : FloatArray, shape (n_samples, n_cuts)
+        Raw projections of ``points`` onto planes through ``first_anchor``.
+    first_anchor : FloatArray, shape (dimension,)
+        Common anchor of the first projection pass.
+    cuts : sequence of PlanarCut
+        Shifted planes with the same coefficients as the first pass.
+    points : FloatArray, shape (n_samples, dimension)
+        Finite query rows in double precision.
+    tolerance : float or None
+        Membership tolerance. ``None`` uses the pairwise rounding allowance.
+
+    Returns
+    -------
+    BoolArray, shape (n_samples, n_cuts)
+        Exactly the removal labels of ``planar_deficits(cuts, points, tolerance) > 0``.
+
+    Notes
+    -----
+    Moving an anchor from ``a`` to ``A`` adds ``(A-a) @ coefficient`` to every raw
+    projection of its plane. Floating-point sums can round the two forms differently.
+    Let ``E`` bound the sum of absolute coordinate terms before and after the move.
+    A band of ``(2*dimension+10)*eps*E + tiny`` covers the forward errors of the
+    sums, differences, and final addition. ``tiny`` is the smallest normal float64 value
+    and covers product underflow. The automatic membership allowance lies between zero
+    and ``11*eps*E``. A value beyond this band has the same sign as direct evaluation.
+    A row with any uncertain plane is recomputed for every plane. Nonfinite bounds use
+    a full pass. The shortcut changes work only; it cannot declare an uncertain label.
+    """
+    coefficients = np.stack([cut.direction for cut in cuts])
+    anchors = np.stack([cut.anchor for cut in cuts])
+    with np.errstate(over="ignore", invalid="ignore"):
+        shift = anchors - first_anchor
+        reach = np.max(np.abs(first_anchor - points), axis=0) + np.abs(shift)
+        magnitude = np.sum(reach * np.abs(coefficients), axis=1)
+        if np.any(~np.isfinite(2.0 * reach)) or np.any(~np.isfinite(2.0 * magnitude)):
+            return np.asarray(planar_deficits(cuts, points, tolerance) > 0, dtype=bool)
+        if tolerance is not None and np.any(~np.isfinite(tolerance + 2.0 * magnitude)):
+            # A direct distance-minus-tolerance may overflow on the retained side.
+            # Preserve that arithmetic-unavailable result instead of returning a shortcut label.
+            return np.asarray(planar_deficits(cuts, points, tolerance) > 0, dtype=bool)
+        estimate = first_distance + np.sum(shift * coefficients, axis=1)
+        epsilon = np.finfo(float).eps
+        band = (2 * points.shape[1] + 10) * epsilon * magnitude + np.finfo(float).tiny
+        lower = 0.0 if tolerance is None else tolerance
+        upper = 11.0 * epsilon * magnitude if tolerance is None else tolerance
+        removal = estimate > upper + band
+        retained = estimate <= lower - band
+        uncertain_rows = np.any(~removal & ~retained, axis=1)
+    if np.any(uncertain_rows):
+        removal[uncertain_rows] = planar_deficits(cuts, points[uncertain_rows], tolerance) > 0
+    return np.asarray(removal, dtype=bool)

@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check animation frames, slider state, exported media, and plot option records.
 
 The controller draws the selected frame and keeps the slider and artists in agreement.
 Saved Graphics Interchange Format (GIF) metadata gives the encoded frame duration.
 Export writes a temporary file first, so a failed export cannot replace a completed file.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

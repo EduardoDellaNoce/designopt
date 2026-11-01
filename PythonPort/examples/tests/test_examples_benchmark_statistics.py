@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check benchmark sampling, statistics, and plotted numeric geometry.
 
 One- and two-dimensional benchmarks use structured grids; higher dimensions use random
 samples. Literal Booth and Forrester values give the expected numbers.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -89,8 +89,9 @@ def _projection_points_by_class(
 
     Notes
     -----
-    Match coordinates to source rows within numerical tolerance. Require each nonempty
-    collection to contain one class. Drawing order and palette are unrestricted.
+    The function matches coordinates to source rows within numerical tolerance. It requires
+    each nonempty collection to contain one class. Drawing order and palette are
+    unrestricted.
 
     Coordinate matching uses 1e-12 tolerances; distinct source designs make each match
     unique.

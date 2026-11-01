@@ -1,9 +1,13 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Define the read-only Box X-Ray records, work plans, and resource limits.
 
 A design variable, a quantity of interest, and a constant parameter are each one frozen
 record. A work plan counts the pairs, sample rows, evaluator rows, and panels of one
-request before any array is allocated. The one admission rule of projection work is the
-total sample count, pairs times samples per pair, at most 2,000,000. The projection
+request before any array is allocated. The admission rule of model projection work is the
+total sample count, pairs times samples per pair, at most 2,000,000. Stored observations
+need no sampling or evaluator work and bypass this cap. The projection
 request applies it. ``XRayResourceLimits`` bounds the background-job time and the
 structure of an untrusted workbook.
 
@@ -13,9 +17,6 @@ Each record validates its own values at construction, so every stored record is 
 Each resource limit is a positive finite number that the caller sets directly. A work plan
 holds exact counts only, not memory or output estimates. A request larger than the
 available memory raises ``MemoryError``.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, fields
 from numbers import Real
-from typing import cast
+from typing import Literal, cast
 
 import numpy as np
 
@@ -57,8 +58,8 @@ class XRayWorkPlan:
     """Store the counted work of one projection request.
 
     The plan counts the selected pairs, the sample and evaluator rows, and the display
-    panels. After the first evaluator batch, it also records the numeric channel layout and
-    the bytes of the retained numeric channels. A numeric channel is a named output array,
+    panels. After the first evaluator batch, it also records the numeric array layout and
+    the bytes of the retained numeric arrays. A numeric array is a named output array,
     such as raw measures or normalized deficits.
 
     Attributes
@@ -66,25 +67,30 @@ class XRayWorkPlan:
     pairs : tuple[tuple[int, int], ...]
         Selected zero-based projection pairs in evaluation order.
     samples_per_pair : int
-        Samples requested for each selected projection.
+        Samples requested for each model projection. Zero for stored observations.
     sample_count : int
         Total sample rows across all selected projections. A projection-table export has
         one data row per sample row.
     evaluation_count : int
-        Total evaluator rows. It equals ``sample_count``, because every sample row is
-        evaluated once. The separate field states the evaluator work directly.
+        Total evaluator rows. It equals ``sample_count`` in model mode and zero in stored
+        mode. The separate field states the evaluator work directly.
     figure_count : int
         Projection panels that a display renders, one per pair.
-    numeric_channel_layout : tuple[tuple[str, int, int], ...]
-        Name, column count, and bytes per element of each numeric channel. The first
+    numeric_array_layout : tuple[tuple[str, int, int], ...]
+        Name, column count, and bytes per element of each numeric array. The first
         validated evaluator batch supplies this layout. Empty before that batch.
     retained_numeric_bytes : int
-        Bytes of the retained numeric channels of all sample rows: the bytes per row of the
+        Bytes of the retained numeric arrays of all sample rows: the bytes per row of the
         layout times ``sample_count``. Zero before the first batch.
+    source_mode : {"model", "stored"}
+        Whether rows are sampled and evaluated or selected from stored observations.
+    per_pair_counts : tuple[int, ...]
+        Eligible rows per stored-data panel, including zero. Empty in model mode.
+        Stored mode uses ``samples_per_pair=0`` and ``evaluation_count=0``.
 
     Notes
     -----
-    Every count derives from the pairs, the samples per pair, and the channel layout.
+    Every count derives from the pairs, model sample count or stored panel counts, and array layout.
     Construction rejects a plan whose counts disagree. ``validate`` applies the one
     admission rule, the total sample count. The plan holds no memory or export estimates,
     because no limit reads them and a heuristic estimate is not a measured diagnostic.
@@ -95,16 +101,25 @@ class XRayWorkPlan:
     sample_count: int
     evaluation_count: int
     figure_count: int
-    numeric_channel_layout: tuple[tuple[str, int, int], ...] = ()
+    numeric_array_layout: tuple[tuple[str, int, int], ...] = ()
     retained_numeric_bytes: int = 0
+    source_mode: Literal["model", "stored"] = "model"
+    per_pair_counts: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         """Require nonnegative counts that agree with the pairs and samples per pair.
 
+        No call-time inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+
         Notes
         -----
-        Total sample and evaluator rows must equal the pair count times the samples per
-        pair. The panel count equals the pair count.
+        Model rows equal the pair count times samples per pair. Stored rows equal the
+        sum of panel counts and need no evaluator rows. Panel count equals pair count.
         """
         normalized_pairs = tuple(tuple(pair) for pair in self.pairs)
         if any(
@@ -117,30 +132,49 @@ class XRayWorkPlan:
             raise ValueError("pairs must contain nonnegative integer index pairs")
         object.__setattr__(self, "pairs", normalized_pairs)
         for item in fields(self):
-            if item.name in {"pairs", "numeric_channel_layout"}:
+            if item.name in {"pairs", "numeric_array_layout", "source_mode", "per_pair_counts"}:
                 continue
             value = getattr(self, item.name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"{item.name} must be a nonnegative integer")
-        if self.samples_per_pair <= 0:
+        if self.source_mode not in {"model", "stored"}:
+            raise ValueError("source_mode must be 'model' or 'stored'")
+        counts = tuple(self.per_pair_counts)
+        if any(
+            isinstance(count, bool) or not isinstance(count, int) or count < 0 for count in counts
+        ):
+            raise ValueError("per_pair_counts must contain nonnegative integers")
+        object.__setattr__(self, "per_pair_counts", counts)
+        if self.source_mode == "model" and self.samples_per_pair <= 0:
             raise ValueError("samples_per_pair must be a positive integer")
-        layout = tuple(tuple(channel) for channel in self.numeric_channel_layout)
+        layout = tuple(
+            tuple(array_specification) for array_specification in self.numeric_array_layout
+        )
         for name, width, itemsize in layout:
             if not isinstance(name, str) or not name:
-                raise ValueError("numeric channel names must be nonempty text")
+                raise ValueError("numeric array names must be nonempty text")
             if isinstance(width, bool) or not isinstance(width, int) or width < 0:
-                raise ValueError("numeric channel widths must be nonnegative integers")
+                raise ValueError("numeric array widths must be nonnegative integers")
             if isinstance(itemsize, bool) or not isinstance(itemsize, int) or itemsize < 1:
-                raise ValueError("numeric channel item sizes must be positive integers")
-        object.__setattr__(self, "numeric_channel_layout", layout)
+                raise ValueError("numeric array item sizes must be positive integers")
+        object.__setattr__(self, "numeric_array_layout", layout)
         expected = len(self.pairs) * self.samples_per_pair
-        if self.sample_count != expected or self.evaluation_count != expected:
-            raise ValueError("sample and evaluation counts must match pairs x samples_per_pair")
+        if self.source_mode == "stored":
+            if len(counts) != len(self.pairs) or self.samples_per_pair != 0:
+                raise ValueError("stored work needs one count per pair and samples_per_pair=0")
+            if self.sample_count != sum(counts) or self.evaluation_count != 0:
+                raise ValueError("stored sample counts must match the panels with no evaluations")
+        elif self.sample_count != expected or self.evaluation_count != expected or counts:
+            raise ValueError(
+                "model sample and evaluation counts must match pairs x samples_per_pair"
+            )
         if self.figure_count != len(self.pairs):
             raise ValueError("figure_count must match the number of selected pairs")
 
     def validate(self) -> XRayWorkPlan:
-        """Return this plan when its total sample count is at most 2,000,000.
+        """Admit stored rows, or model work of at most 2,000,000 sample rows.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -150,19 +184,22 @@ class XRayWorkPlan:
         Raises
         ------
         ValueError
-            If the pairs times the samples per pair exceed 2,000,000.
+            If model pairs times samples per pair exceed 2,000,000.
 
         Notes
         -----
-        The total sample count bounds the evaluator rows and the retained arrays directly,
+        In model mode the sample count bounds evaluator rows and retained arrays directly,
         and the check runs before any sample is drawn. This is the one admission rule of
         projection work, the default ``maximum_total_samples`` of
         :func:`designopt.sso.plotting.evaluate_selective_projection`. The rule belongs to the
-        projection request, not to the configuration: a domain accepts a larger
-        configuration, so that its settings can change in any order, and the request
-        rejects it. Select fewer pairs or fewer samples per pair for a larger study.
+        projection request, not to the configuration. A domain accepts a larger
+        configuration, so that its settings can change in any order. The request then
+        rejects it. A request above the limit needs fewer pairs or fewer samples per pair.
+
+        Stored observations require no sampling or model evaluation, so this work cap
+        does not apply. Retaining more rows can still raise ``MemoryError``.
         """
-        if self.sample_count > _MAXIMUM_TOTAL_PROJECTION_SAMPLES:
+        if self.source_mode == "model" and self.sample_count > _MAXIMUM_TOTAL_PROJECTION_SAMPLES:
             raise ValueError(
                 f"Box X-Ray requests {len(self.pairs):,} projection pairs with "
                 f"{self.samples_per_pair:,} samples each, {self.sample_count:,} total "
@@ -184,10 +221,6 @@ class XRayOptimizationWorkPlan:
         Maximum evaluator rows across both phases.
     largest_batch_size : int
         Largest sample batch of either phase.
-    hard_deadline_enforced : bool
-        Whether the execution boundary can stop arbitrary evaluator code. The
-        in-process application worker reports ``False``: its deadline only stops work at
-        cooperative checks.
 
     Notes
     -----
@@ -202,31 +235,49 @@ class XRayOptimizationWorkPlan:
     consolidation_iterations: int
     evaluation_count: int
     largest_batch_size: int
-    hard_deadline_enforced: bool = False
 
     def __post_init__(self) -> None:
-        """Require nonnegative integer counts, a Boolean flag, and a batch for nonzero work."""
+        """Require nonnegative integer counts and a batch for nonzero work.
+
+        No call-time inputs.
+
+        The method reads the optimization work counts from this record.
+        Counts are nonnegative non-Boolean integers.
+        Positive ``evaluation_count`` requires positive ``largest_batch_size``. These are planning
+        limits, not evidence of completed optimization work.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         for item in fields(self):
             value = getattr(self, item.name)
-            if item.name == "hard_deadline_enforced":
-                if not isinstance(value, bool):
-                    raise TypeError("hard_deadline_enforced must be bool")
-            elif isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"{item.name} must be a nonnegative integer")
         if self.evaluation_count > 0 and self.largest_batch_size <= 0:
             raise ValueError("a nonempty optimization requires a positive batch size")
 
     @property
     def iterations(self) -> int:
-        """Return the maximum total iteration count of both phases."""
+        """Return the maximum total iteration count of both phases.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        int
+            Sum of the nonnegative exploration and consolidation iteration budgets.
+            This is a maximum requested count, not the number of completed iterations.
+        """
         return self.exploration_iterations + self.consolidation_iterations
 
 
 def _validated_evaluator(value: object | None) -> Evaluator | None:
     """Return the evaluator when it has an accepted interface.
 
-    Accept None, a callable, or an object with an ``evaluate`` or ``response`` method.
-    This structural check does not call the evaluator.
+    The function accepts None, a callable, or an object with an ``evaluate`` or ``response``
+    method. This structural check does not call the evaluator.
 
     Parameters
     ----------
@@ -310,7 +361,21 @@ class DesignVariable:
     unit: str = ""
 
     def __post_init__(self) -> None:
-        """Store the four bounds as floats and reject unordered or non-finite bounds."""
+        """Store the four bounds as floats and reject unordered or non-finite bounds.
+
+        No call-time inputs.
+
+        The method reads ``name``, ``lower``, ``upper``, ``box_lower``, ``box_upper``, and
+        ``display_name``.
+        The name must be nonempty. All four bounds must be finite real scalars. The outer
+        interval has positive width and contains the closed solution interval, which may have
+        zero width. An empty display name uses the variable name.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         _nonempty_name(self.name, "design-variable")
         for name in ("lower", "upper", "box_lower", "box_upper"):
             value = np.asarray(getattr(self, name))
@@ -371,7 +436,22 @@ class QuantityOfInterest:
     violation_text: str = "violated"
 
     def __post_init__(self) -> None:
-        """Store float limits and a color tuple; reject NaN, reversed limits, and bad colors."""
+        """Store float limits and a color tuple; reject NaN, reversed limits, and bad colors.
+
+        No call-time inputs.
+
+        The method reads ``name``, ``lower``, ``upper``, ``active``, ``violation_color``, and
+        ``display_name``.
+        The nonempty name identifies the output. Limits are ordered real scalars; infinities
+        allow one-sided requirements, but NaN is invalid. The active flag is Boolean. The
+        red, green, and blue color values form a finite length-three vector in [0, 1]. An empty
+        display name uses the quantity name.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         _nonempty_name(self.name, "quantity-of-interest")
         for name in ("lower", "upper"):
             value = np.asarray(getattr(self, name))
@@ -419,7 +499,19 @@ class DesignParameter:
     unit: str = ""
 
     def __post_init__(self) -> None:
-        """Store the value as a float and reject NaN and infinity."""
+        """Store the value as a float and reject NaN and infinity.
+
+        No call-time inputs.
+
+        The method reads ``name``, ``value``, and ``display_name`` from this record.
+        The name must be nonempty and the parameter value must be finite. An empty display
+        name uses the parameter name. Converting to float gives the mapping one numeric form.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         _nonempty_name(self.name, "design-parameter")
         if not np.isfinite(self.value):
             raise ValueError("design-parameter value must be finite")
@@ -475,6 +567,13 @@ class XRayResourceLimits:
 
     def __post_init__(self) -> None:
         """Reject a limit that is Boolean, of the wrong type, not positive, or not finite.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Notes
         -----

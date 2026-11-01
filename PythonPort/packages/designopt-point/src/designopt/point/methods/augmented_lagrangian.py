@@ -1,14 +1,17 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Minimize a constrained objective through bounded augmented-Lagrangian subproblems.
 
-Accept one continuous initial point, finite or outward infinite bounds, and configured constraint
-residuals. Use Python inverse Broyden-Fletcher-Goldfarb-Shanno (BFGS) optimization for each inner
-solve unless a callback replaces it; the default inner :func:`quasi_newton` accepts outward
-infinite bounds. Return original objective values, residuals, counts, and outer records containing
-inner results and multiplier updates. For vector objectives, the original scalar is the sum of its
-columns. Require feasibility, complementarity, and projected Lagrangian stationarity before success.
-Complementarity measures whether each inequality multiplier vanishes when its constraint is
-inactive. Bound-aware finite differences estimate the stationarity gradient. This first-order check
-does not prove a local minimum.
+The method accepts one continuous initial point, finite or outward infinite bounds, and configured
+constraint residuals. It uses Python inverse Broyden-Fletcher-Goldfarb-Shanno (BFGS) optimization
+for each inner solve unless a callback replaces it; the default inner :func:`quasi_newton`
+accepts outward infinite bounds. It returns original objective values, residuals, counts, and
+outer records containing inner results and multiplier updates. For vector objectives, the original
+scalar is the sum of its columns. Success requires feasibility, complementarity, and projected
+Lagrangian stationarity. Complementarity measures whether each inequality multiplier vanishes
+when its constraint is inactive. Bound-aware finite differences estimate the stationarity
+gradient. This first-order check does not prove a local minimum.
 
 Stationarity uses the projected gradient of the Lagrangian ``L = f + lambda @ c + mu @ h`` with the
 updated multipliers: the gradient with each component set to zero where the coordinate lies at a
@@ -26,23 +29,23 @@ For c <= 0, h = 0, p > 0, lambda >= 0 and mu, minimize:
     f + mu @ h + p/2 * ||h||**2
       + (||max(0, lambda + p*c)||**2 - ||lambda||**2)/(2*p).
 
-Update lambda = max(0, lambda + p*c) and mu = mu + p*h after each inner solve. The Lagrangian
-combines objective and constraint terms through these multipliers. Multiplier updates can enforce
-constraints without increasing p at every iteration. Increase p only when the feasibility and
-inactive-multiplier progress measure decreases too slowly. Each outer record contains the inner
-penalty, starting multipliers, updated multipliers, and endpoint optimality residuals. These
-residuals support the Karush-Kuhn-Tucker (KKT) checks. The local method does not certify global
-optimality or prove that the problem is infeasible.
+After each inner solve, the method updates lambda = max(0, lambda + p*c) and mu = mu + p*h. The
+Lagrangian combines objective and constraint terms through these multipliers. Multiplier updates
+can enforce constraints without increasing p at every iteration. The method increases p only when
+the feasibility and inactive-multiplier progress measure decreases too slowly. Each outer record
+contains the inner penalty, starting multipliers, updated multipliers, and endpoint optimality
+residuals. These residuals support the Karush-Kuhn-Tucker (KKT) checks. The local method does not
+certify global optimality or prove that the problem is infeasible.
 
 Row counts. Before the first subproblem, one objective gradient at the initial design sets the
 stationarity scale; it costs objective rows only. Each outer iteration evaluates the returned
-design once (one objective row and one row per nonlinear constraint callback) and reuses that
+design once (one objective row and one row per nonlinear constraint callback). It reuses that
 evaluation as the base value of the stationarity stencil, so the stencil evaluates only its probe
 designs. Each probe design costs one objective row and one row per nonlinear constraint callback.
 
 The inner solves call the counted callbacks of the run, so the problem ``evaluation_budget`` also
 limits them. When the budget denies a batch, the run stops with MAX_EVALUATIONS at the last
-completed outer iterate, also when the inner solver caught the denial and returned early: an
+completed outer iterate, also when the inner solver caught the denial and returned early. An
 interrupted inner solve is not evidence for convergence. A denied initial evaluation returns the
 initial design with a NaN objective and no residuals. A denial in the initial scale gradient
 returns the initial design with its objective and residuals. This is the budget-stop contract of
@@ -68,8 +71,7 @@ References
 NEOS Guide, Augmented Lagrangian Methods:
 https://neos-guide.org/guide/algorithms/augmented-lagrangian/
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -78,6 +80,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designopt.core.validation import validate_integer
@@ -109,14 +112,14 @@ from designopt.point.results import (
 class AugmentedLagrangianOptions(ImmutableArrayRecord):
     """Configure bounded augmented-Lagrangian inner solves and outer multiplier updates.
 
-    Default to 50 outer solves, initial_penalty=10, maximum_penalty=1e12, and penalty_growth=10.
-    required_progress=0.25 sets the residual reduction needed to avoid increasing the penalty.
-    Require feasibility (constraint_tolerance=1e-6), projected stationarity=1e-5, and
-    complementarity=1e-6 by default.
-    These are Karush-Kuhn-Tucker (KKT) residual checks. Use gradient_step=1e-6 for bound-aware final
-    derivatives. The default inner solver uses Broyden-Fletcher-Goldfarb-Shanno (BFGS) updates with
-    its own LocalOptions. A caller-supplied inner solver owns its configuration. Callbacks and
-    outer-history thinning do not change completed solve counts.
+    The defaults are 50 outer solves, initial_penalty=10, maximum_penalty=1e12, and
+    penalty_growth=10. required_progress=0.25 sets the residual reduction needed to avoid
+    increasing the penalty. By default the options require feasibility
+    (constraint_tolerance=1e-6), projected stationarity=1e-5, and complementarity=1e-6.
+    These are Karush-Kuhn-Tucker (KKT) residual checks. gradient_step=1e-6 sets the bound-aware
+    final derivatives. The default inner solver uses Broyden-Fletcher-Goldfarb-Shanno (BFGS)
+    updates with its own LocalOptions. A caller-supplied inner solver owns its configuration.
+    Callbacks and outer-history thinning do not change completed solve counts.
 
     The Lagrangian adds constraint residuals weighted by multipliers to the objective.
     Complementarity requires each inequality multiplier times its residual to vanish.
@@ -140,9 +143,9 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
     constraint_tolerance : float
         Absolute nonnegative tolerance of the KKT feasibility check
         ``max(0, max(c), max(abs(h))) <= constraint_tolerance``, in residual units. It has the
-        name of the constraint tolerance of the other methods.
-        The final ``feasible`` verdict uses the tolerance of each constraint source, as in the
-        other constrained methods; with the default source tolerance 1e-6 both limits agree.
+        name of the constraint tolerance of the other methods. The final ``feasible`` verdict
+        uses the tolerance of each constraint source, as in the other constrained methods; with
+        the default source tolerance 1e-6 both limits agree.
     stationarity_tolerance : float
         Finite nonnegative tolerance of the projected Lagrangian gradient, relative to
         ``max(1, ||pg_0||_inf)``; the check passes when
@@ -158,7 +161,8 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
         Controls for the default BFGS inner solver. A caller-supplied inner solver
         instead owns its configuration, for example through functools.partial.
     history_stride : int
-        Retain first, latest and stride-aligned outer records. A positive integer.
+        The history retains the first, the latest, and stride-aligned outer records. A positive
+        integer.
     history_limit : int | None
         Maximum retained outer records after stride thinning. None keeps every selected
         record; a positive cap keeps the most recent records. Counts and ``n_iterations`` still
@@ -186,10 +190,19 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate penalty growth, optimality tolerances, and inner-solver controls.
 
-        Require ordered positive penalty limits and growth above one.
-        Require progress strictly between zero and one.
+        The method requires ordered positive penalty limits and growth above one.
+        It requires progress strictly between zero and one.
         These ranges permit stronger penalties when residual reduction is insufficient.
         The optimality checks still apply their separate tolerances.
+
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`AugmentedLagrangianOptions`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this AugmentedLagrangianOptions instance in
+            place. It returns no value.
 
         Raises
         ------
@@ -268,14 +281,14 @@ def augmented_lagrangian(
 ) -> ConstrainedOptimizationResult:
     """Minimize a bounded or outward unbounded continuous objective with augmented Lagrangians.
 
-    Use one initial design and configured inequality/equality constraints.
+    The method uses one initial design and configured inequality and equality constraints.
     The default inner method uses inverse Broyden-Fletcher-Goldfarb-Shanno (BFGS)
     updates; inner_optimizer can replace it.
-    Estimate the objective gradient at the initial design once; its projected norm scales the
-    stationarity tolerance.
-    Validate the inner candidate, update multipliers, and check feasibility,
+    The method estimates the objective gradient at the initial design once; its projected norm
+    scales the stationarity tolerance.
+    It validates the inner candidate, updates multipliers, and checks feasibility,
     complementarity, and projected stationarity.
-    Return original objective values, actual residuals, exact callback accounting,
+    It returns original objective values, actual residuals, exact callback accounting,
     and outer records with inner results.
     Multiplier updates reduce the need for continually increasing the quadratic
     penalty in this local method.
@@ -308,9 +321,10 @@ def augmented_lagrangian(
     -------
     ConstrainedOptimizationResult
         Original objective, constraint residuals, complete callback accounting
-        including inner solves and probes, and read-only outer history. Status: CONVERGED
-        (the three KKT checks pass), STOPPED, NUMERICAL_ERROR, MAX_ITERATIONS, or
-        MAX_EVALUATIONS (the evaluation budget denied a batch). A budget stop keeps the last
+        including inner solves and probes, and read-only outer history. The status is CONVERGED
+        when the three KKT checks pass. The other statuses are STOPPED, NUMERICAL_ERROR,
+        MAX_ITERATIONS, and MAX_EVALUATIONS (the evaluation budget denied a batch). A budget
+        stop keeps the last
         completed outer iterate; the interrupted iteration has no record, and
         ``counts.subproblems`` also counts its inner solve when that solve returned. A denied
         initial evaluation gives the initial design, a NaN objective, and
@@ -537,13 +551,13 @@ def augmented_lagrangian(
 class _AugmentedObjective:
     """Evaluate a fixed-state augmented objective over design rows.
 
-    Combine the base scalar with equality and nonnegative shifted-inequality multiplier terms. If
-    penalty is zero, use the ordinary Lagrangian without squared penalties. Fixed multiplier state
-    ensures each inner solve sees one unchanged subproblem.
+    The class combines the base scalar with equality and nonnegative shifted-inequality
+    multiplier terms. If penalty is zero, it uses the ordinary Lagrangian without squared
+    penalties. Fixed multiplier state ensures each inner solve sees one unchanged subproblem.
     """
 
     evaluator: ObjectiveEvaluator
-    constraints: Callable[[object], ConstraintValues]
+    constraints: Callable[[ArrayLike], ConstraintValues]
     penalty: float
     inequality_multipliers: FloatArray
     equality_multipliers: FloatArray
@@ -551,7 +565,7 @@ class _AugmentedObjective:
     def scalar(self, point: FloatArray) -> float:
         """Evaluate the fixed-state objective at one design vector.
 
-        Convert point to one sample row and return its scalar value.
+        The method converts point to one sample row and returns its scalar value.
         This adapter gives numerical differentiation the same objective as the inner
         batch callback.
 
@@ -570,10 +584,10 @@ class _AugmentedObjective:
     def __call__(self, points: FloatArray) -> FloatArray:
         """Return one fixed-state augmented objective per design row.
 
-        Add equality multiplier and quadratic terms to the base scalar.
-        For inequalities, use nonnegative shifted multipliers.
-        Subtract the starting multipliers' squared norm from their shifted squared norm.
-        If penalty is zero, return the ordinary Lagrangian without quadratic terms.
+        The method adds equality multiplier and quadratic terms to the base scalar.
+        For inequalities, it uses nonnegative shifted multipliers.
+        It subtracts the starting multipliers' squared norm from their shifted squared norm.
+        If penalty is zero, it returns the ordinary Lagrangian without quadratic terms.
 
         Parameters
         ----------

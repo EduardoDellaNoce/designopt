@@ -1,19 +1,23 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Find a candidate box inside a spherical region and validate it with independent samples.
 
 Optimization and validation use separate random generators.
 The validation purity describes sampled feasibility, with a 95 percent Wilson interval.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
+from pathlib import Path
 
 import numpy as np
 
+from designopt.core.arrays import FloatArray
 from designopt.core.geometry import Box
+from designopt.core.io import RunArchive
 from designopt.sso import (
     BoxSsoOptions,
     MappingEvaluator,
@@ -23,7 +27,14 @@ from designopt.sso import (
 )
 
 
-def run() -> tuple[Box, SolutionSpacePurityEstimate]:
+def run(
+    *,
+    options: BoxSsoOptions | None = None,
+    rng: np.random.Generator | int | None = 11,
+    validation_samples: int = 10_000,
+    validation_rng: np.random.Generator | int | None = 23,
+    results_folder: str | Path | None = None,
+) -> tuple[Box, SolutionSpacePurityEstimate]:
     """Search for a box inside the unit sphere and validate it with independent samples.
 
     Squared distance from the origin defines acceptable designs by ``sum(x**2) <= 1``.
@@ -32,12 +43,28 @@ def run() -> tuple[Box, SolutionSpacePurityEstimate]:
     A second generator draws validation samples from the returned box.
     Finite samples support an empirical result; they cannot prove that every point is feasible.
 
+    Parameters
+    ----------
+    results_folder : str or pathlib.Path, optional
+        Parent of a new timestamped run folder with a console log. No files are
+        written by this option when omitted. Source files are never copied.
+    options : BoxSsoOptions, optional
+        Search settings. Omitted uses 300 samples and 16 iterations, split into ten
+        exploration iterations and six consolidation iterations.
+    rng : numpy.random.Generator, int, or None, default=11
+        Search generator, integer seed, or None for fresh entropy.
+    validation_samples : int, default=10000
+        Positive number of independent uniform validation samples.
+    validation_rng : numpy.random.Generator, int, or None, default=23
+        Validation generator, integer seed, or None for fresh entropy. Keep this separate
+        from the search generator so validation does not reuse the search evidence.
+
     Returns
     -------
     solution : Box
         Candidate three-dimensional axis-aligned solution box.
     validation : SolutionSpacePurityEstimate
-        Evidence of 10,000 independent uniform box samples: ``empirical_purity`` is the
+        Evidence of the independent uniform box samples: ``empirical_purity`` is the
         fraction inside the unit sphere, and ``purity_interval`` its 95 percent Wilson
         interval.
 
@@ -47,35 +74,65 @@ def run() -> tuple[Box, SolutionSpacePurityEstimate]:
     guarantee that every point in the box is feasible. The Wilson interval states how
     much the estimate can vary with a finite number of samples.
     """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("solution_space_sphere", results_folder=Path(results_folder))
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}", flush=True)
 
-    evaluator = MappingEvaluator(
-        lambda designs: np.sum(designs**2, axis=1, keepdims=True),
-        performance_upper=1.0,
-    )
-    design_space = Box(np.full(3, -1.25), np.full(3, 1.25))
-    result = optimize_box(
-        evaluator,
-        np.zeros(3),
-        design_space,
-        options=BoxSsoOptions(
-            number_samples=300,
-            maximum_iterations=16,
-            maximum_exploration_iterations=10,
-            maximum_consolidation_iterations=6,
-        ),
-        rng=np.random.default_rng(11),
-    )
-    # Draw fresh samples from the returned box with a separate generator, evaluate them, and
-    # count the accepted fraction with its finite-sample uncertainty.
-    validation = estimate_solution_space_purity(
-        evaluator,
-        result.candidate_box,
-        result.candidate_box,
-        10_000,
-        rng=np.random.default_rng(23),
-    )
-    assert validation is not None
-    return result.candidate_box, validation
+        def squared_radius(designs: FloatArray) -> FloatArray:
+            """Return squared radius as an (n_samples, 1) raw-performance matrix.
+
+            Parameters
+            ----------
+            designs : FloatArray
+                Finite real design matrix of shape (n_samples, n_variables), one design per row.
+
+            Returns
+            -------
+            FloatArray
+                squared radius as an (n_samples, 1) raw-performance matrix.
+
+            Notes
+            -----
+            Summing squared coordinates gives squared Euclidean distance from the origin.
+            """
+            return np.sum(designs**2, axis=1, keepdims=True)
+
+        evaluator = MappingEvaluator(
+            squared_radius,
+            performance_upper=1.0,
+        )
+        design_space = Box(np.full(3, -1.25), np.full(3, 1.25))
+        result = optimize_box(
+            evaluator,
+            np.zeros(3),
+            design_space,
+            options=(
+                BoxSsoOptions(
+                    number_samples=300,
+                    maximum_iterations=16,
+                    maximum_exploration_iterations=10,
+                    maximum_consolidation_iterations=6,
+                )
+                if options is None
+                else options
+            ),
+            rng=np.random.default_rng(rng),
+        )
+        # Draw fresh samples from the returned box with a separate generator, evaluate them, and
+        # count the accepted fraction with its finite-sample uncertainty.
+        validation = estimate_solution_space_purity(
+            evaluator,
+            result.candidate_box,
+            result.candidate_box,
+            validation_samples,
+            rng=np.random.default_rng(validation_rng),
+        )
+        assert validation is not None
+        return result.candidate_box, validation
 
 
 if __name__ == "__main__":

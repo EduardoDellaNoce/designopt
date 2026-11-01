@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Minimize a bounded scalar objective with population difference directions.
 
 The solver fills the initial population, generates one trial design per population row, and keeps
@@ -9,27 +12,30 @@ meaningful.
 Each generation applies the canonical DE/rand/1/bin scheme of Storn and Price to every population
 row i, called the target row x_i:
 
-1. Mutation: choose three distinct rows r1, r2, r3, all different from i, and form the donor
-   vector v_i = x_r1 + F*(x_r2 - x_r3) with the mutation factor F. Project the donor onto the
-   design domain: clip each coordinate that leaves the box to its nearest bound, and round each
-   integer coordinate to an integer inside its bounds.
-2. Binomial recombination: build the trial vector u_i coordinate by coordinate. Take u_ij = v_ij
-   when a uniform draw is at most the crossover constant CR, or when j is the one forced
-   coordinate j_rand drawn for row i; otherwise keep u_ij = x_ij.
-3. Evaluation: evaluate each trial that differs from its target. A trial equal to its target
-   reuses the known target value.
-4. Selection: replace the target only when its trial objective is strictly smaller.
+1. Mutation: the solver chooses three distinct rows r1, r2, r3, all different from i, and forms
+   the donor vector v_i = x_r1 + F*(x_r2 - x_r3) with the mutation factor F. It projects the
+   donor onto the design domain: it clips each coordinate that leaves the box to its nearest
+   bound, and rounds each integer coordinate to an integer inside its bounds.
+2. Binomial recombination: the solver builds the trial vector u_i coordinate by coordinate. It
+   takes u_ij = v_ij when a uniform draw is at most the crossover constant CR, or when j is the
+   one forced coordinate j_rand drawn for row i. Otherwise it keeps u_ij = x_ij.
+3. Evaluation: the solver evaluates each trial that differs from its target. A trial equal to
+   its target reuses the known target value.
+4. Selection: the solver replaces the target only when its trial objective is strictly smaller.
 
 Theory. The difference x_r2 - x_r3 scales with the population spread, so the step size adapts as
 the population contracts. Excluding the target row from r1, r2, r3 keeps every donor independent
-of its own target, as the canonical scheme requires. Binomial crossover mixes target and donor per
-coordinate; the forced coordinate j_rand guarantees that every trial takes at least one coordinate
-from its donor, so CR=0 still varies one coordinate per row and CR=1 copies the whole donor.
+of its own target, as the canonical scheme requires.
+
+Binomial crossover mixes target and donor per coordinate. The forced coordinate j_rand guarantees
+that every trial takes at least one coordinate from its donor, so CR=0 still varies one
+coordinate per row and CR=1 copies the whole donor.
+
 Per-coordinate clipping is the Euclidean projection onto the box: a row on one bound keeps moving
 in its other coordinates. Rounding is the Euclidean projection onto the integers inside the
 bounds. The donor is projected before crossover and every target already lies in the domain, so
 every trial lies in the domain. A trial can still equal its target, for example when clipping
-returns a donor coordinate to the bound that the target already holds; reusing the known value
+returns a donor coordinate to the bound that the target already holds. Reusing the known value
 then saves a callback row and changes no deterministic result. Strict improvement makes each row
 objective nonincreasing. Population differences do not prove a global minimum.
 
@@ -58,8 +64,7 @@ True
 >>> bool(np.all(problem.bounds.contains(first_generation.population)))
 True
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -119,9 +124,19 @@ class DifferentialEvolutionOptions(PopulationOptions):
     def __post_init__(self) -> None:
         """Validate population controls and binomial-crossover parameters.
 
-        Require at least four members, so each target has three other distinct donor sources.
-        Bound the mutation factor to (0, 2] and the crossover constant to [0, 1], the domains of
-        the canonical scheme. Freeze the inherited evaluation and retention configuration.
+        The method requires at least four members, so each target has three other distinct donor
+        sources. It bounds the mutation factor to (0, 2] and the crossover constant to [0, 1], the
+        domains of the canonical scheme. It freezes the inherited evaluation and retention
+        configuration.
+
+        No explicit inputs. The initialized fields are documented on
+        :class:`DifferentialEvolutionOptions`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this DifferentialEvolutionOptions instance in
+            place. It returns no value.
 
         Raises
         ------
@@ -191,11 +206,11 @@ def differential_evolution(
 ) -> PopulationOptimizationResult:
     """Minimize a bounded problem with differential evolution (DE/rand/1/bin).
 
-    Use finite bounds and fill missing initial rows with the selected sampler. Three distinct rows
-    other than the target define each donor. Binomial crossover with one forced coordinate builds
-    each trial, and only trials that differ from their target are evaluated. Strict improvement
-    makes each target objective nonincreasing across accepted generations. The module docstring
-    lists the four steps of a generation and their theory.
+    The function uses finite bounds and fills missing initial rows with the selected sampler.
+    Three distinct rows other than the target define each donor. Binomial crossover with one forced
+    coordinate builds each trial, and only trials that differ from their target are evaluated.
+    Strict improvement makes each target objective nonincreasing across accepted generations. The
+    module docstring lists the four steps of a generation and their theory.
 
     Parameters
     ----------
@@ -207,8 +222,8 @@ def differential_evolution(
         :class:`DifferentialEvolutionOptions` defaults are used when omitted.
     sampling_function : PopulationSampler | None
         Optional ``(problem, missing_count, rng, sampling_options) -> samples``
-        callback. Keep supplied initial rows and request only missing rows.
-        Return finite real samples with shape ``(missing_count, n_variables)``.
+        callback. The solver keeps supplied initial rows and requests only missing rows.
+        The callback returns finite real samples with shape ``(missing_count, n_variables)``.
         The method projects all initial designs to box and integer restrictions.
         If no rows are missing, the sampler is not called.
     sampling_options : Mapping[str, object] | None
@@ -218,9 +233,9 @@ def differential_evolution(
         ``convergence_function(state, **convergence_options) -> bool``. ``state`` is a
         read-only :class:`PopulationState` with the generation index, the current and
         previous best designs and scalars, and the current and previous populations and
-        their scalars. Return true to request convergence. A convergence decision remains
-        subject to final feasibility. If omitted, compare the objective range of the
-        current population with ``options.population_tolerance``.
+        their scalars. The criterion returns true to request convergence. A convergence
+        decision remains subject to final feasibility. If omitted, the solver compares the
+        objective range of the current population with ``options.population_tolerance``.
     convergence_options : Mapping[str, object] | None
         Dictionary-like keyword arguments for ``convergence_function``. Omission passes no
         keywords. The criterion does not receive the method's option record. Without

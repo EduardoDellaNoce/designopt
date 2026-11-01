@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check that the import-contract check reads the selected workspace source.
 
 Import Linter (the ``lint-imports`` command) checks the dependency directions that
@@ -14,9 +17,6 @@ tree, satisfies the check.
 The declared contracts allow only upward edges toward ``designopt.core`` and the X-Ray edges
 to SSO and core, so a dependency cycle between distributions cannot pass them. A separate
 cycle check is therefore unnecessary.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -37,6 +37,11 @@ def _check_source_locations(projects: Sequence[WorkspaceProject]) -> None:
     projects : sequence of WorkspaceProject
         Buildable workspace projects with their declared import roots, such as
         ``designopt.core``.
+
+    Returns
+    -------
+    None
+        No return value.
 
     Raises
     ------

@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test the compensation evaluator and its optimizer adapter.
 
 Compensation splits each design into fixed A-space coordinates and adjustable B-space coordinates.
 For each A-space row, the evaluator searches B space for a design that satisfies the
 requirements. A path order sets the sequence in which the A-space rows are processed.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -21,12 +21,10 @@ from numpy.typing import NDArray
 from designopt.core import DesignEvaluation, DesignEvaluator, deficit_to_label_score
 from designopt.core.arrays import FloatArray
 from designopt.sso import (
-    CompensationEvaluationOutput,
+    CompensationEvaluationMetadata,
     CompensationEvaluator,
     CompensationOptimizationStep,
     CompensationScoring,
-    ModelWorkLimitError,
-    ModelWorkPolicy,
     MultiFidelityEvaluator,
     scipy_compensation_optimizer,
 )
@@ -170,6 +168,8 @@ def _compensation(
 def test_constructor_partitions_full_space_inputs() -> None:
     """Full-design bounds, initial design, and components split into A/B space.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -187,6 +187,8 @@ def test_constructor_partitions_full_space_inputs() -> None:
     """
 
     class CountingEvaluator:
+        """Return one zero performance deficit per row for controlled model-work accounting."""
+
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
             """Return a boundary-satisfying zero performance deficit for every full design row.
 
@@ -241,6 +243,8 @@ def test_constructor_partitions_full_space_inputs() -> None:
 def test_component_index_remapping_drops_b_space_and_empty_components() -> None:
     """A-space conversion discards B-space columns and emptied components.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -254,6 +258,8 @@ def test_component_index_remapping_drops_b_space_and_empty_components() -> None:
     """
 
     class CountingEvaluator:
+        """Return one zero performance deficit per row for the work-limit regression."""
+
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
             """Return a boundary-satisfying zero performance deficit for every full design row.
 
@@ -410,6 +416,8 @@ def test_compensation_full_bounds_reject_outside_a_before_base_work(full_input: 
 def test_compensation_accepts_exact_a_boundaries_and_b_only_domain() -> None:
     """Inclusive full A boundaries and undeclared A bounds use deliberate policies.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -429,6 +437,8 @@ def test_compensation_accepts_exact_a_boundaries_and_b_only_domain() -> None:
 
 def test_b_only_bounds_keep_a_domain_unavailable_and_support_fixed_b() -> None:
     """An unrelated A domain is optional, and fixed B coordinates are usable.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -458,6 +468,8 @@ def test_b_only_bounds_keep_a_domain_unavailable_and_support_fixed_b() -> None:
 
 def test_compensation_full_space_requires_opt_in() -> None:
     """Reject full A/B design rows unless full-space input is explicitly enabled.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -526,6 +538,8 @@ def test_compensation_midpoint_remains_finite_at_extreme_bounds(
 def test_no_enabled_compensation_start_is_rejected() -> None:
     """Disabling every initial-design source rejects compensation work.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -539,6 +553,8 @@ def test_no_enabled_compensation_start_is_rejected() -> None:
     """
 
     class TargetEvaluator:
+        """Accept B coordinates within 1e-8 of 0.1 to test compensation start ordering."""
+
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
             """Return |B - 0.1| - 1e-8, with no physical requirements.
 
@@ -579,6 +595,8 @@ def test_no_enabled_compensation_start_is_rejected() -> None:
 def test_sample_and_given_initial_design_sources_are_independent() -> None:
     """Full-row B values and configured B starts can be enabled separately.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -594,6 +612,8 @@ def test_sample_and_given_initial_design_sources_are_independent() -> None:
     """
 
     class TargetEvaluator:
+        """Accept B coordinates within 1e-8 of the constructor target to test start reuse."""
+
         def __init__(self, target: float) -> None:
             """Store the finite target B coordinate used by the absolute-distance requirement.
 
@@ -647,7 +667,7 @@ def test_sample_and_given_initial_design_sources_are_independent() -> None:
         save_b_space_optimal=True,
         save_number_initial_evaluations=True,
     ).evaluate(np.array([[0.4, 0.25]]))
-    assert isinstance(sample.metadata, CompensationEvaluationOutput)
+    assert isinstance(sample.metadata, CompensationEvaluationMetadata)
     np.testing.assert_allclose(sample.metadata.b_space_optimal, [[0.25]])
     np.testing.assert_array_equal(sample.metadata.number_initial_evaluations, [1])
 
@@ -665,13 +685,15 @@ def test_sample_and_given_initial_design_sources_are_independent() -> None:
         save_b_space_optimal=True,
         save_number_initial_evaluations=True,
     ).evaluate(np.array([[0.4, 0.25]]))
-    assert isinstance(given.metadata, CompensationEvaluationOutput)
+    assert isinstance(given.metadata, CompensationEvaluationMetadata)
     np.testing.assert_allclose(given.metadata.b_space_optimal, [[0.7]])
     np.testing.assert_array_equal(given.metadata.number_initial_evaluations, [1])
 
 
 def test_precomputed_nearest_start_retains_target_and_count() -> None:
     """Nearest precomputed B witnesses avoid unnecessary initial work.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -686,6 +708,8 @@ def test_precomputed_nearest_start_retains_target_and_count() -> None:
     """
 
     class TargetEvaluator:
+        """Accept B coordinates within 1e-8 of 0.1 to expose duplicate-start handling."""
+
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
             """Return |B - 0.1| - 1e-8 for each supplied full design row.
 
@@ -722,13 +746,15 @@ def test_precomputed_nearest_start_retains_target_and_count() -> None:
         save_b_space_optimal=True,
         save_number_initial_evaluations=True,
     ).evaluate(np.array([[0.05]]))
-    assert isinstance(cached.metadata, CompensationEvaluationOutput)
+    assert isinstance(cached.metadata, CompensationEvaluationMetadata)
     np.testing.assert_allclose(cached.metadata.b_space_optimal, [[0.1]])
     np.testing.assert_array_equal(cached.metadata.number_initial_evaluations, [1])
 
 
 def test_additional_start_flag_is_independent_and_accepted_initials_cache_with_bound() -> None:
     """Start disabling and bounded accepted-witness reuse have independent controls.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -894,15 +920,15 @@ def test_scaled_witness_metrics_use_the_spread_of_the_stored_witnesses(
     Regression: Prevents query batches from changing stored-witness scaling statistics.
 
     This is an anisotropic case: the spread differs between the A-space axes. The four
-    witnesses spread 0.41
-    along the first A axis and 0.057 along the second. From the query A = (0.5, 0.5), the
-    witness (0.5, 0.58) is 0.08 away and the witness (0.6, 0.5) is 0.1 away, so Euclidean
-    distance selects the late value 0.1. Scaled by the witness spread, these distances are
-    1.40 and 0.24 standard deviations (Mahalanobis: 1.91 and 0.33), so both scaled metrics
-    select 0.9. The other batch rows (0.4, 0) and (0.7, 1) widen the second-axis spread. If
-    the statistics came from the batch and the witnesses together, the scaled distances
-    would be about 0.27 and 0.33 (Mahalanobis: 0.30 and 0.35), and the scaled metrics would
-    also select 0.1.
+    witnesses spread 0.41 along the first A axis and 0.057 along the second. From the
+    query A = (0.5, 0.5), the witness (0.5, 0.58) is 0.08 away, and the witness (0.6, 0.5)
+    is 0.1 away. Euclidean distance therefore selects the late value 0.1.
+
+    Scaled by the witness spread, these distances are 1.40 and 0.24 standard deviations
+    (Mahalanobis: 1.91 and 0.33), so both scaled metrics select 0.9. The other batch rows
+    (0.4, 0) and (0.7, 1) widen the second-axis spread. Suppose the statistics came from
+    the batch and the witnesses together. The scaled distances would then be about 0.27
+    and 0.33 (Mahalanobis: 0.30 and 0.35), and the scaled metrics would also select 0.1.
     """
     witnesses = np.array([[0.5, 0.58, 0.1], [0.6, 0.5, 0.9], [1.0, 0.55, 0.5], [0.0, 0.45, 0.3]])
     result = CompensationEvaluator(
@@ -918,7 +944,7 @@ def test_scaled_witness_metrics_use_the_spread_of_the_stored_witnesses(
         a_space_distance_metric=metric,
         save_b_space_optimal=True,
     ).evaluate(np.array([[0.5, 0.5], [0.4, 0.0], [0.7, 1.0]]))
-    assert isinstance(result.metadata, CompensationEvaluationOutput)
+    assert isinstance(result.metadata, CompensationEvaluationMetadata)
     np.testing.assert_allclose(result.metadata.b_space_optimal[0], [expected], atol=0)
 
 
@@ -926,6 +952,8 @@ def test_additional_start_precedes_the_b_space_center() -> None:
     """With the deficit -B on B in [0, 1], both the additional start 0.75 and the center 0.5
     satisfy the requirement. The first satisfying start stops the search, and the additional
     start comes before the generic center.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -975,6 +1003,8 @@ def test_additional_start_precedes_the_b_space_center() -> None:
 
 def test_default_store_keeps_every_supplied_witness_and_a_cap_acts_after_the_call() -> None:
     """The default keeps all 1025 supplied rows, one more than the former 1024-row cap.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1046,6 +1076,8 @@ def test_compensation_repeat_policy_counts_actual_initial_work(noisy: bool, expe
 def test_zero_optimization_budget_returns_best_initial_design() -> None:
     """A zero optimizer budget still evaluates and selects all initial starts.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1059,6 +1091,8 @@ def test_zero_optimization_budget_returns_best_initial_design() -> None:
     """
 
     class ScoreEvaluator:
+        """Return the always-positive score 1 + B**2 to exercise unsuccessful compensation."""
+
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
             """Return the strictly positive quadratic performance deficit 1 + B**2.
 
@@ -1097,7 +1131,7 @@ def test_zero_optimization_budget_returns_best_initial_design() -> None:
         save_performance_score_optimal=True,
         save_number_initial_evaluations=True,
     ).evaluate(np.array([[0.5]]))
-    assert isinstance(result.metadata, CompensationEvaluationOutput)
+    assert isinstance(result.metadata, CompensationEvaluationMetadata)
     np.testing.assert_allclose(result.performance_deficit, [[1.04]])
     np.testing.assert_allclose(result.metadata.b_space_optimal, [[0.2]])
     np.testing.assert_allclose(result.metadata.performance_score_optimal, [1.04])
@@ -1106,6 +1140,8 @@ def test_zero_optimization_budget_returns_best_initial_design() -> None:
 
 def test_physical_feasibility_precedes_performance_score() -> None:
     """A feasible candidate wins over an infeasible lower-score candidate.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1120,6 +1156,10 @@ def test_physical_feasibility_precedes_performance_score() -> None:
     """
 
     class FeasibilityEvaluator:
+        """Prefer B above 0.5 by performance while marking those coordinates physically
+        infeasible.
+        """
+
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
             """Favor B > 0.5 in performance while marking those same designs physically infeasible.
 
@@ -1159,7 +1199,7 @@ def test_physical_feasibility_precedes_performance_score() -> None:
         maximum_optimizations=0,
         save_b_space_optimal=True,
     ).evaluate(np.array([[0.5]]))
-    assert isinstance(result.metadata, CompensationEvaluationOutput)
+    assert isinstance(result.metadata, CompensationEvaluationMetadata)
     np.testing.assert_allclose(result.metadata.b_space_optimal, [[0.2]])
     np.testing.assert_allclose(result.performance_deficit, [[1.0]])
     np.testing.assert_allclose(result.physical_feasibility_deficit, [[-0.3]])
@@ -1167,6 +1207,8 @@ def test_physical_feasibility_precedes_performance_score() -> None:
 
 def test_best_unsuccessful_optimization_is_retained() -> None:
     """The best unsuccessful optimization retains the smaller literal deficit.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1181,6 +1223,8 @@ def test_best_unsuccessful_optimization_is_retained() -> None:
     """
 
     class ScoreEvaluator:
+        """Return the always-positive score 1 + B**2 to test infeasible-result selection."""
+
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
             """Return the strictly positive quadratic performance deficit 1 + B**2.
 
@@ -1257,16 +1301,18 @@ def test_best_unsuccessful_optimization_is_retained() -> None:
         use_closest_evaluated=False,
         use_given_initial=False,
         use_b_space_center=False,
-        skip_optimization_if_feasible=False,
+        do_not_optimize_if_initial_is_valid=False,
         maximum_optimizations=2,
         save_b_space_optimal=True,
     ).evaluate(np.array([[0.5]]))
-    assert isinstance(optimized.metadata, CompensationEvaluationOutput)
+    assert isinstance(optimized.metadata, CompensationEvaluationMetadata)
     np.testing.assert_allclose(optimized.metadata.b_space_optimal, [[0.2]])
 
 
 def test_compensation_preserves_better_initial_design_after_failed_solver() -> None:
     """A worse unsuccessful solver proposal cannot replace a feasible best result so far.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1348,7 +1394,7 @@ def test_compensation_preserves_better_initial_design_after_failed_solver() -> N
         [1, 1],
         b_space_initial_design=np.array([0.0]),
         use_b_space_center=False,
-        skip_optimization_if_feasible=False,
+        do_not_optimize_if_initial_is_valid=False,
         optimizer=worse,
         save_b_space_optimal=True,
     )
@@ -1359,6 +1405,8 @@ def test_compensation_preserves_better_initial_design_after_failed_solver() -> N
 
 def test_compensation_verifies_stale_solver_evidence_and_counts_every_row() -> None:
     """A false solver witness cannot replace the better analytically known start.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1458,6 +1506,8 @@ def test_compensation_counts_callback_work_and_reuses_final_verification_without
 ):
     """Actual row accounting includes solver work while owned verification reuses evidence.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1545,6 +1595,8 @@ def test_compensation_counts_callback_work_and_reuses_final_verification_without
 def test_compensation_reuses_known_successful_solver_design_without_new_model_work() -> None:
     """Owned successful evaluation evidence is reused for final result verification.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1622,99 +1674,16 @@ def test_compensation_reuses_known_successful_solver_design_without_new_model_wo
         return CompensationOptimizationStep(initial, result, -1)
 
     result = _compensation(
-        base, optimizer=solver, skip_optimization_if_feasible=False, model_work=ModelWorkPolicy(1)
+        base, optimizer=solver, do_not_optimize_if_initial_is_valid=False
     ).evaluate(np.array([[0.5]]))
     assert len(observed) == 1
-    assert result.metadata.model_work.total_rows == 1
+    np.testing.assert_array_equal(result.metadata.number_of_evaluations, [1])
     np.testing.assert_array_equal(result.metadata.number_of_evaluations, [1])
 
 
-def test_compensation_work_cap_covers_initial_and_solver_trials() -> None:
-    """Every actual compensation model row consumes the same operation budget.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents initial and solver trials from exceeding their shared model-row budget.
-    """
-    observed: list[np.ndarray] = []
-
-    def base(samples: np.ndarray) -> DesignEvaluation:
-        """Record model rows and supply a positive requirement.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite real design matrix with one design per row.
-
-        Returns
-        -------
-        DesignEvaluation
-            One performance column equal to +1 and no physical requirements. A copy of every
-            evaluated design is appended to observed.
-
-        Notes
-        -----
-        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
-        physical matrix means no physical requirements. Positive infinity marks model rejection.
-        """
-        observed.extend(samples.copy())
-        return DesignEvaluation(np.ones((len(samples), 1)), np.empty((len(samples), 0)))
-
-    def solver(
-        callback: Callable[[FloatArray], DesignEvaluation],
-        initial: np.ndarray,
-        lower: np.ndarray,
-        upper: np.ndarray,
-        *,
-        scoring: CompensationScoring,
-        noisy_repeats: bool,
-    ) -> Never:
-        """Try another B design after the known initial trial.
-
-        Parameters
-        ----------
-        callback : callable
-            Callback evaluating a bounded B-space design for captured fixed A coordinates.
-        initial : numpy.ndarray
-            Finite initial design vector supplied by the selected workflow. Unused by this
-            callback.
-        lower : numpy.ndarray
-            Finite lower bound or vector of lower coordinate bounds. Unused by this callback.
-        upper : numpy.ndarray
-            Finite upper bound or vector of upper coordinate bounds. Unused by this callback.
-        scoring : CompensationScoring
-            Compensation scoring policy forwarded by the evaluator. Unused by this callback.
-        noisy_repeats : bool
-            Whether repeated identical queries must perform fresh model work. Unused by this
-            callback.
-
-        Returns
-        -------
-        Never
-            No return value. This controlled callback always raises the stated exception.
-        """
-        callback(np.array([0.4]))
-        callback(np.array([0.6]))
-        raise AssertionError("third actual row must be rejected")
-
-    with pytest.raises(ModelWorkLimitError) as caught:
-        _compensation(base, optimizer=solver, model_work=ModelWorkPolicy(2)).evaluate(
-            np.array([[0.5]])
-        )
-    assert len(observed) == 2
-    assert caught.value.summary.base_rows == 2
-
-
 @pytest.mark.parametrize("nested", [False, True])
-def test_compensation_attributes_actual_nested_leaf_rows(nested: bool) -> None:
-    """Low and high models each submit one leaf row for every compensated A design.
+def test_compensation_counts_direct_base_rows_for_nested_evaluators(nested: bool) -> None:
+    """Compensation counts direct base queries while nested models retain their own work evidence.
 
     Parameters
     ----------
@@ -1728,7 +1697,8 @@ def test_compensation_attributes_actual_nested_leaf_rows(nested: bool) -> None:
 
     Notes
     -----
-    Regression: Prevents nested evaluators from hiding low- and high-fidelity leaf work.
+    Regression: Keeps direct base-evaluation counts distinct from internal
+    low- and high-fidelity calls.
     """
     leaf_rows = [0, 0]
 
@@ -1802,69 +1772,14 @@ def test_compensation_attributes_actual_nested_leaf_rows(nested: bool) -> None:
         .evaluate(np.array([[0.2], [0.8]]))
         .metadata
     )
-    np.testing.assert_array_equal(output.number_of_evaluations, [2, 2])
-    assert output.model_work.total_rows == 4
-    assert sum(leaf_rows) == output.model_work.total_rows
-
-
-def test_nested_leaf_work_still_stops_before_global_budget_is_exceeded() -> None:
-    """The fourth leaf submission cannot run under a three-row shared allowance.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents nested leaf submissions from exceeding the shared global allowance.
-    """
-    observed = []
-
-    def leaf(samples: FloatArray) -> DesignEvaluation:
-        """Record admitted model rows independently of shared budget metadata.
-
-        Parameters
-        ----------
-        samples : numpy.ndarray
-            Finite real design matrix with one design per row.
-
-        Returns
-        -------
-        DesignEvaluation
-            One performance column equal to -1 and no physical requirements. The captured list
-            records len(samples) for each admitted leaf call.
-
-        Notes
-        -----
-        Nonpositive deficits satisfy requirements; positive deficits violate them. An empty
-        physical matrix means no physical requirements. Positive infinity marks model rejection.
-        """
-        observed.append(len(samples))
-        return _constant(samples)
-
-    base = MultiFidelityEvaluator(
-        leaf,
-        leaf,
-        lambda samples, evaluation: np.ones(len(samples), dtype=bool),
-    )
-    evaluator = CompensationEvaluator(
-        base,
-        [True, False],
-        [0, 0],
-        [1, 1],
-        use_closest_evaluated=False,
-        model_work=ModelWorkPolicy(maximum_rows=3),
-    )
-    with pytest.raises(ModelWorkLimitError):
-        evaluator.evaluate(np.array([[0.2], [0.8]]))
-    assert sum(observed) == 3
+    np.testing.assert_array_equal(output.number_of_evaluations, [1, 1])
+    assert leaf_rows == [2, 2]
 
 
 def test_custom_score_sign_does_not_turn_violation_into_accepted_witness() -> None:
     """Custom ranking scores never serve as performance satisfaction labels.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1913,6 +1828,8 @@ def test_custom_score_sign_does_not_turn_violation_into_accepted_witness() -> No
 
 def test_satisfying_incumbent_precedes_custom_score_of_violating_solver_candidate() -> None:
     """A full satisfying witness survives a numerically preferred violating result.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -2031,7 +1948,7 @@ def test_satisfying_incumbent_precedes_custom_score_of_violating_solver_candidat
     result = _compensation(
         base,
         optimizer=solver,
-        skip_optimization_if_feasible=False,
+        do_not_optimize_if_initial_is_valid=False,
         scoring=CompensationScoring(score_good=good_score, score_bad=bad_score),
         save_b_space_optimal=True,
         save_performance_score_optimal=True,
@@ -2043,6 +1960,8 @@ def test_satisfying_incumbent_precedes_custom_score_of_violating_solver_candidat
 
 def test_compensation_scoring_keeps_inactive_requirement_neutral() -> None:
     """Weighting an inactive requirement does not alter the finite good margin.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -2081,7 +2000,7 @@ def test_compensation_scoring_keeps_inactive_requirement_neutral() -> None:
 
     result = _compensation(
         good,
-        scoring=CompensationScoring(performance_weight=np.array([1, 3])),
+        scoring=CompensationScoring(performance_deficit_weight=np.array([1, 3])),
         save_performance_score_optimal=True,
     ).evaluate(np.array([[0.4]]))
     np.testing.assert_allclose(result.metadata.performance_score_optimal, [-4], atol=1e-12)
@@ -2090,6 +2009,8 @@ def test_compensation_scoring_keeps_inactive_requirement_neutral() -> None:
 
 def test_compensation_cannot_accept_rejected_performance_without_physical_columns() -> None:
     """Explicit performance rejection never becomes a compensation witness.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -2118,6 +2039,8 @@ def test_compensation_cannot_accept_rejected_performance_without_physical_column
 def test_compensation_orders_and_optimizes_b_space() -> None:
     """Keep caller-fixed A rows paired with their adjusted B-space result.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -2128,6 +2051,7 @@ def test_compensation_orders_and_optimizes_b_space() -> None:
     Notes
     -----
     Regression: Prevents path ordering from mismatching fixed A rows and optimized B results.
+    Each retained refinement record must describe its checked design, deficits, and metadata.
 
     The controlled optimizer returns B = 1. A = 0 then satisfies A + B = 1; A = 0.5 retains
     a deficit near 0.5. One attempt per row bounds the work, so returned compensation need
@@ -2135,6 +2059,8 @@ def test_compensation_orders_and_optimizes_b_space() -> None:
     """
 
     class FullEvaluator:
+        """Require A + B near one and B <= one while retaining copied designs as metadata."""
+
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
             """Evaluate the target A + B = 1 and the physical bound B <= 1.
 
@@ -2215,7 +2141,7 @@ def test_compensation_orders_and_optimizes_b_space() -> None:
         b_space_initial_design=np.array([0.0]),
         optimizer=optimizer,
         use_b_space_center=False,
-        skip_optimization_if_feasible=False,
+        do_not_optimize_if_initial_is_valid=False,
         maximum_optimizations=1,
         append_new_closest=True,
         save_a_space_path_order=True,
@@ -2223,8 +2149,8 @@ def test_compensation_orders_and_optimizes_b_space() -> None:
         save_b_space_optimal=True,
         save_performance_score_optimal=True,
         save_optimization_method_output=True,
-        save_base_evaluator_output_optimization=True,
-        save_base_evaluator_output_optimal=True,
+        save_base_evaluation_records_optimization=True,
+        save_base_evaluation_metadata_optimal=True,
         save_number_initial_evaluations=True,
     )
     result = evaluator.evaluate(np.array([[0.0], [0.5]]))
@@ -2236,20 +2162,40 @@ def test_compensation_orders_and_optimizes_b_space() -> None:
         result.physical_feasibility_deficit[:, 0], [0.0, 0.0], rtol=0, atol=1e-12
     )
     assert len(calls) == 2
-    assert isinstance(result.metadata, CompensationEvaluationOutput)
+    assert isinstance(result.metadata, CompensationEvaluationMetadata)
     assert result.metadata.samples[0].optimizer_outputs == ("ok",)
     np.testing.assert_array_equal(np.sort(result.metadata.a_space_path_order), [0, 1])
     assert result.metadata.b_space_optimal.shape == (2, 1)
     np.testing.assert_allclose(result.metadata.b_space_optimal, [[1.0], [1.0]], rtol=0, atol=1e-12)
     assert result.metadata.performance_score_optimal.shape == (2,)
     assert result.metadata.number_initial_evaluations.shape == (2,)
-    assert len(result.metadata.base_evaluator_output_optimal) == 2
+    assert len(result.metadata.base_evaluation_metadata_optimal) == 2
+    records = result.metadata.base_evaluation_records_optimization
+    assert records is not None
+    for sample_index, refinements in enumerate(records):
+        assert len(refinements) == 1
+        evidence = refinements[0]
+        np.testing.assert_allclose(evidence.design, [0.5 * sample_index, 1.0])
+        np.testing.assert_allclose(
+            evidence.performance_deficit,
+            result.performance_deficit[sample_index : sample_index + 1],
+        )
+        np.testing.assert_allclose(
+            evidence.physical_feasibility_deficit,
+            result.physical_feasibility_deficit[sample_index : sample_index + 1],
+        )
+        np.testing.assert_array_equal(
+            evidence.evaluation_metadata,
+            result.metadata.base_evaluation_metadata_optimal[sample_index],
+        )
     assert evaluator.precomputed_optimal_sample is not None
     assert evaluator.precomputed_optimal_sample.shape == (1, 2)
 
 
 def test_compensation_passes_scoring_repeats_and_optimizer_options() -> None:
     """Every optimizer receives the evaluator's scoring and repeat policy and its options.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -2267,6 +2213,8 @@ def test_compensation_passes_scoring_repeats_and_optimizer_options() -> None:
     """
 
     class FullEvaluator:
+        """Require B <= 0.25 and retain copied designs to test optimal-result metadata."""
+
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
             """Return B - 0.25 as the performance deficit and preserve full designs in metadata.
 
@@ -2293,7 +2241,7 @@ def test_compensation_passes_scoring_repeats_and_optimizer_options() -> None:
             )
 
     calls: list[tuple[int, CompensationScoring, bool]] = []
-    scoring = CompensationScoring(performance_weight=np.array([2.0]))
+    scoring = CompensationScoring(performance_deficit_weight=np.array([2.0]))
 
     def optimizer(
         evaluate_b_space: Callable[[NDArray[np.float64]], DesignEvaluation],
@@ -2356,13 +2304,13 @@ def test_compensation_passes_scoring_repeats_and_optimizer_options() -> None:
         scoring=scoring,
         noisy_repeats=True,
         use_b_space_center=False,
-        skip_optimization_if_feasible=False,
+        do_not_optimize_if_initial_is_valid=False,
         maximum_optimizations=1,
         save_optimization_method_output=True,
     )
     result = evaluator.evaluate(np.array([[0.5]]))
     assert calls == [(31, scoring, True)]
-    assert isinstance(result.metadata, CompensationEvaluationOutput)
+    assert isinstance(result.metadata, CompensationEvaluationMetadata)
     assert result.metadata.samples[0].optimizer_outputs == (31,)
     for name in ("scoring", "noisy_repeats"):
         with pytest.raises(ValueError, match=name):
@@ -2459,7 +2407,7 @@ def test_compensation_optimizer_wrappers_use_evaluator_scoring(wrapping: str) ->
         use_b_space_center=False,
         use_closest_evaluated=False,
         maximum_optimizations=1,
-        skip_optimization_if_feasible=False,
+        do_not_optimize_if_initial_is_valid=False,
         optimizer=optimizer,
         scoring=CompensationScoring(score_bad=second_column),
         save_b_space_optimal=True,
@@ -2470,6 +2418,8 @@ def test_compensation_optimizer_wrappers_use_evaluator_scoring(wrapping: str) ->
 
 def test_builtin_compensation_optimizer_uses_configured_score_and_neutral_constraints() -> None:
     """Configured custom scoring finds the known bounded B optimum.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -2541,6 +2491,8 @@ def test_builtin_compensation_optimizer_uses_configured_score_and_neutral_constr
 def test_scipy_compensation_returns_raw_rejection_evidence() -> None:
     """Finite solver callbacks cannot hide a rejected selected design in returned evidence.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -2589,6 +2541,8 @@ def test_scipy_compensation_returns_raw_rejection_evidence() -> None:
 def test_compensation_empty_schema_is_known_or_explicitly_unavailable() -> None:
     """Empty work preserves declared or previously observed deficit widths.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -2605,7 +2559,6 @@ def test_compensation_empty_schema_is_known_or_explicitly_unavailable() -> None:
     assert result.performance_deficit.shape == (0, 2)
     assert result.physical_feasibility_deficit.shape == (0, 1)
     assert result.metadata.number_of_evaluations.shape == (0,)
-    assert result.metadata.model_work.total_rows == 0
     observed = _compensation(_constant)
     observed.evaluate(np.array([[0.5]]))
     assert observed.evaluate(np.empty((0, 1))).performance_deficit.shape == (0, 1)
@@ -2615,6 +2568,8 @@ def test_compensation_empty_schema_is_known_or_explicitly_unavailable() -> None:
 
 def test_empty_compensation_batch_retains_unconditional_empty_counts() -> None:
     """No base work occurs for a processed empty input batch.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -2651,6 +2606,8 @@ def test_empty_compensation_batch_retains_unconditional_empty_counts() -> None:
 def test_compensation_retention_controls_absent_and_empty_metadata() -> None:
     """Declared empty schemas retain axes while disabled metadata remains ``None``.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -2673,7 +2630,7 @@ def test_compensation_retention_controls_absent_and_empty_metadata() -> None:
     result = evaluator.evaluate(np.zeros((0, 1)))
     assert result.performance_deficit.shape == (0, 1)
     assert result.physical_feasibility_deficit.shape == (0, 0)
-    assert isinstance(result.metadata, CompensationEvaluationOutput)
+    assert isinstance(result.metadata, CompensationEvaluationMetadata)
     assert result.metadata.a_space_path_order is None
     assert result.metadata.b_space_optimal is None
     assert result.metadata.number_initial_evaluations is None
@@ -2692,7 +2649,7 @@ def test_compensation_retention_controls_absent_and_empty_metadata() -> None:
     ).evaluate(np.zeros((0, 1)))
     assert retained.performance_deficit.shape == (0, 1)
     assert retained.physical_feasibility_deficit.shape == (0, 0)
-    assert isinstance(retained.metadata, CompensationEvaluationOutput)
+    assert isinstance(retained.metadata, CompensationEvaluationMetadata)
     assert retained.metadata.a_space_path_order.shape == (0,)
     assert retained.metadata.b_space_optimal.shape == (0, 1)
     assert retained.metadata.optimization_method_output == ()
@@ -2705,16 +2662,18 @@ def test_compensation_retention_controls_absent_and_empty_metadata() -> None:
         np.array([1.0, 1.0]),
         save_b_space_optimal=True,
     ).evaluate(np.array([[0.0]]))
-    assert isinstance(one_field.metadata, CompensationEvaluationOutput)
+    assert isinstance(one_field.metadata, CompensationEvaluationMetadata)
     np.testing.assert_allclose(one_field.metadata.b_space_optimal, [[0.0]])
     assert one_field.metadata.performance_score_optimal is None
     assert one_field.metadata.optimization_method_output is None
-    assert one_field.metadata.base_evaluator_output_optimal is None
+    assert one_field.metadata.base_evaluation_metadata_optimal is None
     assert one_field.metadata.number_initial_evaluations is None
 
 
 def test_path_ordering_rejects_all_starts_above_the_configured_cap() -> None:
     """Three possible starting rows exceed the explicit two-start limit.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -2727,7 +2686,7 @@ def test_path_ordering_rejects_all_starts_above_the_configured_cap() -> None:
     -----
     Regression: Prevents all-start path search from ignoring its configured work cap.
 
-    ``a_space_order_passes=None`` requests a path search from every row. The cap bounds that
+    ``a_space_order_starts=None`` requests a path search from every row. The cap bounds that
     repeated quadratic path work before any model evaluation.
     """
     with pytest.raises(ValueError, match="limit"):
@@ -2737,13 +2696,15 @@ def test_path_ordering_rejects_all_starts_above_the_configured_cap() -> None:
             [0, 0, 0],
             [4, 1, 1],
             use_closest_evaluated=False,
-            a_space_order_passes=None,
+            a_space_order_starts=None,
             maximum_a_space_path_starts=2,
         ).evaluate(np.array([[0.0, 0.0], [1.0, 0.0], [4.0, 0.0]]))
 
 
 def test_path_distances_match_calculated_collinear_segments() -> None:
     """Visit each point with normalized segment lengths zero, one quarter, and three quarters.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -2765,7 +2726,7 @@ def test_path_distances_match_calculated_collinear_segments() -> None:
         [0, 0, 0],
         [4, 1, 1],
         use_closest_evaluated=False,
-        a_space_order_passes=3,
+        a_space_order_starts=3,
         maximum_a_space_path_starts=3,
         save_a_space_path_order=True,
         save_a_space_path_distance=True,
@@ -2776,8 +2737,10 @@ def test_path_distances_match_calculated_collinear_segments() -> None:
     )
 
 
-def test_compensation_path_search_honors_passes_and_distance_options() -> None:
+def test_compensation_path_search_honors_starts_and_distance_options() -> None:
     """Trying every start reduces the worst path segment to the analytic value sqrt(37).
+
+    No call-time inputs.
 
     No parameters.
 
@@ -2806,7 +2769,7 @@ def test_compensation_path_search_honors_passes_and_distance_options() -> None:
                 [0, 0, 0],
                 [10, 10, 1],
                 use_closest_evaluated=False,
-                a_space_order_passes=passes,
+                a_space_order_starts=passes,
                 a_space_normalize_dimensions=False,
                 save_a_space_path_order=True,
                 save_a_space_path_distance=True,
@@ -2832,6 +2795,8 @@ def test_compensation_path_search_honors_passes_and_distance_options() -> None:
 
 def test_full_space_rows_keep_paired_starts_during_path_ordering() -> None:
     """Path traversal changes evaluation order without mismatching adjusted B-space values.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -2890,7 +2855,7 @@ def test_full_space_rows_keep_paired_starts_during_path_ordering() -> None:
         save_a_space_path_order=True,
         save_b_space_optimal=True,
     ).evaluate(full_samples)
-    assert isinstance(result.metadata, CompensationEvaluationOutput)
+    assert isinstance(result.metadata, CompensationEvaluationMetadata)
     np.testing.assert_array_equal(np.sort(result.metadata.a_space_path_order), [0, 1, 2])
     np.testing.assert_allclose(result.metadata.b_space_optimal[:, 0], full_samples[:, 1])
     np.testing.assert_allclose(result.performance_deficit, [[-2.1], [-1.5], [-2.1]], atol=1e-12)
@@ -2898,6 +2863,8 @@ def test_full_space_rows_keep_paired_starts_during_path_ordering() -> None:
 
 def test_compensation_path_uses_one_pooled_scale_for_all_segments() -> None:
     """A real compensation operation retains analytic fixed-scale path distances.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -2957,6 +2924,8 @@ def test_compensation_path_uses_one_pooled_scale_for_all_segments() -> None:
 
 def test_compensation_scaled_metric_singularity_requires_an_explicit_metric() -> None:
     """A degenerate pooled metric raises; the explicit Euclidean metric then orders the rows.
+
+    No call-time inputs.
 
     No parameters.
 

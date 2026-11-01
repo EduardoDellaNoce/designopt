@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check results that must not change under additive offsets or coordinate units.
 
 A first-order filter is linear and starts from the first sample, so an additive offset passes
 through unchanged. An affine signal has a constant exact derivative at any time spacing.
 Normalized distances do not depend on coordinate units.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

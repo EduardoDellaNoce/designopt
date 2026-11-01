@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test product-family optimization over assignment schemes.
 
 Exhaustive optimization solves one bounded design problem for each assignment scheme. The
 metaheuristic searches assignment schemes with a genetic algorithm. The family workflow verifies
 the start and each solver proposal against raw costs, constraints, region membership, and bounds
 before it returns a design.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -58,6 +58,8 @@ class BoxRegion:
     def bounds(self) -> Box:
         """Return the box as the declared domain.
 
+        No call-time inputs.
+
         No parameters.
 
         Returns
@@ -70,6 +72,8 @@ class BoxRegion:
     @property
     def membership_box(self) -> Box:
         """Return the box; classify accepts no design outside it.
+
+        No call-time inputs.
 
         No parameters.
 
@@ -301,6 +305,8 @@ class PhysicalInterval:
     def bounds(self) -> Box:
         """Return the one-dimensional design domain.
 
+        No call-time inputs.
+
         No parameters.
 
         Returns
@@ -313,6 +319,8 @@ class PhysicalInterval:
     @property
     def membership_box(self) -> Box:
         """Return the domain, which contains the accepted interval [0, 0.8].
+
+        No call-time inputs.
 
         No parameters.
 
@@ -440,6 +448,8 @@ def _return_initial(
 def test_scipy_bounded_optimizer_finds_a_bounded_quadratic_minimum() -> None:
     """The adapter minimizes a convex objective within supplied bounds.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -468,6 +478,8 @@ def test_scipy_bounded_optimizer_finds_a_bounded_quadratic_minimum() -> None:
 def test_slsqp_adapter_validates_controls_and_enforces_an_iteration_cap() -> None:
     """Unknown solver settings fail clearly and an explicit iteration cap is honored.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -492,6 +504,8 @@ def test_slsqp_adapter_validates_controls_and_enforces_an_iteration_cap() -> Non
 
 def test_direct_scipy_adapter_retains_failed_proposal_for_caller_qualification() -> None:
     """An impossible constraint retains a failed proposal and its solver diagnostics.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -717,6 +731,8 @@ def test_zero_evaluation_budget_returns_an_empty_partial_result(kind: str) -> No
 def test_box_exhaustive_selects_global_assignment_optimum() -> None:
     """The shared design at one has zero quadratic cost and pays one group penalty.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -765,6 +781,8 @@ def test_box_exhaustive_selects_global_assignment_optimum() -> None:
 
 def test_box_optimizer_forwards_optimizer_and_constraint_options() -> None:
     """Box exhaustive optimization expands both configured function option mappings.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -846,6 +864,8 @@ def test_box_optimizer_forwards_optimizer_and_constraint_options() -> None:
 
 def test_box_exhaustive_accepts_precomputed_assignment_bounds() -> None:
     """Prepared box bounds supply the exhaustive solver's group-specific domains.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -947,6 +967,8 @@ def test_box_exhaustive_accepts_precomputed_assignment_bounds() -> None:
 def test_supplied_family_bounds_must_restrict_variant_intersections() -> None:
     """Prepared assignment bounds cannot override the source variant domain.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -969,6 +991,8 @@ def test_supplied_family_bounds_must_restrict_variant_intersections() -> None:
 
 def test_component_exhaustive_rejects_infeasible_sharing() -> None:
     """Disjoint intervals cannot share a design, so two separate groups cost two.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1022,6 +1046,8 @@ def test_component_exhaustive_rejects_infeasible_sharing() -> None:
 def test_component_exhaustive_accepts_precomputed_bounds_and_initial_designs() -> None:
     """Prepared subproblem inputs bypass commonality discovery.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1060,6 +1086,8 @@ def test_component_exhaustive_accepts_precomputed_bounds_and_initial_designs() -
 
 def test_box_exhaustive_starts_at_a_validated_initial_design() -> None:
     """A supplied packed start replaces the midpoint; a start outside its bounds raises.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1139,6 +1167,8 @@ def test_box_exhaustive_starts_at_a_validated_initial_design() -> None:
 def test_component_constraints_include_region_and_user_parts() -> None:
     """The public constraint builder vectorizes each assignment block.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1171,6 +1201,8 @@ def test_component_constraints_include_region_and_user_parts() -> None:
 def test_component_constraints_place_coverage_before_excess_constraints() -> None:
     """All solution space columns precede every user-constraint column.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1180,7 +1212,7 @@ def test_component_constraints_place_coverage_before_excess_constraints() -> Non
 
     Notes
     -----
-    Regression: Prevents user constraints from preceding solution-space coverage columns.
+    Regression: Prevents user constraints from preceding solution space coverage columns.
     """
 
     regions = (
@@ -1644,6 +1676,8 @@ def test_component_proposal_requires_membership_at_small_score_scales(
 def test_component_membership_cannot_be_overridden_by_negative_performance_score() -> None:
     """Physical rejection prevents accepting .9 although its performance score is negative.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1921,8 +1955,8 @@ def test_equal_recomputed_cost_keeps_the_verified_start(kind: str) -> None:
     -----
     Regression: Prevents equal-cost proposals from replacing the verified starting design.
 
-    The cost ``-|x - 0.5|`` is zero at the midpoint start and at the proposal 0.5, so the
-    start is returned with source ``"incumbent"`` and the proposal stays accepted.
+    The cost ``-|x - 0.5|`` is zero at the midpoint start and at the proposal 0.5. The start
+    is therefore returned with source ``"incumbent"``, and the proposal stays accepted.
     """
     result = _verified_proposal(kind, 0.5)
     assert result.evidence is not None
@@ -1933,6 +1967,8 @@ def test_equal_recomputed_cost_keeps_the_verified_start(kind: str) -> None:
 
 def test_reported_infinite_cost_does_not_reject_a_valid_proposal() -> None:
     """Only the recomputed cost is evidence; the solver's reported cost is ignored.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1999,6 +2035,8 @@ def test_reported_infinite_cost_does_not_reject_a_valid_proposal() -> None:
 def test_certified_pair_prunes_a_containing_group_within_one_call() -> None:
     """A certified-infeasible pair makes every containing group infeasible without a search.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -2061,6 +2099,8 @@ def test_certified_pair_prunes_a_containing_group_within_one_call() -> None:
 
 def test_witness_search_miss_still_reaches_the_cost_solver() -> None:
     """A search miss proves nothing, so the exhaustive route solves the assignment anyway.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -2136,6 +2176,8 @@ def test_witness_search_miss_still_reaches_the_cost_solver() -> None:
 
 def test_metaheuristic_is_injected_and_reuses_answers_within_one_call() -> None:
     """Equivalent proposals of one call share one subproblem solve and one recorded answer.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -2270,6 +2312,8 @@ def test_metaheuristic_is_injected_and_reuses_answers_within_one_call() -> None:
 
 def test_metaheuristic_forwards_all_solver_options_and_reports_assignment_answers() -> None:
     """Outer, commonality, cost, and constraint options remain independent.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -2571,6 +2615,8 @@ def test_family_optimization_rejects_a_second_common_design_tolerance(
 def test_metaheuristic_component_proposal_preserves_verified_initial_witness() -> None:
     """The nested family solver rejects .9 and retains the feasible .25 common-design witness.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -2637,6 +2683,8 @@ def test_metaheuristic_component_proposal_preserves_verified_initial_witness() -
 def test_native_assignment_ga_is_default_and_improves_on_its_seeded_rows() -> None:
     """The default genetic algorithm finds (0, 1, 1), which neither seeded row encodes.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -2650,7 +2698,7 @@ def test_native_assignment_ga_is_default_and_improves_on_its_seeded_rows() -> No
 
     The cost counts squared label differences from the target assignment (0, 1, 1), so that
     assignment is the unique optimum with cost 0. The algorithm seeds its population with
-    the reduced-label bounds [0, 0] and [1, 2], that is, (0, 0, 0) with cost 2 and (0, 1, 2)
+    the reduced-label bounds [0, 0] and [1, 2]. These are (0, 0, 0) with cost 2 and (0, 1, 2)
     with cost 1. With this seed the rest of the initial population also misses the optimum,
     so the best cost must fall through the generations. A method that only kept its seeded
     rows fails.
@@ -2732,6 +2780,8 @@ def test_native_assignment_ga_is_default_and_improves_on_its_seeded_rows() -> No
 def test_native_assignment_ga_handles_fixed_single_variant() -> None:
     """The empty reduced assignment is evaluated exactly once.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -2761,6 +2811,8 @@ def test_native_assignment_ga_handles_fixed_single_variant() -> None:
 
 def test_native_assignment_ga_reports_observed_objective_work() -> None:
     """The public evaluation count equals work performed by the caller-supplied objective.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -2837,6 +2889,8 @@ def test_genetic_bounds_reject_nonintegral_or_out_of_range_inputs(
 def test_genetic_search_handles_the_inclusive_int64_maximum() -> None:
     """Sampling an upper int64 endpoint does not overflow an upper-plus-one bound.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -2861,6 +2915,8 @@ def test_genetic_search_handles_the_inclusive_int64_maximum() -> None:
 
 def test_genetic_records_restore_immutable_array_snapshots_after_pickle() -> None:
     """Trace and assignment values own their evidence before and after restoration.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -2917,6 +2973,8 @@ def test_typed_assignment_rejects_values_before_conversion(
 
 def test_typed_assignment_snapshot_survives_caller_mutation() -> None:
     """Assignment values are an independent read-only snapshot.
+
+    No call-time inputs.
 
     No parameters.
 

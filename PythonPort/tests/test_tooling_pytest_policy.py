@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check strict test completeness using isolated controlled pytest suites.
 
-Compare ordinary runs with explicit strict mode and qualification-environment
+The tests compare ordinary runs with explicit strict mode and qualification-environment
 activation.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,9 +1,9 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check Spencer smoothing, first-order low-pass filtering, and filtered derivatives.
 
 Polynomial preservation and hand-derived step responses give the expected values.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -81,8 +81,8 @@ def test_spencer_short_signal_preserves_protected_endpoints() -> None:
     -----
     The minimum length nine keeps three protected samples at each end.
 
-    The middle samples use the five-point quadratic weights (-3, 12, 17, 12, -3) / 35, which give
-    12/35, (-3 * 1 - 3 * 2) / 35 = -9/35, and 12 * 2 / 35 = 24/35.
+    The middle samples use the five-point quadratic weights (-3, 12, 17, 12, -3) / 35.
+    These weights give 12/35, (-3 * 1 - 3 * 2) / 35 = -9/35, and 12 * 2 / 35 = 24/35.
 
     Regression: The minimum-length smoother must not overwrite protected endpoints.
     """

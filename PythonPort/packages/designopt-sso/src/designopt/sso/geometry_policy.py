@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Limit geometry enumeration and optional convex comparison solve work.
 
 Read-only policies carry a positive integer limit for each comparison and its rounding precision.
 Comparisons check cell and combination limits before enumeration. The optional solve limit
 applies before linear-program construction. None leaves that limit disabled.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from dataclasses import dataclass
@@ -24,6 +24,22 @@ class GeometryUnavailableError(ValueError):
     """
 
     def __init__(self, message: str, *, status: str) -> None:
+        """Initialize an unavailable-geometry error and its evidence status.
+
+        Parameters
+        ----------
+        message : str
+            Explanation of the unavailable geometry calculation.
+        status : str
+            Evidence token: work-limit, arithmetic-unavailable, membership-tolerance,
+            or hull-consistency. The constructor stores the supplied token unchanged.
+
+        Returns
+        -------
+        None
+            No return value. Initialize the ValueError message and retain status for
+            callers that distinguish unavailable proof from invalid user inputs.
+        """
         super().__init__(message)
         self.status = status
 
@@ -58,8 +74,8 @@ class GeometryWorkPolicy:
     Parameters
     ----------
     maximum_cells : int, default=100000
-        Positive hard cap on a geometry comparison's cell enumeration: corner partition cells
-        and points, and the corners of a box compared with convex geometry.
+        Positive hard cap on a geometry comparison's cell enumeration. The cells are corner
+        partition cells and points, and the corners of a box compared with convex geometry.
     maximum_linear_programs : int | None, default=None
         Optional cap on the total convex-distance solves for one comparison.
         A symmetric comparison counts both directed solves.
@@ -91,7 +107,21 @@ class GeometryWorkPolicy:
     maximum_combinations: int = 1_000_000
 
     def __post_init__(self) -> None:
-        """Require positive non-Boolean limits, or None for optional controls."""
+        """Require positive non-Boolean limits, or None for optional controls.
+
+        No call-time inputs.
+
+        The method reads ``maximum_cells``, ``maximum_combinations``,
+        ``maximum_linear_programs``, and ``precision_digits``. Required caps are positive
+        non-Boolean integers. The solve cap may be None. Precision is a non-Boolean integer
+        from 0 through 15. These controls limit certification work without turning unavailable
+        geometry into zero change.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         for name in ("maximum_cells", "maximum_combinations"):
             limit = getattr(self, name)
             if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:

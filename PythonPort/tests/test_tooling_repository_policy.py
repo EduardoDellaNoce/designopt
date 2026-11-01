@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check build-input and license diagnostics with controlled project sources.
 
 A declared build input must exist. A missing input produces a build-input diagnostic.
 A declared license header identifies compliant source. Missing headers produce diagnostics.
 These tests exercise the checkers without inspecting the working repository.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

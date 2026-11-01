@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check figure formatting, legends, static export, and rotating 3-D animation export.
 
 Exports write through staged files, so a failure keeps prior output bytes. Tests use a
 noninteractive backend, read the written files back, and close every figure they create.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -53,6 +53,9 @@ def figure() -> Iterator[Figure]:
     Notes
     -----
     A directly constructed figure has no pyplot manager or displayed window.
+
+    Regression: Graphics tests must render without displaying windows and clear their
+    directly owned figure after success or failure.
     """
     owned = Figure()
     FigureCanvasAgg(owned)
@@ -669,6 +672,44 @@ def test_print_render_failure_preserves_destination_and_figure(tmp_path: Path) -
     assert_allclose(figure.get_facecolor(), [0.0, 0.0, 1.0, 1.0], atol=1e-12)
 
 
+def test_print_failure_restores_layout_engine_and_dependent_properties(
+    figure: Figure, tmp_path: Path
+) -> None:
+    """Check print recovery restores layout aliases, resolution, and physical size.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture cleared after the test.
+    tmp_path : Path
+        Pytest-owned directory for temporary export files.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Regression: Restoring a layout flag must recover the original engine, including None.
+    Recovery must retain physical dimensions when the requested properties also change DPI.
+    """
+    original_layout_engine = figure.get_layout_engine()
+    original_size = figure.get_size_inches().copy()
+    original_dpi = figure.dpi
+    figure.add_artist(_FailingArtist())
+    with pytest.raises(RuntimeError, match="fixture_render_failure"):
+        save_print_figure(
+            figure,
+            tmp_path / "failed",
+            size=(3.0, 2.0),
+            figure_options={"dpi": 144, "constrained_layout": True},
+        )
+    assert figure.get_layout_engine() is original_layout_engine
+    assert figure.dpi == original_dpi
+    assert_allclose(figure.get_size_inches(), original_size, atol=1e-12)
+
+
 def test_invalid_second_print_destination_preserves_existing_output(tmp_path: Path) -> None:
     """Check invalid second print destination preserves existing output.
 
@@ -805,6 +846,8 @@ def test_hidden_rotation_capture_preserves_borrowed_figure_selection(tmp_path: P
     """
 
     class HiddenCanvas(FigureCanvasAgg):
+        """Render through Agg while detecting accidental activation of a hidden figure."""
+
         def draw(self) -> None:
             """Draw a hidden figure and fail if capture makes it visible.
 

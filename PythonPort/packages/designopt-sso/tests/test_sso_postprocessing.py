@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test metrics that postprocessing derives from box and component SSO traces.
 
 Postprocessing turns iteration records into cumulative counts, normalized measures, and ratios.
 Literal trace records give the expected values by hand calculation.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -107,6 +107,8 @@ def _box_trace(*, custom_measure: bool = False) -> BoxOptimizationResult:
 
 def _component_trace() -> ComponentOptimizationResult:
     """Build two unequal-volume components with explicit padding diagnostics.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -222,6 +224,8 @@ def test_total_measures_use_nonunit_domain_volume(component: bool) -> None:
 def test_box_normalization_uses_the_configured_measure() -> None:
     """A minimum-length domain measure of two differs from its volume of six.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -243,6 +247,8 @@ def test_box_normalization_uses_the_configured_measure() -> None:
 
 def test_box_interval_normalization_and_ratios() -> None:
     """Each interval uses its own domain length and previous iteration.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -275,6 +281,8 @@ def test_box_interval_normalization_and_ratios() -> None:
 
 def test_component_normalization_and_padding() -> None:
     """Component volumes two and three normalize independently of total volume.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -378,6 +386,8 @@ def test_zero_measure_preserves_undefined_normalization_and_ratio(component: boo
 
 def test_optimizer_trace_can_be_postprocessed() -> None:
     """One real run keeps the optimizer-to-metrics integration covered.
+
+    No call-time inputs.
 
     No parameters.
 

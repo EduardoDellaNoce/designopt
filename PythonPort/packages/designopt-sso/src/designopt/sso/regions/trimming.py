@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Store read-only trimming proposal settings and validate proposal inputs.
 
 Region objects store these settings. The planar and corner region modules use them to construct
@@ -7,9 +10,6 @@ Component coordinators rank the resulting candidates.
 A proposal need not remove its target or preserve every preferred keep row.
 Inspect target removal and preferred-row loss before selecting a cut.
 The proposal functions validate their keyword settings by constructing these records.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ class PlanarTrimmingOptions:
 
     These settings choose reference rows, displacement limits, and the proposal-count budget.
     Each reference direction can define a different retained half-space.
-    Keep labels supply preferred evidence, not a guarantee that every row survives.
+    The keep labels supply preferred evidence, not a guarantee that every row survives.
     Inspect the returned removal masks before selecting a proposal.
 
     Parameters
@@ -74,7 +74,21 @@ class PlanarTrimmingOptions:
     maximum_candidates: int | None = None
 
     def __post_init__(self) -> None:
-        """Normalize the reference selector and reject invalid proposal settings."""
+        """Normalize the reference selector and reject invalid proposal settings.
+
+        No call-time inputs.
+
+        The method reads ``reference_designs``, ``trimming_slack``, ``maximum_candidates``,
+        Boolean proposal flags, and optional tolerance. It normalizes the selector to a
+        documented reference mode. Slack lies in [0, 1], a supplied candidate cap is
+        positive, and a supplied tolerance is finite and nonnegative. These settings select
+        proposals; construction does not evaluate their retained-region measures.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if not isinstance(self.reference_designs, str):
             raise TypeError("reference_designs must be str")
         mode = self.reference_designs.casefold().replace("_", "-")
@@ -143,7 +157,20 @@ class CornerTrimmingOptions:
     maximum_candidates: int | None = None
 
     def __post_init__(self) -> None:
-        """Normalize the corner selector and reject invalid proposal settings."""
+        """Normalize the corner selector and reject invalid proposal settings.
+
+        No call-time inputs.
+
+        The method reads ``corners_to_test``, ``trimming_slack``, optional
+        ``maximum_candidates``, and Boolean proposal flags. It normalizes the selector to all
+        or away. Slack lies in [0, 1] and a supplied candidate cap is positive. The controls
+        define which corner cuts to consider without changing membership evidence.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         if not isinstance(self.corners_to_test, str):
             raise TypeError("corners_to_test must be str")
         mode = self.corners_to_test.casefold().replace("_", "-")
@@ -174,6 +201,11 @@ def _validate_slack(value: float) -> None:
     value : float
         Trimming slack. Zero moves the cut fully toward the nearest allowed kept-side limit,
         and one leaves the cut at the removed target; see ``trimming_slack`` in the options.
+
+    Returns
+    -------
+    None
+        No return value.
 
     Raises
     ------

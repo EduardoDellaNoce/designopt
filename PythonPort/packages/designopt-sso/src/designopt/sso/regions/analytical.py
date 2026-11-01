@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Provide analytical candidate regions for tests and demonstrations.
 
 A caller-supplied score function classifies each point. Nonpositive scores indicate inside points.
 Optional proposal-box checks constrain membership. These controlled examples do not support geometry
 updates or expansion.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import ImmutableArrayRecord
 from designopt.core.geometry import Box
@@ -34,7 +35,7 @@ class AnalyticalRegion(ImmutableArrayRecord):
     """Analytical candidate region for tests and demonstrations only.
 
     The score function receives a point matrix followed by ``score_parameters``.
-    Each row is one sample. Return one score per row. Nonpositive scores
+    Each row is one sample. The score function returns one score per row. Nonpositive scores
     are inside. The optional sampling box also constrains membership when
     ``consider_sampling_box`` is true.
     If this option is false, the score alone determines membership, including outside ``bounds``.
@@ -76,7 +77,22 @@ class AnalyticalRegion(ImmutableArrayRecord):
     consider_sampling_box: bool = True
 
     def __post_init__(self) -> None:
-        """Validate dimensions, options, and retained definition evidence."""
+        """Validate dimensions, options, and retained definition evidence.
+
+        No call-time inputs.
+
+        The method reads bounds, definition evidence, score parameters, and optional sampling
+        bounds. It requires matching component dimensions and a Boolean sampling-box flag. It
+        clips an overlapping sampling box to the domain and rejects a disjoint one. It stores
+        score parameters and retained arrays independently. Membership remains the score
+        callback contract; construction does not sample or prove the analytical region
+        nonempty.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
 
         _validate_region_fields(self.bounds, self.definition)
         parameters = tuple(self.score_parameters)
@@ -100,6 +116,8 @@ class AnalyticalRegion(ImmutableArrayRecord):
     def sampling_box(self) -> Box:
         """Return the clipped sampling bounds or the full design space.
 
+        No call-time inputs.
+
         Returns
         -------
         Box
@@ -111,6 +129,8 @@ class AnalyticalRegion(ImmutableArrayRecord):
     @property
     def membership_box(self) -> Box | None:
         """Return the box outside which :meth:`classify` accepts no point, if one exists.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -124,6 +144,8 @@ class AnalyticalRegion(ImmutableArrayRecord):
     @property
     def plot_envelope(self) -> Box:
         """Return the box that the candidate-space plotters cover with their grid.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -144,6 +166,8 @@ class AnalyticalRegion(ImmutableArrayRecord):
     def measure(self) -> None:
         """Return ``None`` because analytical test-region measure is unavailable.
 
+        No call-time inputs.
+
         Returns
         -------
         None
@@ -152,7 +176,7 @@ class AnalyticalRegion(ImmutableArrayRecord):
 
         return None
 
-    def classify(self, samples: object) -> RegionClassification:
+    def classify(self, samples: ArrayLike) -> RegionClassification:
         """Classify sample rows using the analytical and optional box scores.
 
         Parameters
@@ -169,7 +193,7 @@ class AnalyticalRegion(ImmutableArrayRecord):
         ------
         ValueError
             ``score_function`` returns a result that is not real and numeric, such as a complex
-            or text array, a score that is NaN, or not one score per sample. Positive and
+            or text array. A score is NaN. The result is not one score per sample. Positive and
             negative infinity are valid scores.
 
         Notes
@@ -205,7 +229,7 @@ class AnalyticalRegion(ImmutableArrayRecord):
 
     def update_candidate_space(
         self,
-        design_samples: object,
+        design_samples: ArrayLike,
         is_inside: object,
         update_data: object | None = None,
     ) -> AnalyticalRegion:

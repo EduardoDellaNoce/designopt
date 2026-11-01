@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Plot batch results for box and component solution spaces.
 
 Cases and metric objects must have the same positional order. Functions return figure collections
@@ -7,15 +10,12 @@ Case ``reference_id`` values select the reference and test cases for comparisons
 
 Notes
 -----
-The comparison and sensitivity views are unmanaged ``matplotlib.figure.Figure`` objects:
-pyplot does not register them, so a large batch does not fill the pyplot figure list, and
+The comparison and sensitivity views are unmanaged ``matplotlib.figure.Figure`` objects.
+Pyplot does not register them, so a large batch does not fill the pyplot figure list.
 Python frees each one when the caller drops it. They need no closing. The per-run views of
 ``plot_batch_box_metrics`` and ``plot_batch_component_metrics`` come from
 ``plot_box_metrics`` and ``plot_component_metrics``, which create pyplot figures for
 interactive display. Their ``close_after_saving`` option closes only those per-run figures.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -48,12 +48,34 @@ type PlotOptions = Mapping[str, Any]
 
 
 def _box_metrics(value: BoxMetricsInput) -> BoxRunMetrics:
-    """Return box metrics directly or postprocess an optimization result."""
+    """Return box metrics directly or postprocess an optimization result.
+
+    Parameters
+    ----------
+    value : BoxRunMetrics or BoxOptimizationResult
+        Precomputed metrics or the optimization trace to postprocess.
+
+    Returns
+    -------
+    BoxRunMetrics
+        The supplied metrics object, or metrics computed from its optimization trace.
+    """
     return value if isinstance(value, BoxRunMetrics) else postprocess_box(value)
 
 
 def _component_metrics(value: ComponentMetricsInput) -> ComponentRunMetrics:
-    """Return component metrics directly or postprocess an optimization result."""
+    """Return component metrics directly or postprocess an optimization result.
+
+    Parameters
+    ----------
+    value : ComponentRunMetrics or ComponentOptimizationResult
+        Precomputed metrics or the component trace to postprocess.
+
+    Returns
+    -------
+    ComponentRunMetrics
+        The supplied metrics object, or metrics computed from its optimization trace.
+    """
     return value if isinstance(value, ComponentRunMetrics) else postprocess_components(value)
 
 
@@ -61,7 +83,21 @@ def _plot_options(
     supplied: PlotOptions | None,
     defaults: Mapping[str, object],
 ) -> dict[str, object]:
-    """Resolve supplied per-case plotting options over fixed defaults."""
+    """Resolve supplied per-case plotting options over fixed defaults.
+
+    Parameters
+    ----------
+    supplied : Mapping[str, object] or None
+        Optional caller plotting keywords. None contributes no overrides.
+    defaults : Mapping[str, object]
+        Baseline plotting keywords.
+
+    Returns
+    -------
+    dict[str, object]
+        New keyword dictionary. Supplied values override defaults with the same key;
+        neither input mapping is modified.
+    """
     return {**defaults, **({} if supplied is None else supplied)}
 
 
@@ -74,6 +110,11 @@ def _require_lengths(cases: Sequence[BatchCase], metrics: Sequence[object]) -> N
         Batch cases with IDs that are unique without regard to case.
     metrics : Sequence[object]
         Metrics or results, one per case.
+
+    Returns
+    -------
+    None
+        No return value.
 
     Raises
     ------
@@ -145,6 +186,11 @@ def _preflight_export_paths(cases: Sequence[BatchCase], folder: Path | None) -> 
         Batch cases whose IDs and option names form the export directories.
     folder : Path | None
         Export root, or ``None`` when nothing is saved.
+
+    Returns
+    -------
+    None
+        No return value.
 
     Raises
     ------
@@ -269,9 +315,10 @@ def _sensitivity_figures(
 
     For each reference case and each numeric option, the ``All`` figures plot the reference
     and every derived case with a numeric value of that option. The ``Individual`` figures
-    keep only derived cases that differ from the reference in that option alone, so they
-    show the effect of one option without the effects of the others. Each group plots the
-    final measure, the total evaluations, and the final purity against the option value.
+    keep only derived cases that differ from the reference in that option alone. They
+    therefore show the effect of one option without the effects of the others. Each group
+    plots the final measure, the total evaluations, and the final purity against the option
+    value.
 
     Parameters
     ----------
@@ -1006,6 +1053,11 @@ def plot_sso_comparison_box_component_metrics(
             Matplotlib axes supplied by the caller. The function draws into these axes.
         name : str
             Stable programmatic name used for lookup and saved records.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         axis = cast(Any, axes)
         axis.grid(visible=True, which="both", alpha=0.25)

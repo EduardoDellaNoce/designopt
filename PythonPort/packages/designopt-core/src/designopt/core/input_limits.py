@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Store limits for reading untrusted files, archives, workbooks, and spreadsheet literals.
 
 Readers use one immutable limit object. They reject input that exceeds a limit before they
 create the related data.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -62,6 +62,8 @@ class InputLimits:
     metadata, before decompression. Row, column, cell, and text limits bound the data that a
     reader keeps. Literal limits bound the recursion and the values that one parsed cell makes.
     These limits do not bound memory that a third-party parser uses inside one admitted value.
+    They are input validation of untrusted files, not caps on the work of a method, and they do
+    not sandbox code. Raising a limit is a decision to trust that workload.
     """
 
     maximum_file_bytes: int = 50 * 1024 * 1024
@@ -76,7 +78,23 @@ class InputLimits:
     maximum_literal_elements: int = 100_000
 
     def __post_init__(self) -> None:
-        """Require positive integer limits and a positive, finite compression ratio."""
+        """Require positive integer limits and a positive, finite compression ratio.
+
+        No input arguments. The method reads the limit fields supplied to
+        :class:`InputLimits`.
+
+        Returns
+        -------
+        None
+            The method keeps validated scalar fields unchanged. Boolean limits and
+            non-integer count limits raise ``TypeError``. Nonpositive or nonfinite limits
+            raise ``ValueError``.
+
+        Notes
+        -----
+        Count limits bound discrete resources, so fractional counts are not meaningful.
+        A real compression ratio permits a fractional bound on expanded archive size.
+        """
 
         for item in fields(self):
             value = getattr(self, item.name)
@@ -93,7 +111,7 @@ class InputLimits:
     def as_mapping(self) -> Mapping[str, int | float]:
         """Return the limits as a read-only mapping of field names to values.
 
-        Run records and logs use this mapping.
+        No input arguments. Run records and logs use this mapping.
 
         Returns
         -------

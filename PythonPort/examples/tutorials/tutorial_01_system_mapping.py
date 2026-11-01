@@ -1,17 +1,21 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Tutorial 01: predict model outputs for multiple design rows in one call.
 
 A bottom-up mapping converts design variables and shared parameters into performance measures.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
+
+from contextlib import nullcontext
+from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
 
 from designopt.core import CallableMapping
+from designopt.core.io import RunArchive
 
 FloatArray = NDArray[np.float64]
 
@@ -45,11 +49,17 @@ def euclidean_distance(designs: FloatArray, target: FloatArray) -> FloatArray:
     return np.linalg.norm(designs - target, axis=1, keepdims=True)
 
 
-def run() -> FloatArray:
+def run(*, results_folder: str | Path | None = None) -> FloatArray:
     """Return distances for three designs through the standard mapping interface.
 
     CallableMapping passes one shared target vector when parameter_mode is single.
     The response retains one performance column for all three rows.
+
+    Parameters
+    ----------
+    results_folder : str or pathlib.Path, optional
+        Parent of a new timestamped run folder with a console log. No files are
+        written by this option when omitted. Source files are never copied.
 
     Returns
     -------
@@ -65,15 +75,22 @@ def run() -> FloatArray:
     A vectorized function accepts multiple design rows in one call. The singleton column
     is a column of width one.
     """
-    mapping = CallableMapping(
-        euclidean_distance,
-        np.array([1.0, 1.0, 1.0]),
-        parameter_mode="single",
-    )
-    result = mapping.response(np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [2.0, 1.0, 1.0]]))
-    if result.performance is None:
-        raise RuntimeError("the distance mapping must return a performance column")
-    return result.performance
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("tutorial_01_system_mapping", results_folder=Path(results_folder))
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}", flush=True)
+        mapping = CallableMapping(
+            euclidean_distance,
+            np.array([1.0, 1.0, 1.0]),
+            parameter_mode="single",
+        )
+        result = mapping.response(np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [2.0, 1.0, 1.0]]))
+        if result.performance is None:
+            raise RuntimeError("the distance mapping must return a performance column")
+        return result.performance
 
 
 if __name__ == "__main__":

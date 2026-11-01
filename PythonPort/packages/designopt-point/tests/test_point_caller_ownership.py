@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check that point-optimization records store independent, read-only array snapshots.
 
 A snapshot shares no memory with the caller's arrays and rejects writes, so later caller edits
 cannot change a stored record.
 Serialization converts object state into saved data; pickle is Python's object serialization
 format. A restored record must keep the same protection.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

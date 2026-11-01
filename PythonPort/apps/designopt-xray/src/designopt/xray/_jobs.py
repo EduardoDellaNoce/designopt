@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Run X-Ray model jobs on one background worker thread.
 
 A thread runs code independently inside the same Python process. The worker computes
@@ -5,9 +8,6 @@ projections or an optimization while the controller keeps the window responsive.
 evaluates a copy of the domain in its own session, so the live session stays unchanged. The
 worker sends read-only progress and completion messages through a queue. The controller reads
 them and commits a completed result into the live session after validation.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -194,6 +194,11 @@ class XRayJobService:
         clock : callable, optional
             Monotonic time in seconds. Deadlines use it. Tests pass a controlled clock so
             that a deadline can pass without waiting.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="xray-job")
         self._events: SimpleQueue[XRayJobEvent] = SimpleQueue()
@@ -256,6 +261,20 @@ class XRayJobService:
 
             ``stop_requested`` is the cancellation check, and ``progress`` receives the
             completed and total variable pairs.
+
+            Parameters
+            ----------
+            stop_requested : Callable[[], bool]
+                No-argument cancellation/deadline predicate checked between evaluation batches and
+                pairs.
+            progress : Callable[[int, int], None]
+                Callback receiving completed and total variable-pair counts.
+
+            Returns
+            -------
+            XRayJobResult
+                Isolated projection result. Cancellation propagates as XRayEvaluationCancelledError
+                to the worker wrapper.
             """
             return XRaySession(domain).compute_projections(
                 number_samples=number_samples,
@@ -318,6 +337,19 @@ class XRayJobService:
             """Optimize the box in an isolated session, report one completed unit, and return.
 
             The optimizer has no cancellation checks, so ``_stop_requested`` is unused.
+
+            Parameters
+            ----------
+            _stop_requested : Callable[[], bool]
+                Cancellation predicate accepted by the job contract but unused by the optimizer.
+            progress : Callable[[int, int], None]
+                Callback receiving (1, 1) after optimization completes.
+
+            Returns
+            -------
+            XRayJobResult
+                Isolated optimization proposal. The outer worker discards it after cancellation or
+                an expired deadline.
             """
             result = XRaySession(domain).compute_optimization(options=options, rng=worker_rng)
             progress(1, 1)
@@ -432,6 +464,8 @@ class XRayJobService:
     def poll_events(self) -> tuple[XRayJobEvent, ...]:
         """Return all queued events in queue order without waiting for running work.
 
+        No explicit inputs.
+
         Returns
         -------
         tuple[XRayJobEvent, ...]
@@ -454,6 +488,11 @@ class XRayJobService:
             True waits until the worker returns. False returns at once. ``None`` waits
             until the worker returns or the job deadline passes, whichever comes first.
 
+        Returns
+        -------
+        None
+            No return value.
+
         Notes
         -----
         Python cannot stop a thread from outside. A model function that never returns keeps
@@ -473,7 +512,18 @@ class XRayJobService:
         self._executor.shutdown(wait=wait, cancel_futures=True)
 
     def _job(self, handle: XRayJobHandle) -> _Job:
-        """Return the retained job of a handle, or raise KeyError."""
+        """Return the retained job of a handle, or raise KeyError.
+
+        Parameters
+        ----------
+        handle : XRayJobHandle
+            Retained job handle. Its identifier and complete handle record must match.
+
+        Returns
+        -------
+        _Job
+            Service-owned mutable job record. An unknown or expired handle raises KeyError.
+        """
         with self._lock:
             job = self._jobs.get(handle.identifier)
         if job is None or job.handle != handle:
@@ -552,6 +602,11 @@ class XRayJobService:
         total_work : int
             Number of work units reported in the first progress event.
 
+        Returns
+        -------
+        None
+            No return value.
+
         Notes
         -----
         The operation stops at its checks once cancellation is requested or the deadline
@@ -562,11 +617,33 @@ class XRayJobService:
         """
 
         def stop_requested() -> bool:
-            """Return True after a cancellation request or once the clock reaches the deadline."""
+            """Return True after a cancellation request or once the clock reaches the deadline.
+
+            No inputs.
+
+            Returns
+            -------
+            bool
+                True after cancellation or at/after the enclosing job deadline; False while work is
+                still wanted.
+            """
             return job.cancel_requested.is_set() or self._clock() >= job.deadline
 
         def progress(completed: int, total: int) -> None:
-            """Queue ``completed`` of ``total`` work units while the job is still wanted."""
+            """Queue ``completed`` of ``total`` work units while the job is still wanted.
+
+            Parameters
+            ----------
+            completed : int
+                Nonnegative completed-work count supplied by the operation.
+            total : int
+                Nonnegative total-work count in the same units as completed.
+
+            Returns
+            -------
+            None
+                No return value.
+            """
             if not stop_requested():
                 self._events.put(XRayJobProgress(job.handle, completed, total))
 

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Plot classifier boundaries and labeled training data without requiring a training implementation.
 
 Query the public decision-score interface on two-dimensional or three-dimensional grids.
@@ -7,9 +10,6 @@ A decision score indicates the predicted boundary side. Its magnitude need not b
 distance in coordinate units.
 The plotting interface needs scores without requiring any particular training
 implementation.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from designopt.core.arrays import FloatArray, as_samples
 from designopt.core.plotting.level_sets import crosses_level, marching_tetrahedra
@@ -36,7 +36,7 @@ class DecisionClassifier(Protocol):
     this class. Matching that method by its interface is structural typing.
     """
 
-    def decision_function(self, design_samples: FloatArray) -> object:
+    def decision_function(self, design_samples: FloatArray) -> ArrayLike:
         """Return one signed score, or a score matrix, per design sample.
 
         Parameters
@@ -48,18 +48,18 @@ class DecisionClassifier(Protocol):
         -------
         array_like
             Finite vector with one score per row or a sample-major matrix of
-            score channels.
+            score columns.
 
         Notes
         -----
-        Each score channel is one output column. Sample-major means one row per design.
+        Each score column is one output column. Sample-major means one row per design.
         """
 
 
 def plot_classifier_decision_boundary_2d(
     axes: Axes,
     classifier: DecisionClassifier,
-    training_samples: object,
+    training_samples: ArrayLike,
     *,
     resolution: int = 201,
     level: float = 0.0,
@@ -100,8 +100,8 @@ def plot_classifier_decision_boundary_2d(
 
     Notes
     -----
-    Query signed scores on a uniform rectangular grid. Draw a contour only when the
-    sampled score range reaches the selected level.
+    The function queries signed scores on a uniform rectangular grid. It draws a contour
+    only when the sampled score range reaches the selected level.
 
     A contour joins points at the selected decision-score level. The first score-column
     index is zero.
@@ -126,7 +126,7 @@ def plot_classifier_decision_boundary_2d(
 def plot_classifier_decision_boundary_3d(
     axes: Axes3D,
     classifier: DecisionClassifier,
-    training_samples: object,
+    training_samples: ArrayLike,
     *,
     resolution: int = 41,
     level: float = 0.0,
@@ -205,8 +205,8 @@ def plot_classifier_decision_boundary_3d(
 
 
 def _training_data(
-    training_samples: object,
-    labels: object,
+    training_samples: ArrayLike,
+    labels: ArrayLike,
     dimension: int,
 ) -> tuple[FloatArray, NDArray[np.bool_]]:
     """Extract finite sample-major classifier data and Boolean labels for plotting.
@@ -244,7 +244,7 @@ def _training_data(
 
 def _support_vectors(
     classifier: object,
-    support_vectors: object | None,
+    support_vectors: ArrayLike | None,
     dimension: int,
 ) -> FloatArray:
     """Extract optional support vectors and validate their design dimension.
@@ -292,10 +292,10 @@ def _support_vectors(
 def plot_classifier_training_data_2d(
     axes: Axes,
     classifier: object,
-    training_samples: object,
-    labels: object,
+    training_samples: ArrayLike,
+    labels: ArrayLike,
     *,
-    support_vectors: object | None = None,
+    support_vectors: ArrayLike | None = None,
     overall_options: Mapping[str, Any] | None = None,
     true_options: Mapping[str, Any] | None = None,
     false_options: Mapping[str, Any] | None = None,
@@ -331,9 +331,9 @@ def plot_classifier_training_data_2d(
     Raises
     ------
     ValueError
-        If ``training_samples`` is not a finite real matrix with two columns, if the
-        label count differs from the row count, or if the support vectors are not
-        real, are not finite, or cannot form rows of two columns.
+        If ``training_samples`` is not a finite real matrix with two columns. If the
+        label count differs from the row count. If the support vectors are not real, are
+        not finite, or cannot form rows of two columns.
 
     Notes
     -----
@@ -378,10 +378,10 @@ def plot_classifier_training_data_2d(
 def plot_classifier_training_data_3d(
     axes: Axes3D,
     classifier: object,
-    training_samples: object,
-    labels: object,
+    training_samples: ArrayLike,
+    labels: ArrayLike,
     *,
-    support_vectors: object | None = None,
+    support_vectors: ArrayLike | None = None,
     overall_options: Mapping[str, Any] | None = None,
     true_options: Mapping[str, Any] | None = None,
     false_options: Mapping[str, Any] | None = None,
@@ -417,9 +417,9 @@ def plot_classifier_training_data_3d(
     Raises
     ------
     ValueError
-        If ``training_samples`` is not a finite real matrix with three columns, if the
-        label count differs from the row count, or if the support vectors are not
-        real, are not finite, or cannot form rows of three columns.
+        If ``training_samples`` is not a finite real matrix with three columns. If the
+        label count differs from the row count. If the support vectors are not real, are
+        not finite, or cannot form rows of three columns.
 
     Notes
     -----
@@ -462,7 +462,7 @@ def plot_classifier_training_data_3d(
 
 
 def _grid_intervals(
-    training_samples: object,
+    training_samples: ArrayLike,
     dimension: int,
     resolution: int,
 ) -> tuple[FloatArray, tuple[FloatArray, ...]]:

@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Resolve logging settings and write progress records for surrogate learning workflows.
 
-Convert named or numeric severities to logging levels.
+The module converts named or numeric severities to logging levels.
 None and off disable progress records without changing the selected learning workflow.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 import logging
@@ -80,6 +80,11 @@ class ProgressLog:
         *arguments : object
             Values substituted into ``message`` by the logger, only when the record is
             displayed.
+
+        Returns
+        -------
+        None
+            No return value.
         """
         if self.level is not None:
             self.logger.log(self.level, message, *arguments)
@@ -94,6 +99,11 @@ class ProgressLog:
         *arguments : object
             Values substituted into ``message`` by the logger, only when the record is
             displayed.
+
+        Returns
+        -------
+        None
+            No return value.
 
         Notes
         -----

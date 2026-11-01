@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Evaluate design requirements and compose design mappings.
 
 The public interfaces use sample-major arrays: each row represents one design. Deficits describe
 requirement satisfaction. Mapping objects convert designs into measures before evaluation.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from designopt.core.arrays import snapshot_value
@@ -27,7 +27,7 @@ from designopt.core.input_limits import InputLimits
 from designopt.core.mapping import (
     BottomUpMapping,
     CallableMapping,
-    CallableMappingOutput,
+    CallableMappingMetadata,
     ContinuousMappingSetup,
     ContinuousVariableMapping,
     FixedVariableDesignData,
@@ -37,14 +37,14 @@ from designopt.core.mapping import (
     MappingResponse,
     MappingResult,
     SurrogateMapping,
-    SurrogateMappingOutput,
+    SurrogateMappingMetadata,
     coerce_mapping_result,
 )
 
 __all__: list[str] = [
     "BottomUpMapping",
     "CallableMapping",
-    "CallableMappingOutput",
+    "CallableMappingMetadata",
     "ContinuousMappingSetup",
     "ContinuousVariableMapping",
     "DeficitConversionPolicy",
@@ -61,7 +61,7 @@ __all__: list[str] = [
     "MappingResult",
     "RequirementSpace",
     "SurrogateMapping",
-    "SurrogateMappingOutput",
+    "SurrogateMappingMetadata",
     "coerce_evaluation",
     "coerce_mapping_result",
     "deficit_to_label_score",

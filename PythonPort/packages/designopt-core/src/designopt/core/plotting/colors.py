@@ -1,16 +1,16 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Select visualization palettes and convert colors to normalized RGB channels.
 
 RGB means red, green, and blue. The original Solution Space Optimization (SSO) palette assigns
 colors to names that describe each color's purpose, such as accepted or rejected samples. Other
 functions select named palettes, decode hexadecimal values, or interpolate ordered color maps.
-Packaged data and fixed name tables preserve the documented color values.
+Packaged data and fixed name tables keep exact color values, independent of the Matplotlib version.
 
 Supported numeric domain for packed decimal colors: channel widths of at most 255 hexadecimal
 digits, so that the channel scale 16**number_digits - 1 is a finite float64 number. A wider
 channel raises ValueError that names number_digits.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -117,274 +117,270 @@ _TUM_LPL = {
     "grey-50": (127, 127, 127),
     "grey-20": (217, 217, 217),
 }
-_TOL_HEX: Final[dict[str, tuple[str, ...]]] = {
-    "bright": ("4477AA", "EE6677", "228833", "CCBB44", "66CCEE", "AA3377", "BBBBBB"),
-    "high-contrast": ("FFFFFF", "004488", "DDAA33", "BB5566", "000000"),
-    "vibrant": ("EE7733", "0077BB", "33BBEE", "EE3377", "CC3311", "009988", "BBBBBB"),
+_TOL_COLORS: Final[dict[str, tuple[tuple[str | None, str], ...]]] = {
+    "bright": (
+        ("blue", "4477AA"),
+        ("red", "EE6677"),
+        ("green", "228833"),
+        ("yellow", "CCBB44"),
+        ("cyan", "66CCEE"),
+        ("purple", "AA3377"),
+        ("grey", "BBBBBB"),
+    ),
+    "high-contrast": (
+        ("white", "FFFFFF"),
+        ("blue", "004488"),
+        ("yellow", "DDAA33"),
+        ("red", "BB5566"),
+        ("black", "000000"),
+    ),
+    "vibrant": (
+        ("orange", "EE7733"),
+        ("blue", "0077BB"),
+        ("cyan", "33BBEE"),
+        ("magenta", "EE3377"),
+        ("red", "CC3311"),
+        ("teal", "009988"),
+        ("grey", "BBBBBB"),
+    ),
     "muted": (
-        "CC6677",
-        "332288",
-        "DDCC77",
-        "117733",
-        "88CCEE",
-        "882255",
-        "AA4499",
-        "999933",
-        "44AA99",
-        "DDDDDD",
+        ("rose", "CC6677"),
+        ("indigo", "332288"),
+        ("sand", "DDCC77"),
+        ("green", "117733"),
+        ("cyan", "88CCEE"),
+        ("wine", "882255"),
+        ("purple", "AA4499"),
+        ("olive", "999933"),
+        ("teal", "44AA99"),
+        ("pale-grey", "DDDDDD"),
     ),
     "medium-contrast": (
-        "FFFFFF",
-        "6699CC",
-        "004488",
-        "EECC66",
-        "994455",
-        "997700",
-        "EE99AA",
-        "000000",
+        ("white", "FFFFFF"),
+        ("light-blue", "6699CC"),
+        ("dark-blue", "004488"),
+        ("light-yellow", "EECC66"),
+        ("dark-red", "994455"),
+        ("dark-yellow", "997700"),
+        ("light-red", "EE99AA"),
+        ("black", "000000"),
     ),
-    "pale": ("BBCCEE", "CCEEFF", "CCDDAA", "EEEEBB", "FFCCCC", "DDDDDD"),
-    "dark": ("222255", "225555", "225522", "666633", "663333", "555555"),
+    "pale": (
+        ("pale-blue", "BBCCEE"),
+        ("pale-cyan", "CCEEFF"),
+        ("pale-green", "CCDDAA"),
+        ("pale-yellow", "EEEEBB"),
+        ("pale-red", "FFCCCC"),
+        ("pale-grey", "DDDDDD"),
+    ),
+    "dark": (
+        ("dark-blue", "222255"),
+        ("dark-cyan", "225555"),
+        ("dark-green", "225522"),
+        ("dark-yellow", "666633"),
+        ("dark-red", "663333"),
+        ("dark-grey", "555555"),
+    ),
     "light": (
-        "77AADD",
-        "EE8866",
-        "EEDD88",
-        "FFAABB",
-        "99DDFF",
-        "44BB99",
-        "BBCC33",
-        "AAAA00",
-        "DDDDDD",
+        ("light-blue", "77AADD"),
+        ("orange", "EE8866"),
+        ("light-yellow", "EEDD88"),
+        ("pink", "FFAABB"),
+        ("light-cyan", "99DDFF"),
+        ("mint", "44BB99"),
+        ("pear", "BBCC33"),
+        ("olive", "AAAA00"),
+        ("pale-grey", "DDDDDD"),
     ),
     "sunset": (
-        "364B9A",
-        "4A7BB7",
-        "6EA6CD",
-        "98CAE1",
-        "C2E4EF",
-        "EAECCC",
-        "FEDA8B",
-        "FDB366",
-        "F67E4B",
-        "DD3D2D",
-        "A50026",
-        "FFFFFF",
+        (None, "364B9A"),
+        (None, "4A7BB7"),
+        (None, "6EA6CD"),
+        (None, "98CAE1"),
+        (None, "C2E4EF"),
+        (None, "EAECCC"),
+        (None, "FEDA8B"),
+        (None, "FDB366"),
+        (None, "F67E4B"),
+        (None, "DD3D2D"),
+        (None, "A50026"),
+        (None, "FFFFFF"),
     ),
     "nightfall": (
-        "125A56",
-        "00767B",
-        "238F9D",
-        "42A7C6",
-        "60BCE9",
-        "9DCCEF",
-        "C6DBED",
-        "DEE6E7",
-        "ECEADA",
-        "F0E6B2",
-        "F9D576",
-        "FFB954",
-        "FD9A44",
-        "F57634",
-        "E94C1F",
-        "D11807",
-        "A01813",
-        "FFFFFF",
+        (None, "125A56"),
+        (None, "00767B"),
+        (None, "238F9D"),
+        (None, "42A7C6"),
+        (None, "60BCE9"),
+        (None, "9DCCEF"),
+        (None, "C6DBED"),
+        (None, "DEE6E7"),
+        (None, "ECEADA"),
+        (None, "F0E6B2"),
+        (None, "F9D576"),
+        (None, "FFB954"),
+        (None, "FD9A44"),
+        (None, "F57634"),
+        (None, "E94C1F"),
+        (None, "D11807"),
+        (None, "A01813"),
+        (None, "FFFFFF"),
     ),
     "burd": (
-        "2166AC",
-        "4393C3",
-        "92C5DE",
-        "D1E5F0",
-        "F7F7F7",
-        "FDDBC7",
-        "F4A582",
-        "D6604D",
-        "B2182B",
-        "FFEE99",
+        (None, "2166AC"),
+        (None, "4393C3"),
+        (None, "92C5DE"),
+        (None, "D1E5F0"),
+        (None, "F7F7F7"),
+        (None, "FDDBC7"),
+        (None, "F4A582"),
+        (None, "D6604D"),
+        (None, "B2182B"),
+        (None, "FFEE99"),
     ),
     "prgn": (
-        "762A83",
-        "9970AB",
-        "C2A5CF",
-        "E7D4E8",
-        "F7F7F7",
-        "D9F0D3",
-        "ACD39E",
-        "5AAE61",
-        "1B7837",
-        "FFEE99",
+        (None, "762A83"),
+        (None, "9970AB"),
+        (None, "C2A5CF"),
+        (None, "E7D4E8"),
+        (None, "F7F7F7"),
+        (None, "D9F0D3"),
+        (None, "ACD39E"),
+        (None, "5AAE61"),
+        (None, "1B7837"),
+        (None, "FFEE99"),
     ),
     "ylorbr": (
-        "FFFFE5",
-        "FFF7BC",
-        "FEE391",
-        "FEC44F",
-        "FB9A29",
-        "EC7014",
-        "CC4C02",
-        "993404",
-        "662506",
-        "888888",
+        (None, "FFFFE5"),
+        (None, "FFF7BC"),
+        (None, "FEE391"),
+        (None, "FEC44F"),
+        (None, "FB9A29"),
+        (None, "EC7014"),
+        (None, "CC4C02"),
+        (None, "993404"),
+        (None, "662506"),
+        (None, "888888"),
     ),
     "iridescent": (
-        "FEFBE9",
-        "FCF7D5",
-        "F5F3C1",
-        "EAF0B5",
-        "DDECBF",
-        "D0E7CA",
-        "C2E3D2",
-        "B5DDD8",
-        "A8D8DC",
-        "9BD2E1",
-        "8DCBE4",
-        "81C4E7",
-        "7BBCE7",
-        "7EB2E4",
-        "88A5DD",
-        "9398D2",
-        "9B8AC4",
-        "9D7DB2",
-        "9A709E",
-        "906388",
-        "805770",
-        "684957",
-        "46353A",
-        "999999",
+        (None, "FEFBE9"),
+        (None, "FCF7D5"),
+        (None, "F5F3C1"),
+        (None, "EAF0B5"),
+        (None, "DDECBF"),
+        (None, "D0E7CA"),
+        (None, "C2E3D2"),
+        (None, "B5DDD8"),
+        (None, "A8D8DC"),
+        (None, "9BD2E1"),
+        (None, "8DCBE4"),
+        (None, "81C4E7"),
+        (None, "7BBCE7"),
+        (None, "7EB2E4"),
+        (None, "88A5DD"),
+        (None, "9398D2"),
+        (None, "9B8AC4"),
+        (None, "9D7DB2"),
+        (None, "9A709E"),
+        (None, "906388"),
+        (None, "805770"),
+        (None, "684957"),
+        (None, "46353A"),
+        (None, "999999"),
     ),
     "incandescent": (
-        "CEFFFF",
-        "C6F7D6",
-        "A2F49B",
-        "BBE453",
-        "D5CE04",
-        "E7B503",
-        "F19903",
-        "F6790B",
-        "F94902",
-        "E40515",
-        "A80003",
-        "888888",
+        (None, "CEFFFF"),
+        (None, "C6F7D6"),
+        (None, "A2F49B"),
+        (None, "BBE453"),
+        (None, "D5CE04"),
+        (None, "E7B503"),
+        (None, "F19903"),
+        (None, "F6790B"),
+        (None, "F94902"),
+        (None, "E40515"),
+        (None, "A80003"),
+        (None, "888888"),
     ),
     "discrete-rainbow": (
-        "D1BBD7",
-        "AE76A3",
-        "882E72",
-        "1965B0",
-        "5289C7",
-        "7BAFDE",
-        "4EB265",
-        "90C987",
-        "CAE0AB",
-        "F7F056",
-        "F6C141",
-        "F1932D",
-        "E8601C",
-        "DC050C",
-        "777777",
+        (None, "D1BBD7"),
+        (None, "AE76A3"),
+        (None, "882E72"),
+        (None, "1965B0"),
+        (None, "5289C7"),
+        (None, "7BAFDE"),
+        (None, "4EB265"),
+        (None, "90C987"),
+        (None, "CAE0AB"),
+        (None, "F7F056"),
+        (None, "F6C141"),
+        (None, "F1932D"),
+        (None, "E8601C"),
+        (None, "DC050C"),
+        (None, "777777"),
     ),
     "discrete-rainbow-23": (
-        "E8ECFB",
-        "D9CCE3",
-        "CAACCB",
-        "BA8DB4",
-        "AA6F9E",
-        "994F88",
-        "882E72",
-        "1965B0",
-        "437DBF",
-        "6195CF",
-        "7BAFDE",
-        "4EB265",
-        "90C987",
-        "CAE0AB",
-        "F7F056",
-        "F7CB45",
-        "F4A736",
-        "EE8026",
-        "E65518",
-        "DC050C",
-        "A5170E",
-        "72190E",
-        "42150A",
-        "777777",
+        (None, "E8ECFB"),
+        (None, "D9CCE3"),
+        (None, "CAACCB"),
+        (None, "BA8DB4"),
+        (None, "AA6F9E"),
+        (None, "994F88"),
+        (None, "882E72"),
+        (None, "1965B0"),
+        (None, "437DBF"),
+        (None, "6195CF"),
+        (None, "7BAFDE"),
+        (None, "4EB265"),
+        (None, "90C987"),
+        (None, "CAE0AB"),
+        (None, "F7F056"),
+        (None, "F7CB45"),
+        (None, "F4A736"),
+        (None, "EE8026"),
+        (None, "E65518"),
+        (None, "DC050C"),
+        (None, "A5170E"),
+        (None, "72190E"),
+        (None, "42150A"),
+        (None, "777777"),
     ),
     "smooth-rainbow": (
-        "E8ECFB",
-        "DDD8EF",
-        "D1C1E1",
-        "C3A8D1",
-        "B58FC2",
-        "A778B4",
-        "9B62A7",
-        "8C4E99",
-        "6F4C9B",
-        "6059A9",
-        "5568B8",
-        "4E79C5",
-        "4D8AC6",
-        "4E96BC",
-        "549EB3",
-        "59A5A9",
-        "60AB9E",
-        "69B190",
-        "77B77D",
-        "8CBC68",
-        "A6BE54",
-        "BEBC48",
-        "D1B541",
-        "DDAA3C",
-        "E49C39",
-        "E78C35",
-        "E67932",
-        "E4632D",
-        "DF4828",
-        "DA2222",
-        "B8221E",
-        "95211B",
-        "721E17",
-        "521A13",
-        "666666",
-    ),
-}
-_TOL_NAMES: Final[dict[str, tuple[str, ...]]] = {
-    "bright": ("blue", "red", "green", "yellow", "cyan", "purple", "grey"),
-    "high-contrast": ("white", "blue", "yellow", "red", "black"),
-    "vibrant": ("orange", "blue", "cyan", "magenta", "red", "teal", "grey"),
-    "muted": (
-        "rose",
-        "indigo",
-        "sand",
-        "green",
-        "cyan",
-        "wine",
-        "purple",
-        "olive",
-        "teal",
-        "pale-grey",
-    ),
-    "medium-contrast": (
-        "white",
-        "light-blue",
-        "dark-blue",
-        "light-yellow",
-        "dark-red",
-        "dark-yellow",
-        "light-red",
-        "black",
-    ),
-    "pale": ("pale-blue", "pale-cyan", "pale-green", "pale-yellow", "pale-red", "pale-grey"),
-    "dark": ("dark-blue", "dark-cyan", "dark-green", "dark-yellow", "dark-red", "dark-grey"),
-    "light": (
-        "light-blue",
-        "orange",
-        "light-yellow",
-        "pink",
-        "light-cyan",
-        "mint",
-        "pear",
-        "olive",
-        "pale-grey",
+        (None, "E8ECFB"),
+        (None, "DDD8EF"),
+        (None, "D1C1E1"),
+        (None, "C3A8D1"),
+        (None, "B58FC2"),
+        (None, "A778B4"),
+        (None, "9B62A7"),
+        (None, "8C4E99"),
+        (None, "6F4C9B"),
+        (None, "6059A9"),
+        (None, "5568B8"),
+        (None, "4E79C5"),
+        (None, "4D8AC6"),
+        (None, "4E96BC"),
+        (None, "549EB3"),
+        (None, "59A5A9"),
+        (None, "60AB9E"),
+        (None, "69B190"),
+        (None, "77B77D"),
+        (None, "8CBC68"),
+        (None, "A6BE54"),
+        (None, "BEBC48"),
+        (None, "D1B541"),
+        (None, "DDAA3C"),
+        (None, "E49C39"),
+        (None, "E78C35"),
+        (None, "E67932"),
+        (None, "E4632D"),
+        (None, "DF4828"),
+        (None, "DA2222"),
+        (None, "B8221E"),
+        (None, "95211B"),
+        (None, "721E17"),
+        (None, "521A13"),
+        (None, "666666"),
     ),
 }
 _EXTRA_VIRIDIS_ANCHORS: Final[dict[str, tuple[tuple[float, float, float], ...]]] = {
@@ -488,8 +484,8 @@ def color_palette_ibm(
 
     Notes
     -----
-    Select authored byte-valued channels and divide them by 255. This retains palette order and
-    maps each channel's full byte range to [0, 1].
+    The function selects authored byte-valued channels and divides them by 255. This retains
+    palette order and maps each channel's full byte range to [0, 1].
     """
 
     return _palette(_IBM, index)
@@ -519,7 +515,8 @@ def color_palette_okabe_ito(
 
     Notes
     -----
-    Divide the selected authored byte channels by 255 to produce normalized RGB values.
+    The function divides the selected authored byte channels by 255 to produce normalized RGB
+    values.
     """
 
     return _palette(_OKABE_ITO, index)
@@ -552,7 +549,8 @@ def color_palette_tum_lpl(
 
     Notes
     -----
-    Divide the selected authored byte channels by 255 to produce normalized RGB values.
+    The function divides the selected authored byte channels by 255 to produce normalized RGB
+    values.
     """
 
     return _palette(_TUM_LPL, index)
@@ -589,10 +587,10 @@ def color_palette_tol(
     Notes
     -----
     Numeric selection uses the remainder after division by the palette length, so indices
-    wrap cyclically for positive and negative values: index ``n`` selects the first color
+    wrap cyclically for positive and negative values. Index ``n`` selects the first color
     again, and index ``-1`` selects the last color. The eight qualitative palettes also
-    support named selection. Decode the selected authored hexadecimal channels and normalize
-    each channel to [0, 1]. Ordered palettes retain their authored rows.
+    support named selection. The function decodes the selected authored hexadecimal channels
+    and normalizes each channel to [0, 1]. Ordered palettes retain their authored rows.
 
     References
     ----------
@@ -603,7 +601,8 @@ def color_palette_tol(
 
     palette_name = palette_type.casefold()
     try:
-        hex_colors = _TOL_HEX[palette_name]
+        colors = _TOL_COLORS[palette_name]
+        hex_colors = tuple(color for _, color in colors)
     except KeyError as error:
         raise ValueError(f"unknown Tol palette {palette_type!r}") from error
     if index is None:
@@ -613,13 +612,13 @@ def color_palette_tol(
     else:
         choices = index
     selected: list[str] = []
-    names = _TOL_NAMES.get(palette_name)
+    names = tuple(name for name, _ in colors)
     for choice in choices:
         if isinstance(choice, str):
-            if names is None:
+            if any(name is None for name in names):
                 raise ValueError(f"Tol palette {palette_type!r} does not define color names")
             try:
-                normalized_names = tuple(name.casefold() for name in names)
+                normalized_names = tuple(name.casefold() for name in names if name is not None)
                 selected.append(hex_colors[normalized_names.index(choice.casefold())])
             except ValueError as error:
                 raise ValueError(
@@ -727,8 +726,8 @@ def convert_base10hexcode_to_rgb(value: ArrayLike, number_digits: int = 2) -> ND
     Notes
     -----
     Each hexadecimal digit stores four bits. With base ``B = 16**number_digits``, the packed
-    value is ``red + B * green + B**2 * blue``, so integer division and remainders separate
-    the channels for widths below sixteen. Wider channels contain every supported packed
+    value is ``red + B * green + B**2 * blue``. Integer division and remainders therefore
+    separate the channels for widths below sixteen. Wider channels contain every supported packed
     value entirely in red, because ``B`` then exceeds every value below ``2**63``. Each
     channel is divided by its largest value, ``B - 1``.
     """
@@ -771,10 +770,10 @@ def convert_base10hexcode_to_rgb(value: ArrayLike, number_digits: int = 2) -> ND
     return normalized
 
 
-#: Fixed color-name table. Most values agree with Matplotlib
-#: names derived from Cascading Style Sheets (CSS). The conversion function
+#: Color-name table with fixed channel values. Most values agree with
+#: Matplotlib names derived from Cascading Style Sheets (CSS). The conversion function
 #: uses those names as a fallback. The table values for ``green``, ``brown``,
-#: and ``salmon`` differ. Store every table name here to preserve its exact
+#: and ``salmon`` differ. Storing every table name here preserves its exact
 #: channel values independently of changes in the Matplotlib table.
 _COLOR_NAME_TABLE: Final[dict[str, tuple[float, float, float]]] = {
     "red": (1.0, 0.0, 0.0),
@@ -825,8 +824,8 @@ def convert_color_name_or_hexcode_to_rgb(
 ) -> NDArray[np.float64]:
     """Convert color names or hexadecimal codes to red, green, and blue (RGB) rows.
 
-    Use the fixed name table first, then Matplotlib for other names. Hexadecimal codes bypass
-    name lookup.
+    The function looks up the fixed name table first, then Matplotlib for other names.
+    Hexadecimal codes bypass name lookup.
 
     Parameters
     ----------
@@ -849,8 +848,8 @@ def convert_color_name_or_hexcode_to_rgb(
     -----
     Names in :data:`_COLOR_NAME_TABLE` (any letter case) use the exact RGB values of that table.
     Some values differ from Matplotlib's Cascading Style Sheets (CSS) table, including
-    ``'green'``, ``'brown'``, and ``'salmon'``. For other names, call
-    :func:`matplotlib.colors.to_rgb`. This supports additional names outside the fixed table.
+    ``'green'``, ``'brown'``, and ``'salmon'``. For other names, the function calls
+    :func:`matplotlib.colors.to_rgb`. It therefore accepts names outside the table.
     """
 
     values = (value,) if isinstance(value, str) else value
@@ -875,8 +874,8 @@ def colormap_viridis(
 ) -> NDArray[np.float64]:
     """Return or resample a color map from the viridis family.
 
-    Use packaged red, green, and blue (RGB) data when available. Interpolation maps requested
-    levels onto the source color sequence.
+    The function uses packaged red, green, and blue (RGB) data when available. Interpolation
+    maps requested levels onto the source color sequence.
 
     Parameters
     ----------
@@ -904,13 +903,14 @@ def colormap_viridis(
 
     Notes
     -----
-    If ``number_levels`` is ``None``, return packaged base data without interpolation. When
-    the packaged table is absent, a 256-level Matplotlib table is used instead.
+    If ``number_levels`` is ``None``, the function returns packaged base data without
+    interpolation. When the packaged table is absent, it uses a 256-level Matplotlib table
+    instead.
 
-    Select a method name, an ordered ``(method, fill_value)`` sequence, or a mapping. The second
-    sequence value is the SciPy ``fill_value``, for example ``"extrapolate"``. Mappings name the
-    method with ``method``. Additional accepted options are ``bounds_error``, ``fill_value``,
-    ``assume_sorted``, and ``copy``.
+    ``interpolation_options`` accepts a method name, an ordered ``(method, fill_value)``
+    sequence, or a mapping. The second sequence value is the SciPy ``fill_value``, for example
+    ``"extrapolate"``. Mappings name the method with ``method``. Additional accepted options
+    are ``bounds_error``, ``fill_value``, ``assume_sorted``, and ``copy``.
 
     The default ``"linear"`` method joins adjacent channel values with straight segments.
     ``"nearest"``, ``"nearest-up"``, ``"previous"``, ``"next"``, and ``"zero"`` use constant
@@ -922,9 +922,10 @@ def colormap_viridis(
     When resampling multiple levels, ``"pchip"`` and ``"makima"`` reject extra ``interp1d``
     options.
 
-    Map equally spaced output positions across the source rows. Interpolate each channel
-    separately. Higher-order interpolation can exceed the channel range, so clip interpolated
-    channels to [0, 1]. One output level selects the first source row.
+    The function maps equally spaced output positions across the source rows and interpolates
+    each channel separately. Higher-order interpolation can exceed the channel range, so the
+    function clips interpolated channels to [0, 1]. One output level selects the first source
+    row.
     """
 
     normalized_name = map_name.casefold()
@@ -988,15 +989,16 @@ def colormap_cmocean(
 
     Notes
     -----
-    Validate the name against ``cmocean.cm.cmapnames``, then read the color table from the
-    resources of the installed cmocean package. Parent directories are never searched for
-    data.
+    The function validates the name against ``cmocean.cm.cmapnames``, then reads the color
+    table from the resources of the installed cmocean package. It never searches parent
+    directories for data.
 
-    If ``number_levels`` is ``None``, preserve the source table without interpolation.
-    Select a method name, an ordered ``(method, fill_value)`` sequence, or a mapping. The second
-    sequence value is the SciPy ``fill_value``, for example ``"extrapolate"``. Mappings name the
-    method with ``method``. Additional accepted options are ``bounds_error``, ``fill_value``,
-    ``assume_sorted``, and ``copy``.
+    If ``number_levels`` is ``None``, the function preserves the source table without
+    interpolation. ``interpolation_options`` accepts a method name, an ordered
+    ``(method, fill_value)`` sequence, or a mapping. The second sequence value is the SciPy
+    ``fill_value``, for example ``"extrapolate"``. Mappings name the method with ``method``.
+    Additional accepted options are ``bounds_error``, ``fill_value``, ``assume_sorted``, and
+    ``copy``.
 
     The default ``"linear"`` method joins adjacent channel values with straight segments.
     ``"nearest"``, ``"nearest-up"``, ``"previous"``, ``"next"``, and ``"zero"`` use constant
@@ -1008,9 +1010,10 @@ def colormap_cmocean(
     When resampling multiple levels, ``"pchip"`` and ``"makima"`` reject extra ``interp1d``
     options.
 
-    Map equally spaced output positions across the source rows. Interpolate each channel
-    separately. Higher-order interpolation can exceed the channel range, so clip interpolated
-    channels to [0, 1]. One output level selects the first source row.
+    The function maps equally spaced output positions across the source rows and interpolates
+    each channel separately. Higher-order interpolation can exceed the channel range, so the
+    function clips interpolated channels to [0, 1]. One output level selects the first source
+    row.
     """
 
     if not isinstance(invert, bool):
@@ -1143,8 +1146,8 @@ def _resample_colormap(
 ) -> NDArray[np.float64]:
     """Resample red, green, and blue (RGB) rows to the requested level count.
 
-    Estimating colors between source rows is interpolation. Set channels below zero to zero and
-    channels above one to one; this is clipping. It limits spline overshoot to valid RGB
+    Estimating colors between source rows is interpolation. Clipping sets channels below zero
+    to zero and channels above one to one. It limits spline overshoot to valid RGB
     channels. A request for one color is a singleton request and selects the first source row.
 
     Parameters

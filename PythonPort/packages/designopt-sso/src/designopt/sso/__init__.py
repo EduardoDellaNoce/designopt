@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Expose solution space optimization, evaluation adapters, regions, and batch studies.
 
 The package provides box and component searches, evaluation adapters, candidate regions, and batch
@@ -11,9 +14,6 @@ It does not import Matplotlib. Import plots from ``designopt.sso.plotting`` and
 ``designopt.sso.batch_plotting``, and the Box X-Ray engine from ``designopt.sso.xray``.
 Import shared core objects, such as ``Box``, ``RequirementSpace``, ``DesignEvaluation``, and
 ``DesignEvaluator``, from ``designopt.core`` and its submodules.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from designopt.sso._component_orchestration import optimize_components, postprocess_components
@@ -62,15 +62,15 @@ from designopt.sso.box import (
     trimming_order,
 )
 from designopt.sso.evaluation import (
-    CompensationEvaluationOutput,
+    CompensationBaseEvaluationRecord,
+    CompensationEvaluationMetadata,
     CompensationEvaluator,
     CompensationOptimizationStep,
     CompensationSampleResult,
     CompensationScoring,
-    CompositeDesignEvaluator,
-    FastForwardEvaluationOutput,
+    FastForwardEvaluationMetadata,
     FastForwardEvaluator,
-    MappingEvaluationOutput,
+    MappingEvaluationMetadata,
     MappingEvaluator,
     MeasureDeficitOptions,
     MultiFidelityEvaluator,
@@ -80,7 +80,6 @@ from designopt.sso.evaluation import (
     score_threshold_decision,
 )
 from designopt.sso.geometry_policy import GeometryWorkPolicy
-from designopt.sso.model_work import ModelWorkLimitError, ModelWorkPolicy, ModelWorkSummary
 from designopt.sso.models import (
     BoxIterationRecord,
     BoxOptimizationResult,
@@ -152,7 +151,8 @@ __all__ = [
     "CandidateRegion",
     "CaseLimitsWarning",
     "CommonSsoOptions",
-    "CompensationEvaluationOutput",
+    "CompensationBaseEvaluationRecord",
+    "CompensationEvaluationMetadata",
     "CompensationEvaluator",
     "CompensationOptimizationStep",
     "CompensationSampleResult",
@@ -165,7 +165,6 @@ __all__ = [
     "ComponentSsoOptions",
     "ComponentTrimResult",
     "ComponentTrimmingControls",
-    "CompositeDesignEvaluator",
     "ConvexHullRegion",
     "CornerCut",
     "CornerRemovalRegion",
@@ -173,20 +172,17 @@ __all__ = [
     "CutCostStrategy",
     "CutDiagnostics",
     "DesignLabels",
-    "FastForwardEvaluationOutput",
+    "FastForwardEvaluationMetadata",
     "FastForwardEvaluator",
     "GeometryComparable",
     "GeometryWorkPolicy",
     "GrowthRateUpdate",
     "IterationTimings",
     "LeannessPolicy",
-    "MappingEvaluationOutput",
+    "MappingEvaluationMetadata",
     "MappingEvaluator",
     "MeasureDeficitOptions",
     "MeasureEstimate",
-    "ModelWorkLimitError",
-    "ModelWorkPolicy",
-    "ModelWorkSummary",
     "MultiFidelityEvaluator",
     "OptimalComponentChoiceStrategy",
     "OptimizationPhase",

@@ -1,18 +1,23 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Minimize a bounded scalar objective by polling coordinate directions on an adaptive mesh.
 
-Accept one continuous initial design, finite bounds, and optional general constraints. Return the
-retained design, objective, actual residuals, termination evidence, and evaluated-poll history.
-Prefer feasible candidates over infeasible candidates. Among feasible candidates, require objective
-improvement beyond objective_tolerance. Among infeasible candidates, prefer lower violation and then
-an improving objective when violations are close. Complete polling selects the best improving
-evaluated candidate; default polling stops at the first improvement. Expand the mesh after
-acceptance and reduce it after a complete unsuccessful poll. Stop on mesh tolerance, no remaining
-bounded motion, a callback, or an evaluation/iteration budget. An infeasible endpoint cannot report
-convergence success.
+The method accepts one continuous initial design, finite bounds, and optional general
+constraints. It returns the retained design, objective, actual residuals, termination evidence,
+and evaluated-poll history. It prefers feasible candidates over infeasible candidates. Among
+feasible candidates, it requires objective improvement beyond objective_tolerance. Among
+infeasible candidates, it prefers lower violation and then an improving objective when
+violations are close. Complete polling selects the best improving evaluated candidate; default
+polling stops at the first improvement. The mesh expands after acceptance and reduces after a
+complete unsuccessful poll. The search stops on mesh tolerance, no remaining bounded motion, a
+callback, or an evaluation or iteration budget. An infeasible endpoint cannot report convergence
+success.
 
-Poll positive and negative coordinate steps scaled by mesh_size and design-bound widths. This
-comparison requires no derivatives. A small mesh describes limited explored motion and does not
-prove global optimality. PatternSearchIteration stores only evaluated polls and their accepted mask.
+The method polls positive and negative coordinate steps scaled by mesh_size and design-bound
+widths. This comparison requires no derivatives. A small mesh describes limited explored motion
+and does not prove global optimality. PatternSearchIteration stores only evaluated polls and
+their accepted mask.
 Its mesh_size is the size used before the update. ObjectiveEvaluator supplies the scalar through its
 default evaluation policy.
 
@@ -32,8 +37,7 @@ True
 >>> bool(np.any(first_poll.accepted))
 True
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -64,17 +68,17 @@ from designopt.point.results import (
 class PatternSearchOptions(ImmutableArrayRecord):
     """Configure bounded coordinate polling, mesh changes, and stopping.
 
-    Default to 100 iterations, 10000 objective rows, and initial_mesh_size=0.1. Expand an accepted
-    mesh by 2 and reduce a complete unsuccessful mesh by 0.5. mesh_tolerance=1e-6 controls geometric
-    stopping; objective_tolerance=0 controls required feasible objective improvement. Default
-    polling stops at the first improving point and keeps a fixed poll order. History limits do not
-    change callback visibility or actual evaluation counts.
+    The defaults are 100 iterations, 10000 objective rows, and initial_mesh_size=0.1. An accepted
+    mesh expands by 2, and a complete unsuccessful mesh reduces by 0.5. mesh_tolerance=1e-6
+    controls geometric stopping; objective_tolerance=0 controls required feasible objective
+    improvement. Default polling stops at the first improving point and keeps a fixed poll order.
+    History limits do not change callback visibility or actual evaluation counts.
 
     Attributes
     ----------
     history_stride : int
-        Retain the first, latest and each stride-th iteration; callbacks still see every iteration.
-        A positive integer.
+        The history retains the first, latest, and each stride-th iteration; callbacks still see
+        every iteration. A positive integer.
     history_limit : int | None
         Maximum retained iteration records after stride thinning; None retains all selected records.
         A positive integer when supplied.
@@ -98,7 +102,7 @@ class PatternSearchOptions(ImmutableArrayRecord):
     complete_poll : bool
         Whether every poll direction is evaluated before choosing the best,
         instead of stopping at the first improving direction.
-        Rank qualifying candidates without reapplying objective_tolerance.
+        The ranking of qualifying candidates does not reapply objective_tolerance.
         Complete polling compares all qualifying directions at higher evaluation cost.
         First improvement depends on poll order and can follow a different trajectory.
         Neither policy guarantees a better global basin.
@@ -109,7 +113,7 @@ class PatternSearchOptions(ImmutableArrayRecord):
         Random generator of the poll order: a NumPy Generator, a nonnegative integer seed, or
         None for fresh operating-system entropy. Only ``randomize_poll=True`` draws from it.
     stop_callback : StopCallback | None
-        Optional callback called after each iteration. Return true to request termination.
+        Optional callback called after each iteration. A true return value requests termination.
     """
 
     history_stride: int = 1
@@ -129,9 +133,18 @@ class PatternSearchOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate mesh, budget, retention, and callback controls before polling.
 
-        Require expansion above one and contraction between zero and one.
+        The method requires expansion above one and contraction between zero and one.
         These factors enlarge successful polls and reduce complete unsuccessful polls.
-        Freeze the validated configuration so later caller changes cannot alter it.
+        The method freezes the validated configuration, so later caller changes cannot alter it.
+
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`PatternSearchOptions`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this PatternSearchOptions instance in place. It
+            returns no value.
 
         Raises
         ------
@@ -217,10 +230,10 @@ def pattern_search(
 ) -> PatternSearchResult:
     """Minimize a bounded scalar through feasibility-first adaptive coordinate polling.
 
-    Use the supplied PatternSearchOptions or its defaults.
-    Evaluate positive and negative bounded coordinate directions until the selected
+    The method uses the supplied PatternSearchOptions or its defaults.
+    It evaluates positive and negative bounded coordinate directions until the selected
     polling policy is complete.
-    Return the retained endpoint, actual residuals, counts, and mesh/poll history.
+    It returns the retained endpoint, actual residuals, counts, and mesh and poll history.
     Objective comparisons select feasible improvements; lower constraint violation
     guides an infeasible starting design.
 
@@ -234,13 +247,13 @@ def pattern_search(
         Problem containing the objective, constraints, bounds, and initial design.
     options : PatternSearchOptions | None
         Initial mesh, mesh changes, tolerances, budgets, and polling controls.
-        If omitted, use :class:`PatternSearchOptions` defaults.
+        If omitted, the method uses :class:`PatternSearchOptions` defaults.
 
     Returns
     -------
     PatternSearchResult
         Final design, objective, constraint residuals, status, and evaluation counts.
-        Include retained mesh and poll records.
+        The result includes retained mesh and poll records.
     """
 
     options = PatternSearchOptions() if options is None else options
@@ -384,9 +397,9 @@ def pattern_search(
 def _poll_points(problem: OptimizationProblem, current: FloatArray, mesh_size: float) -> FloatArray:
     """Return unique bounded positive and negative coordinate trial rows.
 
-    Scale each coordinate displacement by mesh_size times its bound width.
-    Clip proposals, omit zero motion, and remove duplicate rows.
-    Return a zero-row matrix when no coordinate has nonzero bounded motion.
+    The function scales each coordinate displacement by mesh_size times its bound width.
+    It clips proposals, omits zero motion, and removes duplicate rows.
+    It returns a zero-row matrix when no coordinate has nonzero bounded motion.
 
     Parameters
     ----------
@@ -424,7 +437,7 @@ def _poll_points(problem: OptimizationProblem, current: FloatArray, mesh_size: f
 def _constraints(value: ConstraintValues | None) -> ConstraintValues:
     """Return constraint values or an empty one-row constraint record.
 
-    If the evaluator supplied no constraints, use ConstraintValues.empty(1).
+    If the evaluator supplied no constraints, the function uses ConstraintValues.empty(1).
     This normalization gives the poll comparison the same feasibility interface in
     both cases.
 
@@ -451,10 +464,11 @@ def _improves(
 ) -> bool:
     """Return whether a candidate improves the feasibility-first poll ordering.
 
-    A feasible candidate beats an infeasible current design. If both are feasible, require an
-    objective decrease larger than objective_tolerance. If both are infeasible, prefer lower
-    overall violation beyond machine epsilon. When violations are close, an objective improvement
-    can also qualify. Feasibility and violation use the tolerance of each constraint source.
+    A feasible candidate beats an infeasible current design. If both are feasible, the function
+    requires an objective decrease larger than objective_tolerance. If both are infeasible, it
+    prefers lower overall violation beyond machine epsilon. When violations are close, an
+    objective improvement can also qualify. Feasibility and violation use the tolerance of each
+    constraint source.
 
     The overall violation of this ranking rule is the sum of the positive inequality and absolute
     equality excesses (:meth:`ConstraintValues.total_violation`). Every violated constraint adds

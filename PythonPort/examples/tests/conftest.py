@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Close the Matplotlib figures that each example test opens.
 
 Pytest reads this file before it imports the test modules of this folder. The workspace
 ``conftest.py`` selects the noninteractive Agg plotting backend. Each component that has
 tests which create pyplot figures keeps the same cleanup in its own ``tests/conftest.py``.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 import sys

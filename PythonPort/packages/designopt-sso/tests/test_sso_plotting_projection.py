@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test selective design-space projections and their plots.
 
 A projection samples designs in a box around the solution box and labels each design by its
 deficits. Each plot shows one pair of design variables. Inactive requirements are neutral, and
 explicit model rejection stays visible in the labels.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -30,6 +30,49 @@ from designopt.sso.plotting import (
     plot_selective_projection,
 )
 from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRaySession
+
+
+@pytest.mark.parametrize("physical_required", [False, True])
+@pytest.mark.parametrize("retain_full_evidence", [False, True])
+def test_projection_legend_names_the_complete_valid_design_rule(
+    physical_required: bool, retain_full_evidence: bool
+) -> None:
+    """Describe satisfied designs by the requirements present in the evaluated problem.
+
+    Parameters
+    ----------
+    physical_required : bool
+        True includes one physical feasibility requirement. False has none.
+    retain_full_evidence : bool
+        True retains all deficit arrays. False keeps compact projection diagnostics.
+
+    Returns
+    -------
+    None
+        Assertions protect the distinction between good performance and a valid design.
+
+    Notes
+    -----
+    Regression: A good label must not describe the full valid-design category when
+    physical feasibility requirements also exist. Rendering reuses evaluated evidence.
+    """
+    evaluator = ProjectionEvaluator() if physical_required else BatchEvaluator()
+    box = Box([-1.0, -1.0], [1.0, 1.0])
+    (projection,) = evaluate_selective_projection(
+        evaluator,
+        box,
+        box,
+        number_samples=2,
+        sampling_method=lambda box, count, rng: np.zeros((count, box.dimension)),
+        retain_full_evidence=retain_full_evidence,
+    )
+    figure, axes = plt.subplots()
+    try:
+        plot_projection(axes, projection)
+        labels = axes.get_legend_handles_labels()[1]
+        assert ("Valid design" if physical_required else "Good design") in labels
+    finally:
+        plt.close(figure)
 
 
 class ProjectionEvaluator:
@@ -139,6 +182,8 @@ def _analytic(samples: np.ndarray) -> DesignEvaluation:
 def test_invalid_projection_layout_fails_before_evaluation() -> None:
     """Invalid layout controls never trigger expensive model work.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -176,6 +221,8 @@ def test_invalid_projection_layout_fails_before_evaluation() -> None:
 
 def test_invalid_projection_scoring_policy_rejects_before_evaluator_work() -> None:
     """A malformed scoring supplied function or object is diagnosed at the public boundary.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -216,6 +263,8 @@ def test_invalid_projection_scoring_policy_rejects_before_evaluator_work() -> No
 def test_projection_rejects_complex_sampler_output_without_discarding_imaginary_data() -> None:
     """The public sampler boundary preserves the real design input and result rules before
     evaluation.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -280,6 +329,8 @@ def test_projection_rejects_complex_sampler_output_without_discarding_imaginary_
 
 def test_custom_sampler_and_active_status_control_projection_labels() -> None:
     """Sampler results and the performance mask control the labels; physical stays mandatory.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -350,6 +401,8 @@ def test_positive_physical_deficit_always_gives_an_infeasible_row() -> None:
     """A finite physical deficit of 0.5 is a violation even when no performance column is
     active.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -396,6 +449,8 @@ def test_positive_physical_deficit_always_gives_an_infeasible_row() -> None:
 
 def test_projection_sampler_receives_the_generator_as_third_positional_argument() -> None:
     """A custom sampler gets the projection box, the row count, and the caller's generator.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -446,6 +501,8 @@ def test_projection_sampler_receives_the_generator_as_third_positional_argument(
 def test_selective_projection_preserves_controlled_points() -> None:
     """Selective projections render independently controlled two-dimensional points.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -489,6 +546,8 @@ def test_selective_projection_preserves_controlled_points() -> None:
 
 def test_bottom_up_mapping_requires_and_applies_measure_limits() -> None:
     """Direct mapping inputs apply supplied performance and physical measure limits.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -550,6 +609,8 @@ def test_bottom_up_mapping_requires_and_applies_measure_limits() -> None:
 
 def test_projection_scores_obey_inactive_requirement_masks() -> None:
     """Inactive violations cannot contradict the returned goodness and score.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -613,7 +674,7 @@ def test_projection_masks_preserve_active_margins_and_raw_deficits(
     performance : list
         Controlled row of signed performance deficits, repeated for every sampled design.
     physical : list
-        Controlled row of physical-feasibility deficits, repeated for every sampled design.
+        Controlled row of physical feasibility deficits, repeated for every sampled design.
     mask : list
         Boolean active-performance mask with one entry per performance requirement.
     expected : float
@@ -676,6 +737,8 @@ def test_projection_masks_preserve_active_margins_and_raw_deficits(
 
 def test_projection_scoring_policy_changes_score_and_preserves_violation_identity() -> None:
     """A custom scoring policy ranks active deficits while labels remain requirement-derived.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -871,6 +934,8 @@ def test_inactive_requirements_preserve_explicit_model_rejection(
 def test_rejected_physical_prediction_has_no_ordinary_requirement_category() -> None:
     """A physical ``+inf`` rejection makes the row infeasible and adds no violation index.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1019,8 +1084,8 @@ class _RejectingEvaluator:
         Returns
         -------
         DesignEvaluation
-            Performance x - 0.5, replaced by +inf when x < 0.1 or y > 0.8, and physical y - 0.9,
-            each as one column per design.
+            Performance x - 0.5, replaced by +inf when x < 0.1 or y > 0.8. Physical measure
+            y - 0.9. Each is one column per design.
 
         Notes
         -----
@@ -1108,6 +1173,8 @@ def test_controlled_projection_rows_receive_the_documented_rejection_labels(rout
 def test_projection_plot_exposes_requirement_colors_intervals_and_navigation() -> None:
     """Projection rendering applies requirement-specific colors and supplied plot controls.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1165,6 +1232,8 @@ def test_projection_plot_exposes_requirement_colors_intervals_and_navigation() -
 def test_selective_projection_preserves_shared_axes_labels_from_options() -> None:
     """User labels supplied via projection_options survive the generic fallback.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1197,6 +1266,8 @@ def test_selective_projection_preserves_shared_axes_labels_from_options() -> Non
 
 def test_selective_projection_slices_per_pair_axes_labels() -> None:
     """Each variable pair receives its corresponding design-variable labels.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1233,6 +1304,8 @@ def test_selective_projection_slices_per_pair_axes_labels() -> None:
 def test_selective_projection_defaults_to_generic_labels_when_unset() -> None:
     """Without any caller-supplied labels the generic x{i} fallback still applies.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1266,6 +1339,8 @@ def test_selective_projection_defaults_to_generic_labels_when_unset() -> None:
 def test_selective_projection_reuses_axes_and_returns_provenance() -> None:
     """Caller-owned layouts and initial random number generator (RNG) state remain available
     for composition.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1341,6 +1416,8 @@ def test_affine_channels_are_chunk_invariant(batch_size: int) -> None:
 def test_canceling_raw_channel_rows_fail_before_aggregation() -> None:
     """Too few raw rows in one chunk cannot cancel extra rows in another.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1392,6 +1469,8 @@ def test_canceling_raw_channel_rows_fail_before_aggregation() -> None:
 def test_projection_batches_keep_every_evaluator_metadata_field() -> None:
     """Batch size 1 keeps the custom uncertainty array of each of the three rows, in order.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1437,7 +1516,7 @@ def test_projection_batches_keep_every_evaluator_metadata_field() -> None:
         maximum_evaluation_batch_size=1,
         rng=np.random.default_rng(8),
     )
-    metadata = projection.evaluator_output
+    metadata = projection.evaluation_metadata
     assert isinstance(metadata, Mapping)
     assert metadata["chunk_lengths"] == (1, 1, 1)
     batches = metadata["batch_metadata"]
@@ -1505,6 +1584,8 @@ def test_projection_total_sample_cap_rejects_before_sampling(
 def test_reduced_evidence_is_honest_and_renders_nonfirst_pair() -> None:
     """Reduced samples carry only plotted coordinates and mark raw arrays unavailable.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1531,7 +1612,7 @@ def test_reduced_evidence_is_honest_and_renders_nonfirst_pair() -> None:
         assert projection.samples_are_projected
         assert projection.performance_measure is None
         assert projection.performance_deficit is None
-        assert projection.evaluator_output is None
+        assert projection.evaluation_metadata is None
         assert np.all((projection.samples[:, 0] >= 10) & (projection.samples[:, 0] <= 20))
         assert np.all((projection.samples[:, 1] >= 100) & (projection.samples[:, 1] <= 200))
         figure.canvas.draw()
@@ -1560,6 +1641,8 @@ def test_repeated_projection_export_preserves_existing_bytes(tmp_path: Path) -> 
 
     def save() -> None:
         """Render and save one selective projection figure into the shared folder.
+
+        No call-time inputs.
 
         No parameters.
 
@@ -1651,7 +1734,7 @@ def test_owned_projection_failure_releases_created_figure(stage: str, tmp_path: 
 
     options: dict[str, Path | Callable[[Figure], None] | dict[str, str | dict[str, int]]] = {}
     if stage == "render":
-        options["projection_options"] = {"good_options": {"invalid_artist_option": 1}}
+        options["projection_options"] = {"valid_options": {"invalid_artist_option": 1}}
     elif stage == "formatter":
         options["figure_formatter"] = formatter
     elif stage == "save":
@@ -1670,6 +1753,8 @@ def test_owned_projection_failure_releases_created_figure(stage: str, tmp_path: 
 
 def test_projection_formatter_failure_preserves_borrowed_figure() -> None:
     """Cleanup may release its own canvas while leaving a caller-owned canvas alive.
+
+    No call-time inputs.
 
     No parameters.
 

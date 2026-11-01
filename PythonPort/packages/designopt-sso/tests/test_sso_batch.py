@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test batch case tables, batch execution, and the SSO batch option facade.
 
 A batch runs one case per table row. A reference case identifies the comparison baseline for each
 case. The option facade translates CamelCase option names into SSO options before any model work.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -129,7 +129,8 @@ class MinimalEvaluator:
 
 
 def _runner(*, evaluator: MinimalEvaluator, rng: np.random.Generator) -> str:
-    """Return factory identity. Accept the generic batch random number generator (RNG).
+    """Return factory identity. The function accepts the generic batch random number
+    generator (RNG).
 
     Parameters
     ----------
@@ -199,6 +200,8 @@ class AcceptedEvaluator:
 def test_batch_preflight_rejects_missing_references() -> None:
     """Broken comparison metadata is rejected before any case runs.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -233,6 +236,8 @@ def test_batch_preflight_rejects_missing_references() -> None:
 
 def test_invalid_case_sequence_is_rejected_before_runner() -> None:
     """An invalid later case prevents any partial batch.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -270,6 +275,8 @@ def test_invalid_case_sequence_is_rejected_before_runner() -> None:
 def test_batch_option_names_must_be_strings() -> None:
     """Non-string option names are rejected before case construction.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -288,6 +295,8 @@ def test_batch_option_names_must_be_strings() -> None:
 
 def test_empty_batch_runs_return_empty_results_without_work() -> None:
     """A known empty case sequence requires no runner or evaluator factory work.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -322,6 +331,8 @@ def test_empty_batch_runs_return_empty_results_without_work() -> None:
 
 def test_blank_case_option_inherits_fixed_runner_policy() -> None:
     """A blank cell inherits the fixed cap and a nonblank override changes it.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -375,6 +386,8 @@ def test_blank_case_option_inherits_fixed_runner_policy() -> None:
 def test_batch_value_records_compare_nested_array_results_by_value() -> None:
     """Generic batch results own and compare array values without ambiguous truth values.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -398,6 +411,8 @@ def test_batch_value_records_compare_nested_array_results_by_value() -> None:
 
 def test_batch_entropy_seed_is_paired_across_cases() -> None:
     """An unseeded batch still uses one shared starting generator state.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -434,6 +449,8 @@ def test_batch_entropy_seed_is_paired_across_cases() -> None:
 
 def test_generic_stream_delivers_completed_cases_with_matched_random_starts() -> None:
     """Advancement executes one case with matched random number generator (RNG) starts.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -488,6 +505,8 @@ def test_generic_stream_delivers_completed_cases_with_matched_random_starts() ->
 def test_generic_stream_retains_completed_output_before_later_failure() -> None:
     """The first result remains available when the second runner fails.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -541,6 +560,8 @@ def test_generic_stream_retains_completed_output_before_later_failure() -> None:
 def test_factory_that_ignores_the_case_creates_one_evaluator_per_case() -> None:
     """A factory that does not use case data still creates an isolated evaluator per case.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -581,6 +602,8 @@ def test_factory_that_ignores_the_case_creates_one_evaluator_per_case() -> None:
 
 def test_case_aware_factory_creates_independent_evaluator_configuration() -> None:
     """Case context is available without shared changeable factory indexing.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -682,6 +705,8 @@ def test_case_aware_factory_creates_independent_evaluator_configuration() -> Non
 def test_factory_output_and_case_sequences_are_validated_before_running() -> None:
     """Malformed inputs fail before a partial batch can be produced.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -717,6 +742,8 @@ def test_factory_output_and_case_sequences_are_validated_before_running() -> Non
 
 def test_factory_internal_failure_propagates_unchanged() -> None:
     """An error raised inside the factory body propagates unchanged.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1033,6 +1060,8 @@ def test_csv_and_workbook_share_header_inclusive_caps(
 def test_batch_sso_returns_best_design_and_run_results() -> None:
     """One call retains solution spaces, metrics, traces, and processed cases.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1088,6 +1117,8 @@ def test_batch_sso_returns_best_design_and_run_results() -> None:
 def test_unknown_sso_options_fail_instead_of_becoming_noops() -> None:
     """A misspelled or unsupported option raises a focused error.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1114,6 +1145,8 @@ def test_unknown_sso_options_fail_instead_of_becoming_noops() -> None:
 
 def test_blank_unknown_case_option_still_rejects_before_factory() -> None:
     """Blank inheritance does not suppress validation of unknown option names.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1174,6 +1207,8 @@ def test_blank_unknown_case_option_still_rejects_before_factory() -> None:
 
 def test_invalid_later_case_options_fail_before_factory_with_case_identity() -> None:
     """Validate all options and identify the invalid case before model evaluation.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1238,6 +1273,8 @@ def test_invalid_later_case_options_fail_before_factory_with_case_identity() -> 
 def test_typed_stream_preflights_all_options_before_first_factory() -> None:
     """An invalid later case prevents all model and factory work.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1285,6 +1322,8 @@ def test_typed_stream_preflights_all_options_before_first_factory() -> None:
 
 def test_typed_blank_and_explicit_infinite_caps_preserve_intent() -> None:
     """Typed batch workflows inherit blanks and use explicit infinity for unlimited caps.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1424,6 +1463,8 @@ def _recording_box_optimizer(
 def test_case_limits_scale_schedules_cap_limits_and_record_executed_options() -> None:
     """One common factor scales every phase sample count; caps bound iterations and rows.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1435,8 +1476,8 @@ def test_case_limits_scale_schedules_cap_limits_and_record_executed_options() ->
     -----
     Regression: Prevents case limits from distorting relative schedules or hiding executed options.
 
-    The largest declared count is 400, so the sample limit 100 gives the factor 0.25 for
-    every case: 400 becomes 100, 200 becomes 50, 10 becomes 2, and 40 becomes 10. The
+    The largest declared count is 400. The sample limit 100 therefore gives the factor 0.25
+    for every case: 400 becomes 100, 200 becomes 50, 10 becomes 2, and 40 becomes 10. The
     iteration cap 3 limits each resolved phase limit of 20. The evaluation cap 500 limits
     the declared 1000 and the unlimited case. Both cases change, so one warning names them.
     Metrics-only streaming still records the executed options.
@@ -1474,6 +1515,8 @@ def test_case_limits_scale_schedules_cap_limits_and_record_executed_options() ->
 def test_case_limits_warn_when_different_cases_execute_equal_settings() -> None:
     """A sample limit of one makes the 2-row and 4-row cases execute one row per batch.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1510,6 +1553,8 @@ def test_case_limits_warn_when_different_cases_execute_equal_settings() -> None:
 def test_case_limits_reject_invalid_limits() -> None:
     """Limits are typed records with a positive sample count and nonnegative caps.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1541,6 +1586,8 @@ def test_case_limits_reject_invalid_limits() -> None:
 def test_empty_typed_batch_preserves_empty_result_channels_without_work() -> None:
     """An empty solution space optimization (SSO) batch returns aligned empty output arrays
     without model or factory work.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1746,6 +1793,8 @@ def test_typed_batch_execution_errors_keep_original_exception_and_case_context(
 def test_option_facade_binds_callback_payloads_and_independent_save_flags() -> None:
     """Named option values control each independent trace-retention flag.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1802,6 +1851,8 @@ def test_option_facade_binds_callback_payloads_and_independent_save_flags() -> N
 
 def test_option_facade_applies_payloads_to_default_callbacks() -> None:
     """Options without an explicit function configure the built-in configured function.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -1943,6 +1994,8 @@ def test_batch_callback_options_reject_values_that_the_workflow_passes(
 def test_trimming_order_options_translate_order_preference_key() -> None:
     """A name/value option list selects the requested trimming-order preference.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -1957,7 +2010,7 @@ def test_trimming_order_options_translate_order_preference_key() -> None:
 
     options = sso_stochastic_options(
         "box",
-        {"TrimmingOrderOptions": ("OrderPreference", "score-low-to-high")},
+        {"TrimmingOrderOptions": ("OrderPreference", "score-ascending")},
     )
     assert isinstance(options, BoxSsoOptions)
     assert options.trimming_orderer is not None
@@ -1966,7 +2019,7 @@ def test_trimming_order_options_translate_order_preference_key() -> None:
 
     both_options = sso_stochastic_options(
         "box",
-        {"TrimmingOrderOptions": ("OrderPreference", "score")},
+        {"TrimmingOrderOptions": ("OrderPreference", "score-ascending-then-descending")},
     )
     assert isinstance(both_options, BoxSsoOptions)
     assert both_options.trimming_orderer is not None
@@ -1974,14 +2027,25 @@ def test_trimming_order_options_translate_order_preference_key() -> None:
     np.testing.assert_array_equal(both_order, np.array([[0, 1], [1, 0]]))
 
 
-@pytest.mark.parametrize("spelling", ["score", "score-both"])
-def test_score_spellings_translate_only_in_batch_options(spelling: str) -> None:
-    """Batch tables translate "score" and "score-both" to BOTH; typed options reject them.
+@pytest.mark.parametrize(
+    ("spelling", "expected"),
+    [
+        ("score-ascending", TrimmingOrderMode.SCORE_ASCENDING),
+        ("score-descending", TrimmingOrderMode.SCORE_DESCENDING),
+        ("score-ascending-then-descending", TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING),
+    ],
+)
+def test_batch_options_read_the_score_order_names(
+    spelling: str, expected: TrimmingOrderMode
+) -> None:
+    """Batch settings select a score order by its one name.
 
     Parameters
     ----------
     spelling : str
-        Batch-table score spelling translated to the typed BOTH trimming-order mode.
+        Score-order name read from a batch option.
+    expected : TrimmingOrderMode
+        Trimming-order member with that value.
 
     Returns
     -------
@@ -1990,16 +2054,18 @@ def test_score_spellings_translate_only_in_batch_options(spelling: str) -> None:
 
     Notes
     -----
-    Regression: Prevents score-order spellings from bypassing the typed option boundary.
+    Regression: Prevents a batch setting from losing its order, or from accepting a removed name.
     """
     translated = sso_stochastic_options("box", {"TrimmingOrder": spelling})
-    assert translated.trimming_order is TrimmingOrderMode.BOTH
-    with pytest.raises(TypeError, match="TrimmingOrderMode"):
-        BoxSsoOptions(trimming_order=spelling)  # type: ignore[arg-type]
+    assert translated.trimming_order is expected
+    with pytest.raises(ValueError, match="both"):
+        sso_stochastic_options("box", {"TrimmingOrder": "both"})
 
 
 def test_box_iteration_retains_only_requested_trace_fields() -> None:
     """One save flag does not retain neighbouring labels or geometry.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -2014,6 +2080,8 @@ def test_box_iteration_retains_only_requested_trace_fields() -> None:
     """
 
     class MetadataEvaluator:
+        """Return unit-circle deficits and marker metadata to check retained batch evaluations."""
+
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
             """Return squared-radius deficits and the constant metadata marker seven.
 
@@ -2046,7 +2114,7 @@ def test_box_iteration_retains_only_requested_trace_fields() -> None:
             "MaxIterExploration": 1,
             "MaxIterConsolidation": 0,
             "UseAdaptiveGrowthRate": False,
-            "SaveIterationEvaluationOutputData": True,
+            "SaveIterationEvaluationMetadataData": True,
             "SaveIterationDesignScoreData": True,
             "SaveIterationIsPhysicallyFeasibleData": True,
             "SaveIterationCandidateBoxBeforeTrimData": True,
@@ -2061,7 +2129,7 @@ def test_box_iteration_retains_only_requested_trace_fields() -> None:
         rng=np.random.default_rng(2),
     )
     record = result.iterations[0]
-    assert record.evaluation_output == {"marker": 7}
+    assert record.evaluation_metadata == {"marker": 7}
     assert record.design_score is not None
     assert record.is_physically_feasible is not None
     assert record.box_before_trim is not None
@@ -2075,6 +2143,8 @@ def test_box_iteration_retains_only_requested_trace_fields() -> None:
 
 def test_component_iteration_retains_each_geometry_field_independently() -> None:
     """Component before/after boxes, regions, and padding use separate flags.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -2122,6 +2192,8 @@ def test_component_iteration_retains_each_geometry_field_independently() -> None
 
 def test_component_factory_sequence_initializes_each_local_region() -> None:
     """Named factories produce independently configured component geometry.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -2203,6 +2275,8 @@ def test_component_factory_sequence_initializes_each_local_region() -> None:
 def test_component_save_all_and_common_sampler_are_consumed() -> None:
     """Component interface routes the common sampler through padding and candidates.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -2270,7 +2344,7 @@ def test_component_save_all_and_common_sampler_are_consumed() -> None:
     assert options.candidate_sampler is not None
     assert options.save_padding_samples
     assert options.save_evaluated_samples
-    assert options.save_evaluation_output
+    assert options.save_evaluation_metadata
     assert options.save_design_score
     assert options.save_is_good_performance
     assert options.save_is_physically_feasible
@@ -2302,6 +2376,8 @@ def test_component_save_all_and_common_sampler_are_consumed() -> None:
 
 def test_hit_and_run_options_reach_the_sampler_parameters() -> None:
     """A one-element RegionLimitLineSearchOptions sequence sets boundary_refinement_steps.
+
+    No call-time inputs.
 
     No parameters.
 

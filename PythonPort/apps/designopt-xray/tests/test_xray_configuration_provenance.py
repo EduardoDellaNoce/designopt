@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check desktop readiness and background results against declared model inputs.
 
-Use offset models to distinguish coefficient edits from runtime counters. Domain
+The tests use offset models to distinguish coefficient edits from runtime counters. Domain
 revision remains unchanged when the model itself receives the edit.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -73,7 +73,7 @@ class _DeclaredModel:
         Returns
         -------
         DesignEvaluation
-            One performance column equal to offset and zero physical-feasibility columns.
+            One performance column equal to offset and zero physical feasibility columns.
 
         Notes
         -----

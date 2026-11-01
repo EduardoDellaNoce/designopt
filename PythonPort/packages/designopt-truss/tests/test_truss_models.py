@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test the truss application models: tube designs and movable nodes.
 
 Analytic tube areas, masses, stiffnesses, and Euler loads give the expected responses.
 Rejected designs and numeric range failures must keep separate signals.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -307,10 +307,11 @@ def test_hollow_tubes_give_the_readme_stress_and_buckling_ratios() -> None:
     Notes
     -----
     Both bars have length L = sqrt(1.25) m. Equilibrium of the loaded node gives axial forces of
-    magnitude 60 kN * L: the lower bar is in compression and the upper bar in tension. A tube with
-    outer radius r = 0.03 m and wall t = 0.003 m has inner radius ri = r - t, area pi (r**2 -
-    ri**2), and second moment of area pi (r**4 - ri**4) / 4. The inner-radius terms check the hollow
-    section. Yield strength is 250 MPa and Young's modulus is 210 GPa.
+    magnitude 60 kN * L: the lower bar is in compression and the upper bar in tension. A tube
+    has outer radius r = 0.03 m and wall t = 0.003 m. Its inner radius is ri = r - t. Its area
+    is pi (r**2 - ri**2), and its second moment of area is pi (r**4 - ri**4) / 4. The
+    inner-radius terms check the hollow section. Yield strength is 250 MPa and Young's
+    modulus is 210 GPa.
 
     Regression: Prevent hollow tubes from being treated as solid sections in stress and Euler
     buckling ratios.
@@ -466,9 +467,10 @@ def test_thin_tube_cancellation_does_not_erase_mass() -> None:
 
 
 @pytest.mark.parametrize("rows", [0, 1])
-def test_supplied_falsy_material_has_its_own_retained_channel(rows: int) -> None:
+def test_supplied_falsy_material_has_its_own_retained_deficit(rows: int) -> None:
     """Verify supplied feasibility functions contribute output groups for empty and populated
-    batches. Each separate output group is a channel, including when its row count is zero.
+    batches. The material deficit stays separate from the tube geometry deficits,
+    including for zero rows.
 
     Parameters
     ----------
@@ -721,8 +723,9 @@ def test_fixed_material_definition_is_validated_before_empty_expansion(
 
     Notes
     -----
-    The cases cover a scalar and a per-element vector, both property names, the positivity boundary
-    zero, a negative value, and the nonfinite values not a number (NaN) and infinity.
+    The cases cover a scalar and a per-element vector. They also cover both property names, the
+    positivity boundary zero, a negative value, and the nonfinite values not a number (NaN) and
+    infinity.
 
     Regression: Prevent empty batches from hiding invalid fixed-material properties.
     """
@@ -847,7 +850,7 @@ def test_mixed_movable_truss_batch_rejects_only_bad_geometry() -> None:
     -----
     The second design collapses the free node onto the support. The third leaves a mechanism. Both
     rejected rows have +inf performance. A lower-only performance limit, here a minimum, counts +inf
-    as satisfied. The structural-rejection column is a physical-feasibility deficit, so its +inf
+    as satisfied. The structural-rejection column is a physical feasibility deficit, so its +inf
     rejects these rows for every performance-limit direction.
 
     Regression: Prevent collapsed or mechanism rows from passing lower-only performance

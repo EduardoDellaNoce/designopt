@@ -1,10 +1,15 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check style, types, build inputs, documentation, and dependency directions.
 
-Run each static checker on the current source, so uncommitted changes are included.
+The runner runs each static checker on the current source, so uncommitted changes are
+included.
 Each checker runs in its own process tree. Its output appears on the console while it runs
 and is also saved in ``logs/<check>.log`` below the artifact folder. The default artifact
 folder is a new ``.artifacts/YYYY-MM-DD-HH-MM-SS_local-quality`` folder for each run. The
-first failing check stops the run. ``local-quality-report.json`` records each outcome and
+first failing check stops the run. The runner prints its artifact folder before the checks.
+``local-quality-report.json`` records each outcome and
 its duration. These checks do not run the behavior tests; run ``run_all_tests.py``
 separately.
 
@@ -12,9 +17,6 @@ This runner is the one definition of the static checks; the Nox ``quality`` sess
 it in a locked environment. Import Linter checks the intentional dependency directions
 that ``pyproject.toml`` declares. A preceding check confirms that Import Linter reads the
 source of this workspace.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -41,7 +43,16 @@ PYTHON_ROOT = Path(__file__).resolve().parent
 
 
 def _parser() -> argparse.ArgumentParser:
-    """Build the command-line parser for local quality checks and their reports."""
+    """Build the command-line parser for local quality checks and their reports.
+
+    No inputs.
+
+    Returns
+    -------
+    argparse.ArgumentParser
+        Argument parser for the runner's documented options. Construction does not parse
+        arguments or start subprocesses.
+    """
 
     parser = argparse.ArgumentParser(
         description="Run DesignOpt static checks. Run run_all_tests.py separately."
@@ -61,8 +72,16 @@ def _parser() -> argparse.ArgumentParser:
 def quality_commands() -> tuple[StageDefinition, ...]:
     """Return static source checks, with inexpensive checks before type analysis.
 
+    No inputs.
+
     Every check reads its configured scope in the current workspace.
     Behavior tests run only through run_all_tests.py or the Nox tests session.
+
+    Returns
+    -------
+    tuple[StageDefinition, ...]
+        Ordered checker definitions and deadlines. This function constructs commands without
+        running them.
     """
 
     console = Path(sys.executable).with_name(
@@ -102,7 +121,8 @@ def main(
     Parameters
     ----------
     argv : sequence of str or None, optional
-        Command-line arguments. The positional argument selects the artifact directory.
+        Command-line arguments without the executable name. None reads sys.argv[1:].
+        The positional argument selects the artifact directory.
     stage_executor : StageExecutor or None, optional
         Function that runs one check. None runs the real checkers; tests supply controlled
         outcomes instead.
@@ -131,6 +151,7 @@ def main(
     except FileExistsError:
         print(f"Run folder {artifact_root} already exists; start the run again.", file=sys.stderr)
         return 2
+    print(f"Artifacts: {artifact_root}", flush=True)
     execute = run_stage if stage_executor is None else stage_executor
     results: list[StageResult] = []
     return_code = 1
@@ -165,6 +186,7 @@ def main(
             "scope": "static-quality",
             "behavior_tests_run": False,
             "workspace": str(PYTHON_ROOT),
+            "artifact_root": str(artifact_root),
             "source_selection": "Each checker uses its current workspace configuration.",
             "required_follow_up": "Run run_all_tests.py --fail-on-skips separately before review.",
         }

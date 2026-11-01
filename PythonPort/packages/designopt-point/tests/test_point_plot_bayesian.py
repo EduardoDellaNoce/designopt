@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check Bayesian optimization plots against recorded models and evaluation chronology.
 
 Each frame shows the prediction model available at that iteration.
 Previous acquisition values stay separate from newly evaluated points.
 Acquisition values use their own nonnegative axis because their units differ from the objective.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

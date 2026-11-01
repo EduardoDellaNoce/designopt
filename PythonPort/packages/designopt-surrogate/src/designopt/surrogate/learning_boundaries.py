@@ -1,20 +1,18 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Validate learning inputs, normalize mapping outputs, and apply the shared round rules.
 
-Preserve absent channels as None and pair available response rows with design rows.
+The module preserves absent measures as None and pairs available measures with design rows.
 Shared checks apply the same dimensions and box-membership rules across learning workflows.
-The selected regression response must be finite; the unused channel can hold signed
+The selected regression response must be finite; the unselected measures can hold signed
 infinite requirement signals. Classification and calibration truth can retain signed
 infinite signals through an explicit scope option. NaN always raises an error.
 Every learning trainer uses the same evaluation-budget stop rule.
 The same rule decides which completed round is the final round.
 ``LearningStopReason`` names the rule that stopped a run.
 
-A response channel is one available response group, such as performance or physical
-feasibility.
 Finiteness means values contain neither NaN (not a number) nor infinity.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -25,6 +23,7 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core import BottomUpMapping, coerce_mapping_result
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, IntArray
@@ -60,7 +59,6 @@ class LearningStopReason(StrEnum):
     draws new starts or pools, so a later round can still find a novel design. A top-down
     run therefore ends by the iteration count or the evaluation budget; it reports
     ``NO_NOVEL_DESIGNS`` only for an empty initial design matrix.
-    SVM, and top-down trainers use the same rules.
     """
 
     ITERATIONS_COMPLETED = "iterations_completed"
@@ -120,15 +118,14 @@ class BottomUpEvaluation(ImmutableArrayRecord):
         Available real response matrices, shaped (n_samples, n_outputs), without NaN.
         Regression workflows also require finite values. Label and calibration
         workflows can retain signed infinite physical-response signals.
-        None preserves an unavailable channel; it does not mean a zero response.
+        None marks absent measures. It does not mean a zero response.
     metadata : object, optional
         Collaborator evidence. Ordinary array/container evidence is snapshotted;
         opaque collaborator objects retain identity under value equality.
 
     Notes
     -----
-    A channel is one response group. Metadata is additional data returned by the
-    evaluator.
+    Response metadata is additional data returned by the mapping.
     Ordinary containers include arrays, dictionaries, lists, and tuples. Custom objects
     retain their original identity when equality is checked.
     """
@@ -178,14 +175,14 @@ def _use_performance(measure_choice: str | int) -> bool:
     Parameters
     ----------
     measure_choice : str or int
-        ``1``, ``"performance"``, or ``"solution"`` selects the performance group.
-        ``2`` or ``"physical-feasibility"`` selects the physical-feasibility group.
+        ``1``, ``"performance"``, or ``"solution"`` selects performance measures.
+        ``2`` or ``"physical-feasibility"`` selects physical feasibility measures.
         Names ignore case, hyphens, and underscores. Booleans are rejected.
 
     Returns
     -------
     bool
-        True for the performance group, False for the physical-feasibility group.
+        True selects performance measures. False selects physical feasibility measures.
 
     Raises
     ------
@@ -223,15 +220,16 @@ def _evaluate_bottom_up(
     designs : ndarray of shape (n_samples, n_dimensions)
         Finite designs already validated by the workflow.
     allow_infinite : bool, default=False
-        Retain signed infinite responses in every channel. Classification labels,
-        calibration truth, and regression learning use it.
+        True retains signed infinite responses in both performance and physical
+        feasibility measures. Classification, calibration, and regression workflows use
+        this option.
 
     Returns
     -------
     BottomUpEvaluation
-        Sample-major available channels with one row per design. Values are finite
-        unless allow_infinite is true; NaN always raises an error. None preserves an
-        unavailable channel.
+        Performance and physical feasibility measures with one row per design.
+        Values are finite unless allow_infinite is true. NaN always raises an error.
+        None marks absent performance or physical feasibility measures.
 
     Raises
     ------
@@ -244,14 +242,13 @@ def _evaluate_bottom_up(
     Notes
     -----
     A callable is a function or object that supports a function call.
-    Each response channel is a response group, such as performance or physical
-    feasibility. Signed infinity is an explicit requirement signal, so channels can keep
+    Signed infinity is an explicit requirement signal, so measures can keep
     it. A mapping returns it, for example, for a design that a failed analysis rejects.
-    A fitted regression model uses only the selected channel. The function passes a
-    selected row with an infinite response to the model fit or update, whose complete-row
-    filter leaves the row out, and keeps the raw value in the records. A fit or a batch
-    without any finite selected row still raises. The function never inspects
-    the unused channel, which stays unchanged in the records.
+    A fitted regression model uses only the selected measures. The trainers pass a
+    selected row with an infinite response to the model fit or update. The complete-row
+    filter of the model leaves that row out, and the records keep the raw value. A fit
+    or a batch without any finite selected row still raises. The function never inspects
+    the unselected measures, which stay unchanged in the records.
     """
 
     raw = mapping.response(designs) if hasattr(mapping, "response") else mapping(designs)
@@ -260,7 +257,7 @@ def _evaluate_bottom_up(
 
 
 def _chosen_measure(evaluation: BottomUpEvaluation, use_performance: bool) -> FloatArray:
-    """Select the requested response group from a bottom-up evaluation.
+    """Select the requested measures from a bottom-up evaluation.
 
     Parameters
     ----------
@@ -278,8 +275,8 @@ def _chosen_measure(evaluation: BottomUpEvaluation, use_performance: bool) -> Fl
     Raises
     ------
     ValueError
-        If the mapping did not return the selected group. An unavailable group is an
-        error, not an empty or zero response. The message names the group.
+        If the mapping did not return the selected measures. The error names the missing
+        performance or physical feasibility measures. Absence does not mean a zero response.
 
     Notes
     -----
@@ -324,9 +321,8 @@ def _evaluate_measure(
     Notes
     -----
     NaN is an unknown response, so it is an error. Signed infinity is a rejection
-    signal. The model fit or update leaves such a row out of the
-    regression and raises only when no finite row remains, so one rejected design does
-    not end the run.
+    signal. The model fit or update leaves such a row out of the regression and raises
+    only when no finite row remains, so one rejected design does not end the run.
     """
     measures = _real_numeric_array(function(designs), name="measure_function response")
     if measures.ndim == 1:
@@ -342,7 +338,7 @@ def _evaluate_measure(
 
 
 def _validate_box_sample(
-    sample: object,
+    sample: ArrayLike,
     design_space: Box,
     *,
     expected_rows: int | None = None,
@@ -448,8 +444,9 @@ def _existing_rows(proposed: FloatArray, existing: FloatArray) -> np.ndarray:
 
     Notes
     -----
-    Represent each finite row as a row key and test membership in the retained design
-    set. Exact matching avoids allocating a candidate-by-training comparison tensor.
+    The function represents each finite row as a row key and tests membership in the
+    retained design set. Exact matching avoids allocating a candidate-by-training
+    comparison tensor.
 
     Each row key represents one coordinate tuple. Set membership identifies exact
     duplicates without comparing every pair of rows.
@@ -474,13 +471,14 @@ def _stable_unique_rows(values: FloatArray) -> FloatArray:
 
     Notes
     -----
-    Select the first index for each exact row value and restore original index order.
+    The function selects the first index for each exact row value and restores original
+    index order.
     """
     _, indices = np.unique(values, axis=0, return_index=True)
     return values[np.sort(indices)]
 
 
-def _validated_evaluation_ledger(value: object, design_space: Box) -> FloatArray:
+def _validated_evaluation_ledger(value: ArrayLike | None, design_space: Box) -> FloatArray:
     """Read the evaluation coordinates of a sampling request without inventing responses.
 
     Parameters
@@ -579,8 +577,8 @@ def _rows_to_evaluate(
 
     Notes
     -----
-    Without repeats, keep the first copy of each distinct row and remove known rows.
-    Then truncate the batch to the remaining evaluation budget.
+    Without repeats, the function keeps the first copy of each distinct row and removes
+    known rows. It then truncates the batch to the remaining evaluation budget.
     Returning indices lets a caller keep other per-proposal arrays aligned.
     With repeats, count known rows after the budget truncation. A known proposal that
     the budget drops is not evaluated, so counting it would report a repeated
@@ -629,8 +627,8 @@ def _initial_sample(
 
     Notes
     -----
-    Validate sampler rows before filtering. A new run starts without known designs, so
-    at least one row remains. Dropped duplicate rows consume no
+    The function validates sampler rows before filtering. A new run starts without known
+    designs, so at least one row remains. Dropped duplicate rows consume no
     expensive-evaluation budget.
     """
     proposals = _draw_box_sample(sampler, region, count, generator, options)
@@ -788,7 +786,6 @@ def _budget_stop_reason(
     A productive round evaluates at least one new design and then fits the model. It
     can start only while the evaluation budget has at least one row left. The trainers
     count every model fit in ``model_fits`` but do not limit them.
-    fit budget too.
     """
     if options.maximum_evaluations is not None and evaluated_rows >= options.maximum_evaluations:
         return LearningStopReason.EVALUATION_BUDGET
@@ -829,10 +826,10 @@ def _is_final_round(
     -----
     The trainers decide finality before the update so the snapshot policy can keep the
     final pre-update model. Each trainer truncates a proposal batch to the remaining
-    evaluation budget. A budget that is not a multiple of the batch
-    size therefore ends with a short batch that spends the budget exactly. The same
-    budget stop rule then forbids the next round. This look-ahead applies the stop
-    rule of the next round start to the counts after the current round.
+    evaluation budget. A budget that is not a multiple of the batch size therefore ends
+    with a short batch that spends the budget exactly. The same budget stop rule then
+    forbids the next round. This look-ahead applies the stop rule of the next round
+    start to the counts after the current round.
     The decision is therefore exact: it never marks a round final when a further
     round runs, and it never misses the last round.
     """
@@ -844,8 +841,8 @@ def _is_final_round(
 
 
 def _response_limits(
-    lower_limits: object,
-    upper_limits: object,
+    lower_limits: ArrayLike | None,
+    upper_limits: ArrayLike | None,
     columns: int | None = None,
 ) -> tuple[FloatArray, FloatArray]:
     """Resolve the response limits of a limit-learning trainer.
@@ -855,8 +852,7 @@ def _response_limits(
     lower_limits, upper_limits : scalar, array_like, or None
         Inclusive limits, one value or one value per output. An omitted limit leaves its
         side unrestricted: negative infinity for the lower and positive infinity for the
-        upper limit. NaN also marks an absent
-        limit on its side.
+        upper limit. NaN also marks an absent limit on its side.
     columns : int, optional
         Output width. Omission uses the larger number of supplied limit values.
 
@@ -873,9 +869,9 @@ def _response_limits(
 
     Notes
     -----
-    An omitted limit means "no limit" everywhere: in the samplers, the
-    acquisitions, and ``classify_designs``. A hidden default threshold, such as zero,
-    would silently change the learning target.
+    An omitted limit means "no limit" everywhere: in the samplers, the acquisitions, and
+    ``classify_designs``. A hidden default threshold, such as zero, would silently
+    change the learning target.
     """
     lower_value = -np.inf if lower_limits is None else lower_limits
     upper_value = np.inf if upper_limits is None else upper_limits
@@ -916,8 +912,8 @@ def _model_training_data(
 
     Notes
     -----
-    Read the public retained arrays, validate their dimensions and finite row pairing,
-    and copy them so validation does not mutate the model.
+    The function reads the public retained arrays, validates their dimensions and finite
+    row pairing, and copies them so validation does not mutate the model.
     """
     designs = model.design_samples
     measures = model.measures

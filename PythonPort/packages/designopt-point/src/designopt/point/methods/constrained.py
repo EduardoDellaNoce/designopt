@@ -1,11 +1,14 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Evaluate derivatives and qualify results for constrained local solvers.
 
-Use one bounded design point, its objective, and its inequality and equality residuals. Return
-validated derivatives, stopping decisions, and final result records. Configured analytic callbacks
-replace the corresponding numerical derivatives. The numerical gradient and Jacobians reuse the
-objective and residuals that the solver already holds at the design as their stencil base values,
-so a derivative step evaluates only its probe designs. With an analytic
-callback, a derivative step evaluates no row.
+The helpers take one bounded design point, its objective, and its inequality and equality
+residuals. They return validated derivatives, stopping decisions, and final result records.
+Configured analytic callbacks replace the corresponding numerical derivatives. The numerical
+gradient and Jacobians reuse the objective and residuals that the solver already holds at the
+design as their stencil base values. A derivative step therefore evaluates only its probe
+designs. With an analytic callback, a derivative step evaluates no row.
 
 The constraint residuals come from every source of the problem: linear rows and nonlinear
 callbacks, through ``OptimizationProblem.evaluate_constraints``. The objective gradient uses the
@@ -23,26 +26,29 @@ no active nonlinear constraint the LP minimum is ``-radius * ||pg||_inf``, so th
 ``||pg||_inf`` and the check has the form of that test. This first-order check depends on
 derivative accuracy and local constraint linearization; it does not prove a local minimum.
 
-``StationarityOptions`` is the public record that configures this final check. The SLP, SQP, MMA,
-and penalty methods also share the underscore-named helpers of this module.
+``StationarityOptions`` is the public record that configures this final check. The sequential
+linear programming (SLP), sequential quadratic programming (SQP), method of moving asymptotes
+(MMA), and penalty methods also share the underscore-named helpers of this module.
 
 Budget stops follow one contract. When the evaluation budget denies a callback batch of a
 constrained method, the run returns ``MAX_EVALUATIONS`` with ``success=False`` instead of raising
 ``EvaluationBudgetExceededError``. The initial evaluation has two batches, the objective and then
-the constraints. A denied objective batch leaves no evaluated design: the result holds the initial
-design with a NaN objective and ``final_constraints=None``. When only the constraint batch is
-denied, SLP, SQP, and MMA keep the observed objective of the start as ``objective_value`` and
-``initial_objective_value``, with ``final_constraints=None``: the objective was observed and
-charged to the budget, so NaN would discard true evidence. No residual was observed, so the final
-feasibility check needs a constraint row; the budget denies it, and the result reports
-``feasible=None``. The penalty and augmented-Lagrangian methods return a
-NaN objective for a denial in either batch.
-A later denial, including one in the final stationarity check, keeps the last accepted design with
-its objective, residuals, history, and counts. A denied stationarity check is not convergence
-evidence, so the claimed CONVERGED status becomes ``MAX_EVALUATIONS``.
+the constraints.
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+- A denied objective batch leaves no evaluated design. The result holds the initial design with
+  a NaN objective and ``final_constraints=None``.
+- When only the constraint batch is denied, SLP, SQP, and MMA keep the observed objective of the
+  start as ``objective_value`` and ``initial_objective_value``, with ``final_constraints=None``.
+  The objective was observed and charged to the budget, so NaN would discard true evidence. No
+  residual was observed, so the final feasibility check needs a constraint row. The budget
+  denies it, and the result reports ``feasible=None``.
+- The penalty and augmented-Lagrangian methods return a NaN objective for a denial in either
+  batch.
+- A later denial, including one in the final stationarity check, keeps the last accepted design
+  with its objective, residuals, history, and counts. A denied stationarity check is not
+  convergence evidence, so the claimed CONVERGED status becomes ``MAX_EVALUATIONS``.
+
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -51,6 +57,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designopt.point.differentiation import (
@@ -86,7 +93,7 @@ JacobianFunction = Callable[[OptimizationProblem, FloatArray], tuple[FloatArray,
 ConstraintConvergence = Callable[[float, float, ConstraintValues, int, float], bool]
 
 
-ConstraintEvaluator = Callable[[object], ConstraintValues]
+ConstraintEvaluator = Callable[[ArrayLike], ConstraintValues]
 """Function ``(points) -> ConstraintValues`` that evaluates every constraint source of a problem.
 """
 
@@ -99,24 +106,27 @@ class StationarityOptions(ImmutableArrayRecord):
     first-order descent. The verification linear program (LP) minimizes the directional
     derivative ``g @ d`` over the directions d with ``norm(d, 1) <= radius`` that keep the active
     linearized constraints and the active bounds. The claim passes when the LP reports an optimum
-    and its descent rate ``-(g @ d) / radius`` is at most ``tolerance * max(1, ||pg_0||_inf)``,
-    where ``pg_0`` is the projected gradient at the initial design (the stationarity scale of
+    and its descent rate ``-(g @ d) / radius`` is at most ``tolerance * max(1, ||pg_0||_inf)``.
+    Here ``pg_0`` is the projected gradient at the initial design (the stationarity scale of
     steepest descent and the other line-search methods). Otherwise the result reports STALLED.
     The Python dense :func:`simplex` solves the LP.
 
-    The 1-norm ball is the dual of the infinity norm: without an active nonlinear constraint the
+    The 1-norm ball is the dual of the infinity norm. Without an active nonlinear constraint the
     LP minimum is ``-radius * ||pg||_inf``, where pg is the projected gradient at the final
     design. The descent rate is then ``||pg||_inf``, and the check has the form of the
     gradient-method test ``||pg||_inf <= gradient_tolerance * max(1, ||pg_0||_inf)``.
     The default tolerance follows from the stopping rule. Near a minimizer, an objective change
-    of about tau corresponds to a first-order descent rate of about ``sqrt(tau)``, so the default
-    is ``max(sqrt(constraint_tolerance), 1e-6)``, 1e-3 for the default constraint tolerance 1e-6.
-    Set ``tolerance=1e-6`` for the strictness of the gradient-method default; slowly converging
-    methods, such as SLP on a curved constraint, then often report STALLED.
+    of about tau corresponds to a first-order descent rate of about ``sqrt(tau)``. The default is
+    therefore ``max(sqrt(constraint_tolerance), 1e-6)``, 1e-3 for the default constraint
+    tolerance 1e-6. Set ``tolerance=1e-6`` for the strictness of the gradient-method default.
+    Slowly converging methods, such as SLP on a curved constraint, then often report STALLED.
+
     Activity: an inequality is active when its residual is at least ``-active_set_tolerance``. A
     bound is active within ``active_set_tolerance`` times the finite design width of its
-    coordinate (one for an infinite width). The relative distance keeps a narrow box free, and it
-    accepts designs that an interior-point subproblem (MMA) keeps a small distance inside a bound.
+    coordinate (one for an infinite width). The relative distance keeps a narrow box free. It
+    also accepts designs that an interior-point subproblem (MMA) keeps a small distance inside a
+    bound.
+
     The test uses linearized constraints, so its reliability depends on derivative accuracy and
     constraint regularity. Here, regularity requires the local constraint derivatives to
     represent feasible directions accurately. The check is tolerance-limited first-order
@@ -125,11 +135,10 @@ class StationarityOptions(ImmutableArrayRecord):
     Parameters
     ----------
     verify : bool
-        Verify convergence against the linearized feasible cone by default.
+        True verifies convergence against the linearized feasible cone. The default is True.
     tolerance : float | None
         Finite nonnegative largest accepted descent rate, relative to ``max(1, ||pg_0||_inf)``.
         None (default) uses ``max(sqrt(constraint_tolerance), 1e-6)``.
-        ``StationarityOptions`` ``Tolerance``.
     active_set_tolerance : float | None
         Finite nonnegative activity threshold: an inequality with residual at least
         ``-active_set_tolerance`` is active, and a bound is active within
@@ -153,9 +162,17 @@ class StationarityOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate final first-order descent controls before a verification solve.
 
-        Require a boolean verify flag, finite nonnegative tolerances or None, a positive finite
-        radius, and SimplexOptions. Normalize numeric fields and freeze array-record state after
-        validation.
+        The method requires a boolean verify flag, finite nonnegative tolerances or None, a
+        positive finite radius, and SimplexOptions. It normalizes numeric fields and freezes
+        array-record state after validation.
+
+        No explicit inputs. The initialized fields are documented on :class:`StationarityOptions`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this StationarityOptions instance in place. It
+            returns no value.
 
         Raises
         ------
@@ -192,7 +209,7 @@ def _constraint_jacobians(
     ``values`` holds the residuals at ``point``. The sweep reuses them as its base value.
     Each probe design evaluates the constraints once and stacks the inequality residuals above
     the equality residuals. The rows of the stacked Jacobian then split into the two families.
-    Return matrices with one row per residual and one column per design variable.
+    The function returns matrices with one row per residual and one column per design variable.
     An absent family gives a zero-row matrix. Without residuals, no probe is evaluated.
     Bound-aware finite differences estimate first derivatives without querying
     outside the design box. The derivative policy sets the relative step.
@@ -221,7 +238,20 @@ def _constraint_jacobians(
         return np.empty((0, point.size)), np.empty((0, point.size))
 
     def stacked(residuals: ConstraintValues) -> FloatArray:
-        """Return the inequality residuals followed by the equality residuals of one design."""
+        """Return the inequality residuals followed by the equality residuals of one design.
+
+        Parameters
+        ----------
+        residuals : ConstraintValues
+            One design's real inequality and equality residual rows. The function preserves their
+            column order.
+
+        Returns
+        -------
+        FloatArray
+            One-dimensional real residual vector containing inequality entries followed by equality
+            entries. Empty families add no entries.
+        """
         return np.concatenate((residuals.inequality.reshape(-1), residuals.equality.reshape(-1)))
 
     jacobian = finite_difference_jacobian(
@@ -245,10 +275,10 @@ def _jacobians(
 
     ``values`` holds the residuals at point, which the calling solver already evaluated. They set
     the expected row counts, and the numerical route reuses them as its stencil base value, so
-    this function evaluates no constraint row at point itself. Use a caller-supplied
-    jacobian_function or bound-aware numerical constraint derivatives. Check matrix shapes against
-    the residual counts and require finite entries. Each row describes one residual's local change
-    with the design coordinates.
+    this function evaluates no constraint row at point itself. It uses a caller-supplied
+    jacobian_function or bound-aware numerical constraint derivatives. It checks matrix shapes
+    against the residual counts and requires finite entries. Each row describes one residual's local
+    change with the design coordinates.
 
     Reuse of a known evaluation at exactly the same design saves callback rows under the total
     evaluation budget and keeps deterministic values unchanged. A stateful
@@ -310,9 +340,10 @@ def _constrained_has_converged(
 ) -> bool:
     """Compare successive objective values and optionally require constraint feasibility.
 
-    If convergence_function is supplied, return its boolean decision without applying the default
-    checks. Otherwise, require absolute objective change no larger than tolerance. If
-    require_feasible is true, also use the constraint values' own feasibility tolerances. Objective
+    If convergence_function is supplied, the function returns its boolean decision without
+    applying the default checks. Otherwise, it requires absolute objective change no larger than
+    tolerance. If require_feasible is true, it also uses the constraint values' own feasibility
+    tolerances. Objective
     stagnation alone does not rule out feasible first-order descent. Final result verification
     supplies that separate stationarity check.
 
@@ -378,7 +409,7 @@ def _required_constraints(problem: OptimizationProblem) -> ConstraintEvaluator:
 def _objective_evaluator(problem: OptimizationProblem) -> ObjectiveEvaluator:
     """Return an evaluator that scores only the scalarized objective of problem.
 
-    Remove the nonlinear and linear constraint sources before construction.
+    The function removes the nonlinear and linear constraint sources before construction.
     Objective probes for gradients, Hessians, and line searches then call no constraint callback.
     The constrained local methods evaluate residuals explicitly where they use them.
 
@@ -467,24 +498,22 @@ def _constrained_result(
 ) -> ConstrainedOptimizationResult:
     """Build the final constrained result and qualify a claimed convergence status.
 
-    If stationarity verification is enabled and the final residuals are feasible, test a
-    claimed CONVERGED status with one more objective gradient and constraint Jacobian. When a
-    significant linearized feasible descent direction remains, or the verification LP ends
-    without an optimum, replace CONVERGED with STALLED: the stop rule fired, but first-order
-    stationarity was not established. The message reports the descent
-    rate and the acceptance threshold. Without a free coordinate (every bound pair equal), the
-    only direction is zero, so the claim stands without a derivative or an LP.
-    This function does not change the status of an infeasible final design. It sets
-    ``success`` False for that design, and the ``account_evaluations`` decorator later replaces
-    a CONVERGED status with INFEASIBLE when its own final feasibility check fails.
-    The finalizer separates a small objective change from feasibility and
-    first-order optimality evidence.
+    If stationarity verification is enabled and the final residuals are feasible, the function
+    tests a claimed CONVERGED status with one more objective gradient and constraint Jacobian. When
+    a significant linearized feasible descent direction remains, or the verification LP ends without
+    an optimum, the function replaces CONVERGED with STALLED. The stop rule fired, but first-order
+    stationarity was not established. The message reports the descent rate and the acceptance
+    threshold. Without a free coordinate (every bound pair equal), the only direction is zero, so
+    the claim stands without a derivative or an LP. This function does not change the status of an
+    infeasible final design. It sets ``success`` False for that design, and the
+    ``account_evaluations`` decorator later replaces a CONVERGED status with INFEASIBLE when its own
+    final feasibility check fails. The finalizer separates a small objective change from feasibility
+    and first-order optimality evidence.
 
     When the evaluation budget denies a batch of the stationarity check, the claim is not
     verified. The result then keeps the design, its objective, and its residuals, with status
     MAX_EVALUATIONS and ``success`` False; ``solver_status`` is also MAX_EVALUATIONS. The derivative
-    counters include only the
-    gradients that completed.
+    counters include only the gradients that completed.
 
     Parameters
     ----------
@@ -578,7 +607,8 @@ def _constrained_result(
             # An unverified claim is not convergence evidence: report the budget stop.
             status = OptimizationStatus.MAX_EVALUATIONS
             message = (
-                f"The stopping rule passed, but the evaluation budget denied a {error.channel} "
+                "The stopping rule passed, but the evaluation budget denied a "
+                f"{error.callback_kind} "
                 f"batch of {error.requested_rows} rows of the stationarity check; the result "
                 "keeps the last accepted design."
             )
@@ -630,15 +660,14 @@ def _is_stationary(
 ) -> tuple[bool, float, float, OptimizationStatus]:
     """Check whether the linearized feasible cone permits significant first-order descent.
 
-    Evaluate the objective gradient and constraint Jacobians with the configured providers or
-    numerical policy. The known objective value and residuals at ``point`` are the stencil base
-    values, so the check evaluates only probe designs. Include the active inequalities and all
-    equality rows. Minimize the
-    directional derivative over the 1-norm ball of radius ``radius`` in that cone with the Python
-    dense simplex. Return True only when the simplex reports an optimum and the descent rate
-    ``-(g @ d) / radius`` is at most ``tolerance * scale``. First-order stationarity means no
-    significant feasible descent in this local linear model. It does not establish a local or
-    global minimum.
+    The function evaluates the objective gradient and constraint Jacobians with the configured
+    providers or numerical policy. The known objective value and residuals at ``point`` are the
+    stencil base values, so the check evaluates only probe designs. The function includes the
+    active inequalities and all equality rows. It minimizes the directional derivative over the
+    1-norm ball of radius ``radius`` in that cone with the Python dense simplex. It returns True
+    only when the simplex reports an optimum and the descent rate ``-(g @ d) / radius`` is at
+    most ``tolerance * scale``. First-order stationarity means no significant feasible descent
+    in this local linear model. It does not establish a local or global minimum.
 
     The linear program is::
 
@@ -649,25 +678,33 @@ def _is_stationary(
 
     Activity: an inequality is active when its residual is at least ``-active_set_tolerance``. A
     bound is active within ``active_set_tolerance`` times the finite design width of its
-    coordinate (one for an infinite width). The relative distance keeps a narrow box free, and it
-    accepts designs that an interior-point subproblem (MMA) keeps a small distance inside a bound.
-    A barrier subproblem keeps its design a distance ``mu / lambda`` inside an active inequality,
-    with factor mu and multiplier lambda, which can exceed ``active_set_tolerance``.
-    ``inequality_multipliers`` supplies the estimates lambda_i. An inequality is then also active
-    when ``lambda_i * ||J_i||_inf`` exceeds the threshold: removing its row would let the LP move
-    toward it and report about that rate as descent. An inequality with a smaller term cannot
-    change the decision by more than the threshold.
-    Inactive bounds do not truncate d: the check measures the direction of descent, not
-    the distance to a bound. The 1-norm ball enters the LP through the split ``d = p - q`` with
-    ``p, q >= 0`` and ``sum(p) + sum(q) <= radius``. Every feasible pair gives ``u = p + q`` with
-    ``-u <= d <= u`` and ``sum(u) <= radius``, and every d in the ball has such a pair
-    (``p = max(d, 0)``, ``q = max(-d, 0)``), so this is the LP form of ``norm(d, 1) <= radius``.
-    The split has a feasible start at ``p = q = 0``. A sign restriction removes the blocked part
-    (p_i at an active upper bound, q_i at an active lower bound) from the LP; when every part is
-    blocked, ``d = 0`` is the only direction and the check passes without an LP. The 1-norm ball
-    is the dual of the infinity norm, so without an active nonlinear constraint the minimum is
-    ``-radius * ||pg||_inf``, where pg is the projected gradient. The defaults are
-    ``tolerance = max(sqrt(constraint_tolerance), 1e-6)`` and
+    coordinate (one for an infinite width). The relative distance keeps a narrow box free. It
+    also accepts designs that an interior-point subproblem (MMA) keeps a small distance inside a
+    bound.
+
+    A barrier subproblem keeps its design a distance ``mu / lambda`` inside an active
+    inequality, with factor mu and multiplier lambda. This distance can exceed
+    ``active_set_tolerance``. ``inequality_multipliers`` supplies the estimates lambda_i. An
+    inequality is then also active when ``lambda_i * ||J_i||_inf`` exceeds the threshold.
+    Removing its row would let the LP move toward it and report about that rate as descent. An
+    inequality with a smaller term cannot change the decision by more than the threshold.
+
+    Inactive bounds do not truncate d: the check measures the direction of descent, not the
+    distance to a bound.
+
+    The 1-norm ball enters the LP through the split ``d = p - q`` with ``p, q >= 0`` and
+    ``sum(p) + sum(q) <= radius``. Every feasible pair gives ``u = p + q`` with
+    ``-u <= d <= u`` and ``sum(u) <= radius``. Every d in the ball has such a pair
+    (``p = max(d, 0)``, ``q = max(-d, 0)``). So this is the LP form of ``norm(d, 1) <= radius``.
+    The split has a feasible start at ``p = q = 0``.
+
+    A sign restriction removes the blocked part (p_i at an active upper bound, q_i at an active
+    lower bound) from the LP. When every part is blocked, ``d = 0`` is the only direction and
+    the check passes without an LP.
+
+    The 1-norm ball is the dual of the infinity norm, so without an active nonlinear constraint
+    the minimum is ``-radius * ||pg||_inf``, where pg is the projected gradient. The defaults
+    are ``tolerance = max(sqrt(constraint_tolerance), 1e-6)`` and
     ``active_set_tolerance = max(constraint_tolerance, 1e-8)``.
 
     Parameters

@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test linear, polynomial, nonlinear, cascade, and estimator-based surrogate families.
 
 Formula-based affine and quadratic responses provide expected predictions.
 Controlled estimators and optimizers expose row alignment, weights, and failure handling.
 A failed replacement fit must leave the earlier fitted predictions usable.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -986,7 +986,7 @@ def test_custom_nonlinear_model_requires_initial_parameters_at_construction() ->
 
     Notes
     -----
-    Construction raises the error before any fit.
+    The constructor raises ``ValueError`` for this configuration, before any fit.
 
     Regression: Prevent custom nonlinear responses from using an unrelated automatic quadratic
     parameter seed.
@@ -2029,8 +2029,9 @@ def test_stepwise_selection_reproduces_the_affine_fixture() -> None:
 
     Notes
     -----
-    The residuals are roundoff, so the F-statistics can also admit the interaction ``x1:x2``
-    with a roundoff-level coefficient. The training predictions stay exact either way.
+    The fixture is an affine target on a 4 x 4 grid. The residuals are roundoff, so the
+    F-statistics can also admit the interaction ``x1:x2`` with a roundoff-level
+    coefficient. The training predictions stay exact either way.
 
     Regression: Prevent stepwise selection from dropping true predictors in the shared affine
     fixture.
@@ -2085,11 +2086,10 @@ def test_default_learner_factory_tunes_the_automatic_set() -> None:
 
     Notes
     -----
-    The automatic range of ``min_samples_leaf`` is 1 to max(2, n / 2), which is 1 to
-    10 for 20 rows.
+    The automatic range of ``min_samples_leaf`` is 1 to max(2, n / 2), which is 1 to 10 for 20
+    rows.
 
-    Regression: Prevent automatic tree search from changing its trial count or leaf-size
-    range.
+    Regression: Prevent automatic tree search from changing its trial count or leaf-size range.
     """
     x = np.linspace(-1.0, 1.0, 20)[:, None]
     model = regression_tree_surrogate().fit(x, x**2)
@@ -2113,9 +2113,8 @@ def test_kernel_learner_fits_targets_within_its_epsilon_band() -> None:
 
     Notes
     -----
-    The fixture fits 9
-    values of x² on [0, 1] with the weak regularization 1e-8. The default epsilon is iqr(y) / 13.49.
-    The epsilon-insensitive loss is zero inside the band, so a nearly
+    The fixture holds 9 values of x² on [0, 1] with the weak regularization 1e-8. The default
+    epsilon is iqr(y) / 13.49. The epsilon-insensitive loss is zero inside the band, so a nearly
     unregularized fit reaches every target within it; 1e-3 covers the solver tolerance.
 
     Regression: Prevent the random-feature kernel learner from violating its default

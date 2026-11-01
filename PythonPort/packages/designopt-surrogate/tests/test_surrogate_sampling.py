@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test random, line-search, and optimized candidate sampling for limits and exploration.
 
 A coordinate model predicts each response equal to its design coordinate. Inclusive limit
 boundaries and strict outside regions therefore give analytic selections.
 Controlled samplers, direction samplers, and optimizers isolate each selection rule.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

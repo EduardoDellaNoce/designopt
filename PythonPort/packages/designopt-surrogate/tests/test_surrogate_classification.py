@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test support-vector machine (SVM) classification and classifier active learning.
 
 Classifier labels state whether physical responses satisfy their response limits.
 A controlled classifier with its decision boundary at x = 0.5 isolates candidate ranking
 from classifier fitting. Controlled samplers propose known, novel, and repeated designs,
 and the in-run ledger excludes past observations without inventing their responses.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -132,9 +132,9 @@ def test_optional_svm_training_handles_two_and_one_class_data() -> None:
     The one-class estimator works on standardized designs, so its ``gamma`` acts in units of the
     sample standard deviation. The five one-class rows have the sample variance 5/32, so ``gamma =
     5/32`` is the kernel ``exp(-(u - v)**2)`` in the original units. That kernel is wide enough that
-    the middle row lies clearly inside the fitted region. With ``gamma = 1`` the kernel scale is
-    about 2.5 times smaller, the middle row becomes a support vector, and its score lies within the
-    solver tolerance of the boundary.
+    the middle row lies clearly inside the fitted region. With ``gamma = 1``, the kernel scale is
+    about 2.5 times smaller. The middle row then becomes a support vector. Its score lies within
+    the solver tolerance of the boundary.
 
     Regression: Prevent two-class and one-class support-vector fits from reversing their Boolean
     label meaning.
@@ -207,8 +207,8 @@ def test_constant_coordinate_is_centered_and_counts_in_the_kernel_scale() -> Non
     Notes
     -----
     The balanced labels give equal weights 1/4. The first column has mean 1.5 and the variance 1.25
-    / 0.75 = 5/3. The constant second column is only centered. Counting it in d keeps gamma = 1 / d
-    = 1/2, which corresponds to the kernel scale sqrt(d).
+    / 0.75 = 5/3. The constant second column is only centered. Counting it in the number of
+    columns d gives the kernel scale sqrt(d) and gamma = 1 / d = 1/2.
 
     Regression: Prevent constant coordinates from receiving zero scale or disappearing from
     kernel dimensionality.
@@ -320,9 +320,7 @@ def test_svm_search_score_ignores_a_zero_weight_row() -> None:
 
 
 @pytest.mark.parametrize(("per_label", "fold_count"), [(2, 4), (3, 5)])
-def test_svm_search_folds_follow_a_stratified_partition(
-    per_label: int, fold_count: int
-) -> None:
+def test_svm_search_folds_follow_a_stratified_partition(per_label: int, fold_count: int) -> None:
     """2+2 and 3+3 rows give min(5, n) nonempty folds with both labels in every training part.
 
     Parameters
@@ -339,10 +337,10 @@ def test_svm_search_folds_follow_a_stratified_partition(
 
     Notes
     -----
-    The rows of each label are shuffled, the label groups follow each other, and one continuous
-    modulo-K sequence deals them to the folds. Three rows per label with
-    five folds is a partition that scikit-learn StratifiedKFold rejects; the search then still runs
-    and records its score.
+    The rows of each label are shuffled. The label groups follow each other, and one continuous
+    modulo-K sequence deals them to the folds. Three rows per label with five folds is a
+    partition that scikit-learn StratifiedKFold rejects. The search then still runs and records
+    its score.
 
     Regression: Prevent small class groups from using incompatible stratified folds or losing
     valid training labels.
@@ -501,7 +499,7 @@ def test_svm_trainer_receives_options_and_iterations_trace_mapping_channels() ->
 
     Notes
     -----
-    Regression: Prevent classifier options or iteration mapping channels from being dropped.
+    Regression: Prevent classifier options or iteration mapping measures from being dropped.
     """
     observed_options: list[tuple[object, object]] = []
 
@@ -567,7 +565,7 @@ def test_svm_trainer_receives_options_and_iterations_trace_mapping_channels() ->
     # The score |x - 0.5| ranks the novel 0.49 nearest to the boundary.
     assert_allclose(result.iterations[0].evaluated_designs, [[0.49]], rtol=1e-12, atol=1e-12)
     assert result.design_samples.shape == (3, 1)
-    assert result.iterations[0].mapping_metadata == {"designs": [[0.49]]}
+    assert result.iterations[0].response_metadata == {"designs": [[0.49]]}
     assert_allclose(result.iterations[0].performance, [[0.49]], atol=1e-12)
     assert_allclose(result.iterations[0].physical_feasibility, [[0.51]], atol=1e-12)
 
@@ -616,6 +614,8 @@ def test_svm_logging_level_controls_records_on_an_injected_logger(
     records: list[logging.LogRecord] = []
 
     class Handler(logging.Handler):
+        """Collect emitted logging records to verify classifier-learning progress messages."""
+
         def emit(self, record: logging.LogRecord) -> None:
             """Append each emitted logging record to the test's captured record list.
 
@@ -709,6 +709,10 @@ def test_resumed_multioutput_svm_broadcasts_scalar_limits_without_copying_model(
     fitted = train_svm_classifier(np.array([[0.0], [1.0]]), np.array([True, False]))
 
     class LiveClassifier:
+        """Forward fitted classifier predictions but reject copying to model live external
+        resources.
+        """
+
         design_samples = fitted.design_samples
         labels = fitted.labels
 
@@ -788,6 +792,10 @@ def test_classifier_query_boundary_precedes_expensive_evaluation(retry: bool) ->
     """
 
     class MalformedClassifier(BoundaryClassifier):
+        """Return a truncated prediction batch until the controlled small-batch retry is
+        permitted.
+        """
+
         def predict(self, designs: np.ndarray) -> ClassificationPrediction:
             """Violate the selected query batch while keeping the other valid.
 
@@ -829,7 +837,7 @@ def test_classifier_query_boundary_precedes_expensive_evaluation(retry: bool) ->
         ClassificationPredicate("performance", -np.inf, 0.1),
         ClassificationPredicate("performance", [-np.inf, -np.inf, -np.inf], 0.0),
     ],
-    ids=["missing", "other-channel", "other-limit", "other-width"],
+    ids=["missing", "other-measures", "other-limit", "other-width"],
 )
 def test_resume_requires_the_predicate_of_the_earlier_labels(
     predicate: ClassificationPredicate | None,
@@ -839,7 +847,8 @@ def test_resume_requires_the_predicate_of_the_earlier_labels(
     Parameters
     ----------
     predicate : ClassificationPredicate | None
-        Earlier labeling rule: missing, changed-channel, changed-limit, or incompatible-width cases.
+        Earlier labeling rule: missing, changed-measures, changed-limit, or incompatible-width
+        cases.
 
     Returns
     -------
@@ -848,7 +857,7 @@ def test_resume_requires_the_predicate_of_the_earlier_labels(
 
     Notes
     -----
-    The current rule is "performance <= 0" with one output. A missing predicate, another channel,
+    The current rule is "performance <= 0" with one output. A missing predicate, different measures,
     another limit, or limits that cannot broadcast to a common width fail.
 
     Regression: Prevent resumed classifiers from combining labels produced by different
@@ -1055,8 +1064,9 @@ def test_duplicate_retry_pool_is_ten_times_the_candidate_count_and_finds_a_novel
 
     Notes
     -----
-    The retry pool has max(C, min(10 * C, 2_000_000, floor(67_108_864 / (3 * d + 8)))) rows, so C =
-    2 and d = 1 give 20 rows.
+    With C candidates per round and d design variables, the retry pool has
+    max(C, min(10 * C, 2_000_000, floor(67_108_864 / (3 * d + 8)))) rows. C = 2 and
+    d = 1 give 20 rows.
 
     Regression: Prevent duplicate retry from using an undersized pool or missing an available
     novel design.
@@ -1298,7 +1308,7 @@ def test_svm_physical_truth_preserves_requirement_signals_and_fits_boolean_label
     other = evaluation.physical_feasibility if choice == "performance" else evaluation.performance
     assert_array_equal(selected[order], [[-np.inf], [0.0], [np.inf]])
     assert_allclose(other[order], [[0.25], [0.5], [0.75]], atol=1e-12)
-    metadata = evaluation.metadata if initial else evaluation.mapping_metadata
+    metadata = evaluation.metadata if initial else evaluation.response_metadata
     assert metadata == {"source": "physical-truth"}
 
 
@@ -1318,7 +1328,7 @@ def test_unselected_positive_infinity_does_not_change_classifier_labels(choice: 
 
     Notes
     -----
-    Regression: Prevent unselected positive-infinity channels from changing the classifier's labels.
+    Regression: Prevent unselected positive-infinity measures from changing the classifier's labels.
     """
 
     def truth(designs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

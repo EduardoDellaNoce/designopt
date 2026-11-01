@@ -1,15 +1,15 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Represent candidate regions by removing oriented corners from a design box.
 
 Corner anchors and direction flags identify the open regions to exclude. Cut boundaries remain
 included.
 Membership combines these exclusions with design bounds and configured evidence bounds.
-Bounded redundancy proofs retain all cuts when the configured proof limit is insufficient.
+Bounded redundancy proofs retain every cut whose coverage they cannot prove.
 Trimming proposals construct candidate corner cuts and their removal masks from labeled samples.
 Supported numeric domain: ordinary engineering magnitudes in double precision, with plain
 formulas. The package README section "Supported numeric domain" lists the errors outside it.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, replace
 from itertools import product
+from math import prod
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -57,12 +58,12 @@ from .trimming import CornerTrimmingOptions, _proposal_inputs
 class CornerCut(ImmutableArrayRecord):
     """Axis-aligned corner-removal anchor and orientation.
 
-    Remove a point only when every directed coordinate inequality holds.
+    The cut removes a point only when every directed coordinate inequality holds.
     True requires ``point[j] > anchor[j]``; false requires ``point[j] < anchor[j]``.
     Equality on any face remains retained. These strict inequalities define an
     open orthant, extending from the anchor in one direction on every axis.
 
-    For anchor ``(2, 5)`` and direction ``(True, False)``, remove points with
+    For anchor ``(2, 5)`` and direction ``(True, False)``, the cut removes points with
     ``x > 2`` and ``y < 5``. Points with ``x == 2`` or ``y == 5`` remain retained.
 
     Attributes
@@ -78,7 +79,19 @@ class CornerCut(ImmutableArrayRecord):
     corner_direction: BoolArray
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data.
+
+        No call-time inputs.
+
+        The method reads ``anchor`` and ``corner_direction`` from the cut. The finite anchor
+        is a nonempty vector. The Boolean direction has the same shape. Read-only copies
+        retain one coordinate and one exclusion direction for each dimension.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         anchor = as_vector(self.anchor, name="anchor")
         direction = np.asarray(self.corner_direction)
         if direction.dtype != np.bool_:
@@ -92,6 +105,8 @@ class CornerCut(ImmutableArrayRecord):
     @property
     def signed_anchor(self) -> FloatArray:
         """Return the threshold after orienting every corner toward positive infinity.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -118,7 +133,8 @@ def prune_corner_cuts(cuts: Sequence[CornerCut]) -> tuple[CornerCut, ...]:
     Notes
     -----
     Cuts with equal directions remove open orthants. A smaller signed anchor removes every point
-    removed by a larger signed anchor. Keep only undominated anchors for each direction.
+    removed by a larger signed anchor. The function keeps only the undominated anchors for
+    each direction.
     The comparison is exact, so it uses no tolerance.
     """
 
@@ -260,6 +276,7 @@ def _detailed_corner_prune(
     bounds: Box,
     *,
     maximum_cells: int = 100_000,
+    neighbor_count: int = 24,
 ) -> tuple[CornerCut, ...]:
     """Delete cuts sequentially only after a bounded rectilinear proof.
 
@@ -267,7 +284,8 @@ def _detailed_corner_prune(
     Membership is constant on every resulting product stratum. One midpoint
     or endpoint per stratum is therefore an exact certificate for these open
     orthant cuts, including lower-dimensional and empty retained geometry.
-    If the explicit point-work cap is insufficient, every cut is retained.
+    If the full partition exceeds its cap, a smaller neighbor proof runs first.
+    Every deletion has a complete coverage proof; an unfinished proof keeps the cut.
     Finite evidence and projection choices do not establish redundancy.
     Rectilinear boundaries follow coordinate axes. A stratum is one cell interior, face, edge, or
     point.
@@ -281,11 +299,13 @@ def _detailed_corner_prune(
         Domain in which redundancy must hold.
     maximum_cells : int
         Positive cap on the complete partition representative count.
+    neighbor_count : int
+        Maximum neighboring cuts in each local coverage proof. Zero disables local proofs.
 
     Returns
     -------
     tuple of CornerCut
-        Cuts remaining after sequential proofs. Insufficient work returns every input cut.
+        Cuts remaining after sequential proofs. Insufficient work retains unproved cuts.
 
     Notes
     -----
@@ -302,7 +322,11 @@ def _detailed_corner_prune(
     axes = _corner_partition_axes(bounds, selected)
     count = int(np.prod([axis.size for axis in axes], dtype=object))
     if count > maximum_cells:
-        return selected
+        selected = _neighbor_corner_prune(selected, bounds, maximum_cells, neighbor_count)
+        axes = _corner_partition_axes(bounds, selected)
+        count = prod(axis.size for axis in axes)
+        if count > maximum_cells:
+            return selected
     # removed[i, j] is true when cut j removes representative i.
     # Representative i is the grid point with flat index i in C order over ``axes``.
     removed = np.empty((count, len(selected)), dtype=bool)
@@ -322,6 +346,220 @@ def _detailed_corner_prune(
             keep[column] = False
             coverage -= removed[:, column]
     return tuple(cut for cut, kept in zip(selected, keep, strict=True) if kept)
+
+
+def _neighbor_corner_prune(
+    cuts: Sequence[CornerCut], bounds: Box, maximum_cells: int, neighbor_count: int
+) -> tuple[CornerCut, ...]:
+    """Remove cuts whose removed corners a bounded set of neighboring cuts covers.
+
+    Parameters
+    ----------
+    cuts : sequence of CornerCut
+        Open orthants, tested in input order against the cuts still retained.
+    bounds : Box
+        Finite domain of the coverage proof.
+    maximum_cells : int
+        Positive limit on representatives in one local proof.
+    neighbor_count : int
+        Nonnegative maximum number of overlapping cuts to test. Zero disables this proof.
+        A flat proof domain also skips this volume-based neighbor selection.
+
+    Returns
+    -------
+    tuple of CornerCut
+        Cuts retained after complete local coverage proofs.
+
+    Notes
+    -----
+    The function ranks neighbors by their overlap fraction with the target corner. A sum
+    below one cannot cover its volume, so that case needs no partition. Otherwise the
+    function partitions the target corner at all selected anchors and tests every resulting
+    face and interval. A covering subset
+    proves coverage by the full union. A capped proof keeps the cut. Sequential deletions use
+    only retained neighbors. The region stays unchanged, but later growth can change because
+    it no longer moves a deleted anchor.
+    """
+    selected = tuple(cuts)
+    if neighbor_count == 0 or len(selected) < 2 or np.any(bounds.lengths == 0):
+        return selected
+    anchors = np.vstack([cut.anchor for cut in selected])
+    directions = np.vstack([cut.corner_direction for cut in selected])
+    clipped = np.clip(anchors, bounds.lower, bounds.upper)
+    lower = np.where(directions, clipped, bounds.lower)
+    upper = np.where(directions, bounds.upper, clipped)
+    widths = upper - lower
+    keep = np.ones(len(selected), dtype=bool)
+    for index, cut in enumerate(selected):
+        if np.any(widths[index] == 0):
+            keep[index] = False
+            continue
+        other = np.flatnonzero(keep & (np.arange(len(selected)) != index))
+        overlap_width = np.maximum(
+            np.minimum(upper[other], upper[index]) - np.maximum(lower[other], lower[index]), 0
+        )
+        overlap = np.prod(overlap_width / widths[index], axis=1)
+        order = np.argsort(-overlap, kind="stable")[:neighbor_count]
+        if np.sum(overlap[order]) < 1 - 1e-9:
+            continue
+        neighbors = tuple(selected[int(other[item])] for item in order if overlap[item] > 0)
+        axes = _corner_partition_axes(bounds, (cut, *neighbors))
+        axes = [
+            axis[axis > cut.anchor[j]] if cut.corner_direction[j] else axis[axis < cut.anchor[j]]
+            for j, axis in enumerate(axes)
+        ]
+        count = prod(axis.size for axis in axes)
+        if count > maximum_cells:
+            continue
+        shape = tuple(axis.size for axis in axes)
+        covered = True
+        for start in range(0, count, 1024):
+            rows = np.arange(start, min(start + 1024, count))
+            points = np.column_stack(
+                [axis[item] for axis, item in zip(axes, np.unravel_index(rows, shape), strict=True)]
+            )
+            removed = np.zeros(points.shape[0], dtype=bool)
+            for neighbor in neighbors:
+                removed |= _corner_removal(neighbor, points)
+            if not np.all(removed):
+                covered = False
+                break
+        keep[index] = not covered
+    return tuple(cut for cut, retained in zip(selected, keep, strict=True) if retained)
+
+
+def _corner_sampling_box(envelope: Box, cuts: Sequence[CornerCut], maximum_points: int) -> Box:
+    """Find the coordinate bounds of a box with open corner orthants removed.
+
+    Parameters
+    ----------
+    envelope : Box
+        Finite containing box. Flat intervals are allowed.
+    cuts : sequence of CornerCut
+        Open removed corners in the box coordinates.
+    maximum_points : int
+        Positive limit on one slice's grid. A capped slice stops that face conservatively.
+
+    Returns
+    -------
+    Box
+        Smallest containing box when every slice test completes. Otherwise a larger containing
+        box. An empty region returns the input box because it has no unique smallest box.
+
+    Notes
+    -----
+    A lower extremum lies on the envelope face or a lower-direction anchor coordinate.
+    Moving a retained coordinate down to the nearest such knot cannot enter a removed corner.
+    The analogous rule holds for upper extrema. The function tests candidate faces in order.
+    Within a face, the lower grid of its active cuts contains a member exactly when that
+    slice is nonempty. Only active cuts can remove its points. The function tests grid rows
+    in bounded batches and stops at the first member. A stopped test leaves the face at its
+    untested coordinate and cannot exclude a member. This face search changes sampling
+    efficiency without changing membership.
+    """
+    if not cuts:
+        return envelope
+    lower, upper = envelope.lower.copy(), envelope.upper.copy()
+    anchors = np.vstack([cut.anchor for cut in cuts])
+    directions = np.vstack([cut.corner_direction for cut in cuts])
+    for coordinate in range(envelope.dimension):
+        for is_lower in (True, False):
+            knots = anchors[directions[:, coordinate] != is_lower, coordinate]
+            if is_lower:
+                candidates = np.unique(
+                    np.r_[
+                        lower[coordinate],
+                        knots[(knots > lower[coordinate]) & (knots <= upper[coordinate])],
+                    ]
+                )
+            else:
+                candidates = np.unique(
+                    np.r_[
+                        upper[coordinate],
+                        knots[(knots >= lower[coordinate]) & (knots < upper[coordinate])],
+                    ]
+                )[::-1]
+            face = _first_corner_member_slice(
+                lower, upper, coordinate, candidates, anchors, directions, maximum_points
+            )
+            if face is None:
+                return envelope
+            if is_lower:
+                lower[coordinate] = face
+            else:
+                upper[coordinate] = face
+    return Box(lower, upper)
+
+
+def _first_corner_member_slice(
+    lower: FloatArray,
+    upper: FloatArray,
+    coordinate: int,
+    candidates: FloatArray,
+    anchors: FloatArray,
+    directions: BoolArray,
+    maximum_points: int,
+) -> float | None:
+    """Return the first nonempty or untested slice coordinate, or None for empty slices.
+
+    Parameters
+    ----------
+    lower, upper : FloatArray
+        Current containing-box faces, with one value per coordinate.
+    coordinate : int
+        Zero-based slice coordinate.
+    candidates : FloatArray
+        Candidate face coordinates in search order.
+    anchors, directions : FloatArray, BoolArray
+        Aligned cut anchors and removal directions, with cuts on the first axis.
+    maximum_points : int
+        Positive grid-point cap for one slice test.
+
+    Returns
+    -------
+    float or None
+        The first slice with a member, or the coordinate where its cap stops the proof.
+        None means every candidate slice is empty.
+    """
+    other = np.delete(np.arange(lower.size), coordinate)
+    for value in candidates:
+        active = np.where(
+            directions[:, coordinate],
+            value > anchors[:, coordinate],
+            value < anchors[:, coordinate],
+        )
+        if not np.any(active):
+            return float(value)
+        if other.size == 0:
+            continue
+        active_anchors = anchors[active][:, other]
+        active_directions = directions[active][:, other]
+        axes = []
+        for column, dimension in enumerate(other):
+            knots = active_anchors[~active_directions[:, column], column]
+            axes.append(
+                np.unique(
+                    np.r_[
+                        lower[dimension],
+                        knots[(knots > lower[dimension]) & (knots <= upper[dimension])],
+                    ]
+                )
+            )
+        count = prod(axis.size for axis in axes)
+        if count > maximum_points:
+            return float(value)
+        shape = tuple(axis.size for axis in axes)
+        for start in range(0, count, _PROOF_BATCH_SIZE):
+            rows = np.arange(start, min(start + _PROOF_BATCH_SIZE, count))
+            points = np.column_stack(
+                [axis[item] for axis, item in zip(axes, np.unravel_index(rows, shape), strict=True)]
+            )
+            inside = np.ones(points.shape[0], dtype=bool)
+            for anchor, direction in zip(active_anchors, active_directions, strict=True):
+                inside &= ~np.all(np.where(direction, points > anchor, points < anchor), axis=1)
+            if np.any(inside):
+                return float(value)
+    return None
 
 
 def _detach_corner_cuts(
@@ -402,9 +640,11 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         Fraction of the inside-evidence spans allowed for aligning close, oppositely oriented
         anchors. The spans come from the region that an update or growth starts from.
         Positive values can change geometry; zero disables alignment.
-    include_anchors_in_shape_definition : bool
-        If true, mark evidence rows equal to corner-cut anchors as boundary
-        shape rows in addition to coordinate extrema.
+    shape_definition : str
+        ``extremes-and-anchors`` (default) marks coordinate extrema and cut anchors as shape
+        rows. ``extremes`` marks only extrema; ``none`` marks no row. Letter case is ignored.
+        More shape rows can retain larger regions at higher run time. Membership does not
+        depend on these labels. A different problem can favor a different choice.
     normalize_growth_direction : bool
         If true, scale evidence displacements by design-domain widths for
         evidence growth and proportional/isotropic comparisons, default true.
@@ -420,9 +660,8 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         movement by multiplying by the design-domain widths.
     check_redundant_trimming_growth : bool
         If true, remove dominated and duplicate same-direction corner cuts after moving their
-        anchors during :meth:`expanded`.
-        Growth runs no partition proof, and the pruning event counts toward
-        ``check_redundancy_cadence``.
+        anchors during :meth:`expanded`. Growth runs no partition proof and does not use a
+        cadence slot.
     check_redundant_trimming_update : bool
         If true, honor ``prune_redundant`` during :meth:`updated`; if false,
         append corner cuts without update-time redundancy pruning.
@@ -433,16 +672,16 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         If true, remove duplicate evidence rows after merging an update with
         prior samples and corner anchors.
     check_redundancy_cadence : int
-        Number of pruning events between detailed-check opportunities, default 10.
-        A pruning event is an update or a pruning growth step of a
-        region with at least two cuts. The counter resets at each opportunity. A smaller
-        cadence removes covered cuts sooner at the cost of more partition proofs. Between
-        proofs the region can keep a cut that other cuts cover. Such a cut excludes no point,
-        but its anchor still joins later evidence, and growth moves it with the other cuts, so
-        the cadence can change later iterations.
+        Number of pruning events between detailed-check opportunities, default 10. A pruning
+        event is an update or a pruning growth step of a region with at least two cuts. The
+        counter resets at each opportunity. A smaller cadence removes covered cuts sooner at
+        the cost of more partition proofs. Between proofs the region can keep a cut that other
+        cuts cover. Such a cut excludes no point. Its anchor still joins later evidence, and
+        growth moves it with the other cuts. The cadence can therefore change later
+        iterations.
     redundancy_maximum_cells : int
-        Maximum number of partition representatives of the proof, default 100000.
-        A larger partition skips the proof and keeps every cut.
+        Maximum number of partition representatives of the proof, default 100000. A larger
+        partition skips the proof and keeps every cut.
     perform_detailed_redundancy_check : bool
         If true, run the exact partition proof after the cheap dominance check, at a cadence
         opportunity of an update that adds cuts.
@@ -458,12 +697,18 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         that workspace to samples times coordinates. Both retain a sample-by-cut
         deficit matrix.
     compute_variant_score : bool
-        If false, use the largest cut deficit, default false. If true, use
-        negative geometric mean of inside margins or Euclidean norm of positive
+        If false (the default), the score is the largest cut deficit. If true, the score is the
+        negative geometric mean of inside margins or the Euclidean norm of positive
         outside violations. Both preserve membership; :meth:`classify` combines
         the cut score with the selected box score.
     redundancy_check_count : int
-        Number of completed growth or update checks since the detailed-check cadence restarted.
+        Number of updates that added cuts since the detailed-check cadence restarted.
+    redundancy_neighbor_count : int
+        Maximum overlapping cuts for a local redundancy proof when the full partition exceeds
+        ``redundancy_maximum_cells``. Default 24. Zero disables local proofs.
+    sampling_box_maximum_points : int
+        Positive grid-point cap for one sampling-box slice test, default 100000. A capped test
+        keeps a larger containing box and never changes membership.
     trimming_options : CornerTrimmingOptions
         Read-only validated removal-proposal settings owned by this region.
         By default, proposals process one corner at a time to reduce coordinate workspace,
@@ -477,7 +722,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     measure_samples: int | None = None
     sampling_bounds: Box | None = None
     detach_tolerance: float = 0.0
-    include_anchors_in_shape_definition: bool = True
+    shape_definition: str = "extremes-and-anchors"
     normalize_growth_direction: bool = True
     growth_direction_type: str = "proportional"
     check_redundant_trimming_growth: bool = False
@@ -486,6 +731,8 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     check_duplicate_points_update: bool = True
     check_redundancy_cadence: int = 10
     redundancy_maximum_cells: int = 100_000
+    redundancy_neighbor_count: int = 24
+    sampling_box_maximum_points: int = 100_000
     perform_detailed_redundancy_check: bool = True
     measure_estimation_factor: int = 10
     use_3d_operations: bool = False
@@ -494,6 +741,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     trimming_options: CornerTrimmingOptions = field(default_factory=CornerTrimmingOptions)
 
     _measure_cache: float | None = field(default=None, init=False, repr=False, compare=False)
+    _sampling_box_cache: Box | None = field(default=None, init=False, repr=False, compare=False)
     # Inside counts of the Monte Carlo estimates, keyed by sample count and seed.
     _estimate_cache: dict[tuple[int, int], int] = field(
         default_factory=dict,
@@ -504,7 +752,22 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     )
 
     def __post_init__(self) -> None:
-        """Validate constructor fields, normalize their values, and copy changeable data."""
+        """Validate constructor fields, normalize their values, and copy changeable data.
+
+        No call-time inputs.
+
+        The method reads the region bounds, evidence, corner cuts, growth settings, and work
+        controls. Cuts must match the domain dimension. Tolerances are finite and nonnegative;
+        configured work counts are positive, except a nonnegative redundancy-check count.
+        The method normalizes Boolean flags, the growth mode, and the cut tuple. A sampling box must
+        lie inside the domain. These checks preserve representation consistency without
+        proving that the retained region has positive measure.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         _validate_region_fields(self.bounds, self.definition)
         if not isinstance(self.trimming_options, CornerTrimmingOptions):
             raise TypeError("trimming_options must be CornerTrimmingOptions")
@@ -519,13 +782,20 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         for name in (
             "check_redundancy_cadence",
             "redundancy_maximum_cells",
+            "sampling_box_maximum_points",
             "measure_estimation_factor",
         ):
             object.__setattr__(self, name, validate_integer(getattr(self, name), name, minimum=1))
+        object.__setattr__(
+            self,
+            "redundancy_neighbor_count",
+            validate_integer(
+                self.redundancy_neighbor_count, "redundancy_neighbor_count", minimum=0
+            ),
+        )
         if self.redundancy_check_count < 0:
             raise ValueError("redundancy_check_count must be nonnegative")
         for name in (
-            "include_anchors_in_shape_definition",
             "normalize_growth_direction",
             "check_redundant_trimming_growth",
             "check_redundant_trimming_update",
@@ -543,6 +813,10 @@ class CornerRemovalRegion(ImmutableArrayRecord):
                 "corner-direction, or diagonal"
             )
         object.__setattr__(self, "growth_direction_type", growth_type)
+        shape_definition = self.shape_definition.casefold()
+        if shape_definition not in {"none", "extremes", "extremes-and-anchors"}:
+            raise ValueError("shape_definition must be none, extremes, or extremes-and-anchors")
+        object.__setattr__(self, "shape_definition", shape_definition)
         if self.sampling_bounds is not None:
             _validate_contained_box(self.bounds, self.sampling_bounds, "sampling_bounds")
         if any(not isinstance(cut, CornerCut) for cut in self.cuts):
@@ -554,19 +828,47 @@ class CornerRemovalRegion(ImmutableArrayRecord):
 
     @property
     def sampling_box(self) -> Box:
-        """Return the envelope: explicit sampling bounds or the tight inside-evidence box.
+        """Return a tight containing box for the envelope minus the removed corners.
+
+        No call-time inputs.
 
         Returns
         -------
         Box
-            ``sampling_bounds`` when set, else the tight box of the in-domain inside evidence,
-            or ``bounds`` without a definition.
+            The smallest box of the region when the bounded face search completes. A capped
+            slice test keeps a larger containing box. An empty region keeps its previous
+            containing box, or the envelope when no previous box exists.
+            A region without cuts returns its envelope directly.
 
         Raises
         ------
         ValueError
             The region has a definition but neither ``sampling_bounds`` nor an in-domain
             inside row, so it has no envelope.
+        """
+        if self._sampling_box_cache is None:
+            object.__setattr__(
+                self,
+                "_sampling_box_cache",
+                _corner_sampling_box(
+                    self.membership_box, self.cuts, self.sampling_box_maximum_points
+                ),
+            )
+        assert self._sampling_box_cache is not None
+        return self._sampling_box_cache
+
+    @property
+    def membership_box(self) -> Box:
+        """Return the box outside which the default :meth:`classify` accepts no point.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        Box
+            The envelope: ``sampling_bounds`` when set, else the tight inside-evidence box,
+            or ``bounds`` without evidence. Membership and growth use this envelope, so
+            tightening :attr:`sampling_box` cannot change the represented region.
         """
         if self.sampling_bounds is not None:
             return self.sampling_bounds
@@ -575,25 +877,15 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         return _inside_evidence_box(self.definition, self.bounds)
 
     @property
-    def membership_box(self) -> Box:
-        """Return the box outside which the default :meth:`classify` accepts no point.
-
-        Returns
-        -------
-        Box
-            :attr:`sampling_box`. The default classification, ``include_bounding_box=True``,
-            requires every accepted point to lie in this box, so it contains the region.
-        """
-        return self.sampling_box
-
-    @property
     def plot_envelope(self) -> Box:
         """Return the box that the candidate-space plotters cover with their grid.
 
+        No call-time inputs.
+
         Returns
         -------
         Box
-            :attr:`sampling_box`, the envelope. An uninitialized region, without definition
+            :attr:`membership_box`, the envelope. An uninitialized region, without definition
             and without ``sampling_bounds``, returns ``bounds``.
 
         Raises
@@ -606,11 +898,13 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         The default membership is the intersection of ``bounds`` and the envelope, without the
         removed corner orthants, so the envelope contains the region.
         """
-        return self.sampling_box
+        return self.membership_box
 
     @property
     def active_design(self) -> FloatArray:
         """Return retained definition points currently classified inside.
+
+        No call-time inputs.
 
         Returns
         -------
@@ -625,22 +919,24 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     def measure(self) -> float | None:
         """Return the region volume: exact without cuts, otherwise a Monte Carlo estimate.
 
+        No call-time inputs.
+
         Returns
         -------
         float | None
             The exact envelope measure of a region without cuts, such as a pending region
-            (no definition, no cuts, and ``sampling_bounds`` set), zero for a flat box. The
-            Monte Carlo estimate of :meth:`estimate_measure` for a region with cuts. ``None``
-            for an uninitialized region without ``sampling_bounds``.
+            (no definition, no cuts, and ``sampling_bounds`` set). It is zero for a flat box.
+            The Monte Carlo estimate of :meth:`estimate_measure` for a region with cuts.
+            ``None`` for an uninitialized region without ``sampling_bounds``.
 
         Notes
         -----
         A region without cuts classifies by its envelope box alone, so the box measure is its
         exact measure.
         The Monte Carlo estimate uses a local generator seeded with
-        :data:`MEASURE_ESTIMATION_SEED` rather than a caller-supplied one, so
-        querying the property is repeatable and free of side effects on any
-        caller-supplied generator.
+        :data:`MEASURE_ESTIMATION_SEED` rather than a caller-supplied one. Querying the
+        property is therefore repeatable and free of side effects on any caller-supplied
+        generator.
         The sample count is ``measure_samples`` when set. Otherwise it is
         ``measure_estimation_factor`` rows per evidence row, without an upper cap.
         """
@@ -670,8 +966,8 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         ``measure`` property's configured estimate. No caller random number generator (RNG) is
         consumed.
 
-        Uniformly sample the proposal box and scale its volume by the fraction inside the region.
-        This is Monte Carlo estimation.
+        The method samples the proposal box uniformly and scales its volume by the fraction
+        inside the region. This is Monte Carlo estimation.
         Reusing an estimate for the same count and seed is memoization.
 
         Parameters
@@ -684,7 +980,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         confidence_level : float, default=0.95
             Coverage of the Wilson score intervals, strictly between zero and one.
         refresh : bool
-            Recompute an existing count-and-seed estimate.
+            Whether to recompute an existing count-and-seed estimate.
 
         Returns
         -------
@@ -709,7 +1005,6 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         certify an empty or a full proposal box. The Wilson interval keeps a positive width in
         these cases; see :class:`~designopt.sso.regions.base.MeasureEstimate`. Without cuts the
         region is exactly its envelope, so sampling would add only work.
-        ``estimate_measure``.
         """
         return _estimate_measure(self, number_samples, seed, confidence_level, refresh)
 
@@ -726,7 +1021,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             Values with samples on the first axis.
         include_bounding_box : bool
             If true, the default membership, also restrict membership to the envelope
-            (:attr:`sampling_box`); if false, apply only outer bounds and cuts, also for a
+            (:attr:`membership_box`); if false, apply only outer bounds and cuts, also for a
             pending region.
 
         Returns
@@ -740,7 +1035,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         -----
         A cut's deficit is the smallest directed coordinate difference from its
         anchor. Positive means every strict inequality holds and removes the row.
-        With ``compute_variant_score=False``, use the largest cut deficit.
+        With ``compute_variant_score=False``, the score is the largest cut deficit.
         With true, inside rows use the negative geometric mean of deficit
         margins. Outside rows use the Euclidean norm of positive deficits.
         See :func:`designopt.core.evaluation.deficit_to_label_score`.
@@ -749,12 +1044,12 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         not be distances to the retained region, especially with unequal units.
 
         The selected box is the envelope, or ``bounds`` when ``include_bounding_box`` is
-        false. A pending region has no cuts, so it is
-        its envelope by default and the domain without the envelope.
+        false. A pending region has no cuts, so it is its envelope by default and the domain
+        without the envelope.
         """
         points = _points(samples, self.bounds.dimension)
         include_bounding_box = _strict_logical(include_bounding_box, "include_bounding_box")
-        bounding_box = self.sampling_box if include_bounding_box else self.bounds
+        bounding_box = self.membership_box if include_bounding_box else self.bounds
         if not self.cuts:
             return RegionClassification(*bounding_box.classify(points))
         if self.use_3d_operations:
@@ -831,7 +1126,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             cuts,
             envelope,
             0,
-            include_anchors=self.include_anchors_in_shape_definition,
+            shape_definition=self.shape_definition,
         )
 
     def update_candidate_space(
@@ -904,9 +1199,9 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         evidence) follows the same rule with its box as the envelope. An uninitialized region,
         without ``sampling_bounds``, has no envelope: it is generated from the new evidence, as
         :meth:`generated` without ``envelope`` does.
-        Pruning runs only when the combined cuts number at least two, as for planar regions and
+        Pruning runs only when the combined cuts number at least two, as for planar regions.
         Cheap pruning (:func:`prune_corner_cuts`) removes same-direction cuts that
-        another cut contains, and it counts one pruning event. Cadence and
+        another cut contains. Only an update that adds cuts counts one pruning event. Cadence and
         ``perform_detailed_redundancy_check`` control the detailed opportunity. That separate
         pass is the exact partition proof (:func:`_detailed_corner_prune`). It runs only for an
         update that adds cuts, because only new cuts can make retained cuts redundant at an
@@ -915,8 +1210,8 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         changes membership at that moment; it changes only which anchors later growth moves and
         which anchors join the evidence.
         The merged evidence keeps only the coordinate extrema of the earlier evidence (see
-        :func:`_extreme_evidence`), then adds the new samples and the anchors of the cuts that
-        remain after pruning and alignment.
+        :func:`_extreme_evidence`). It then adds the new samples and the anchors of the cuts
+        that remain after pruning and alignment.
         With a positive ``detach_tolerance`` and new cuts, anchor alignment uses the
         inside-evidence spans of this region, the region that the update starts from, as growth
         does. It runs after the redundancy pruning and before the single labeling pass.
@@ -945,16 +1240,17 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         )
         if should_prune:
             combined = prune_corner_cuts(combined)
-            check_count += 1
-            if check_count >= self.check_redundancy_cadence:
-                check_count = 0
-                # Only new cuts can make retained cuts redundant at an update.
-                if len(cuts) > 0 and self.perform_detailed_redundancy_check:
-                    combined = _detailed_corner_prune(
-                        combined,
-                        self.bounds,
-                        maximum_cells=self.redundancy_maximum_cells,
-                    )
+            if len(cuts) > 0:
+                check_count += 1
+                if check_count >= self.check_redundancy_cadence:
+                    check_count = 0
+                    if self.perform_detailed_redundancy_check:
+                        combined = _detailed_corner_prune(
+                            combined,
+                            self.bounds,
+                            maximum_cells=self.redundancy_maximum_cells,
+                            neighbor_count=self.redundancy_neighbor_count,
+                        )
         if self.detach_tolerance > 0 and len(cuts) > 0 and combined:
             # Alignment scales the inside-evidence spans of the region before the update.
             combined = _detach_corner_cuts(combined, self.active_design, self.detach_tolerance)
@@ -962,14 +1258,21 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         evidence = np.vstack((earlier, new_points, *(cut.anchor[None, :] for cut in combined)))
         if self.check_duplicate_points_update:
             evidence = np.unique(evidence, axis=0)
-        return _with_geometric_labels(
+        result = _with_geometric_labels(
             self,
             evidence,
             combined,
-            self.sampling_box,
+            self.membership_box,
             check_count,
-            include_anchors=self.include_anchors_in_shape_definition,
+            shape_definition=self.shape_definition,
         )
+        start = self.membership_box if self.detach_tolerance > 0 else self.sampling_box
+        object.__setattr__(
+            result,
+            "_sampling_box_cache",
+            _corner_sampling_box(start, combined, self.sampling_box_maximum_points),
+        )
+        return result
 
     def initialize_from_box(self, initial_box: Box) -> CornerRemovalRegion:
         """Initialize a separate pending region that is exactly a bounded local box.
@@ -997,11 +1300,19 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     def exact_proposal_masks(self) -> bool:
         """Return whether applying a corner proposal removes exactly the rows of its mask.
 
+        No call-time inputs.
+
         True when ``detach_tolerance`` is zero. A corner trial adds one removed orthant to the
         current cuts, and current members already lie outside the earlier orthants. The mask
         marks the rows inside the new orthant, and the proposals use only the samples and the
         trimming options, not the cuts. A positive ``detach_tolerance`` moves the anchors of
         earlier cuts, which can change the membership of other rows.
+
+        Returns
+        -------
+        bool
+            True exactly when detach_tolerance is zero. Only then does applying a
+            proposal leave prior anchors unchanged, so its mask predicts all removed rows.
         """
         return self.detach_tolerance == 0
 
@@ -1010,7 +1321,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     ) -> tuple[BoolArray, tuple[object, ...]]:
         """Propose removals using this region's validated trimming options.
 
-        By default, process one corner at a time to reduce coordinate workspace.
+        By default, the proposals process one corner at a time to reduce coordinate workspace.
         Sample-by-corner distances and masks remain allocated. The direct
         :func:`corner_removal_candidates` helper has the same default.
 
@@ -1098,8 +1409,8 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         returned unchanged, so its measure stays unavailable.
         Moving an anchor toward its removed corner enlarges the retained region.
         The selected policy sets axis weights; corner signs orient movement.
-        Proportional and isotropic policies compare inside evidence with each
-        anchor; without inside evidence they give no axis weight, so the anchors stay while the
+        Proportional and isotropic policies compare inside evidence with each anchor.
+        Without inside evidence they give no axis weight, so the anchors stay while the
         envelope grows. ``normalize_growth_direction`` scales those comparisons and
         evidence-to-centroid directions. Proportional weights count limiting
         faces; isotropic weights use signs of directed evidence displacements.
@@ -1109,8 +1420,8 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         coordinate by the domain width and ``growth_rate``. Anchors are clipped to the domain.
         A moved cut that can no longer remove domain interior is discarded. With
         ``check_redundant_trimming_growth`` and at least two moved cuts, the exact dominance
-        check of :func:`prune_corner_cuts` then runs and counts one pruning event toward
-        ``check_redundancy_cadence``. Growth runs no partition proof, as planar growth runs no
+        check of :func:`prune_corner_cuts` then runs without using a cadence slot.
+        Growth runs no partition proof, as planar growth runs no
         linear-program check.
         Evidence steps also use domain widths after direction normalization. This expresses
         step size as a fraction of the corresponding variable's range.
@@ -1128,7 +1439,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         if growth_rate == 0 or (self.definition is None and self.sampling_bounds is None):
             # An uninitialized region is the whole domain, which cannot grow.
             return self
-        grown_envelope = grow_box(self.sampling_box, self.bounds, growth_rate)
+        grown_envelope = grow_box(self.membership_box, self.bounds, growth_rate)
         if self.definition is None:
             # A pending box seed, also a point seed, grows its faces like a box region.
             return replace(self, sampling_bounds=grown_envelope)
@@ -1182,12 +1493,8 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         anchors = tuple(grown)
         check_count = self.redundancy_check_count
         if self.check_redundant_trimming_growth and len(anchors) > 1:
-            # Growth applies only the exact dominance check and counts one pruning event,
-            # as planar growth does. It runs no partition proof.
+            # Growth applies only the exact dominance check and uses no proof slot.
             anchors = prune_corner_cuts(anchors)
-            check_count += 1
-            if check_count >= self.check_redundancy_cadence:
-                check_count = 0
         if self.detach_tolerance > 0 and anchors:
             anchors = _detach_corner_cuts(anchors, active, self.detach_tolerance)
         center = (
@@ -1224,7 +1531,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             anchors,
             grown_envelope,
             check_count,
-            include_anchors=self.include_anchors_in_shape_definition,
+            shape_definition=self.shape_definition,
         )
 
 
@@ -1384,8 +1691,8 @@ def corner_removal_candidates(
     Notes
     -----
     Each sample's largest signed coordinate distance identifies its limiting
-    face. For each axis, choose the nearest allowed evidence on that limiting
-    face, capped by the corresponding full-sample bound. Move the anchor by
+    face. For each axis, the function chooses the nearest allowed evidence on that limiting
+    face, capped by the corresponding full-sample bound. The anchor moves by
     that displacement times ``1 - trimming_slack``. Thus zero uses the full
     allowance and 0.5 uses half; neither means centroid interpolation.
     Slack one leaves the target at the anchor. Strict corner inequalities retain

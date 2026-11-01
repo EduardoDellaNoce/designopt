@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check the continuous-area stiffness model and the validation evidence of its study.
 
 A constant section has the stiffness ``E*A/L``, and parallel bars add their stiffnesses. A
 linear taper from ``A0`` to ``A1`` has the exact compliance ``L*ln(A1/A0)/(E*(A1 - A0))``, so
 the trapezoidal compliance must converge to it as the integration resolution grows. The study
 checks every returned region with independent validation draws.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -53,8 +53,8 @@ def test_constant_sections_recover_parallel_stiffness(
     Constant areas give ``E1*A1/L1 + E2*A2/L2``: 5*2/1 + 7*3/2 = 20.5 and 10*6/2 + 20*6/4 =
     60.
 
-    The second case uses two equal area samples per bar.
-    The first case is a hand calculation with one area sample per bar.
+    The first case is a hand calculation with one area sample per bar. The second case uses
+    two area samples per bar.
 
     Regression: constant-section integration disagreeing with the parallel-bar stiffness formula.
     """

@@ -1,11 +1,13 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Define objective callbacks, design bounds, constraint residuals, and callback work limits.
 
-Represent design samples as matrix rows and design variables as columns.
-Use nonpositive inequality residuals and zero equality residuals, with explicit acceptance
+The module represents design samples as matrix rows and design variables as columns.
+It uses nonpositive inequality residuals and zero equality residuals, with explicit acceptance
 tolerances.
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from dataclasses import dataclass, fields
 from typing import Any, Literal, Protocol, cast
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import (
     BoolArray,
@@ -36,9 +39,10 @@ this value, count as satisfied. A residual record without a source tolerance use
 def _as_real_scalar(value: object, *, name: str) -> float:
     """Validate a real scalar before conversion; callers own the NaN and infinity rules.
 
-    Return one real numeric value converted to float. This conversion to the required numeric type
-    is coercion. Validate first so complex values cannot lose their imaginary component during
-    conversion. The caller decides whether NaN or infinity is meaningful for its specific option.
+    The function returns one real numeric value converted to float. This conversion to the required
+    numeric type is coercion. The function validates first, so complex values cannot lose their
+    imaginary component during conversion. The caller decides whether NaN or infinity is
+    meaningful for its specific option.
 
     Parameters
     ----------
@@ -69,14 +73,14 @@ _SCALAR_FLOAT_ANNOTATIONS = frozenset({"float", "float|None", "None|float"})
 def _is_scalar_float_annotation(annotation: object, name: str) -> bool:
     """Decide whether a dataclass field annotation declares a scalar float control.
 
-    Accept ``float`` and ``float | None`` in both forms that Python stores. A module with
-    ``from __future__ import annotations`` stores the annotation as text (postponed evaluation);
-    other modules store the type object. Other annotations, such as arrays, tuples, and
-    callbacks, are not scalar float controls and give False.
+    The function accepts ``float`` and ``float | None`` in both forms that Python stores. A module
+    with ``from __future__ import annotations`` stores the annotation as text (postponed
+    evaluation); other modules store the type object. Other annotations, such as arrays, tuples,
+    and callbacks, are not scalar float controls and give False.
 
-    Reject another text spelling of a scalar float, such as ``Optional[float]``. Such a field
-    would otherwise skip the real-value check silently, so a complex input could lose its
-    imaginary part later.
+    The function rejects another text spelling of a scalar float, such as ``Optional[float]``.
+    Such a field would otherwise skip the real-value check silently, so a complex input could
+    lose its imaginary part later.
 
     Parameters
     ----------
@@ -118,8 +122,8 @@ def _is_scalar_float_annotation(annotation: object, name: str) -> bool:
 def _normalize_real_fields(record: object) -> None:
     """Normalize declared float and integer controls in data records before their domain checks.
 
-    Convert initialized float controls to real scalars before their individual domain checks.
-    Replace a NumPy integer in an integer control with the equal built-in ``int``.
+    The helper converts initialized float controls to real scalars before their individual domain
+    checks. It replaces a NumPy integer in an integer control with the equal built-in ``int``.
     Array fields keep separate validators because scalar and array shape requirements differ.
 
     Array controls retain their owning validation. Scalar infinity and NaN
@@ -139,6 +143,12 @@ def _normalize_real_fields(record: object) -> None:
         Dataclass instance during its ``__post_init__``. The helper replaces each scalar float
         field with its validated ``float`` value, and each NumPy integer in an integer field with
         the equal built-in ``int``.
+
+    Returns
+    -------
+    None
+        The helper replaces declared real scalar controls and NumPy integer controls in place. It
+        leaves array fields and domain-specific validation to the caller.
 
     Raises
     ------
@@ -173,7 +183,8 @@ _SCALAR_INTEGER_ANNOTATIONS = frozenset({"int", "int|None", "None|int"})
 def _is_scalar_integer_annotation(annotation: object) -> bool:
     """Decide whether a dataclass field annotation declares a scalar integer control.
 
-    Accept ``int`` and ``int | None`` as text (postponed evaluation) or as a type object.
+    The function accepts ``int`` and ``int | None`` as text (postponed evaluation) or as a type
+    object.
 
     Parameters
     ----------
@@ -193,7 +204,7 @@ def _is_scalar_integer_annotation(annotation: object) -> bool:
 class ObjectiveFunction(Protocol):
     """A scalar or vectorized objective function with one sample per row.
 
-    Accept design samples in rows and return scalar or per-row objective values.
+    The function accepts design samples in rows and returns scalar or per-row objective values.
     The consuming evaluator determines whether objective columns need scalarization.
 
     Vectorized evaluation accepts several design rows in one call, instead of requiring one call
@@ -205,7 +216,7 @@ class ObjectiveFunction(Protocol):
     def __call__(self, points: FloatArray, /) -> FloatArray | float | PenalizedObjectiveValues:
         """Return objective values for the supplied design rows.
 
-        Keep output rows aligned with input designs so each merit uses the correct model values.
+        Output rows stay aligned with input designs, so each merit uses the correct model values.
         The evaluator reduces multiple objective columns to one scalar when required.
 
         Parameters
@@ -226,8 +237,8 @@ class ObjectiveFunction(Protocol):
 class PenalizedObjectiveValues(ImmutableArrayRecord):
     """Mark scalar solver values after validated penalty evaluation.
 
-    Store one real scalar per design, including positive infinity for barrier rejection.
-    Raw objective callbacks still require finite values.
+    The record stores one real scalar per design, including positive infinity for barrier
+    rejection. Raw objective callbacks still require finite values.
     Construct this result only after the raw objective and constraint values pass validation.
     The explicit type preserves rejection across nested objective evaluators.
     A barrier excludes its boundary and infeasible region from the finite objective domain.
@@ -244,8 +255,18 @@ class PenalizedObjectiveValues(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate scalar rejection scores and retain independent read-only storage.
 
-        Reject undefined arithmetic and preserve positive infinity as a barrier-domain marker.
-        Independent storage prevents callback buffers from changing accepted evaluation evidence.
+        The method rejects undefined arithmetic and preserves positive infinity as a
+        barrier-domain marker. Independent storage prevents callback buffers from changing accepted
+        evaluation evidence.
+
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`PenalizedObjectiveValues`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this PenalizedObjectiveValues instance in place.
+            It returns no value.
         """
         values = as_float_array(self.values, name="penalized objective")
         if values.ndim != 1 or np.any(np.isnan(values)) or np.any(np.isneginf(values)):
@@ -257,8 +278,9 @@ class PenalizedObjectiveValues(ImmutableArrayRecord):
 class ConstraintFunction(Protocol):
     """A scalar or vectorized constraint function.
 
-    Accept design samples in rows and return one residual output group. The consuming constraint
-    container determines whether that output group represents inequalities or equalities.
+    The function accepts design samples in rows and returns one residual output group. The
+    consuming constraint container determines whether that output group represents inequalities
+    or equalities.
 
     A residual output group contains related values, such as all inequality residuals. Processing
     several design rows in one call is vectorization. The constraint container invokes the
@@ -269,7 +291,7 @@ class ConstraintFunction(Protocol):
     def __call__(self, points: FloatArray, /) -> FloatArray | float:
         """Return one constraint residual group for the supplied design rows.
 
-        Keep output rows aligned with designs. The consuming container applies inequality or
+        Output rows stay aligned with designs. The consuming container applies inequality or
         equality feasibility rules to this group.
 
         Parameters
@@ -288,7 +310,7 @@ class ConstraintFunction(Protocol):
 class CombinedConstraintFunction(Protocol):
     """A callback returning inequality and equality residuals.
 
-    Return separate inequality and equality groups for the same design rows.
+    The callback returns separate inequality and equality groups for the same design rows.
     One combined call shares model work while preserving both feasibility conventions. The
     evaluator invokes this supplied function or callable object as a callback. A callable supports
     function-call syntax.
@@ -297,8 +319,9 @@ class CombinedConstraintFunction(Protocol):
     def __call__(self, points: FloatArray, /) -> tuple[FloatArray | float, FloatArray | float]:
         """Return inequality and equality residual groups from one model evaluation.
 
-        Share callback work for both groups while preserving their separate feasibility rules.
-        Inequalities require nonpositive residuals; equalities require zero within their tolerances.
+        The callback shares work for both groups while preserving their separate feasibility
+        rules. Inequalities require nonpositive residuals; equalities require zero within their
+        tolerances.
 
         Parameters
         ----------
@@ -317,7 +340,7 @@ class CombinedConstraintFunction(Protocol):
 def _constraint_matrix(value: object | None, dimension: int, name: str) -> FloatArray:
     """Normalize one optional coefficient matrix.
 
-    Return finite coefficient rows with one column per design variable.
+    The function returns finite coefficient rows with one column per design variable.
     None or an empty vector becomes an empty group with the declared design width.
     A vector becomes one row. Linear constraints and the linear and quadratic program models
     share this rule.
@@ -360,7 +383,7 @@ def _constraint_matrix(value: object | None, dimension: int, name: str) -> Float
 def _constraint_rhs(value: object | None, rows: int, name: str) -> FloatArray:
     """Normalize one optional constraint right-hand side.
 
-    Return a finite flattened vector with one value per coefficient row.
+    The function returns a finite flattened vector with one value per coefficient row.
     Matching widths keep each residual paired with its own right-hand side.
 
     Parameters
@@ -397,9 +420,10 @@ def _constraint_rhs(value: object | None, rows: int, name: str) -> FloatArray:
 def as_points(value: object, *, dimension: int | None = None, name: str = "points") -> FloatArray:
     """Return a two-dimensional point array with one sample per row.
 
-    Return finite real design samples as a two-dimensional matrix.
-    Convert a vector to one design row so downstream callbacks use consistent sample orientation.
-    This row has a singleton sample dimension, meaning the sample axis has length one.
+    The function returns finite real design samples as a two-dimensional matrix.
+    It converts a vector to one design row, so downstream callbacks use consistent sample
+    orientation. This row has a singleton sample dimension, meaning the sample axis has length
+    one.
 
     Parameters
     ----------
@@ -432,8 +456,8 @@ def as_points(value: object, *, dimension: int | None = None, name: str = "point
 class Bounds(ImmutableArrayRecord):
     """Closed lower and upper bounds for a design vector.
 
-    Store ordered closed intervals for each design coordinate, allowing outward infinite limits.
-    NaN and inward infinite limits cannot describe valid coordinate intervals.
+    The record stores ordered closed intervals for each design coordinate and allows outward
+    infinite limits. NaN and inward infinite limits cannot describe valid coordinate intervals.
 
     Attributes
     ----------
@@ -449,8 +473,17 @@ class Bounds(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate ordered real bound vectors and retain independent read-only arrays.
 
-        Require matching dimensions and allow infinity only at outward endpoints.
+        The method requires matching dimensions and allows infinity only at outward endpoints.
         Fixed intervals remain valid because projection can keep a coordinate constant.
+
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`Bounds`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this Bounds instance in place. It returns no
+            value.
         """
         lower = as_float_array(self.lower, name="lower").reshape(-1)
         upper = as_float_array(self.upper, name="upper").reshape(-1)
@@ -472,8 +505,10 @@ class Bounds(ImmutableArrayRecord):
     def dimension(self) -> int:
         """Number of design variables.
 
-        Return the common number of lower and upper bound entries.
+        The property returns the common number of lower and upper bound entries.
         Each entry defines one design coordinate.
+
+        The property has no explicit inputs. It reads ``lower`` from this Bounds instance.
 
         Returns
         -------
@@ -487,8 +522,11 @@ class Bounds(ImmutableArrayRecord):
     def width(self) -> FloatArray:
         """Per-variable design-space widths.
 
-        Subtract each lower limit from its corresponding upper limit.
+        The property subtracts each lower limit from its corresponding upper limit.
         Unbounded coordinate intervals can therefore have infinite width.
+
+        The property has no explicit inputs. It reads ``lower`` and ``upper`` from this Bounds
+        instance.
 
         Returns
         -------
@@ -498,11 +536,12 @@ class Bounds(ImmutableArrayRecord):
 
         return self.upper - self.lower
 
-    def clip(self, points: object) -> FloatArray:
+    def clip(self, points: ArrayLike) -> FloatArray:
         """Clip one or more points to the bounds.
 
-        Return design rows after replacing values below or above their coordinate limits.
-        Elementwise clipping projects each coordinate independently onto its closed interval.
+        The method returns design rows after replacing values below or above their coordinate
+        limits. Elementwise clipping projects each coordinate independently onto its closed
+        interval.
 
         Parameters
         ----------
@@ -518,11 +557,11 @@ class Bounds(ImmutableArrayRecord):
         values = as_points(points, dimension=self.dimension)
         return np.clip(values, self.lower, self.upper)
 
-    def contains(self, points: object, *, tolerance: float = 0.0) -> BoolArray:
+    def contains(self, points: ArrayLike, *, tolerance: float = 0.0) -> BoolArray:
         """Return one containment flag per supplied point.
 
-        Check every coordinate in each design row against lower and upper limits expanded by
-        tolerance. A row belongs to the box only when all coordinate comparisons pass.
+        The method checks every coordinate in each design row against lower and upper limits
+        expanded by tolerance. A row belongs to the box only when all coordinate comparisons pass.
 
         Slack here is the extra tolerance outside a bound, rather than a change to the stored
         bound itself. NumPy pairs each per-coordinate bound vector with every design row by
@@ -548,17 +587,18 @@ class Bounds(ImmutableArrayRecord):
             (values >= self.lower - tolerance) & (values <= self.upper + tolerance), axis=1
         )
 
-    def maximum_step(self, points: object, directions: object) -> FloatArray:
+    def maximum_step(self, points: ArrayLike, directions: object) -> FloatArray:
         """Largest nonnegative step along each direction that remains bounded.
 
-        Return the smallest bound-crossing step among moving coordinates in each row. Positive
-        directions use upper bounds and negative directions use lower bounds. Return zero for an
-        all-zero direction, and never return a negative step. Starting points must already satisfy
+        The method returns the smallest bound-crossing step among moving coordinates in each row.
+        Positive directions use upper bounds and negative directions use lower bounds. An all-zero
+        direction gives zero, and the step is never negative. Starting points must already satisfy
         the bounds. This calculation does not check or repair them. A zero result therefore does not
         certify an out-of-bounds starting point.
 
-        If either input has one row, reuse it across the other input rows. Its length-one sample
-        axis is a singleton dimension. This repetition implements row broadcasting.
+        If either input has one row, the method reuses it across the other input rows. Its
+        length-one sample axis is a singleton dimension. This repetition implements row
+        broadcasting.
 
         Parameters
         ----------
@@ -599,12 +639,12 @@ class Bounds(ImmutableArrayRecord):
 class ConstraintValues(ImmutableArrayRecord):
     """Inequality and equality residuals with one sample per row.
 
-    Store finite inequality and equality matrices with matching sample counts and optional
-    per-column tolerances. Keeping source tolerances prevents combined residual groups from
-    weakening the acceptance rules of another group.
+    The record stores finite inequality and equality matrices with matching sample counts and
+    optional per-column tolerances. Keeping source tolerances prevents combined residual groups
+    from weakening the acceptance rules of another group.
 
-    Apply one supplied tolerance value to every residual column. Reusing the scalar across columns
-    is broadcasting.
+    One supplied tolerance value applies to every residual column. Reusing the scalar across
+    columns is broadcasting.
 
     Attributes
     ----------
@@ -629,8 +669,9 @@ class ConstraintValues(ImmutableArrayRecord):
     def empty(cls, sample_count: int) -> ConstraintValues:
         """Construct empty constraint values for a sample batch.
 
-        Return zero-column inequality and equality matrices for the requested number of samples.
-        These empty groups represent absent constraints without losing sample alignment.
+        The method returns zero-column inequality and equality matrices for the requested number
+        of samples. These empty groups represent absent constraints without losing sample
+        alignment.
 
         Parameters
         ----------
@@ -652,8 +693,18 @@ class ConstraintValues(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Normalize finite residual rows and optional per-column acceptance limits.
 
-        Require both residual families to share the same sample count.
-        Broadcast scalar tolerances to columns so combined sources keep their own acceptance rules.
+        The method requires both residual families to share the same sample count.
+        It broadcasts scalar tolerances to columns, so combined sources keep their own acceptance
+        rules.
+
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`ConstraintValues`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this ConstraintValues instance in place. It
+            returns no value.
         """
         inequality = as_float_array(self.inequality, name="inequality")
         equality = as_float_array(self.equality, name="equality")
@@ -690,8 +741,11 @@ class ConstraintValues(ImmutableArrayRecord):
     def sample_count(self) -> int:
         """Number of evaluated samples.
 
-        Return the shared number of inequality and equality rows.
+        The property returns the shared number of inequality and equality rows.
         Construction requires both groups to describe the same design samples.
+
+        The property has no explicit inputs. It reads ``inequality`` from this ConstraintValues
+        instance.
 
         Returns
         -------
@@ -735,9 +789,9 @@ class ConstraintValues(ImmutableArrayRecord):
     def feasible(self, tolerance: float | None = None) -> BoolArray:
         """Return feasibility flags under the standard residual convention.
 
-        Return true for rows whose inequalities and equality magnitudes meet their acceptance
-        limits. Use an explicit tolerance when supplied; otherwise preserve each source tolerance
-        and its default.
+        The method returns true for rows whose inequalities and equality magnitudes meet their
+        acceptance limits. An explicit tolerance replaces the source tolerances. Otherwise each
+        source tolerance applies, with ``DEFAULT_CONSTRAINT_TOLERANCE`` as its default.
 
         Parameters
         ----------
@@ -771,9 +825,9 @@ class ConstraintValues(ImmutableArrayRecord):
     def violation(self, tolerance: float | None = 0.0) -> FloatArray:
         """Return the largest constraint violation of each sample.
 
-        Return, per row, the largest positive inequality excess or absolute equality excess
-        after the requested allowance. Rows whose constraints are all satisfied, and rows
-        without constraints, return zero. This is the reported constraint violation.
+        The method gives, per row, the largest positive inequality excess or absolute equality
+        excess after the requested allowance. Rows whose constraints are all satisfied, and rows
+        without constraints, give zero. This is the reported constraint violation.
 
         Parameters
         ----------
@@ -806,9 +860,9 @@ class ConstraintValues(ImmutableArrayRecord):
     def total_violation(self, tolerance: float | None = 0.0) -> FloatArray:
         """Return the summed overall constraint violation of each sample.
 
-        Sum positive inequality excesses and absolute equality excesses after applying the
-        requested allowance. Satisfied residuals contribute zero, so the result measures
-        violation without negative cancellation.
+        The method sums positive inequality excesses and absolute equality excesses after
+        applying the requested allowance. Satisfied residuals contribute zero, so the result
+        measures violation without negative cancellation.
 
         Parameters
         ----------
@@ -828,8 +882,8 @@ class ConstraintValues(ImmutableArrayRecord):
         -----
         The sum is the one-norm of the excess vector. Every violated constraint adds to it, so
         it separates two infeasible designs whose largest violations are equal. Pattern search
-        and Pareto search rank infeasible designs by this overall violation. Report the largest
-        violation with :meth:`violation`.
+        and Pareto search rank infeasible designs by this overall violation. The method
+        :meth:`violation` reports the largest violation.
         """
 
         inequality, equality = self._excesses(tolerance)
@@ -874,8 +928,9 @@ class ConstraintValues(ImmutableArrayRecord):
 class LinearConstraints(ImmutableArrayRecord):
     """Linear residuals ``A @ x - b <= 0`` and ``Aeq @ x - beq == 0``.
 
-    Store affine (linear terms plus a constant) coefficients and one finite nonnegative tolerance.
-    Evaluate inequalities and equalities separately because their residual acceptance rules differ.
+    The record stores affine (linear terms plus a constant) coefficients and one finite
+    nonnegative tolerance. It evaluates inequalities and equalities separately because their
+    residual acceptance rules differ.
 
     Attributes
     ----------
@@ -903,8 +958,18 @@ class LinearConstraints(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate affine constraint dimensions, right-hand sides, and residual tolerance.
 
-        Normalize absent families to zero-row matrices and require finite matching coefficient data.
-        One coefficient row defines one residual column when design rows are evaluated.
+        The method normalizes absent families to zero-row matrices and requires finite matching
+        coefficient data. One coefficient row defines one residual column when design rows are
+        evaluated.
+
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`LinearConstraints`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this LinearConstraints instance in place. It
+            returns no value.
         """
         if isinstance(self.dimension, bool) or not isinstance(self.dimension, (int, np.integer)):
             raise TypeError("dimension must be an integer.")
@@ -929,11 +994,12 @@ class LinearConstraints(ImmutableArrayRecord):
         )
         ImmutableArrayRecord.__post_init__(self)
 
-    def evaluate(self, points: object) -> ConstraintValues:
+    def evaluate(self, points: ArrayLike) -> ConstraintValues:
         """Evaluate both linear residual families for a batch with one sample per row.
 
-        Return points @ A.T - b and points @ Aeq.T - beq with the source tolerance attached.
-        Matrix multiplication evaluates all design rows without invoking a user callback.
+        The method returns ``points @ A.T - b`` and ``points @ Aeq.T - beq`` with the source
+        tolerance attached. Matrix multiplication evaluates all design rows without invoking a
+        user callback.
 
         Parameters
         ----------
@@ -966,8 +1032,9 @@ class LinearConstraints(ImmutableArrayRecord):
 class NonlinearConstraints:
     """Explicit callbacks for nonlinear inequality and equality residuals.
 
-    Store separate residual callbacks or one combined callback, with a finite nonnegative tolerance.
-    Reject mixed combined and separate callback definitions to avoid ambiguous output sources.
+    The record stores separate residual callbacks or one combined callback, with a finite
+    nonnegative tolerance. It rejects mixed combined and separate callback definitions to avoid
+    ambiguous output sources.
     :meth:`evaluate` returns both groups. :meth:`evaluate_group` returns one group and runs a
     separate callback only for its own group.
 
@@ -991,8 +1058,17 @@ class NonlinearConstraints:
     def __post_init__(self) -> None:
         """Validate the acceptance tolerance and reject ambiguous callback sources.
 
-        Require a finite nonnegative tolerance and separate or combined callback definitions.
-        Mixing both definitions would leave the residual source unclear.
+        The method requires a finite nonnegative tolerance and either separate or combined
+        callback definitions. Mixing both definitions would leave the residual source unclear.
+
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`NonlinearConstraints`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this NonlinearConstraints instance in place. It
+            returns no value.
         """
         _normalize_real_fields(self)
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
@@ -1004,7 +1080,11 @@ class NonlinearConstraints:
     def callback_count(self) -> int:
         """Number of independent user callbacks invoked for each evaluated row.
 
-        Count user callback sources, with a combined nonlinear callback counting once.
+        The property counts user callback sources, with a combined nonlinear callback counting
+        once.
+
+        The property has no explicit inputs. It reads ``combined``, ``equality``, and
+        ``inequality`` from this NonlinearConstraints instance.
 
         Returns
         -------
@@ -1015,12 +1095,12 @@ class NonlinearConstraints:
             return 1
         return int(self.inequality is not None) + int(self.equality is not None)
 
-    def evaluate(self, points: object) -> ConstraintValues:
+    def evaluate(self, points: ArrayLike) -> ConstraintValues:
         """Evaluate constraints and normalize their layout with one sample per row.
 
-        Invoke the configured residual callbacks and normalize both outputs to finite design-row
-        matrices. Attach the source acceptance tolerance so later feasibility checks preserve the
-        callback rules.
+        The method invokes the configured residual callbacks and normalizes both outputs to
+        finite design-row matrices. It attaches the source acceptance tolerance, so later
+        feasibility checks preserve the callback rules.
 
         Parameters
         ----------
@@ -1062,7 +1142,7 @@ class NonlinearConstraints:
         )
 
     def evaluate_group(
-        self, points: object, group: Literal["inequality", "equality"]
+        self, points: ArrayLike, group: Literal["inequality", "equality"]
     ) -> FloatArray:
         """Evaluate one residual group and run only the callbacks that this group needs.
 
@@ -1114,10 +1194,10 @@ def _normalize_constraint_output(
 ) -> FloatArray:
     """Normalize finite real residuals, retaining known width for empty batches.
 
-    Return a finite real residual matrix with one row per requested sample.
+    The function returns a finite real residual matrix with one row per requested sample.
     ``None`` denotes an absent output group. Other values follow the output-group shape rule
-    of :func:`designopt.core.arrays.as_output_group`: the empty vector is also an absent group,
-    a vector with one entry per sample is one column, and for one sample a vector is one row.
+    of :func:`designopt.core.arrays.as_output_group`. The empty vector is also an absent group.
+    A vector with one entry per sample is one column. For one sample, a vector is one row.
     Supplied matrices keep their declared width, also for an empty batch.
 
     Parameters
@@ -1149,14 +1229,14 @@ def normalize_constraint_matrix(
 ) -> FloatArray:
     """Normalize a callback residual output group to a finite matrix with one sample per row.
 
-    Validate the sample count and normalize one residual group to design rows.
+    The function validates the sample count and normalizes one residual group to design rows.
     Sample alignment prevents residuals from being assigned to the wrong design.
 
     Parameters
     ----------
     values : object | None
         Scalar, vector, or matrix residual output. ``None`` and ``[]`` are absent
-        channels; a matrix keeps its declared width even when there are no rows.
+        callbacks; a matrix keeps its declared width even when there are no rows.
     sample_count : int
         Number of requested samples. Supplied matrices must have this row count.
     name : str
@@ -1183,13 +1263,13 @@ def normalize_constraint_matrix(
 class EvaluationBudget:
     """Optional hard limit on the total callback rows of one accounted invocation.
 
-    Set one optional hard cap on the design rows sent to the objective and the constraint
-    callbacks together. Reserve whole batches before model evaluation so a rejected batch does
-    not partially consume its request.
+    The budget sets one optional hard cap on the design rows sent to the objective and the
+    constraint callbacks together. It reserves whole batches before model evaluation, so a
+    rejected batch does not partially consume its request.
 
     The budget measures design rows passed to callbacks, rather than elapsed time or retained
     history size. One shared cap applies: every objective and constraint recorder of a solver
-    and constraint recorder of a solver reserves rows from one ``EvaluationBudget``.
+    reserves rows from one ``EvaluationBudget``.
 
     Parameters
     ----------
@@ -1212,8 +1292,17 @@ class EvaluationBudget:
     def __post_init__(self) -> None:
         """Require an optional nonnegative integer row cap.
 
-        Accept a nonnegative integer limit or None and reject a boolean limit.
+        The method accepts a nonnegative integer limit or None and rejects a boolean limit.
         A discrete row cap measures work rather than a truth-valued option.
+
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`EvaluationBudget`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this EvaluationBudget instance in place. It
+            returns no value.
         """
         value = self.total
         if value is not None and (
@@ -1229,11 +1318,11 @@ class EvaluationBudget:
 class OptimizationProblem(ImmutableArrayRecord):
     """A bounded callable optimization problem.
 
-    Store a validated starting design, objective, bounds, constraints, and integer coordinate
-    metadata. Keep the linear and the nonlinear constraint sources in two separate fields, exactly
-    as supplied. :meth:`evaluate_constraints` evaluates both sources together: the linear residual
-    columns first, then the nonlinear columns, each column with the tolerance of its source. Thus a
-    looser source cannot weaken the acceptance rule of a stricter one.
+    The record stores a validated starting design, objective, bounds, constraints, and integer
+    coordinate metadata. It keeps the linear and the nonlinear constraint sources in two separate
+    fields, exactly as supplied. :meth:`evaluate_constraints` evaluates both sources together:
+    the linear residual columns first, then the nonlinear columns, each column with the tolerance
+    of its source. Thus a looser source cannot weaken the acceptance rule of a stricter one.
 
     Attributes
     ----------
@@ -1270,9 +1359,19 @@ class OptimizationProblem(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate starting designs, constraint dimensions, and integer-coordinate metadata.
 
-        Require starts inside bounds and an admissible integer for each declared integer index.
-        Require linear coefficients with one column per design variable. Keep both constraint
-        sources unchanged, so a copy made with ``dataclasses.replace`` keeps them too.
+        The method requires starts inside bounds and an admissible integer for each declared
+        integer index. It requires linear coefficients with one column per design variable. It
+        keeps both constraint sources unchanged, so a copy made with ``dataclasses.replace``
+        keeps them too.
+
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`OptimizationProblem`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this OptimizationProblem instance in place. It
+            returns no value.
         """
         if self.evaluation_budget is not None and not isinstance(
             self.evaluation_budget, EvaluationBudget
@@ -1313,6 +1412,9 @@ class OptimizationProblem(ImmutableArrayRecord):
     def has_constraints(self) -> bool:
         """Whether the problem has a linear or a nonlinear constraint source.
 
+        The property has no explicit inputs. It reads ``constraints`` and ``linear_constraints``
+        from this OptimizationProblem instance.
+
         Returns
         -------
         bool
@@ -1332,6 +1434,9 @@ class OptimizationProblem(ImmutableArrayRecord):
         certificate of a stricter one. Evaluated residuals keep
         one tolerance per column; see :meth:`evaluate_constraints`.
 
+        The property has no explicit inputs. It reads ``constraints`` and ``linear_constraints``
+        from this OptimizationProblem instance.
+
         Returns
         -------
         float
@@ -1346,12 +1451,12 @@ class OptimizationProblem(ImmutableArrayRecord):
         ]
         return min(tolerances) if tolerances else DEFAULT_CONSTRAINT_TOLERANCE
 
-    def evaluate_constraints(self, points: object) -> ConstraintValues:
+    def evaluate_constraints(self, points: ArrayLike) -> ConstraintValues:
         """Evaluate every constraint source at design rows with per-column tolerances.
 
-        Evaluate the linear rows with coefficient arithmetic and run the nonlinear callbacks.
-        Place the linear residual columns first and the nonlinear columns after them, in each
-        group. Each column keeps the tolerance of its own source. A problem without constraint
+        The method evaluates the linear rows with coefficient arithmetic and runs the nonlinear
+        callbacks. In each group, the linear residual columns come first and the nonlinear columns
+        follow. Each column keeps the tolerance of its own source. A problem without constraint
         sources gives zero-column groups.
 
         Parameters
@@ -1420,12 +1525,12 @@ class OptimizationProblem(ImmutableArrayRecord):
         )
 
     def evaluate_constraint_group(
-        self, points: object, group: Literal["inequality", "equality"]
+        self, points: ArrayLike, group: Literal["inequality", "equality"]
     ) -> FloatArray:
         """Evaluate one residual group of every constraint source.
 
-        Return the linear residual columns of the group first, then the nonlinear columns.
-        The nonlinear source runs only the callbacks of the requested group, as
+        The method returns the linear residual columns of the group first, then the nonlinear
+        columns. The nonlinear source runs only the callbacks of the requested group, as
         :meth:`NonlinearConstraints.evaluate_group` states. Solvers that request the two groups
         separately, such as SciPy, then run each separate callback once per request.
 
@@ -1463,8 +1568,11 @@ class OptimizationProblem(ImmutableArrayRecord):
     def has_integer_variables(self) -> bool:
         """Whether any variable is constrained to integer values.
 
-        Return whether the problem declares any integer coordinate indices.
+        The property returns whether the problem declares any integer coordinate indices.
         An empty index array describes a continuous problem.
+
+        The property has no explicit inputs. It reads ``integer_variables`` from this
+        OptimizationProblem instance.
 
         Returns
         -------
@@ -1474,12 +1582,12 @@ class OptimizationProblem(ImmutableArrayRecord):
 
         return bool(np.asarray(self.integer_variables).size)
 
-    def project(self, points: object) -> FloatArray:
+    def project(self, points: ArrayLike) -> FloatArray:
         """Clip points to the bounds and round declared integer variables.
 
-        Clip design rows and round declared integer coordinates to the nearest admissible integer.
-        The final integer interval uses ceil(lower) and floor(upper) so rounded coordinates remain
-        inside bounds.
+        The method clips design rows and rounds declared integer coordinates to the nearest
+        admissible integer. The final integer interval uses ceil(lower) and floor(upper), so
+        rounded coordinates remain inside bounds.
 
         Parameters
         ----------
@@ -1502,11 +1610,12 @@ class OptimizationProblem(ImmutableArrayRecord):
             )
         return projected
 
-    def domain_contains(self, points: object) -> BoolArray:
+    def domain_contains(self, points: ArrayLike) -> BoolArray:
         """Check box bounds and declared integer restrictions without repairing designs.
 
-        Return one boolean per design row. A row is accepted only when every coordinate lies
-        inside its original bounds and every declared integer coordinate is an integer.
+        The method returns one boolean per design row. A row is accepted only when every
+        coordinate lies inside its original bounds and every declared integer coordinate is an
+        integer.
         Nonlinear and linear residual constraints require separate evaluation.
 
         Projection can make an inadmissible proposal admissible. Qualification must inspect the
@@ -1535,13 +1644,19 @@ class OptimizationProblem(ImmutableArrayRecord):
     def require_continuous(self, solver_name: str) -> None:
         """Reject integer metadata for a solver that only handles continuous variables.
 
-        Raise a ValueError when the problem declares integer coordinates.
+        The method raises a ValueError when the problem declares integer coordinates.
         Continuous-only methods cannot enforce discrete coordinate restrictions.
 
         Parameters
         ----------
         solver_name : str
             Solver label inserted into the error message when integer metadata exists.
+
+        Returns
+        -------
+        None
+            The method returns normally when no integer variables are declared. Otherwise it
+            raises ValueError.
         """
 
         if self.has_integer_variables:
@@ -1554,9 +1669,9 @@ class OptimizationProblem(ImmutableArrayRecord):
     def from_bounds(
         cls,
         objective: ObjectiveFunction,
-        initial_design: object,
-        lower: object,
-        upper: object,
+        initial_design: ArrayLike,
+        lower: ArrayLike,
+        upper: ArrayLike,
         *,
         constraints: NonlinearConstraints | None = None,
         linear_constraints: LinearConstraints | None = None,
@@ -1566,9 +1681,9 @@ class OptimizationProblem(ImmutableArrayRecord):
     ) -> OptimizationProblem:
         """Construct a problem from separate lower and upper vectors.
 
-        Construct Bounds from separate lower and upper vectors, then validate the complete problem.
-        Using the common constructor keeps shape, integer, and constraint composition rules
-        consistent.
+        The method constructs Bounds from separate lower and upper vectors, then validates the
+        complete problem. Using the common constructor keeps shape, integer, and constraint
+        composition rules consistent.
 
         Parameters
         ----------

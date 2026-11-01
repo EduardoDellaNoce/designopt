@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Select Python runtime checks from each distribution's declared compatibility.
 
 Projects can declare different Python ranges. A selected runtime includes only projects
 that accept it. Their dependency installations still check incompatible declarations.
 Open ranges select through the running interpreter and the declared boundary versions.
 This selection cannot establish support for future interpreter releases.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

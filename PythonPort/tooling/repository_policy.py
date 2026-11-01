@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check declared build inputs and useful documentation diagnostics.
 
-Discover current workspace projects. Publication checks also inspect source licenses.
-Keep repository rules separate from numerical and other product behavior tests.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+The checks discover current workspace projects. Publication checks also inspect source
+licenses. Repository rules stay separate from numerical and other product behavior tests.
 """
 
 from __future__ import annotations
@@ -35,6 +35,18 @@ def source_license_errors(root: Path, identifier: str) -> list[Diagnostic]:
     Publication uses Software Package Data Exchange (SPDX) headers to identify licenses.
     This check compares each Python source header with its declared project license.
     It does not establish copyright ownership or replace legal review.
+
+    Parameters
+    ----------
+    root : Path
+        Source directory recursively scanned for Python files.
+    identifier : str
+        Expected SPDX license expression, compared as literal header text.
+
+    Returns
+    -------
+    list[Diagnostic]
+        One diagnostic for each source file missing the expected SPDX declaration.
     """
     return [
         Diagnostic("source-license", str(path), f"Missing SPDX identifier {identifier}")
@@ -46,8 +58,19 @@ def source_license_errors(root: Path, identifier: str) -> list[Diagnostic]:
 def metadata_errors(root: Path) -> list[Diagnostic]:
     """Return missing declared license files and package build inputs.
 
-    Resolve patterns in project metadata against the selected project directory.
+    The function resolves patterns in project metadata against the selected project
+    directory.
     A missing input can produce an incomplete distribution archive.
+
+    Parameters
+    ----------
+    root : Path
+        Project directory containing pyproject.toml and its declared license/build inputs.
+
+    Returns
+    -------
+    list[Diagnostic]
+        Diagnostics for unmatched license-file patterns and missing declared build inputs.
     """
     errors: list[Diagnostic] = []
     document = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
@@ -66,8 +89,23 @@ def check_repository(root: Path, *, publication: bool = False) -> list[Diagnosti
     """Return build and documentation errors for the selected workspace.
 
     If publication is selected, also check licenses in buildable source projects.
-    Read current metadata and authored documentation instead of stored inventories.
+    The function reads current metadata and authored documentation instead of stored
+    inventories.
     Runtime and installation lanes validate each project's declared Python support.
+
+    Parameters
+    ----------
+    root : Path
+        Workspace root used to discover current projects and documentation.
+    publication : bool, optional
+        True also checks declared source licenses in buildable projects. False checks
+        metadata and documentation.
+
+    Returns
+    -------
+    list[Diagnostic]
+        Collected build, documentation, and optional publication-license diagnostics. Empty
+        means these rules passed.
     """
     root = root.resolve()
     errors: list[Diagnostic] = []
@@ -90,7 +128,19 @@ def check_repository(root: Path, *, publication: bool = False) -> list[Diagnosti
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Print JavaScript Object Notation (JSON) diagnostics and fail when errors exist."""
+    """Print JavaScript Object Notation (JSON) diagnostics and fail when errors exist.
+
+    Parameters
+    ----------
+    argv : Sequence[str] | None, optional
+        Command-line tokens without the executable name. None reads process arguments.
+        --root selects the workspace.
+
+    Returns
+    -------
+    int
+        Zero when no diagnostics exist; one after printing a nonempty JSON diagnostic list.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--publication", action="store_true", help="Also check source licenses")

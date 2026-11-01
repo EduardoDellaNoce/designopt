@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check the quadrotor model physics, component catalogues, costs, fleet scaling, and seeds.
 
 Hover power follows momentum theory, so it grows with weight to the power 1.5. Stored charge
@@ -6,9 +9,6 @@ speed. Each component catalogue is a convex hull; a design inside the hull has a
 signed distance. Fleet costs scale with the component count raised to the economies-of-scale
 exponent. Controlled catalogue files isolate these checks from shipped data. The seed search
 qualifies a start independently of its repair.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from numpy.testing import assert_allclose
 from numpy.typing import ArrayLike
 
 from designopt.core import DesignEvaluation, DesignEvaluator
-from designopt.sso import MappingEvaluationOutput
+from designopt.sso import MappingEvaluationMetadata
 from examples.application_examples.quadrotor_uav import (
     QuadrotorResult,
     QuadrotorSpeedDiagnostics,
@@ -695,7 +695,7 @@ class _HalfSquareEvaluator:
         performance = np.column_stack(
             (designs[:, 0] - 0.5, np.full(count, -1.0), designs[:, 1] - 0.5)
         )
-        output = MappingEvaluationOutput(
+        output = MappingEvaluationMetadata(
             np.full((count, 1), 2.0), np.empty((count, 0)), None, np.ones(1), np.ones(0)
         )
         return DesignEvaluation(performance, np.full((count, 1), -1.0), output)
@@ -724,7 +724,7 @@ def test_thrust_bridge_raises_only_positive_speed_deficits() -> None:
     evaluation = DesignEvaluation(
         np.array([[0.0, -np.inf, 0.3], [0.0, -np.inf, -0.2], [0.0, -np.inf, 0.3]]),
         np.array([[np.inf], [-1.0], [-2.0]]),
-        MappingEvaluationOutput(
+        MappingEvaluationMetadata(
             np.array([[0.5], [0.5], [1.2]]), np.empty((count, 0)), None, np.ones(1), np.ones(0)
         ),
     )
@@ -815,10 +815,10 @@ def test_stored_failing_start_is_repaired_and_checked_independently(variant: int
     -----
     With the voltage bound, the stored racer reaches thrust-to-weight of about 4.6, below
     its requirement of five. The stored spot-sprayer has thrust below weight, so its modeled
-    speed is zero, a plateau without a speed gradient. The default phase I repair runs from
-    each start and must return a seed that passes the independent check: every deficit is
+    speed is zero, a plateau without a speed gradient. The default phase I repair minimizes
+    an upper bound on all constraint deficits. It runs from each start. It must return a seed
     that passes the independent check: every deficit is nonpositive and the design lies
-    requires the same two repairs.
+    inside the bounds.
 
     Regression: default repair accepting failing starts without independent checks.
     """

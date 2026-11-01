@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Apply the workflow options of ``solve`` around one selected solver.
 
 ``solve`` calls these workflows when a caller requests evaluation logging, feasible-start recovery,
@@ -16,8 +19,7 @@ Evaluation logs only record callback calls. They do not change the returned desi
 When a workflow returns, ``solve`` gives its retained phase and recovery results the caller's
 callbacks (:func:`_with_caller_callbacks`), so later inspection does not charge the finished run.
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import FloatArray, as_float_array
 from designopt.point._accounting import account_evaluations
@@ -61,16 +64,17 @@ from designopt.point.workflow_logging import (
 
 
 def nonlinear_constraint_violation(
-    points: object,
+    points: ArrayLike,
     constraints: NonlinearConstraints,
     *,
     equality_penalty_factor: float = 1.0,
 ) -> FloatArray:
     """Return the positive inequality plus squared equality violation.
 
-    Return positive inequality residual sums plus weighted squared equality residual sums for every
-    design row. A nonnegative equality weight scales only the equality contribution. Feasible
-    inequalities contribute zero, while squared equalities measure deviations of either sign.
+    The function returns positive inequality residual sums plus weighted squared equality residual
+    sums for every design row. A nonnegative equality weight scales only the equality
+    contribution. Feasible inequalities contribute zero, while squared equalities measure
+    deviations of either sign.
 
     Parameters
     ----------
@@ -125,11 +129,11 @@ def _violation_measure(values: ConstraintValues, equality_penalty_factor: float)
 class _RecoveryViolation:
     """Objective of feasible-start recovery: the nonlinear constraint violation of a problem.
 
-    Return, for each design row, the sum of positive nonlinear inequality residuals plus the sum
-    of squared nonlinear equality residuals of ``problem`` (:func:`_violation_measure` with
-    equality weight 1). A design that satisfies every nonlinear constraint gives zero; a problem
-    without nonlinear constraints gives zero everywhere. Recovery minimizes this value to move an
-    infeasible start toward the feasible set.
+    For each design row, the record returns the sum of positive nonlinear inequality residuals
+    plus the sum of squared nonlinear equality residuals of ``problem`` (:func:`_violation_measure`
+    with equality weight 1). A design that satisfies every nonlinear constraint gives zero; a
+    problem without nonlinear constraints gives zero everywhere. Recovery minimizes this value to
+    move an infeasible start toward the feasible set.
 
     The linear constraints are not part of this objective. The recovery problem keeps them as
     hard solver constraints instead, which is the standard phase-one formulation: SLSQP and SciPy
@@ -229,8 +233,9 @@ def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationRes
     def phase(retained: OptimizationResult) -> OptimizationResult:
         """Give a retained phase result the caller's objective and nonlinear constraints.
 
-        Then rebuild the sub-results that the phase itself retains with the same rule: its
-        recovery result, and its own phases when the phase is a nested workflow result.
+        The function then rebuilds the sub-results that the phase itself retains with the same
+        rule: its recovery result, and its own phases when the phase is a nested workflow
+        result.
 
         Parameters
         ----------
@@ -274,11 +279,12 @@ def _run_scalar_workflow(
 ) -> OptimizationResult:
     """Run one scalar solver with the requested logging, recovery, and selection policies.
 
-    Without recovery and selection, wrap only the callbacks with loggers and call the solver. The
-    solver counts its own callback work at the logged callbacks. The loggers keep the callback
-    layout: each logged callback runs its user callback once per call. Thus the counts equal the
-    user-callback rows, and a logged run reports the same design and counts as a plain solver call.
-    With recovery or selection, count recovery, the main solve, and selection as one solver call.
+    Without recovery and selection, the function wraps only the callbacks with loggers and calls
+    the solver. The solver counts its own callback work at the logged callbacks. The loggers keep
+    the callback layout: each logged callback runs its user callback once per call. Thus the
+    counts equal the user-callback rows, and a logged run reports the same design and counts as a
+    plain solver call. With recovery or selection, the function counts recovery, the main solve,
+    and selection as one solver call.
 
     Parameters
     ----------
@@ -398,14 +404,15 @@ def _run_sequential_workflow(
 ) -> SequentialOptimizationResult:
     """Run a search solver, then refine its returned design with a second scalar solver.
 
-    Apply the same workflow policies to both phases. The refinement phase starts from the design
-    that the search phase returns. Retain both phase results and merge the derivative and
-    subproblem counts and the callback logs. The accounting decorator of this function fills the
-    callback row and batch counts, because it observes every row of both phases.
+    The function applies the same workflow policies to both phases. The refinement phase starts
+    from the design that the search phase returns. The function retains both phase results and
+    merges the derivative and subproblem counts and the callback logs. The accounting decorator
+    of this function fills the callback row and batch counts, because it observes every row of
+    both phases.
     The top-level design and status describe the final refinement phase.
     The top-level ``evaluation_options`` are those of the refinement phase, so the merit of the
     combined result matches its ``objective_value``.
-    Offset refinement history identifiers by completed search iterations in the combined result.
+    The combined result offsets refinement history identifiers by completed search iterations.
     Each phase result keeps its original history identifiers, including sparse retained records.
 
     Parameters
@@ -500,8 +507,9 @@ def _run_pareto_workflow(
     Recovery checks every initial point and recovers one start if any point is infeasible.
     An initial matrix with shape ``(0, n_variables)`` requests a generated population and skips
     recovery. The solver qualifies the generated archive before return.
-    Keep the complete nondominated archive because multiple objectives do not define one selected
-    optimum. The accounting decorator adds no final check for an archive, so logging changes no
+    The function keeps the complete nondominated archive because multiple objectives do not define
+    one selected optimum. The accounting decorator adds no final check for an archive, so logging
+    changes no
     count. Recovery is an attempt, not a feasibility certificate: the Pareto phase starts from its
     returned candidate. Check original residuals separately from the auxiliary recovery result.
 
@@ -554,7 +562,7 @@ def _run_pareto_workflow(
 def _problem_with_initial(problem: OptimizationProblem, initial: object) -> OptimizationProblem:
     """Return a copy of a problem that starts from another initial design.
 
-    Keep the objective, both constraint sources, bounds, and metadata. The copy validates the
+    The copy keeps the objective, both constraint sources, bounds, and metadata. It validates the
     new start against the bounds again.
 
     Parameters
@@ -578,12 +586,12 @@ def _logged_problem(
 ) -> tuple[OptimizationProblem, ObjectiveLogger | None, ConstraintLogger | None]:
     """Create an instance-local logged view of a problem when requested.
 
-    Return the original problem when logging is disabled. Otherwise create independent objective and
-    nonlinear constraint loggers. The logged constraints keep the callback layout of the problem: a
-    combined callback stays combined, and separate inequality and equality callbacks stay separate.
-    A solver therefore runs each user callback as often as on the original problem. Keep affine
-    (linear terms plus a constant) constraints as coefficient arithmetic and preserve the nonlinear
-    source tolerance.
+    The function returns the original problem when logging is disabled. Otherwise it creates
+    independent objective and nonlinear constraint loggers. The logged constraints keep the
+    callback layout of the problem: a combined callback stays combined, and separate inequality
+    and equality callbacks stay separate. A solver therefore runs each user callback as often as
+    on the original problem. The function keeps affine (linear terms plus a constant) constraints
+    as coefficient arithmetic and preserves the nonlinear source tolerance.
 
     Parameters
     ----------
@@ -624,20 +632,23 @@ def _find_feasible_initial(
 ) -> tuple[OptimizationProblem, OptimizationResult | None]:
     """Minimize the nonlinear violation when a start exceeds the configured tolerance.
 
-    Use an accepted initial row when available under the requested initial-population policy.
-    Otherwise choose the initial row with the smallest summed overall violation: positive
-    inequalities and absolute equalities of every constraint source, linear rows included
-    (:meth:`ConstraintValues.total_violation`). From that row, minimize the nonlinear positive
-    inequalities plus squared nonlinear equalities, and keep the linear constraints and integer
-    variables as hard requirements of the recovery problem. This is the phase-one formulation.
-    The initial ranking and the recovery objective therefore use distinct measures. Use
-    Sequential Least Squares Programming (SLSQP) for continuous recovery. Use SciPy differential
-    evolution for integer recovery. Both adapters pass the linear rows to SciPy as constraints.
-    Return the original constrained problem with the selected recovery point as its new start.
-    Also return the auxiliary violation problem result and its termination evidence. That result
-    tests its bound domain and the linear constraints; it does not certify the original
-    nonlinear residual constraints. The caller continues from the returned point even when
-    recovery stops without finding feasibility.
+    The function uses an accepted initial row when available under the requested
+    initial-population policy. Otherwise it chooses the initial row with the smallest summed
+    overall violation: positive inequalities and absolute equalities of every constraint source,
+    linear rows included (:meth:`ConstraintValues.total_violation`). From that row, it minimizes
+    the nonlinear positive inequalities plus squared nonlinear equalities. It keeps the linear
+    constraints and integer variables as hard requirements of the recovery problem. This is the
+    phase-one formulation. The initial ranking and the recovery objective therefore use distinct
+    measures.
+
+    Continuous recovery uses Sequential Least Squares Programming (SLSQP). Integer recovery uses
+    SciPy differential evolution. Both adapters pass the linear rows to SciPy as constraints.
+
+    The function returns the original constrained problem with the selected recovery point as its
+    new start. It also returns the auxiliary violation problem result and its termination
+    evidence. That result tests its bound domain and the linear constraints; it does not certify
+    the original nonlinear residual constraints. The caller continues from the returned point
+    even when recovery stops without finding feasibility.
 
     Parameters
     ----------
@@ -732,20 +743,21 @@ def _return_best_feasible(
 ) -> OptimizationResult:
     """Select the best feasible design among the start, retained history, and final result.
 
-    Compare the scalar objectives of these candidates and check their constraints and domain.
-    A candidate is feasible when its residuals meet their tolerances and it lies in the problem
-    domain: inside the bounds, with integer values for the declared integer variables.
-    Choose a feasible candidate when it improves the result or replaces an infeasible result.
-    The final design counts as infeasible when it violates either rule, for example a sampling
-    sweep point outside the bounds. Evaluate the candidate constraints in one batch. Reuse those
-    residuals for the final-design check and for the residual record of a selected design.
+    The function compares the scalar objectives of these candidates and checks their constraints
+    and domain. A candidate is feasible when its residuals meet their tolerances and it lies in
+    the problem domain: inside the bounds, with integer values for the declared integer
+    variables. The function chooses a feasible candidate when it improves the result or replaces
+    an infeasible result. The final design counts as infeasible when it violates either rule, for
+    example a sampling sweep point outside the bounds. The function evaluates the candidate
+    constraints in one batch. It reuses those residuals for the final-design check and for the
+    residual record of a selected design.
 
     A selected design gets status BEST_FEASIBLE_SELECTED and success False. The solver did not
     stop at that design, so its termination is not a convergence certificate for it.
     ``solver_status`` keeps the termination of the solver run, for example INFEASIBLE when the
-    solver converged to a design that violates the constraints. This separation keeps the
-    backend output apart from the returned-design status. A result without selection keeps its
-    status, success, and solver status.
+    solver converged to a design that violates the constraints. This separation keeps the backend
+    output apart from the returned-design status. A result without selection keeps its status,
+    success, and solver status.
 
     Evaluation logs are observations: they add no candidate and no callback call.
     Thus a logged run returns the same design, objective, and counts as an unlogged run.
@@ -815,7 +827,7 @@ def _return_best_feasible(
 def _sum_available_counts(left: int | None, right: int | None) -> int | None:
     """Combine sequential work counts while preserving unavailable evidence.
 
-    Add two known work counts, or return None if either count is unavailable.
+    The function adds two known work counts, or returns None if either count is unavailable.
     Missing evidence must not become a numeric estimate for the combined phases.
 
     Parameters

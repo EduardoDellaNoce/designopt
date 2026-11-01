@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Validate domain constraints that Python type hints do not describe.
 
 Type hints annotate expected Python value types; they do not enforce array contents or shapes.
@@ -7,11 +10,9 @@ partitions, and design boxes. They report malformed input without raising conver
 checks enforce numeric domains and shape relationships before callers use the data.
 
 ``validate_integer`` checks one integer control value, such as a count, a work limit, or a
-seed. The DesignOpt packages call it instead of keeping private copies of this rule: a value of
-the wrong type raises ``TypeError``, and an integer below its minimum raises ``ValueError``.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+seed. The DesignOpt packages call it instead of keeping private copies of this rule. A value
+of the wrong type raises ``TypeError``, and an integer below its minimum raises
+``ValueError``.
 """
 
 from __future__ import annotations
@@ -69,7 +70,8 @@ def validate_integer(value: object, name: str, *, minimum: int | None = None) ->
 
     A Python ``int`` or a NumPy integer scalar of at least ``minimum`` is valid. The function
     returns the value as a built-in ``int``, so later arithmetic and stored records do not depend
-    on a NumPy integer width. Use it for counts, work limits, retention limits, and seeds.
+    on a NumPy integer width. Callers use it for counts, work limits, retention limits, and
+    seeds.
 
     Parameters
     ----------

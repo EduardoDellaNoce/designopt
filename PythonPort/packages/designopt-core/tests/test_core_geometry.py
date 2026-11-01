@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check boxes, convex hulls, ellipsoids, and their membership classifications.
 
 Classification returns a Boolean label and a signed score for each point. A nonpositive score
 marks a point inside or on the boundary. Literal vertices and semi-axes give the expected
 values.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check optimization of mapped quantities of interest and requirement performance scores.
 
 Controlled solvers use literal candidate sequences with known best designs.
@@ -6,8 +9,7 @@ Inactive negative infinity is satisfied evidence. Positive infinity rejects a ro
 Objective and constraint consumers share the latest response without retaining response history.
 Only an identical request reuses that response; noisy mode never reuses it.
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -79,7 +81,7 @@ def _sequence_solver(problem: OptimizationProblem, **options: object) -> Optimiz
 def test_performance_only_core_mapping_optimizes_through_point_public_api() -> None:
     """A mapping with no physical-feasibility outputs supports a performance-only objective.
 
-    Regression: Performance-only core mappings must optimize without a physical response channel.
+    Regression: Performance-only mappings must optimize without physical feasibility measures.
 
     No explicit inputs.
 
@@ -126,10 +128,16 @@ def test_response_method_may_return_a_bare_performance_array() -> None:
     The sampled shifted square has its minimum at 0.25; omitted physical responses normalize
     to zero columns.
 
-    A missing physical channel has zero columns and retains the performance sample count.
+    Absent physical feasibility measures have zero columns and keep the performance sample count.
     """
 
     class ArrayMapping:
+        """Supply raw shifted-square performance without a response wrapper.
+
+        No constructor inputs. The response method accepts real design rows and returns
+        one performance column. This fixture protects bare-array response support.
+        """
+
         def response(self, samples: FloatArray) -> FloatArray:
             """Return a single shifted-square performance column with no wrapper record.
 
@@ -239,6 +247,12 @@ def test_quantity_workflow_rejects_a_deficit_response() -> None:
     """
 
     class DeficitMapping:
+        """Supply a deficit record where the quantity workflow requires raw measures.
+
+        No constructor inputs. The response method returns a DesignEvaluation record
+        for the supplied design rows. This fixture protects rejection of the wrong response type.
+        """
+
         def response(self, samples: FloatArray) -> DesignEvaluation:
             """Return a deficit record to exercise the raw-measure consumer's type boundary.
 
@@ -255,8 +269,8 @@ def test_quantity_workflow_rejects_a_deficit_response() -> None:
 
             Notes
             -----
-            The first coordinate supplies a performance deficit, and the physical deficit channel
-            has zero columns.
+            The first coordinate supplies a performance deficit.
+            Physical feasibility deficits have zero columns.
             """
             return DesignEvaluation(samples[:, :1], np.empty((len(samples), 0)))
 
@@ -291,6 +305,12 @@ def test_quantities_of_interest_restores_fixed_variables_in_batch_mapping() -> N
     """
 
     class Mapping:
+        """Record full design batches to check fixed-coordinate reconstruction.
+
+        No constructor inputs. The class retains copied batches in samples. The response method
+        returns the second design coordinate without physical feasibility measures.
+        """
+
         def __init__(self) -> None:
             """Create an empty local log of full model design batches.
 
@@ -323,8 +343,8 @@ def test_quantities_of_interest_restores_fixed_variables_in_batch_mapping() -> N
 
             Notes
             -----
-            The first coordinate is fixed by the workflow; the physical response channel is empty
-            and metadata is absent.
+            The workflow fixes the first coordinate.
+            Physical feasibility measures and response metadata are absent.
             """
             self.samples.append(samples.copy())
             return samples[:, [1]], np.empty((samples.shape[0], 0)), None
@@ -574,7 +594,7 @@ def test_exact_last_response_cache_remains_independent_of_no_retention() -> None
         return samples**2
 
     def solver(problem: OptimizationProblem, **options: object) -> OptimizationResult:
-        """Consume both mapped channels for the same candidate.
+        """Consume both mapped callbacks for the same candidate.
 
         Parameters
         ----------
@@ -1123,6 +1143,12 @@ def test_performance_score_uses_physical_deficits_as_constraints() -> None:
     """
 
     class Evaluator:
+        """Provide competing score and physical-deficit columns for one variable.
+
+        No constructor inputs. The evaluate method returns score -x - 1 and physical
+        deficit x - 0.75. This fixture protects physical-deficit constraint enforcement.
+        """
+
         def evaluate(self, samples: FloatArray) -> tuple[FloatArray, FloatArray, None]:
             """Return performance deficit -x - 1 and physical deficit x - 0.75.
 
@@ -1334,6 +1360,12 @@ def test_performance_score_forwards_score_options_to_deficit_to_label_score() ->
     """
 
     class Evaluator:
+        """Provide positive performance deficits that require the bad-score callback.
+
+        No constructor inputs. The evaluate method returns (x - 0.5)**2 + 0.1 and
+        physical deficit x - 0.75. This fixture protects score-option forwarding.
+        """
+
         def evaluate(self, samples: FloatArray) -> tuple[FloatArray, FloatArray, None]:
             """Return positive shifted-square performance deficits and the physical limit x <= 0.75.
 
@@ -1423,7 +1455,7 @@ def test_initial_all_rejected_score_batch_needs_no_score_reduction(
     """
 
     def model(points: FloatArray) -> tuple[FloatArray, FloatArray]:
-        """Supply rejection through either response group.
+        """Supply rejection through either performance or physical feasibility measures.
 
         Parameters
         ----------
@@ -1437,8 +1469,8 @@ def test_initial_all_rejected_score_batch_needs_no_score_reduction(
 
         Notes
         -----
-        A captured boolean selects which response group contains positive infinity. Either group
-        rejects the complete model row.
+        A captured boolean selects whether performance or physical feasibility measures contain
+        positive infinity. Either occurrence rejects the complete model row.
         """
         failed = np.full((len(points), 1), np.inf)
         usable = np.zeros((len(points), 1))
@@ -1463,8 +1495,8 @@ def test_initial_all_rejected_score_batch_needs_no_score_reduction(
 
             Notes
             -----
-            Both raw response groups keep their submitted row count; positive infinity is retained
-            as rejection rather than scored.
+            The raw performance and physical feasibility measures keep their submitted row count;
+            positive infinity is retained as rejection rather than scored.
             """
             performance, physical = model(points)
             return SimpleNamespace(
@@ -1536,6 +1568,12 @@ def test_performance_score_rejects_an_evaluator_that_returns_measures() -> None:
     """
 
     class MeasureEvaluator:
+        """Return raw measures where the score workflow requires signed deficits.
+
+        No constructor inputs. The evaluate method returns a MappingResult record
+        for up to two design rows. This fixture protects response-type rejection.
+        """
+
         def evaluate(self, samples: FloatArray) -> MappingResult:
             """Return raw measure rows five and six where signed deficits are required.
 
@@ -1694,6 +1732,13 @@ def test_performance_workflow_keeps_inactive_physical_evidence(inactive_only: bo
     """
 
     class Evaluator:
+        """Provide inactive physical requirements and an optional finite constraint.
+
+        No constructor inputs. The class reads inactive_only from the enclosing test. The
+        evaluate method returns score -x, an inactive negative-infinity column, and
+        optionally x - 0.5.
+        """
+
         def evaluate(self, points: FloatArray) -> tuple[FloatArray, FloatArray]:
             """Return score deficit -x and inactive physical evidence with an optional active limit.
 
@@ -1754,10 +1799,15 @@ def test_small_positive_physical_deficit_fails_final_qualification() -> None:
     -----
     Requirement satisfaction is deficit <= 0, so the selected design is reported infeasible
     with the qualification status FINAL_FEASIBILITY_FAILED.
-    ``FinalFeasibilityFailed``).
     """
 
     class Evaluator:
+        """Provide a physical deficit below solver tolerance but above the physical limit.
+
+        No constructor inputs. The evaluate method returns performance -1 and physical
+        deficit 5e-7 per design row. This fixture protects the final physical qualification rule.
+        """
+
         def evaluate(self, points: FloatArray) -> tuple[FloatArray, FloatArray, None]:
             """Return satisfied performance and a physical deficit of 5e-7 for every design.
 
@@ -2147,12 +2197,12 @@ def test_noisy_pareto_mode_qualifies_the_archive_with_one_fresh_observation() ->
     Notes
     -----
     A first run counts the mapping calls of the seeded search, N. A second run repeats the
-    same requests and changes only call N, the fresh archive observation: it adds 10 to the
-    first objective column and violates the inequality ``physical <= 0`` in the first
+    same requests and changes only call N, the fresh archive observation. This call adds 10
+    to the first objective column and violates the inequality ``physical <= 0`` in the first
     archive row. The search path is therefore identical. The returned objective rows are the
     fresh rows, and ``final_feasible`` marks only the first row as failed. The failed row
     withdraws success and feasibility with FINAL_FEASIBILITY_FAILED. The ``solver_status``
-    ``Feasible=false``, and ``solver_status`` keeps the loop termination.
+    keeps the loop termination.
     """
     calls = [0]
     final_call = [0]
@@ -2249,7 +2299,7 @@ def test_failed_noisy_threshold_recheck_reports_final_objective_threshold_failed
     -----
     Each model call returns its call index. Sampling observes the objective 0, below the
     threshold 0.5, and its constraint request observes call 1. The fresh final observation
-    has the objective 2, above the threshold. The status then names the failed recheck, as
+    has the objective 2, above the threshold. The status then names the failed recheck.
     The design stays feasible, and
     ``solver_status`` keeps the threshold stop of the sampling run.
     """

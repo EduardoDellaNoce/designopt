@@ -1,6 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Fit and predict total-degree polynomial response models.
 
-Enumerate only retained exponent combinations and evaluate their monomial features.
+The module enumerates only retained exponent combinations and evaluates their monomial
+features.
 An enumeration budget bounds the number of basis terms. A byte budget bounds the
 estimated model-owned feature arrays of each fit and prediction. Features use fixed-size
 tiles. This module depends on core arrays and shared model interfaces.
@@ -9,9 +13,6 @@ A monomial multiplies variables raised to nonnegative integer powers. Total degr
 the sum of those powers.
 A basis is the set of monomials used by the fitted model. Tiles are small blocks of
 temporary feature calculations.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -86,6 +87,11 @@ def _require_feature_byte_budget(
         Positive basis term count, including the constant term.
     maximum_feature_bytes : int
         Validated positive byte budget.
+
+    Returns
+    -------
+    None
+        No return value.
 
     Raises
     ------
@@ -186,8 +192,9 @@ def polynomial_exponents(
 
     Notes
     -----
-    Enumerate nonnegative integer compositions for each total degree. This visits
-    retained monomials directly instead of a larger Cartesian grid with rejected terms.
+    The function enumerates nonnegative integer compositions for each total degree. This
+    visits retained monomials directly instead of a larger Cartesian grid with rejected
+    terms.
 
     A monomial multiplies coordinates raised to integer powers. Total degree is the sum
     of those powers.
@@ -255,11 +262,11 @@ def polynomial_features(
 
     Notes
     -----
-    Raise each input coordinate to its monomial exponent and multiply across dimensions.
-    Tile feature calculations so each temporary power tile holds at most 2,097,152 values.
-    Tiling does not change any feature value, because each value is the same product
-    over dimensions in the same order. The returned matrix stores
-    ``8 * n_samples * n_terms`` bytes.
+    The function raises each input coordinate to its monomial exponent and multiplies
+    across dimensions. It tiles feature calculations so each temporary power tile holds
+    at most 2,097,152 values. Tiling does not change any feature value, because each
+    value is the same product over dimensions in the same order. The returned matrix
+    stores ``8 * n_samples * n_terms`` bytes.
 
     A monomial multiplies coordinates raised to the powers in one exponent row.
     Each feature column evaluates one monomial. A tile is a small block calculated with
@@ -356,11 +363,13 @@ class PolynomialSurrogate:
     about 800 MB of features. The byte budget therefore checks a row-dependent estimate
     before allocation. A request above the budget raises a ``ValueError`` that names
     ``maximum_feature_bytes``, instead of a :class:`MemoryError` or swapping after part
-    of the work. With the default budget, a quadratic basis in two variables (6 terms)
-    accepts up to about 6.1 million rows per call. A candidate pool of 1,000,000 rows, the
-    default of the samplers up to 15 variables, passes only for a basis of at most 34
-    terms, for example a quadratic in six variables (28 terms). Split a larger query into
-    row batches, or raise the budget explicitly.
+    of the work.
+
+    With the default budget, a quadratic basis in two variables (6 terms) accepts up to
+    about 6.1 million rows per call. A candidate pool of 1,000,000 rows passes only for a
+    basis of at most 34 terms, for example a quadratic in six variables (28 terms). The
+    samplers use this pool size by default for up to 15 variables. Split a larger query
+    into row batches, or raise the budget explicitly.
 
     When the basis has a nonconstant term, the estimate is at least the size of the
     feature matrix, ``8 * n_rows * n_terms`` bytes, plus the size of the exponent matrix,
@@ -380,6 +389,21 @@ class PolynomialSurrogate:
     coefficients: FloatArray | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
+        """Validate polynomial degree and feature-expansion budgets.
+
+        No call-time inputs.
+
+        The method reads ``degree``, ``maximum_terms``, and ``maximum_feature_bytes``.
+        Degree is a nonnegative integer; term and byte budgets are positive integers.
+        The method normalizes them through the shared integer validator. Actual expansion
+        size depends on the training dimension and is checked when the polynomial basis
+        is built.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         self.degree = validate_integer(self.degree, "degree", minimum=0)
         self.maximum_terms = validate_integer(self.maximum_terms, "maximum_terms", minimum=1)
         self.maximum_feature_bytes = validate_integer(
@@ -404,17 +428,17 @@ class PolynomialSurrogate:
         Raises
         ------
         ValueError
-            If no training row is finite, the basis exceeds ``maximum_terms``, the
+            If no training row is finite. If the basis exceeds ``maximum_terms``. If the
             estimated feature arrays of the finite training rows exceed
-            ``maximum_feature_bytes``, or a monomial feature overflows float64
+            ``maximum_feature_bytes``. If a monomial feature overflows float64
             (``"polynomial features overflow float64; ..."``).
 
         Notes
         -----
-        Construct the total-degree monomial basis and solve multi-output least squares
-        for its coefficients. Check the term budget first and the byte budget second,
-        both before the exponent enumeration and the feature allocation.
-        Reject an overflowing feature before the least-squares solve.
+        The method constructs the total-degree monomial basis and solves multi-output
+        least squares for its coefficients. It checks the term budget first and the byte
+        budget second, both before the exponent enumeration and the feature allocation.
+        It rejects an overflowing feature before the least-squares solve.
 
         A monomial multiplies coordinates raised to integer powers. Total degree is the
         sum of those powers.
@@ -449,9 +473,9 @@ class PolynomialSurrogate:
         Raises
         ------
         ValueError
-            If no new row is finite, the new data widths differ from the fitted widths, the
-            basis exceeds ``maximum_terms``, or the estimated feature arrays of all retained
-            rows exceed ``maximum_feature_bytes``.
+            If no new row is finite. If the new data widths differ from the fitted
+            widths. If the basis exceeds ``maximum_terms``. If the estimated feature
+            arrays of all retained rows exceed ``maximum_feature_bytes``.
         """
         x, y = _appended_training_matrices(
             design_samples, measures, self.design_samples, self.measures
@@ -476,19 +500,17 @@ class PolynomialSurrogate:
         RuntimeError
             If the model has not been fitted.
         ValueError
-            If the queries are not finite, their width differs from the fitted width, the
-            estimated feature arrays of the query rows exceed ``maximum_feature_bytes``, a
-            monomial feature overflows float64 (``"polynomial features overflow float64;
-            ..."``), or the product of finite features and coefficients overflows
-            (``"prediction mean is not finite: ..."``).
+            If the queries are not finite. If their width differs from the fitted width.
+            If the estimated feature arrays of the query rows exceed
+            ``maximum_feature_bytes``. If a monomial feature overflows float64
+            (``"polynomial features overflow float64; ..."``). If the product of finite
+            features and coefficients overflows (``"prediction mean is not finite: ..."``).
 
         Notes
         -----
         The byte check covers this whole call before the features are allocated. Split a
-        larger query into row batches when it exceeds the budget. A feature overflow and a
-        prediction overflow each raise an owned ``ValueError``. NumPy overflow warnings are
-        suppressed, so the owned error is the only
-        signal.
+        larger query into row batches when it exceeds the budget. NumPy overflow warnings
+        are suppressed, so the owned error is the only signal.
         """
         if self.coefficients is None or self.exponents is None or self.design_samples is None:
             raise RuntimeError("the surrogate has not been fitted")

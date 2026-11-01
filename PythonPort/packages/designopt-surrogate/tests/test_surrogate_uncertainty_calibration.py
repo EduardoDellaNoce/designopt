@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test classification-error calibration evidence and unavailable error thresholds.
 
 Controlled coordinate predictions define exact classification labels and error margins.
@@ -6,9 +9,6 @@ Observe evaluated designs, returned coverage, and score thresholds under indepen
 Score stratification samples across ordered predicted-score ranks. It does not assume
 classification errors change monotonically with rank. A missing threshold means no error
 boundary was observed; it does not establish reliability for unchecked predictions.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -473,7 +473,7 @@ def test_score_search_records_checked_multioutput_classifications() -> None:
 def test_score_search_retains_infinite_selected_truth_and_metadata(
     measure_choice: str, lower: float, upper: float
 ) -> None:
-    """Calibration labels selected infinite truth and retains mapping channels and evidence.
+    """Calibration labels selected infinite truth and retains mapping measures and evidence.
 
     Parameters
     ----------
@@ -493,7 +493,7 @@ def test_score_search_retains_infinite_selected_truth_and_metadata(
     -----
     Truth is negative infinity for nonpositive designs and positive infinity otherwise. A finite
     lower limit rejects negative infinity. Disabled limits still reject positive infinity. The
-    unselected two-column channel does not determine these labels.
+    unselected two-column measures does not determine these labels.
 
     Regression: Prevent selected infinite truth from losing engineering labels or unselected
     mapping evidence.
@@ -555,7 +555,7 @@ def test_score_search_retains_infinite_selected_truth_and_metadata(
     assert selected is not None and selected.shape == (3, 1)
     assert other is not None and other.shape == (3, 2)
     assert np.isinf(selected).all()
-    assert record.mapping_metadata["evaluated_rows"] == record.evaluated_samples.shape[0]
+    assert record.response_metadata["evaluated_rows"] == record.evaluated_samples.shape[0]
 
 
 def test_uncertainty_search_checks_box_before_expensive_work() -> None:
@@ -640,6 +640,8 @@ def test_uncertainty_search_query_boundary_precedes_expensive_evaluation() -> No
     """
 
     class MalformedPredictor(CoordinatePrediction):
+        """Return one fixed scalar prediction to test calibration batch-row validation."""
+
         def predict(self, designs: np.ndarray) -> Prediction:
             """Return a deliberately undersized finite prediction matrix.
 

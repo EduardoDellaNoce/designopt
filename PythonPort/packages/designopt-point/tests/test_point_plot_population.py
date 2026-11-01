@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check population progress and algorithm stage plots against recorded population evidence.
 
 Literal traces distinguish donors, trials, offspring, survivors, and swarm velocities.
 Caller-supplied artist identifiers expose the public coordinate data of each stage series.
 Sparse traces keep their own starting populations and retained iteration numbers.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -378,7 +378,7 @@ def test_population_fallback_styles_identify_both_populations_and_history(dimens
     -----
     One-variable plots separate initial and final populations onto rows zero and one.
     Higher-dimensional plots project the first two coordinates. The no-record progress
-    fallback keeps styles attached to these distinct channels.
+    fallback keeps styles attached to these distinct algorithm stages.
     """
     problem = OptimizationProblem.from_bounds(
         lambda points: np.sum(points**2, axis=1),

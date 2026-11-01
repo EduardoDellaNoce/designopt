@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check steepest descent, conjugate gradient, quasi-Newton, and modified Newton methods.
 
 An anisotropic quadratic separates the gradient direction from the curvature-scaled Newton step.
@@ -7,8 +10,7 @@ Status values must distinguish a stationary result from stalled or rejected prog
 Each record shows when an uphill method direction was replaced by the negative gradient, and
 modified Newton records show the identity shift that repairs indefinite curvature.
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from collections.abc import Callable
@@ -446,10 +448,10 @@ def test_conjugate_gradient_restarts_when_the_blocked_set_changes() -> None:
 
     Notes
     -----
-    For f = (x + 1)**2 + y**2 / 2 from (1, 1) in [0, 3] x [-3, 3], the first quarter step
-    moves (1, 1) along -(4, 1) to the bound x = 0. There x is blocked, the previous
-    direction is not conjugate on the free y axis, and the second direction is -pg = (0,
-    -0.75).
+    The problem minimizes f = (x + 1)**2 + y**2 / 2 from (1, 1) in [0, 3] x [-3, 3].
+    The first quarter step moves (1, 1) along -(4, 1) to the bound x = 0. There x is
+    blocked, and the previous direction is not conjugate on the free y axis. The second
+    direction is -pg = (0, -0.75).
     """
     problem = OptimizationProblem.from_bounds(
         lambda points: (points[:, 0] + 1.0) ** 2 + 0.5 * points[:, 1] ** 2,

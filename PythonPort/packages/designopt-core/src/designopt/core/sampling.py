@@ -1,7 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Generate design samples within a box using an explicit random generator.
 
 Methods include uniform, Latin-hypercube, full-factorial, and hybrid hit-and-run sampling. A
-region predicate can restrict feasible samples. Iteration budgets bound candidate work; the
+region predicate can restrict samples. Here, feasible means inside the box and accepted by
+the region predicate. Sampling evaluates no performance or physical feasibility requirements.
+Iteration budgets bound candidate work; the
 optional proposal limit and chain-step budget state hard work limits. Each
 sampling method uses its own geometric construction or random rule for moving from the current
 point to the next point.
@@ -10,9 +15,6 @@ Each random sampler requires the keyword ``rng``: a NumPy ``Generator``, an inte
 None. ``numpy.random.default_rng`` converts the value into the generator of the call. A
 Generator is used directly, an integer seed creates a new seeded generator, and None draws fresh
 operating-system entropy. No sampler uses NumPy's global generator.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -64,7 +66,21 @@ class RandomBackendOptions:
     dtype: DTypeLike = np.float64
 
     def __post_init__(self) -> None:
-        """Validate and normalize the floating-point data type used for random draws."""
+        """Normalize the floating-point data type used for random draws.
+
+        No input arguments. The method reads ``dtype`` supplied to this option record.
+
+        Returns
+        -------
+        None
+            The method stores a NumPy dtype for ``float32`` or ``float64``. Unknown dtype
+            specifications raise ``TypeError``. Other recognized dtypes raise ``ValueError``.
+
+        Notes
+        -----
+        Draw precision affects rounding and the number of random-generator values consumed.
+        This method validates the choice without drawing values or advancing a generator.
+        """
         dtype = np.dtype(self.dtype)
         if dtype not in {np.dtype(np.float32), np.dtype(np.float64)}:
             raise ValueError("random backend dtype must be float32 or float64")
@@ -90,9 +106,8 @@ class LatinHypercubeBackendOptions:
     optimization : {"random-cd", "lloyd"}, optional
         SciPy optimization method applied after the initial Latin design.
     criterion : {"none", "maximin", "correlation"}, optional
-        Quality criterion. Maximin maximizes the smallest pairwise
-        distance. Correlation minimizes the largest absolute correlation between coordinate
-        columns.
+        Quality criterion. Maximin maximizes the smallest pairwise distance. Correlation
+        minimizes the largest absolute correlation between coordinate columns.
     iterations : int, default=1
         Number of independently randomized Latin designs considered per batch.
 
@@ -106,12 +121,12 @@ class LatinHypercubeBackendOptions:
 
     Notes
     -----
-    ``maximin`` and ``correlation`` select SciPy's
-    ``random-cd`` optimization, which reduces uneven coverage through randomized coordinate
-    descent; candidates are then ranked by the requested quality. ``none`` disables
-    post-optimization. Random-CD preserves one point per stratum in each coordinate. Lloyd
-    improves spacing but can lose the Latin stratum property; rejection also removes that
-    guarantee. Defaults use one scrambled design without optimization.
+    ``maximin`` and ``correlation`` select SciPy's ``random-cd`` optimization. This
+    optimization reduces uneven coverage through randomized coordinate descent, and candidates
+    are then ranked by the requested quality. ``none`` disables post-optimization. Random-CD
+    preserves one point per stratum in each coordinate. Lloyd improves spacing but can lose
+    the Latin stratum property; rejection also removes that guarantee. Defaults use one
+    scrambled design without optimization.
     """
 
     scramble: bool = True
@@ -121,7 +136,24 @@ class LatinHypercubeBackendOptions:
     iterations: int = 1
 
     def __post_init__(self) -> None:
-        """Validate SciPy and quality-criterion Latin-hypercube controls."""
+        """Validate SciPy and quality-criterion Latin-hypercube controls.
+
+        No input arguments. The method reads ``scramble``, ``strength``, ``optimization``,
+        ``criterion``, and ``iterations`` from this option record.
+
+        Returns
+        -------
+        None
+            The method keeps accepted controls and stores ``iterations`` as a positive built-in
+            integer. Invalid types or values raise the errors in
+            :class:`LatinHypercubeBackendOptions`.
+
+        Notes
+        -----
+        Strength is one or two. Optimization is absent, ``random-cd``, or ``lloyd``.
+        Criterion is absent, ``none``, ``maximin``, or ``correlation``. Sample-count restrictions
+        and the quality tradeoffs apply when sampling, not during this validation.
+        """
         if not isinstance(self.scramble, bool):
             raise TypeError("scramble must be bool")
         if self.strength not in {1, 2} or isinstance(self.strength, bool):
@@ -138,12 +170,14 @@ class LatinHypercubeBackendOptions:
     def resolved_optimization(self) -> Literal["random-cd", "lloyd"] | None:
         """Return the SciPy optimization selected through either supported option form.
 
+        No input arguments.
+
         Returns
         -------
         {"random-cd", "lloyd"} or None
             Explicit ``optimization`` when supplied, because it takes precedence. Otherwise
-            ``"random-cd"`` for the criteria ``"maximin"`` and
-            ``"correlation"``, and ``None`` for ``"none"`` or an absent criterion.
+            ``"random-cd"`` for the criteria ``"maximin"`` and ``"correlation"``, and ``None``
+            for ``"none"`` or an absent criterion.
         """
 
         if self.optimization is not None:
@@ -189,9 +223,9 @@ def copy_generator(generator: np.random.Generator) -> np.random.Generator:
 
     - A ``SeedSequence``. ``default_rng`` and every bit-generator constructor that takes a
       seed create one. The function copies its entropy, spawn key, pool size, and spawn
-      count into a new ``SeedSequence``. The entropy is copied as well, because a list or
-      array entropy is mutable; a shared entropy would let a change to the copy alter the
-      child streams of ``generator``.
+      count into a new ``SeedSequence``. It also copies the entropy object itself, because a
+      list or array entropy is mutable. A shared entropy would let a change to the copy alter
+      the child streams of ``generator``.
     - No seed sequence, for a Philox generator built with an explicit key, such as
       ``Generator(Philox(key=42))``. The new Philox gets a placeholder key, which the copied
       bit state replaces.
@@ -255,10 +289,10 @@ def random_sample(
 ) -> FloatArray:
     """Draw uniform samples from a box and optionally reject samples outside the requested region.
 
-    Each candidate uses independent unit coordinates mapped into the box. Reject rows where the
-    supplied region function returns false. Drawing candidates and retaining accepted rows is
-    rejection sampling. The iteration limit bounds the candidate batches, and the optional
-    proposal limit bounds the candidate rows exactly.
+    Each candidate uses independent unit coordinates mapped into the box. The function rejects
+    rows where the supplied region function returns false. Drawing candidates and retaining
+    accepted rows is rejection sampling. The iteration limit bounds the candidate batches, and
+    the optional proposal limit bounds the candidate rows exactly.
 
     Parameters
     ----------
@@ -291,16 +325,17 @@ def random_sample(
     Raises
     ------
     TypeError
-        If ``design_box`` is not a :class:`Box`, ``n_sample``, ``max_iterations``, or
-        ``max_proposals`` is not an integer, or ``backend_options`` has an unsupported type.
+        If ``design_box`` is not a :class:`Box`, or ``n_sample``, ``max_iterations``, or
+        ``max_proposals`` is not an integer. Also if ``backend_options`` has an unsupported
+        type.
     ValueError
-        If the box has no dimension, ``n_sample`` or ``max_proposals`` is negative,
-        ``max_iterations`` is below one, a backend option is unknown or invalid, or the
+        If the box has no dimension, or ``n_sample`` or ``max_proposals`` is negative. Also if
+        ``max_iterations`` is below one or a backend option is unknown or invalid. Also if the
         criterion does not return one Boolean per in-box candidate.
     RuntimeError
         If rejection sampling cannot collect the requested count within the maximum number
-        of candidate batches (message ``maximum iterations reached``), or within the proposal
-        limit (message ``proposal limit reached``).
+        of candidate batches (message ``maximum iterations reached``). Also if it cannot do so
+        within the proposal limit (message ``proposal limit reached``).
 
     Notes
     -----
@@ -399,6 +434,7 @@ def latin_hypercube_sample(
         Override the number of independent Latin designs ranked per batch.
     backend_options : LatinHypercubeBackendOptions or mapping, optional
         Option object or dictionary supplying defaults for SciPy and quality-criterion
+        controls.
 
     Returns
     -------
@@ -408,14 +444,14 @@ def latin_hypercube_sample(
     Raises
     ------
     TypeError
-        If ``design_box`` is not a :class:`Box`, ``n_sample``, ``max_iterations``, or
-        ``max_proposals`` is not an integer, or a Latin-hypercube option has an unsupported
-        type.
+        If ``design_box`` is not a :class:`Box`, or ``n_sample``, ``max_iterations``, or
+        ``max_proposals`` is not an integer. Also if a Latin-hypercube option has an
+        unsupported type.
     ValueError
-        If the box has no dimension, ``n_sample`` or ``max_proposals`` is negative,
-        ``max_iterations`` is below one, a Latin-hypercube option is unknown or invalid, or
-        the criterion does not return one Boolean per in-box candidate. SciPy also raises it
-        when a strength-two design does not accept the row count of a batch.
+        If the box has no dimension, or ``n_sample`` or ``max_proposals`` is negative. Also if
+        ``max_iterations`` is below one or a Latin-hypercube option is unknown or invalid.
+        Also if the criterion does not return one Boolean per in-box candidate. SciPy also
+        raises it when a strength-two design does not accept the row count of a batch.
     RuntimeError
         If the requested feasible count is not reached within ``max_iterations`` batches
         (message ``maximum iterations reached``), or within the proposal limit (message
@@ -423,14 +459,13 @@ def latin_hypercube_sample(
 
     Notes
     -----
-    SciPy's scrambling, orthogonal-array strength, and post-optimization settings shape each
-    Latin hypercube. Fixed dimensions,
-    with equal bounds, stay at their bound; only free dimensions receive Latin strata.
+    Fixed dimensions, with equal bounds, stay at their bound. Only free dimensions receive
+    Latin strata.
 
     Each batch draws ``min(n_sample, max_proposals - proposed)`` rows, where ``proposed``
     counts the rows of the earlier batches. ``max_proposals`` therefore bounds the
-    region-criterion evaluations exactly. Each batch is its own Latin hypercube, so the strata of a
-    smaller last batch are wider than those of a full batch.
+    region-criterion evaluations exactly. Each batch is its own Latin hypercube, so the strata
+    of a smaller last batch are wider than those of a full batch.
 
     SciPy does not draw Latin-hypercube values from ``rng`` itself. Each sampler spawns a
     child generator from the seed sequence of ``rng`` and draws from that child. A seed
@@ -514,8 +549,8 @@ def _best_latin_hypercube(
     Returns
     -------
     numpy.ndarray
-        Unit-coordinate design with shape ``(number_samples, dimension)``. Keep the first
-        design when qualities tie or no ranking criterion is active.
+        Unit-coordinate design with shape ``(number_samples, dimension)``. The function keeps
+        the first design when qualities tie or no ranking criterion is active.
 
     Notes
     -----
@@ -564,13 +599,13 @@ def _latin_hypercube_quality(
     -------
     float
         Minimum pairwise Euclidean distance for maximin, or negative maximum absolute
-        column correlation. Return zero when no meaningful comparison is available.
+        column correlation. The score is zero when no meaningful comparison is available.
 
     Notes
     -----
     Maximin uses the smallest pairwise distance, favoring separated samples. Correlation negates
     the largest absolute coordinate-column correlation, favoring weaker correlation. If the
-    criterion has no meaningful comparison, return zero.
+    criterion has no meaningful comparison, the score is zero.
     """
 
     if criterion == "maximin" and samples.shape[0] > 1:
@@ -620,11 +655,10 @@ def full_factorial_sample(
 
     Notes
     -----
-    The first design variable changes fastest, as in an ``ij``-indexed grid followed by
-    column-major flattening: finish each column before starting the next column. An integer
-    binary search finds the level count ``n_levels`` with ``n_levels**dimension == n_sample``,
-    so no floating-point root can round to a wrong level count. A single level lies at the
-    box center.
+    The first design variable changes fastest. It cycles through all its levels before the
+    second design variable advances by one level. An integer binary search finds the level
+    count ``n_levels`` with ``n_levels**dimension == n_sample``, so no floating-point root can
+    round to a wrong level count. A single level lies at the box center.
     """
 
     _validate_box_dimension(design_box)
@@ -703,11 +737,12 @@ class HitAndRunOptions(ImmutableArrayRecord):
     Raises
     ------
     ValueError
-        If a count is not a positive integer (``burn_in_steps`` may be zero), ``max_steps``
-        is neither a nonnegative integer nor None, a probability or acceptance ratio lies
-        outside its interval, the radius factors are not positive with
-        ``minimum <= initial <= maximum``, the radius update factor does not exceed one, a
-        switch is not Boolean, or a search or thinning control is invalid.
+        If a count is not a positive integer (``burn_in_steps`` may be zero). Also if
+        ``max_steps`` is neither a nonnegative integer nor None. Also if a probability or
+        acceptance ratio lies outside its interval. Also if the radius factors are not
+        positive with ``minimum <= initial <= maximum``, or the radius update factor does not
+        exceed one. Also if a switch is not Boolean, or a search or thinning control is
+        invalid.
     """
 
     initial_point: FloatArray | None = None
@@ -736,7 +771,27 @@ class HitAndRunOptions(ImmutableArrayRecord):
     thinning_distance_options: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
-        """Validate sampling counts, probabilities, radius bounds, and search controls."""
+        """Validate hybrid-chain initialization, transition, and search controls.
+
+        No input arguments. The method reads the fields documented by
+        :class:`HitAndRunOptions`.
+
+        Returns
+        -------
+        None
+            The method stores a finite initial-point vector when supplied and snapshots
+            supported settings. Invalid counts, intervals, modes, switches, or option mappings
+            raise ``ValueError``. Box-dependent width and transition-budget checks occur when
+            sampling.
+
+        Notes
+        -----
+        Counts are positive integers except nonnegative ``burn_in_steps`` and optional
+        ``max_steps``. The ball-walk probability lies in ``[0, 1]``. Acceptance ratios lie in
+        ``(0, 1]``, with minimum no greater than maximum. Positive radius factors satisfy
+        ``minimum <= initial <= maximum``. The radius update factor exceeds one. These
+        controls bound or adapt work without guaranteeing independent or uniform samples.
+        """
         if self.initial_point is not None:
             object.__setattr__(
                 self, "initial_point", as_vector(self.initial_point, name="initial_point")
@@ -830,10 +885,13 @@ def point_hit_and_run_sample(
     region_criterion: RegionCriterion | None = None,
     options: HitAndRunOptions | None = None,
 ) -> FloatArray:
-    """Sample a feasible box region with a hybrid hit-and-run and adaptive ball-walk chain.
+    """Sample a box region with a hybrid hit-and-run and adaptive ball-walk chain.
 
-    Alternate bounded directional moves with local shell proposals. Acceptance-rate feedback
-    adjusts the ball radius within the configured bounds.
+    Here, feasible means inside the box and accepted by the region criterion. This sampler
+    evaluates no performance or physical feasibility requirements.
+
+    The sampler alternates bounded directional moves with local shell proposals.
+    Acceptance-rate feedback adjusts the ball radius within the configured bounds.
 
     Each transition proposes a candidate from the current point. Under a fixed proposal rule,
     this state-to-state construction is a Markov chain. Here adaptation and distance-based
@@ -867,8 +925,8 @@ def point_hit_and_run_sample(
         If ``design_box`` is not a :class:`Box`, ``n_sample`` is not an integer, or
         ``options`` is not a :class:`HitAndRunOptions`.
     ValueError
-        If the box has no dimension, ``n_sample`` is negative, ``initial_point`` has another
-        width, the criterion does not return one Boolean per in-box row, or
+        If the box has no dimension, ``n_sample`` is negative, or ``initial_point`` has another
+        width. Also if the criterion does not return one Boolean per in-box row. Also if
         ``burn_in_steps + n_sample * thinning_steps`` exceeds ``options.max_steps``. The
         budget check runs before the chain starts, so no criterion call is spent.
     RuntimeError
@@ -1225,6 +1283,11 @@ def _validate_box_dimension(design_box: Box) -> None:
     ----------
     design_box : Box
         Candidate sampling box.
+
+    Returns
+    -------
+    None
+        Return when the box has at least one coordinate. No box value is changed.
 
     Raises
     ------

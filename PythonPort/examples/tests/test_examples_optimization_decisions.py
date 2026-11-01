@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check the optimization-decision example against its known minima and its saved views.
 
 The bounded quadratic has its minimum at [0.25, -0.5]. The one-variable Forrester function
 ``(6x - 2)**2 * sin(12x - 4)`` has its global minimum near x = 0.7572.
 The optional figures come from the library's population-stage and Bayesian one-variable views.
 Each is written as a Portable Network Graphics (PNG) file and closed after saving.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

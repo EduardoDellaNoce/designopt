@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Export surrogate models, validation metrics, and active-learning entry points.
 
 Surrogate models predict expensive response measures from evaluated designs.
@@ -7,9 +10,6 @@ Importing this package imports every listed name directly. This is an eager impo
 It does not import Matplotlib. scikit-learn loads when a function first needs one of its models.
 Import plots from ``designopt.surrogate.plotting``, ``designopt.surrogate.classifier_plotting``,
 and ``designopt.surrogate.boundary_plotting``.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from designopt.surrogate.acquisition import AcquisitionOptimizationResult, CandidateSelection
@@ -18,7 +18,7 @@ from designopt.surrogate.active_learning import (
     BayesianMeasureSelection,
     BayesianUncertaintyOptions,
     BayesianUncertaintyResult,
-    gaussian_misclassification_acquisition,
+    gaussian_straddle_acquisition,
     scipy_uncertainty_optimizer,
     train_active,
     train_bayesian_uncertainty,
@@ -149,7 +149,7 @@ __all__: list[str] = [
     "default_candidate_count",
     "ensemble_tree_surrogate",
     "find_uncertainty_score",
-    "gaussian_misclassification_acquisition",
+    "gaussian_straddle_acquisition",
     "hyperparameter_search_surrogate",
     "kernel_surrogate",
     "neural_network_surrogate",

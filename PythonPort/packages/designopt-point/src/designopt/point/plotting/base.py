@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Define figure and artist options and the drawing steps that several point plots share.
 
 ``PlotOptions`` controls figure styling and saving. ``ProgressStyleOptions`` holds Matplotlib
@@ -8,8 +11,7 @@ recorded histories. Display limits never change the optimization bounds.
 A Matplotlib artist is a drawable object, such as a line, marker collection, or text label.
 Axes define a plot's coordinate system inside a figure.
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from matplotlib.container import StemContainer
 from matplotlib.contour import QuadContourSet
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.axes3d import Axes3D
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import ImmutableArrayRecord, as_float_array
 from designopt.core.io.outputs import staged_output_files
@@ -61,7 +64,7 @@ type PopulationStage = Literal[
 class ProgressStyleOptions(ImmutableArrayRecord):
     """Algorithm-specific Matplotlib artist option mappings.
 
-    Use function arguments to control plot behavior.
+    Function arguments, not these mappings, control plot behavior.
     These mappings contain Matplotlib keyword options for artist styles.
 
     A mapping is a dictionary-like collection of option names and values.
@@ -128,8 +131,8 @@ class ProgressStyleOptions(ImmutableArrayRecord):
         Dictionary-like settings for sectioning trials and other saved line-search phases.
     backtracking_point : Mapping[str, object] | None
         Dictionary-like settings for sufficient-decrease backtracking trials, including Armijo
-        records. If omitted, use sectioning_point overrides while keeping the distinct backtracking
-        category.
+        records. If omitted, the plot uses sectioning_point overrides while keeping the distinct
+        backtracking category.
     accepted_point : Mapping[str, object] | None
         Dictionary-like settings for the selected design-update step, including a zero no-motion
         fallback. The plot distinguishes criterion satisfaction from the selected fallback.
@@ -165,9 +168,11 @@ class ProgressStyleOptions(ImmutableArrayRecord):
     mutation_population_mutated : Mapping[str, object] | None
         Dictionary-like setting names and values. Mutated population.
     selection_population_not_maintained : Mapping[str, object] | None
-        Dictionary-like setting names and values. Population members discarded by survivor selection.
+        Dictionary-like setting names and values. Population members discarded by survivor
+        selection.
     selection_mutated_not_maintained : Mapping[str, object] | None
-        Dictionary-like setting names and values. Mutated candidates discarded by survivor selection.
+        Dictionary-like setting names and values. Mutated candidates discarded by survivor
+        selection.
     individual_best_position : Mapping[str, object] | None
         Dictionary-like setting names and values. Particle-swarm personal-best positions.
     global_best_position : Mapping[str, object] | None
@@ -228,8 +233,17 @@ class ProgressStyleOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Require style mappings and retain independent read-only option containers.
 
-        Validate each optional mapping before drawing uses its Matplotlib keywords.
-        Copy ordinary containers while preserving supplied Matplotlib objects and their state.
+        The method validates each optional mapping before drawing uses its Matplotlib keywords.
+        It copies ordinary containers while preserving supplied Matplotlib objects and their
+        state.
+
+        No explicit inputs. The initialized fields are documented on :class:`ProgressStyleOptions`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this ProgressStyleOptions instance in place. It
+            returns no value.
         """
         for field_name in self.__dataclass_fields__:
             value = getattr(self, field_name)
@@ -277,7 +291,7 @@ class PlotOptions(ImmutableArrayRecord):
         Destination for the saved figure; a suffix-less path is treated as a
         folder receiving the plotting function's default filename. Not
         saved when ``None``. An existing file at the destination is replaced. A failed export keeps
-        ``save_print_figure`` replaces it. A failed export keeps the previous file bytes.
+        the previous file bytes.
     close_after_saving : bool
         Whether the figure is closed immediately after being saved.
     figure_options : Mapping[str, Any] | None
@@ -332,8 +346,17 @@ class PlotOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate local styling and output controls.
 
-        Require option mappings, supported grid modes, and positive finite font sizes.
-        Protect copied containers so later caller edits do not alter this plotting policy.
+        The method requires option mappings, supported grid modes, and positive finite font
+        sizes. It protects copied containers so later caller edits do not alter this plotting
+        policy.
+
+        No explicit inputs. The initialized fields are documented on :class:`PlotOptions`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this PlotOptions instance in place. It returns no
+            value.
         """
         if not isinstance(self.close_after_saving, bool):
             raise TypeError("close_after_saving must be a boolean.")
@@ -395,13 +418,38 @@ def _savefig_keywords(options: Mapping[str, Any] | None) -> dict[str, Any]:
 def _close_new_figures_on_error[**P, T](function: Callable[P, T]) -> Callable[P, T]:
     """Release only figures allocated by a failed plotting operation.
 
-    Compare figure identifiers before and after the wrapped operation.
-    If the operation raises, close the figures it created and re-raise the exception.
+    The decorator compares figure identifiers before and after the wrapped operation.
+    If the operation raises, it closes the figures it created and re-raises the exception.
+
+    Parameters
+    ----------
+    function : Callable[P, T]
+        Plotting callable with parameter specification P and return type T.
+
+    Returns
+    -------
+    Callable[P, T]
+        Callable with the same interface. It preserves existing figures and closes newly
+        allocated figures if the call raises.
     """
 
     @wraps(function)
     def guarded(*args: P.args, **kwargs: P.kwargs) -> T:
-        """Run a plotting call with cleanup of new figures if drawing fails."""
+        """Run a plotting call with cleanup of new figures if drawing fails.
+
+        Parameters
+        ----------
+        args : P.args
+            Positional arguments forwarded unchanged to the wrapped plotting callable.
+        kwargs : P.kwargs
+            Keyword arguments forwarded unchanged to the wrapped plotting callable.
+
+        Returns
+        -------
+        T
+            Wrapped return value. The function re-raises failures after closing figures created
+            during the call.
+        """
         previous = set(plt.get_fignums())
         try:
             return function(*args, **kwargs)
@@ -417,6 +465,16 @@ def _target_axes(ax: Axes | None) -> tuple[Figure, Axes]:
     """Return the caller's axes and its figure, or a new figure with one axes.
 
     Single-view plots draw into ``ax`` when supplied. They keep artists already on it.
+
+    Parameters
+    ----------
+    ax : Axes | None
+        Existing axes, or None to allocate a figure with one axes.
+
+    Returns
+    -------
+    tuple[Figure, Axes]
+        Owning figure and target axes. Reusing axes preserves existing artists.
     """
     if ax is None:
         figure, axis = plt.subplots()
@@ -430,8 +488,21 @@ def _artist_options(
 ) -> dict[str, Any]:
     """Merge artist-specific keyword options with unchanged defaults.
 
-    Copy the defaults, then replace matching keys with caller overrides.
+    The function copies the defaults, then replaces matching keys with caller overrides.
     The original mappings are not modified.
+
+    Parameters
+    ----------
+    defaults : Mapping[str, object]
+        Default Matplotlib artist keyword values.
+    overrides : Mapping[str, object] | None
+        Replacement keyword values, or None to keep every default.
+
+    Returns
+    -------
+    dict[str, Any]
+        New merged dictionary. Its values retain Matplotlib-defined heterogeneous types and remain
+        shared.
     """
     options = dict(defaults)
     if overrides is not None:
@@ -442,8 +513,20 @@ def _artist_options(
 def _variable_names(dimension: int, names: Sequence[str] | None) -> tuple[str, ...]:
     """Resolve user labels or generate one-based (first index is 1) design-variable names.
 
-    Use the supplied labels or generate ``x_1``, ``x_2``, and later names.
-    Require one text label for each design coordinate.
+    The function uses the supplied labels or generates ``x_1``, ``x_2``, and later names.
+    It requires one text label for each design coordinate.
+
+    Parameters
+    ----------
+    dimension : int
+        Nonnegative number of design coordinates.
+    names : Sequence[str] | None
+        One text label per coordinate, or None to generate x_1, x_2, and later labels.
+
+    Returns
+    -------
+    tuple[str, ...]
+        Exactly dimension labels in coordinate order.
     """
     resolved = (
         tuple(names) if names is not None else tuple(f"x_{index + 1}" for index in range(dimension))
@@ -458,6 +541,19 @@ def _set_grid(axis: Axes, show_grid: bool | str) -> None:
 
     Boolean values directly enable or disable the grid.
     The text value ``minor`` enables minor ticks and the grid at both tick scales.
+
+    Parameters
+    ----------
+    axis : Axes
+        Axes whose grid and optional minor ticks are changed.
+    show_grid : bool | str
+        True enables the major grid; false disables it. Case-insensitive 'minor' enables both tick
+        grids.
+
+    Returns
+    -------
+    None
+        The function changes the supplied axes in place. Other text values raise ValueError.
     """
     if isinstance(show_grid, bool):
         axis.grid(show_grid)
@@ -471,8 +567,8 @@ def _set_grid(axis: Axes, show_grid: bool | str) -> None:
 def _finite_limits(lower: float, upper: float) -> tuple[float, float]:
     """Return finite padded limits, using a fallback span for constant data.
 
-    Keep unequal limits unchanged.
-    For equal limits, add a half-width of five percent of ``max(1, abs(lower))``.
+    The function keeps unequal limits unchanged.
+    For equal limits, it adds a half-width of five percent of ``max(1, abs(lower))``.
 
     Parameters
     ----------
@@ -501,8 +597,8 @@ def _design_limits(
     Two finite bounds are the display interval. An infinite bound is replaced by the history extreme
     on that side, padded by five percent of the history range. Equal limits, from a fixed bound or a
     constant history, widen by the ``_finite_limits`` span. If ``use_design_space_limits`` is false,
-    use the history range with the same widening. Grid callers clip sample points to the actual
-    domain. These limits affect the figure only.
+    the function uses the history range with the same widening. Grid callers clip sample points to
+    the actual domain. These limits affect the figure only.
 
     Parameters
     ----------
@@ -540,7 +636,23 @@ def _design_limits(
 def _set_design_axis_limits(
     axis: Axes, result: OptimizationResult, first: int, second: int
 ) -> None:
-    """Set the finite display limits of two design coordinates on the x and y axes."""
+    """Set the finite display limits of two design coordinates on the x and y axes.
+
+    Parameters
+    ----------
+    axis : Axes
+        Axes that receive the x and y limits.
+    result : OptimizationResult
+        Result providing declared bounds and retained design evidence for unbounded coordinates.
+    first, second : int
+        Zero-based design-column indices for x and y, each below the design dimension.
+
+    Returns
+    -------
+    None
+        The function applies finite display limits in place. Display limits describe the plotted
+        view, not additional optimization constraints.
+    """
     axis.set_xlim(*_design_limits(result, first))
     axis.set_ylim(*_design_limits(result, second))
 
@@ -548,11 +660,12 @@ def _set_design_axis_limits(
 def _plot_objective(result: OptimizationResult) -> Callable[[np.ndarray], object]:
     """Select the merit of the saved evaluation policy or the configured objective.
 
-    If the result records ``evaluation_options``, return its ``merit_function`` method, which
-    rebuilds the merit from that policy and the problem. Otherwise return the problem objective. A
-    merit value combines objectives into one scalar and applies the saved constraint penalty policy.
-    Later landscape evaluations can call user callbacks again without changing completed solver
-    counts. Recorded scalar histories follow the method's evaluation policy at their full designs.
+    If the result records ``evaluation_options``, the function returns its ``merit_function``
+    method, which rebuilds the merit from that policy and the problem. Otherwise it returns the
+    problem objective. A merit value combines objectives into one scalar and applies the saved
+    constraint penalty policy. Later landscape evaluations can call user callbacks again without
+    changing completed solver counts. Recorded scalar histories follow the method's evaluation
+    policy at their full designs.
 
     Parameters
     ----------
@@ -580,11 +693,12 @@ def _objective_grid(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Evaluate a scalar objective on a two-dimensional Cartesian grid.
 
-    Vary the two selected coordinates and hold all others at the initial design.
-    Use ``resolution`` positions per coordinate; at least two are required.
-    Clip grid coordinates to the actual bounds, even when display limits include padding.
-    Require one finite scalar per grid point. If evaluation is disabled, return a zero-valued grid.
-    Prefer the saved merit callback; otherwise evaluate the problem objective.
+    The function varies the two selected coordinates and holds all others at the initial design.
+    It uses ``resolution`` positions per coordinate; at least two are required.
+    It clips grid coordinates to the actual bounds, even when display limits include padding.
+    It requires one finite scalar per grid point. If evaluation is disabled, it returns a
+    zero-valued grid. It prefers the saved merit callback; otherwise it evaluates the problem
+    objective.
     Merit values combine objectives into one scalar and apply the saved constraint penalty policy.
     These later callback evaluations do not alter completed solver counts.
 
@@ -687,9 +801,9 @@ def _constraint_grids(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Evaluate inequality and equality constraints on a contour grid.
 
-    Use an explicit callback or the problem's constraint evaluator.
-    Normalize inequalities and equalities into separate matrices with one row per sample.
-    Represent an absent constraint kind with zero columns.
+    The function uses an explicit callback or the problem's constraint evaluator.
+    It normalizes inequalities and equalities into separate matrices with one row per sample.
+    It represents an absent constraint kind with zero columns.
 
     Parameters
     ----------
@@ -733,37 +847,123 @@ def _constraint_grids(
     return inequality, equality
 
 
-def _plot_constraint_boundaries(
-    axis: Axes,
-    x_grid: np.ndarray,
-    y_grid: np.ndarray,
-    residuals: tuple[np.ndarray, np.ndarray],
-    inequality_options: Mapping[str, object],
-    equality_options: Mapping[str, object],
-) -> None:
-    """Draw the zero contour of every inequality and equality residual column.
+def plot_constraint_boundaries_2d(
+    ax: Axes,
+    x_grid: ArrayLike,
+    y_grid: ArrayLike,
+    inequality_values: ArrayLike | None = None,
+    equality_values: ArrayLike | None = None,
+    *,
+    inequality_options: Mapping[str, object] | None = None,
+    equality_options: Mapping[str, object] | None = None,
+) -> tuple[tuple[QuadContourSet, ...], tuple[QuadContourSet, ...]]:
+    """Add sampled constraint boundaries to existing two-dimensional axes.
 
-    ``residuals`` holds the inequality and equality matrices from ``_constraint_grids``. Each has
-    one row per grid point. The zero level of a residual is the boundary of its feasible region on
-    this coordinate slice.
+    The function returns one zero-contour handle per constraint, with separate inequality and
+    equality tuples.
+    Existing axes content remains. Default inequality boundaries are red; equality boundaries
+    are blue. Each boundary has a numbered label, starting at one.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Caller-owned axes receiving the boundaries. This function creates no figure.
+    x_grid, y_grid : array_like, shape (n_rows, n_columns)
+        Matching finite real coordinate grids, each with at least two rows and columns.
+        A typical input comes from ``numpy.meshgrid``.
+    inequality_values, equality_values : array_like or None, optional
+        Finite real constraint residuals with shape ``(x_grid.size, n_constraints)``.
+        Row k corresponds to ``[x_grid.ravel()[k], y_grid.ravel()[k]]`` in NumPy row order.
+        A vector holds one constraint. A scalar applies at every grid point.
+        None or an empty array means that the corresponding constraint kind is absent.
+    inequality_options, equality_options : Mapping[str, object] or None, optional
+        Matplotlib contour styles, including colors, linewidths, gid, and label.
+        Defaults use width two and identifiers ``OptimizationInequalityConstraintBoundary``
+        and ``OptimizationEqualityConstraintBoundary``. Contour levels are fixed at zero.
+
+    Returns
+    -------
+    inequality_handles, equality_handles : tuple of matplotlib.contour.QuadContourSet
+        Handles in constraint-column order. An absent constraint kind returns an empty tuple.
+        Default labels are ``Inequality Constraint <k>`` and ``Equality Constraint <k>``.
+        A handle can contain empty paths when the grid does not cross its zero level.
+        Each handle's ``legend_elements()`` method supplies Matplotlib legend symbols.
+
+    Raises
+    ------
+    ValueError
+        Grids are mismatched, too small, complex, or nonfinite; residuals do not align or are
+        nonfinite; or style options try to change the zero contour level.
+
+    Notes
+    -----
+    A residual is a constraint's signed value: ``c <= 0`` for inequalities and ``ceq = 0``
+    for equalities. A boundary is the set of points where that value is zero, its zero level set.
+    Matplotlib interpolates between sampled grid points. A coarse grid can miss a small region
+    or a crossing between points of the same sign. An equality that touches zero without a sign
+    change, such as ``(x - y)**2``, need not produce a drawn boundary.
+    These contours omit nonzero solver acceptance tolerances and describe only the supplied slice.
     """
-    for values, options in zip(residuals, (inequality_options, equality_options), strict=True):
+
+    x_values = as_float_array(x_grid, name="x_grid", ndim=2)
+    y_values = as_float_array(y_grid, name="y_grid", ndim=2)
+    if (
+        x_values.shape != y_values.shape
+        or min(x_values.shape) < 2
+        or not np.all(np.isfinite(x_values))
+        or not np.all(np.isfinite(y_values))
+    ):
+        raise ValueError("x_grid and y_grid must be matching finite grids of at least 2 by 2.")
+    residuals = (
+        normalize_constraint_matrix(
+            inequality_values, x_values.size, name="inequality constraints"
+        ),
+        normalize_constraint_matrix(equality_values, x_values.size, name="equality constraints"),
+    )
+    styles = (
+        _artist_options(
+            {
+                "colors": "tab:red",
+                "linewidths": 2.0,
+                "gid": "OptimizationInequalityConstraintBoundary",
+            },
+            inequality_options,
+        ),
+        _artist_options(
+            {
+                "colors": "tab:blue",
+                "linewidths": 2.0,
+                "gid": "OptimizationEqualityConstraintBoundary",
+            },
+            equality_options,
+        ),
+    )
+    if any("levels" in options for options in styles):
+        raise ValueError("constraint boundary levels are fixed at zero.")
+    groups: list[tuple[QuadContourSet, ...]] = []
+    for values, options, kind in zip(residuals, styles, ("Inequality", "Equality"), strict=True):
+        label = options.pop("label", None)
+        handles: list[QuadContourSet] = []
         for index in range(values.shape[1]):
-            _plot_contour(
-                axis,
-                x_grid,
-                y_grid,
-                values[:, index].reshape(x_grid.shape),
+            handle = _plot_contour(
+                ax,
+                x_values,
+                y_values,
+                values[:, index].reshape(x_values.shape),
                 levels=[0.0],
                 **options,
             )
+            handle.set_label(f"{kind} Constraint {index + 1}" if label is None else str(label))
+            handles.append(handle)
+        groups.append(tuple(handles))
+    return groups[0], groups[1]
 
 
 def _history_renderer(renderer: str) -> HistoryRenderer:
     """Validate and normalize a history-drawing routine name.
 
-    Normalize the drawing routine name with case-insensitive matching.
-    Reject names outside the supported line, step, stem, and logarithmic drawing routines.
+    The function normalizes the drawing routine name with case-insensitive matching.
+    It rejects names outside the supported line, step, stem, and logarithmic drawing routines.
 
     A renderer is the drawing routine used for a data series.
     Line, step, and stem routines connect or mark samples differently; logarithmic routines
@@ -802,8 +1002,8 @@ def _plot_history(
 ) -> tuple[Artist, ...]:
     """Render each configured history on its matching axes.
 
-    Treat each value column as a separate history with one row per x coordinate.
-    Dispatch to the selected Matplotlib line, step, stem, or logarithmic plotting function.
+    The function treats each value column as a separate history with one row per x coordinate.
+    It dispatches to the selected Matplotlib line, step, stem, or logarithmic plotting function.
 
     Parameters
     ----------
@@ -860,11 +1060,24 @@ def _plot_history(
 def _style_stem(container: StemContainer, options: Mapping[str, object]) -> None:
     """Apply consistent colors and markers to a Matplotlib stem container.
 
-    Apply marker selection to the marker artist.
-    Apply the remaining line options to markers and vertical stems.
+    The function applies marker selection to the marker artist.
+    It applies the remaining line options to markers and vertical stems.
 
     A stem plot draws each sample as a marker connected vertically to a baseline.
     Its container groups those drawable parts.
+
+    Parameters
+    ----------
+    container : StemContainer
+        Existing Matplotlib stem artists to modify.
+    options : Mapping[str, object]
+        Artist properties. The ``marker`` property applies only to markers. Other properties
+        apply to markers and vertical stems.
+
+    Returns
+    -------
+    None
+        The function styles the existing artists in place and leaves the baseline unchanged.
     """
     line_options = dict(options)
     marker = line_options.pop("marker", None)
@@ -877,7 +1090,18 @@ def _style_stem(container: StemContainer, options: Mapping[str, object]) -> None
 def _population_iterations(result: PopulationOptimizationResult) -> tuple[PopulationIteration, ...]:
     """Return retained population iteration records in history order.
 
-    Filter the retained history by ``PopulationIteration`` type and preserve record order.
+    The function filters the retained history by ``PopulationIteration`` type and preserves
+    record order.
+
+    Parameters
+    ----------
+    result : PopulationOptimizationResult
+        Result with retained history, which can contain other iteration-record types.
+
+    Returns
+    -------
+    tuple[PopulationIteration, ...]
+        Matching retained records in history order. Empty history returns an empty tuple.
     """
     return tuple(item for item in result.history if isinstance(item, PopulationIteration))
 
@@ -887,9 +1111,10 @@ def _population_start(
 ) -> np.ndarray:
     """Resolve an actual pre-step population, rejecting unavailable sparse transitions.
 
-    Prefer the record's starting population.
-    Otherwise use the initial population for iteration one or the preceding consecutive generation.
-    Reject sparse transitions when their starting population cannot be reconstructed.
+    The function prefers the record's starting population.
+    Otherwise it uses the initial population for iteration one or the preceding consecutive
+    generation. It rejects sparse transitions when their starting population cannot be
+    reconstructed.
 
     Parameters
     ----------
@@ -909,8 +1134,8 @@ def _population_start(
     Raises
     ------
     ValueError
-        Sparse history removed the preceding generation and the record keeps no starting
-        population, so the plot would show a population that the solver did not use.
+        Sparse history removed the preceding generation, and the record keeps no starting
+        population. The plot would then show a population that the solver did not use.
     """
     record = frames[frame]
     if record.starting_population is not None:
@@ -923,15 +1148,21 @@ def _population_start(
 
 
 def _finalize_plot(
-    result: PlotResult, options: PlotOptions | None, default_filename: str
+    result: PlotResult,
+    options: PlotOptions | None,
+    default_filename: str,
+    *,
+    legend_handles: Mapping[Axes, Sequence[Artist]] | None = None,
 ) -> PlotResult:
     """Apply local Matplotlib options and optionally save and close a figure.
 
-    Apply styles to this figure, its data axes, and existing line artists.
-    Require a supplied save resolution to be ``"figure"`` or finite and positive.
-    If a save path is supplied, create its directory and export the figure. The export replaces
-    an existing file through a staged temporary file, so a failed export keeps the previous bytes.
-    Close the figure only when saving occurred and the close option is enabled.
+    The function applies styles to this figure, its data axes, and existing line artists.
+    It uses explicit legend symbols for selected axes when automatic discovery cannot represent
+    them. It requires a supplied save resolution to be ``"figure"`` or finite and positive.
+    If a save path is supplied, it creates the directory and exports the figure. The export
+    replaces an existing file through a staged temporary file, so a failed export keeps the
+    previous bytes. The function closes the figure only when saving occurred and the close option
+    is enabled.
 
     Parameters
     ----------
@@ -941,6 +1172,9 @@ def _finalize_plot(
         Styles and save settings, or None to return ``result`` unchanged.
     default_filename : str
         File name used when ``save_path`` has no suffix and therefore names a folder.
+    legend_handles : Mapping[Axes, Sequence[Artist]] | None, optional
+        Explicit legend symbols for selected axes. Other axes use automatic artist discovery.
+        References to plotted lines keep legend colors consistent with later line styling.
 
     Returns
     -------
@@ -985,8 +1219,11 @@ def _finalize_plot(
         _set_grid(axis, options.show_grid)
         legend = axis.get_legend()
         if legend is not None and options.legend_options is not None:
+            legend_defaults: dict[str, object] = {}
+            if legend_handles is not None and axis in legend_handles:
+                legend_defaults["handles"] = legend_handles[axis]
             legend.remove()
-            axis.legend(**dict(options.legend_options))
+            axis.legend(**_artist_options(legend_defaults, options.legend_options))
     result.figure.tight_layout()
     if options.save_path is not None:
         target = Path(options.save_path)

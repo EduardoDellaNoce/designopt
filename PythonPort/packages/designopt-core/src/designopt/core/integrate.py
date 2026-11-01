@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Integrate ordinary differential equations (ODEs) with fixed-step explicit Runge--Kutta methods.
 
-Store states at the supplied times and optionally evaluate auxiliary outputs there. Each method
-combines derivative stages to advance the state over one supplied interval. The methods do not
-estimate integration error or adapt the interval length.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+The integrator stores states at the supplied times and optionally evaluates auxiliary outputs
+there. Each method combines derivative stages to advance the state over one supplied
+interval. The methods do not estimate integration error or adapt the interval length.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array, as_vector
 
@@ -92,9 +93,9 @@ class OdeResult(ImmutableArrayRecord):
 
 def integrate_runge_kutta(
     ode_function: OdeFunction,
-    time_values: object,
-    initial_state: object,
-    external_input: object | None = None,
+    time_values: ArrayLike,
+    initial_state: ArrayLike,
+    external_input: ArrayLike | None = None,
     *,
     method: RungeKuttaMethod | str = RungeKuttaMethod.FORWARD_EULER,
     evaluate_auxiliary_outputs: bool | None = None,
@@ -142,26 +143,27 @@ def integrate_runge_kutta(
         If ``method`` is neither a :class:`RungeKuttaMethod` member nor a string.
     ValueError
         If times, state, external input, derivatives, or auxiliary outputs have invalid
-        shapes or contain nonfinite (NaN or infinite) values, if auxiliary output is
-        returned inconsistently, if ``evaluate_auxiliary_outputs`` is neither Boolean nor
+        shapes or contain nonfinite (NaN or infinite) values. Also if auxiliary output is
+        returned inconsistently. Also if ``evaluate_auxiliary_outputs`` is neither Boolean nor
         None, or if ``method`` names no supported method.
 
     Notes
     -----
-    Use exactly the intervals in ``time_values``. Do not estimate integration error or refine
-    intervals adaptively. Over each interval ``[t_i, t_(i+1)]``, every internal stage uses the
-    external input row of the interval start ``t_i``: the input is held constant, a
-    zero-order hold. For a single-time state-only request, return the initial state without
-    calling the supplied function. If auxiliary output is requested explicitly, validate that
-    channel without validating an unused derivative. If numerical overflow or divergence
-    occurs, raise ``ValueError`` instead of returning infinity.
+    The function uses exactly the intervals in ``time_values``. It does not estimate
+    integration error or refine intervals adaptively. Over each interval ``[t_i, t_(i+1)]``,
+    every internal stage uses the external input row of the interval start ``t_i``. The
+    input is held constant, a zero-order hold. For a single-time state-only request, the
+    function returns the initial state without calling the supplied function. If auxiliary
+    output is requested explicitly, it validates that output without validating an unused
+    derivative. If numerical overflow or divergence occurs, it raises ``ValueError`` instead
+    of returning infinity.
 
     With stages ``k_s = f(y_i + h * sum_r A[s, r] * k_r, t_i + c[s] * h)`` and step
     ``h = t_(i+1) - t_i``, the update is ``y_(i+1) = y_i + h * sum_s b[s] * k_s``. A method of
     order ``p`` has a local error proportional to ``h**(p+1)`` for a smooth solution.
 
     The stage states and the update evaluate the same formula as ``y_i + sum_r (h * A[s, r]) *
-    k_r`` and ``y_i + sum_s (h * b[s]) * k_s``: each tableau coefficient is scaled by ``h``
+    k_r`` and ``y_i + sum_s (h * b[s]) * k_s``. Each tableau coefficient is scaled by ``h``
     before it weights a stage derivative. Every partial sum then stays near the size of the
     state change. A sum of unscaled terms such as ``-k_1 + 2 * k_2`` can overflow for large
     derivatives over a short interval, although the state change is finite.
@@ -322,12 +324,12 @@ def _auxiliary_trajectory(
     times : numpy.ndarray
         Nonempty vector of stored evaluation times.
     required : bool
-        Reject absent auxiliary output at the first time when True.
+        If True, absent auxiliary output at the first time is rejected.
 
     Returns
     -------
     numpy.ndarray or None
-        Finite output matrix of shape ``(n_times, n_outputs)``. Return None when every
+        Finite output matrix of shape ``(n_times, n_outputs)``. The result is None when every
         call omits the auxiliary group and ``required`` is False.
 
     Raises
@@ -337,8 +339,9 @@ def _auxiliary_trajectory(
 
     Notes
     -----
-    Re-evaluate stored states because integration stages are intermediate estimates.
-    Their outputs do not generally equal the outputs at the completed trajectory states.
+    The function re-evaluates stored states, because integration stages are intermediate
+    estimates. Their outputs do not generally equal the outputs at the completed trajectory
+    states.
     """
     first = _invoke(function, states[0], None if inputs is None else inputs[0], float(times[0]))
     has_output = isinstance(first, tuple) and len(first) >= 2

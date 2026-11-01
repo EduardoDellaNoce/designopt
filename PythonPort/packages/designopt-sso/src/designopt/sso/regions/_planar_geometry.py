@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Evaluate planar projections, normalize bounded half-space geometry, and limit growth steps.
 
 Membership tolerances use the products for each point and each plane. Reconstruction
@@ -8,9 +11,6 @@ Supported numeric domain: ordinary engineering magnitudes in double precision. T
 their plain form. A projection or normalized coefficient that is not finite raises
 :class:`GeometryUnavailableError` with status ``arithmetic-unavailable`` instead of a label.
 This finite check cannot detect precision loss in a finite result.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -62,8 +62,8 @@ def planar_deficits(
     -----
     The allowance covers the rounding error of the pair's differences, products, and sum.
     For ``d`` coordinates, that error is at most about ``(d + 1) * eps / 2`` times
-    ``|a - x| @ |w|``, so ten epsilons cover up to 19 coordinates.
-    An on-plane point, such as the cut anchor itself, therefore stays inside.
+    ``|a - x| @ |w|``. Ten epsilons therefore cover up to 19 coordinates.
+    An on-plane point, such as the cut anchor itself, then stays inside.
     The equivalent threshold form ``a @ w - x @ w`` rounds two dot products separately.
     Its error follows ``|a|`` and ``|x|`` instead of their difference, so it can exclude
     the anchor. Other query rows and domain widths cannot change a pair's allowance.

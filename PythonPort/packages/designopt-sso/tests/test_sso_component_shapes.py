@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test component shape samples and their limits.
 
 Shape samples are boundary designs taken from region evidence. They help later trimming keep the
 region outline. A proposal cap limits the complement sampling work of one call.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -35,6 +35,8 @@ from designopt.sso.regions import SamplingLimitError
 
 def _regions_with_excluded_shapes() -> tuple[PlanarRegion, PlanarRegion]:
     """Supply inside and excluded boundary evidence in noncontiguous coordinates.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -139,6 +141,8 @@ def test_excluded_shapes_outside_the_box_add_no_shape_rows(shape_type: ShapeType
 def test_custom_advanced_complements_outside_current_box_are_rejected() -> None:
     """Complement coordinates must satisfy the current box before boundary assembly.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -167,6 +171,8 @@ def test_custom_advanced_complements_outside_current_box_are_rejected() -> None:
 
 def test_simple_shapes_keep_inside_and_outside_groups_separate() -> None:
     """Simple shapes keep distinct membership groups.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -215,6 +221,8 @@ def test_simple_shapes_keep_inside_and_outside_groups_separate() -> None:
 def test_advanced_shape_complements_use_the_configured_candidate_sampler() -> None:
     """Each component's boundary is combined with the configured feasible complement.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -228,8 +236,8 @@ def test_advanced_shape_complements_use_the_configured_candidate_sampler() -> No
     """
     domain = Box([0], [1])
     regions = (
-        PlanarRegion(domain).generated([[0.2], [0.8]]),
-        PlanarRegion(domain).generated([[0.3], [0.7]]),
+        PlanarRegion(domain, shape_definition="extremes-and-anchors").generated([[0.2], [0.8]]),
+        PlanarRegion(domain, shape_definition="extremes-and-anchors").generated([[0.3], [0.7]]),
     )
 
     def sampler(
@@ -306,8 +314,8 @@ def test_advanced_complement_cap_applies_to_a_custom_candidate_sampler(
     """
     domain = Box([0], [1])
     regions = (
-        PlanarRegion(domain).generated([[0.2], [0.8]]),
-        PlanarRegion(domain).generated([[0.3], [0.7]]),
+        PlanarRegion(domain, shape_definition="extremes-and-anchors").generated([[0.2], [0.8]]),
+        PlanarRegion(domain, shape_definition="extremes-and-anchors").generated([[0.3], [0.7]]),
     )
     received: list[SamplingControls] = []
 
@@ -386,16 +394,19 @@ def shape_regions(*, second_has_definition: bool = True) -> tuple[PlanarRegion, 
     """
     definition = RegionDefinition([[0.0], [1.0]], [True, True], [True, True])
     return (
-        PlanarRegion(Box([0], [1]), definition=definition),
+        PlanarRegion(Box([0], [1]), definition=definition, shape_definition="extremes-and-anchors"),
         PlanarRegion(
             Box([0], [1]),
             definition=definition if second_has_definition else None,
+            shape_definition="extremes-and-anchors",
         ),
     )
 
 
 def test_simple_shape_completion_counts_local_rows() -> None:
     """Two missing component coordinates require two local completion proposals.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -429,6 +440,8 @@ def test_simple_shape_completion_counts_local_rows() -> None:
 def test_advanced_shapes_report_complement_sampler_work() -> None:
     """Two boundaries per component require eight local complement proposals.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -453,6 +466,65 @@ def test_advanced_shapes_report_complement_sampler_work() -> None:
     assert result.padding_samples.shape == (0, 2)
     assert np.all(domain.classify(result.samples)[0])
     assert result.attempted_count == 8
+
+
+def test_advanced_pool_gives_distinct_contexts_and_skips_unused_components() -> None:
+    """Preserve independent shape contexts without sampling an unused own component.
+
+    No call-time inputs or outputs. The regression protects the independent completion
+    law and allows a boundary-only component whose interior cannot be rejection sampled.
+    """
+    first, second = shape_regions()
+    layout = ComponentLayout(([0], [1]), 2)
+    result = sample_component_shapes(
+        (first, second),
+        layout,
+        Box([0, 0], [1, 1]),
+        ShapeType.ADVANCED,
+        np.random.default_rng(18),
+    )
+    assert result.samples.shape == (4, 2)
+    assert result.samples[0, 1] != result.samples[1, 1]
+    assert result.samples[2, 0] != result.samples[3, 0]
+    assert result.batches == 2
+
+    # Only the first component has boundary rows. Its own coordinates are replaced by
+    # those rows, so its empty sampling region must never be sampled for their contexts.
+    boundary_only = PlanarRegion(
+        Box([0], [1]),
+        definition=RegionDefinition([[0], [1]], [False, False], [True, True]),
+        sampling_bounds=Box([0.5], [0.5]),
+    )
+    result = sample_component_shapes(
+        (boundary_only, PlanarRegion(Box([0], [1]))),
+        layout,
+        Box([0, 0], [1, 1]),
+        ShapeType.ADVANCED,
+        np.random.default_rng(18),
+    )
+    assert result.samples.shape == (2, 2)
+    np.testing.assert_array_equal(result.samples[:, 0], [0, 1])
+    assert result.attempted_count == 2
+    assert result.batches == 1
+
+
+def test_single_component_advanced_shapes_need_no_context_sampling() -> None:
+    """Return boundary rows directly when there are no complement coordinates.
+
+    No call-time inputs or outputs. The regression prevents a sampling limit from
+    rejecting valid boundary assembly when no random context is needed.
+    """
+    first, _ = shape_regions()
+    result = sample_component_shapes(
+        (first,),
+        ComponentLayout(([0],), 1),
+        Box([0], [1]),
+        ShapeType.ADVANCED,
+        np.random.default_rng(18),
+    )
+    np.testing.assert_array_equal(result.samples, [[0], [1]])
+    assert result.attempted_count == 0
+    assert result.batches == 0
 
 
 @pytest.mark.parametrize("phase", ["exploration", "consolidation"])

@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check fixed-step Runge--Kutta integration of ordinary differential equations (ODEs).
 
 Analytic solutions of time-dependent, exponential, and oscillator equations give the expected
 states.
 Each interval holds its left-endpoint external input through all stages.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -417,7 +417,7 @@ def test_auxiliary_output_that_appears_later_is_rejected() -> None:
     The callback changes from derivative-only output to a derivative/output pair, making the stored
     trajectory schema inconsistent.
 
-    Regression: An auxiliary channel must not appear after the output schema was established.
+    Regression: An auxiliary output must not appear after the output schema was established.
     """
 
     def inconsistent(_: np.ndarray, time: float) -> list[int] | tuple[list[int], list[float]]:
@@ -438,7 +438,7 @@ def test_auxiliary_output_that_appears_later_is_rejected() -> None:
         Notes
         -----
         The changing result schema must fail after the solver established an absent auxiliary
-        channel.
+        output.
         """
         return [1] if time == 0 else ([1], [time])
 

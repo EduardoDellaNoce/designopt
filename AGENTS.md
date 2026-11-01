@@ -20,6 +20,8 @@ Always write in plain technical English, leaning toward Simplified Technical Eng
 - Use short, direct sentences, preferably 20 words or fewer.
 - Use active voice and direct commands for instructions. Give one instruction per sentence.
 - Use declarative statements for explanations.
+  Describe behavior and theory with declarative statements, not commands.
+  Use commands only for actions that the reader or caller must take.
 - Prefer concrete technical subjects.
 - Use simple, precise words. Avoid idioms and vague wording.
 - Use consistent terminology. Use the same technical term for the same concept throughout. Keep technical terms that improve precision.
@@ -43,6 +45,7 @@ Make every report and question self-contained, with enough context for the user 
   - a quick description of what it does;
   - the input and output domain of its numerical methods, when applicable;
   - and what its inputs and outputs are (including optional ones);
+  Test functions should additionally specify what regression they protect against.
   Follow language-specific guidance on how to do so.
 - Update CHANGELOG for behavior changes and new features or options.
 
@@ -71,7 +74,11 @@ Keep tests to a minimum. Their goal is to increase confidence in changing code s
 
 - Do all project quality assurance and CI-equivalent qualification locally.
   Use the applicable local tests for specialized checks.
-  Keep the results of these checks in the ignored `.artifacts` directory. Create a folder and store results there. The naming scheme for the folder is`YYYY-MM-DD<-HH-MM-SS>_descriptive-name` (the hour/minute/second part is optional, signaled by the <>).
+  Write a file only if a later step or a report needs it. Otherwise, read the console output.
+  Put generated files in a new folder in the ignored `.artifacts` directory, named `YYYY-MM-DD<-HH-MM-SS>_descriptive-name`.
+  `.artifacts` is disposable scratch space. Anything in it can be deleted at any time.
+  Delete your folder when the task ends, unless the user needs it.
+  Copy results that matter to the report folder in `.agent-docs`.
 - Keep behavior tests, static checks, and package qualification separate.
 - Ordinary source checks must work without Git metadata.
 - Calculate current source inventories and dependency relationships automatically.
@@ -89,6 +96,14 @@ Keep tests to a minimum. Their goal is to increase confidence in changing code s
 - A performance improvement can change solution quality. State that tradeoff explicitly.
   Do not silently replace a more thorough default with a cheaper search policy.
 - Indent each level with four spaces in every function, including local and test functions. Do not use tabs.
+
+# Terminology
+
+- It is "solution spaces" and "physical feasibility" (no hyphen). "Solution-compensation spaces" has the one hyphen.
+- A good design meets all performance requirements. "Good" means only this. "Bad" means at least one performance requirement is violated.
+- A physically feasible design meets all physical feasibility requirements. A physically infeasible design violates at least one.
+- A valid design is good and physically feasible.
+- In solution-compensation spaces, the A-space holds the early-decision variables and the B-space holds the late-decision (compensation) variables. Always name them either A-space and B-space.
 
 
 # Python-specific Instructions

@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test the trimming proposals that candidate regions make and apply.
 
 A trimming proposal is a cut that removes one requested sample row. Trimming options select the
 reference designs, the slack, and the candidate budget. Slack sets how far a cut moves from the
 removed row toward the kept rows.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -139,6 +139,8 @@ def test_proposal_functions_name_a_switch_that_is_not_boolean(
 def test_settings_are_immutable_and_independent_between_regions() -> None:
     """Two planar objects position their planes using their own slack values.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -210,6 +212,8 @@ def test_planar_settings_survive_initialization_generation_update_and_growth(
 def test_corner_settings_survive_lifecycle_and_control_enumeration() -> None:
     """Corner growth and updates retain away-only proposals and their slack.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -240,6 +244,8 @@ def test_corner_settings_survive_lifecycle_and_control_enumeration() -> None:
 def test_corner_candidate_budget_applies_before_geometry_enumeration() -> None:
     """Region settings limit corner-direction combinations before geometry construction.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -267,6 +273,8 @@ def test_corner_candidate_budget_applies_before_geometry_enumeration() -> None:
 
 def test_all_references_can_define_a_plane_toward_nonkept_evidence() -> None:
     """All-reference proposals include useful geometry absent from kept rows.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -297,6 +305,8 @@ def test_all_references_can_define_a_plane_toward_nonkept_evidence() -> None:
 
 def test_corner_normalization_uses_nonkept_sample_spans() -> None:
     """Additional nonkept span evidence changes the retained corner boundary.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -374,6 +384,8 @@ def test_tiny_nonzero_evidence_can_separate_a_rejected_row(
 def test_tiny_nonzero_span_preserves_the_normalized_plane_geometry() -> None:
     """The center plane uses the finite x span instead of replacing it by one.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -406,6 +418,8 @@ def test_tiny_nonzero_span_preserves_the_normalized_plane_geometry() -> None:
 def test_simple_trimming_helpers_place_separators_at_the_analytic_midpoint() -> None:
     """A kept negative endpoint and rejected positive endpoint have midpoint zero.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -436,6 +450,8 @@ def test_simple_trimming_helpers_place_separators_at_the_analytic_midpoint() -> 
 
 def test_trimming_span_outside_the_float_range_reports_unavailable_geometry() -> None:
     """The span 1e308 - (-1e308) = 2e308 exceeds the float64 maximum of 1.8e308.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -490,6 +506,8 @@ def test_away_corner_proposal_removes_only_the_target(vectorized: bool) -> None:
 def test_planar_proposals_expose_a_preflight_candidate_budget() -> None:
     """A caller can bound proposal column work without replacing the generator.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -509,6 +527,8 @@ def test_planar_proposals_expose_a_preflight_candidate_budget() -> None:
 
 def test_planar_reference_choices_apply_keep_only_slack() -> None:
     """Each reference policy changes target removal when slack uses only retained rows.
+
+    No call-time inputs.
 
     No parameters.
 
@@ -557,6 +577,8 @@ def test_planar_reference_choices_apply_keep_only_slack() -> None:
 def test_corner_modes_and_keep_only_slack_control_target_removal() -> None:
     """All orthants and the away-only choice expose their different removal geometry.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -604,6 +626,8 @@ def test_corner_modes_and_keep_only_slack_control_target_removal() -> None:
 def test_vectorized_corner_masks_match_scalar_membership() -> None:
     """Vectorized and scalar corner calculations describe the same removed row sets.
 
+    No call-time inputs.
+
     No parameters.
 
     Returns
@@ -632,6 +656,8 @@ def test_vectorized_corner_masks_match_scalar_membership() -> None:
 
 def test_one_dimensional_planar_slack_changes_the_retained_interval() -> None:
     """Zero slack retains only the kept endpoint.
+
+    No call-time inputs.
 
     No parameters.
 

@@ -1,6 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Run selected DesignOpt Python behavior tests.
 
-Run pytest in a separate process (a subprocess) with private temporary folders. The root
+The runner starts pytest in a separate process (a subprocess) with private temporary folders.
+The root
 ``conftest.py`` loads the shared strict-skip policy and selects the noninteractive Agg
 plotting backend. The ``tests/conftest.py`` of each component that makes pyplot figures closes
 the figures that each test creates. The test output streams while the tests run.
@@ -14,13 +18,12 @@ qualification.
 The run records the duration of each test file in ``--timing-file`` and prints the slowest
 files. Strict runs also write a JUnit report, an Extensible Markup Language (XML) file of
 test outcomes. By default both files go to a new ``.artifacts/YYYY-MM-DD-HH-MM-SS_tests``
-folder, so each run keeps its own evidence. Optional coverage reports measure the
+folder, so each run keeps its own evidence. The runner prints report paths before the tests.
+Folder discovery skips generated RESULTS, reports, and artifacts folders in any letter case.
+Optional coverage reports measure the
 exercised source without a pass or fail threshold. ``--sample-profile`` samples the Python
-stack of the test process and writes where the time goes (see ``tooling.sampling_profile``);
-while it samples, the requested interpreter switch interval is 0.1 ms instead of 5 ms.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+stack of the test process and writes where the time goes (see ``tooling.sampling_profile``).
+While it samples, the requested interpreter switch interval is 0.1 ms instead of 5 ms.
 """
 
 from __future__ import annotations
@@ -40,7 +43,16 @@ PYTHON_ROOT = Path(__file__).resolve().parent
 
 
 def _parser() -> argparse.ArgumentParser:
-    """Build the command-line parser for local test and coverage selection."""
+    """Build the command-line parser for local test and coverage selection.
+
+    No inputs.
+
+    Returns
+    -------
+    argparse.ArgumentParser
+        Argument parser for the runner's documented options. Construction does not parse
+        arguments or start subprocesses.
+    """
 
     parser = argparse.ArgumentParser(
         description="Run the strict DesignOpt workspace tests locally.",
@@ -111,7 +123,18 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _prepare_parent(path: Path) -> Path:
-    """Create the output parent directory and return the absolute output path."""
+    """Create the output parent directory and return the absolute output path.
+
+    Parameters
+    ----------
+    path : Path
+        Desired output-file path. Missing parents are created recursively.
+
+    Returns
+    -------
+    Path
+        Resolved absolute output-file path. The file itself is not created.
+    """
 
     absolute = path.resolve()
     absolute.parent.mkdir(parents=True, exist_ok=True)
@@ -128,6 +151,11 @@ def _select_outputs(options: argparse.Namespace, strict: bool) -> None:
         ``--junit-file``, ``junit_file`` is also set.
     strict : bool
         Whether the run is strict. Strict runs always write a JUnit report.
+
+    Returns
+    -------
+    None
+        No return value.
 
     Raises
     ------
@@ -152,7 +180,18 @@ def _select_outputs(options: argparse.Namespace, strict: bool) -> None:
 
 
 def _coverage_requested(options: argparse.Namespace) -> bool:
-    """Return whether any parsed option requests coverage measurement or reporting."""
+    """Return whether any parsed option requests coverage measurement or reporting.
+
+    Parameters
+    ----------
+    options : argparse.Namespace
+        Parsed coverage, coverage_html, and coverage_xml runner options.
+
+    Returns
+    -------
+    bool
+        True when measurement or either optional coverage report was requested.
+    """
 
     return bool(
         options.coverage or options.coverage_html is not None or options.coverage_xml is not None
@@ -166,6 +205,20 @@ def _pytest_environment(options: argparse.Namespace, base_temp: Path) -> dict[st
     Diagnostic runs keep ambient settings for deliberate local selections.
     The root ``conftest.py`` selects the Agg plotting backend, so tests run without a display.
     Coverage data goes beside the first requested report: XML, HTML, JUnit, or timing.
+
+    Parameters
+    ----------
+    options : argparse.Namespace
+        Parsed runner options after _select_outputs resolves the timing and default report
+        paths.
+    base_temp : Path
+        Private temporary directory for this run's files and caches.
+
+    Returns
+    -------
+    dict[str, str]
+        Complete child environment, with private caches and optional coverage-data location.
+        Strict runs remove ambient test selectors; diagnostic runs retain them.
     """
 
     environment: dict[str, str]
@@ -195,11 +248,25 @@ def _pytest_environment(options: argparse.Namespace, base_temp: Path) -> dict[st
 def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, ...]:
     """Return the pytest command for the parsed runner options.
 
-    Translate test paths, private caches, the timing report, the sampling profile, coverage
-    outputs, and the skip policy into explicit arguments. JUnit is a test-report format in
-    Extensible Markup Language (XML). The root ``conftest.py`` registers the skip policy,
-    which defines ``--fail-on-skips``; the timing and profile plugins are registered here, so
-    they also work in strict runs, which remove ambient pytest options.
+    The function translates test paths, private caches, the timing report, the sampling
+    profile, coverage outputs, and the skip policy into explicit arguments. JUnit is a
+    test-report format in Extensible Markup Language (XML). The root ``conftest.py`` registers
+    the skip policy, which defines ``--fail-on-skips``. The timing and profile plugins are
+    registered here, so they also work in strict runs, which remove ambient pytest options.
+
+    Parameters
+    ----------
+    options : argparse.Namespace
+        Parsed runner options after _select_outputs resolves the timing and default report
+        paths.
+    base_temp : Path
+        Private temporary directory for this run's files and caches.
+
+    Returns
+    -------
+    tuple[str, ...]
+        Executable and pytest argument tokens for the selected tests, plugins, and reports.
+        Report parent directories are prepared, but pytest does not start here.
     """
 
     command = [
@@ -275,6 +342,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except FileExistsError as error:
         print(f"Run folder {error.filename} already exists; start the run again.", flush=True)
         return 2
+    print(f"Timing report: {options.timing_file}", flush=True)
+    if options.junit_file is not None:
+        print(f"JUnit report: {options.junit_file.resolve()}", flush=True)
     with tempfile.TemporaryDirectory(prefix="designopt-pytest-") as storage:
         base_temp = Path(storage)
         command = _pytest_command(options, base_temp)

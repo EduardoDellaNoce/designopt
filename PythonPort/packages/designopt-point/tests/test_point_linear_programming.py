@@ -1,11 +1,13 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check linear program models, backend solutions, and the scalar problem adapter.
 
 Bounded linear programs give known optima, slacks, and infeasible or unbounded outcomes.
 Program models own read-only copies of their coefficient arrays.
 The adapter keeps the objective and affine feasibility of the coefficient model.
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 import numpy as np
@@ -162,10 +164,10 @@ def test_highs_and_simplex_accept_the_same_free_coordinates() -> None:
 
     Notes
     -----
-    Minimizing x - y with -x <= 3, x <= 2, and y <= 1 gives x = -3 at the row and y
-    = 1 at the upper bound. The simplex writes each coordinate as the difference of
-    two nonnegative parts. Its result uses the caller's coordinates, with the slack
-    entry x - lower = inf.
+    Minimizing x - y with -x <= 3, x <= 2, and y <= 1 gives x = -3 and y = 1. The
+    solution lies on the row for x and at the upper bound for y. The simplex writes each
+    coordinate as the difference of two nonnegative parts. Its result uses the caller's
+    coordinates, with the slack entry x - lower = inf.
 
     Regression: Prevent free-coordinate conversion from changing solutions or bound slacks.
     """

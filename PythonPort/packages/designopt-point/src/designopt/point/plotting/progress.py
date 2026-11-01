@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Draw objective and constraint histories beside recorded design trajectories.
 
 Each design panel projects the recorded path onto two design coordinates.
@@ -5,8 +8,7 @@ Optional contours evaluate objective or constraint callbacks on coordinate slice
 Animations reveal retained points and population states in sequence.
 The plots show recorded optimization progress without executing a solver.
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection, PathCollection
+from matplotlib.contour import QuadContourSet
 from matplotlib.lines import Line2D
 
 from designopt.point.results import (
@@ -40,13 +43,13 @@ from .base import (
     _finalize_plot,
     _history_renderer,
     _objective_grid,
-    _plot_constraint_boundaries,
     _plot_contour,
     _plot_history,
     _population_iterations,
     _set_design_axis_limits,
     _set_grid,
     _variable_names,
+    plot_constraint_boundaries_2d,
 )
 
 
@@ -92,7 +95,7 @@ def plot_objective_value_progress_nd(
     contour_resolution : int
         Number of grid samples per plotted design dimension, at least two.
     contour_use_design_space_limits : bool
-        Evaluate contours over problem bounds instead of history limits.
+        Whether to evaluate contours over problem bounds instead of history limits.
     include_legend : bool
         Whether to add a legend for labeled artists.
     include_arrow : bool
@@ -102,7 +105,7 @@ def plot_objective_value_progress_nd(
     line_type : HistoryRenderer
         Requested Matplotlib line or trajectory representation.
     use_design_space_as_axis_limits : bool
-        Use problem bounds instead of observed data to set axis limits.
+        Whether to use problem bounds instead of observed data to set axis limits.
     show_grid : bool | str
         Whether to display axes grid lines.
     variable_names : tuple[str, ...] | None
@@ -131,10 +134,11 @@ def plot_objective_value_progress_nd(
 
     Notes
     -----
-    Use unordered coordinate pairs unless explicit pairs select other projections. Hold coordinates
-    outside each contour pair at their initial values. Each background is a fixed coordinate slice;
-    the path projects full recorded designs onto that pair. When omitted coordinates change,
-    recorded scalar values generally differ from the background at the same projected coordinates.
+    The function uses unordered coordinate pairs unless explicit pairs select other projections.
+    It holds coordinates outside each contour pair at their initial values. Each background is a
+    fixed coordinate slice; the path projects full recorded designs onto that pair. When omitted
+    coordinates change, recorded scalar values generally differ from the background at the same
+    projected coordinates.
     Point colors and the objective-history panel show scalar values for the full recorded designs.
     Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
     objective. A merit value combines objectives into one scalar and applies the saved constraint
@@ -199,6 +203,20 @@ def plot_objective_value_progress_nd(
         """Draw the recorded step that ends at path row ``end`` in one projection.
 
         The head width scales with the larger of the current x and y display spans.
+
+        Parameters
+        ----------
+        axis : Axes
+            Projection axes receiving the arrow.
+        first, second : int
+            Zero-based path-coordinate indices for the displayed x and y directions.
+        end : int
+            Path-row index with 1 <= end < len(path). The arrow runs from row end - 1 to row end.
+
+        Returns
+        -------
+        Artist
+            Arrow in path-coordinate units. Its head width scales with the current display span.
         """
         delta = path[end, [first, second]] - path[end - 1, [first, second]]
         return axis.arrow(
@@ -310,10 +328,11 @@ def plot_objective_value_progress_nd(
 
         Notes
         -----
-        Reveal the recorded path and objective values through the selected frame.
-        Use stored iteration identifiers for the objective axis and aligned population frames.
-        Reuse shared projection artists and replace only the current displacement arrows.
-        Keep this callback nested because it shares artist lists, path data, and coordinate pairs.
+        The callback reveals the recorded path and objective values through the selected frame.
+        It uses stored iteration identifiers for the objective axis and aligned population
+        frames. It reuses shared projection artists and replaces only the current displacement
+        arrows. This callback stays nested because it shares artist lists, path data, and
+        coordinate pairs.
         """
         stop = frame + 1
         updated: list[Artist] = []
@@ -397,22 +416,23 @@ def plot_constraint_optimization_progress(
     show_contour : bool
         Whether to draw the objective contour background.
     show_constraint_boundaries : bool
-        Draw zero contours for every nonlinear inequality and equality residual.
+        Whether to draw zero contours for every inequality and equality residual through
+        ``plot_constraint_boundaries_2d``. Boundaries receive numbered labels by constraint kind.
     contour_levels : int | Sequence[float]
         Positive number of contour levels, or the level values in increasing order, as
         Matplotlib ``contour`` accepts them.
     contour_resolution : int
         Number of grid samples per plotted design dimension, at least two.
     contour_use_design_space_limits : bool
-        Evaluate contours over problem bounds instead of history limits.
+        Whether to evaluate contours over problem bounds instead of history limits.
     use_design_space_as_axis_limits : bool
-        Use problem bounds instead of observed data to set axis limits.
+        Whether to use problem bounds instead of observed data to set axis limits.
     arrow_scale : float
         Scale for the static schematic reference arrow, relative to each coordinate display span.
-        Normalize the lower-corner-to-second-retained-point direction, then stretch its components
-        by these spans.
+        The function normalizes the lower-corner-to-second-retained-point direction, then
+        stretches its components by these spans.
     include_legend : bool
-        Whether to add a legend for labeled artists.
+        Whether to add a legend for labeled artists, including each constraint boundary.
     style_options : ProgressStyleOptions | None
         Per-artist overrides for contour, path, point, and constraint artists.
     animate : bool
@@ -430,9 +450,9 @@ def plot_constraint_optimization_progress(
 
     Notes
     -----
-    Use retained constraint records to calculate the raw largest constraint violation: the
-    largest positive inequality residual or absolute equality residual, with zero tolerance
-    allowance (``ConstraintValues.violation``). A positive raw violation can coexist with
+    The function uses retained constraint records to calculate the raw largest constraint
+    violation: the largest positive inequality residual or absolute equality residual, with zero
+    tolerance allowance (``ConstraintValues.violation``). A positive raw violation can coexist with
     feasibility accepted under nonzero source tolerances. Residual units and scaling affect this
     value; it need not equal the solver merit or recovery objective. Recovery instead sums
     positive inequalities and squared equality residuals. The displayed measure preserves the
@@ -485,16 +505,18 @@ def plot_constraint_optimization_progress(
             levels=contour_levels,
             **_artist_options({}, styles.contour),
         )
+    boundary_handles: tuple[QuadContourSet, ...] = ()
     if show_constraint_boundaries and result.problem.has_constraints:
         points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
-        _plot_constraint_boundaries(
+        inequality_handles, equality_handles = plot_constraint_boundaries_2d(
             spatial_axis,
             x_grid,
             y_grid,
-            _constraint_grids(result, points, None),
-            _artist_options({"colors": "tab:red", "linewidths": 2.0}, styles.inequality_constraint),
-            _artist_options({"colors": "tab:blue", "linewidths": 2.0}, styles.equality_constraint),
+            *_constraint_grids(result, points, None),
+            inequality_options=styles.inequality_constraint,
+            equality_options=styles.equality_constraint,
         )
+        boundary_handles = (*inequality_handles, *equality_handles)
     path = result.point_history
     initial = spatial_axis.scatter(
         path[0, 0],
@@ -529,7 +551,7 @@ def plot_constraint_optimization_progress(
     reference = path[min(1, path.shape[0] - 1)] - lower
     reference_norm = float(np.linalg.norm(reference))
     direction = np.zeros(2) if reference_norm == 0.0 else reference / reference_norm
-    spatial_axis.quiver(
+    reference_arrow = spatial_axis.quiver(
         start[0],
         start[1],
         *(arrow_scale * span * direction),
@@ -544,8 +566,16 @@ def plot_constraint_optimization_progress(
     if use_design_space_as_axis_limits:
         _set_design_axis_limits(spatial_axis, result, 0, 1)
     _set_grid(spatial_axis, True)
+    legend_handles: list[Artist] = []
     if include_legend:
-        spatial_axis.legend()
+        # Matplotlib contour sets need their own legend symbols.
+        for boundary in boundary_handles:
+            symbols, _ = boundary.legend_elements()
+            for symbol in symbols:
+                symbol.set_label(boundary.get_label())
+            legend_handles.extend(symbols)
+        legend_handles.extend((initial, intermediate, final, path_line, reference_arrow))
+        spatial_axis.legend(handles=legend_handles)
 
     objective_values = result.objective_history
     iteration_coordinates = np.asarray([0, *(item.iteration for item in result.history)])
@@ -557,7 +587,7 @@ def plot_constraint_optimization_progress(
     )[0]
     violation_values = np.asarray([float(item.constraints.violation()[0]) for item in records])
     violation_iterations = np.asarray([item.iteration for item in records])
-    # Path row k + 1 belongs to history record k; the violation channel uses these row numbers.
+    # Path row k + 1 belongs to history record k. Violation values use the same row numbers.
     constrained_frames = np.asarray(
         [
             index + 1
@@ -579,7 +609,12 @@ def plot_constraint_optimization_progress(
     figure.suptitle(optimization_method or "Constrained optimization")
     figure.tight_layout()
     if not animate:
-        return _finalize_plot(PlotResult(figure, axes), plot_options, "constraint_progress.png")
+        return _finalize_plot(
+            PlotResult(figure, axes),
+            plot_options,
+            "constraint_progress.png",
+            legend_handles={spatial_axis: legend_handles} if include_legend else None,
+        )
 
     def update(frame: int) -> tuple[Artist, ...]:
         """Draw the recorded data for one animation frame.
@@ -596,10 +631,11 @@ def plot_constraint_optimization_progress(
 
         Notes
         -----
-        Reveal the path and objective prefix, then include only constraint records already reached.
-        Constraint frame positions preserve alignment when the history mixes record types.
-        Stored iteration identifiers preserve completed-work coordinates when retention is sparse.
-        Keep this callback nested because it shares paths, histories, frame maps, and artists.
+        The callback reveals the path and objective prefix, then includes only constraint records
+        already reached. Constraint frame positions preserve alignment when the history mixes
+        record types. Stored iteration identifiers preserve completed-work coordinates when
+        retention is sparse. This callback stays nested because it shares paths, histories, frame
+        maps, and artists.
         """
         stop = frame + 1
         path_line.set_data(path[:stop, 0], path[:stop, 1])
@@ -630,10 +666,10 @@ def _constraint_history_plot(
 ) -> PlotResult:
     """Plot recorded objective values and largest constraint violations.
 
-    Draw objective values associated with retained constraint records beside their largest
-    constraint violations (``ConstraintValues.violation``). Use each record's stored iteration
-    identifier for both channels. Complete records keep objective and violation evidence
-    attached to the same design.
+    The function draws objective values associated with retained constraint records beside their
+    largest constraint violations (``ConstraintValues.violation``). It uses each record's stored
+    iteration identifier for objective and violation histories. Complete records keep their
+    evidence attached to the same design.
 
     Parameters
     ----------

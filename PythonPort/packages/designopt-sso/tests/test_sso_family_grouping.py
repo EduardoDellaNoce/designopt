@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test common-design search and product-family grouping heuristics.
 
 A common design is a witness that lies inside every region of a variant group. Grouping
 heuristics cover all variants with verified groups. A search miss is retryable uncertainty; only
 a certified result proves that a group is infeasible.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -938,7 +938,7 @@ def test_retained_rows_are_ranked_by_the_selected_rule(ranking: str, expected: f
     Notes
     -----
     The region scores are [-0.2, -0.2] at 0.2 and [-0.1, -0.9] at 0.8. Worst-case ranking
-    rows: worst-case ranking selects 0.2 and cumulative ranking selects 0.8.
+    selects 0.2, and cumulative ranking selects 0.8.
 
     Regression: Retained-witness selection ignoring worst-case versus cumulative ranking.
     """
@@ -1645,8 +1645,9 @@ def test_box_grouping_reports_the_exact_intersection_of_kept_boxes() -> None:
 
     Notes
     -----
-    With A = [0, 3] x [2, 3], B = [2, 3] x [0, 1], and C = A, the first coordinate chooses the
-    endpoint 2 from B, and the second keeps only A and C. Their intersection is [0, 3] x [2, 3].
+    Let A = [0, 3] x [2, 3], B = [2, 3] x [0, 1], and C = A. The first coordinate chooses
+    the endpoint 2 from B. The second coordinate keeps only A and C. Their intersection is
+    [0, 3] x [2, 3].
 
     Regression: Prevent removed variants from continuing to constrain a group's intersection bounds.
     """

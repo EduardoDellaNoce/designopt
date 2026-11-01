@@ -1,18 +1,22 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Solve coefficient-based linear programs with the SciPy HiGHS solver.
 
-Minimize c.T*x + constant subject to A*x <= b, E*x = d, and variable bounds. Pass validated
-coefficients, method selection, and solver options to HiGHS, a linear programming engine. Return
-LinearProgrammingResult with the candidate, objective, normalized status, and slack values.
-Concatenate inequality, lower-bound, and upper-bound slack in that order. The Python simplex returns
-the same slack layout. HiGHS reports one status for the whole solve, so both phase statuses are None
-(unavailable). If the solver returns no design, use a clipped zero design as a fallback candidate.
-The failure status remains available and prevents a successful result. HiGHS satisfies variable
-bounds only within its primal feasibility tolerance. Snap a returned coordinate onto its bound when
+The adapter minimizes c.T*x + constant subject to A*x <= b, E*x = d, and variable bounds. It
+passes validated coefficients, method selection, and solver options to HiGHS, a linear
+programming engine. It returns LinearProgrammingResult with the candidate, objective, normalized
+status, and slack values. The slack values concatenate inequality, lower-bound, and upper-bound
+slack in that order. The Python simplex returns the same slack layout. HiGHS reports one status
+for the whole solve, so both phase statuses are None (unavailable). If the solver returns no
+design, the adapter uses a clipped zero design as a fallback candidate. The failure status
+remains available and prevents a successful result. HiGHS satisfies variable bounds only within
+its primal feasibility tolerance. The adapter snaps a returned coordinate onto its bound when
 the violation is this roundoff.
 
 The constant shifts the reported objective without changing the minimizing design. The adapter
-returns an empty pivot history because HiGHS does not expose its internal pivots here. Use
-methods/simplex.py to inspect Python dense tableau pivots.
+returns an empty pivot history because HiGHS does not expose its internal pivots here. To
+inspect Python dense tableau pivots, use methods/simplex.py.
 
 Examples
 --------
@@ -23,8 +27,7 @@ Examples
 >>> np.allclose(result.point, [2.0], atol=1e-10)
 True
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -55,8 +58,9 @@ def _snap_bound_roundoff(
 
     HiGHS satisfies variable bounds only within its primal feasibility tolerance.
     A returned coordinate can therefore lie slightly outside its bound.
-    Snap each coordinate whose violation is at most ``tolerance * (1 + |bound|)``.
-    Leave a larger violation unchanged, so the caller's bound check still rejects it.
+    The function snaps each coordinate whose violation is at most
+    ``tolerance * (1 + |bound|)``. It leaves a larger violation unchanged, so the caller's bound
+    check still rejects it.
 
     The relative term keeps the allowance meaningful for bounds far from zero.
     Feasibility tolerance is the largest constraint violation that a solver accepts as satisfied.
@@ -88,10 +92,10 @@ def _snap_bound_roundoff(
 class LPBackendOptions(ImmutableArrayRecord):
     """Configure the SciPy HiGHS linear programming (LP) solver.
 
-    Default to method='highs', max_iterations=100, and no additional solver options. Use
+    The defaults are method='highs', max_iterations=100, and no additional solver options. Pass
     max_iterations=None to retain the solver's own iteration limit. The method chooses automatic,
-    dual-simplex, or interior-point solving. Validate HiGHS settings here so unsupported options
-    fail before the solve.
+    dual-simplex, or interior-point solving. The options validate HiGHS settings here, so
+    unsupported options fail before the solve.
 
     Dual simplex changes a coefficient basis while maintaining dual feasibility.
     Interior-point methods move through the constraint interior.
@@ -118,9 +122,19 @@ class LPBackendOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate method, budget, and supported solver settings.
 
-        Require a supported HiGHS method and a mapping of recognized HiGHS options. Check boolean
-        flags, positive numerical controls, and accepted edge-weight strategies. This validation
-        keeps solver configuration errors separate from optimization termination.
+        The method requires a supported HiGHS method and a mapping of recognized HiGHS options.
+        It checks boolean flags, positive numerical controls, and accepted edge-weight
+        strategies. This validation keeps solver configuration errors separate from optimization
+        termination.
+
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`LPBackendOptions`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this LPBackendOptions instance in place. It
+            returns no value.
         """
         if self.max_iterations is not None:
             object.__setattr__(
@@ -161,9 +175,12 @@ class LPBackendOptions(ImmutableArrayRecord):
     def as_scipy_options(self) -> dict[str, object]:
         """Return a new dictionary containing the HiGHS option entries.
 
-        If max_iterations is supplied, add it as maxiter.
-        Otherwise, omit this control so HiGHS uses its own iteration limit.
-        Do not modify the stored option mapping.
+        If max_iterations is supplied, the method adds it as maxiter.
+        Otherwise, it omits this control so HiGHS uses its own iteration limit.
+        The method does not modify the stored option mapping.
+
+        The method has no explicit inputs. It reads ``backend_options`` and ``max_iterations``
+        from this LPBackendOptions instance.
 
         Returns
         -------
@@ -181,12 +198,13 @@ def solve_linear_program(
 ) -> LinearProgrammingResult:
     """Solve a coefficient-based linear program (LP) and return explicit termination evidence.
 
-    Use the selected SciPy HiGHS solver for inequalities, equalities, and variable bounds. Add the
-    objective constant after solving and compute slack in caller coordinates. If no design is
-    returned, expose a clipped zero candidate with the failure status. Snap a returned coordinate
-    that violates its bound by solver roundoff onto that bound. The objective and slack are then
-    calculated at the snapped candidate. An optimal solver status controls success; a fallback
-    candidate alone cannot establish feasibility or optimality.
+    The function solves inequalities, equalities, and variable bounds with the selected SciPy
+    HiGHS solver. It adds the objective constant after solving and computes slack in caller
+    coordinates. If no design is returned, it exposes a clipped zero candidate with the failure
+    status. It snaps a returned coordinate that violates its bound by solver roundoff onto that
+    bound. The objective and slack are then calculated at the snapped candidate. An optimal
+    solver status controls success; a fallback candidate alone cannot establish feasibility or
+    optimality.
 
     The adapter converts the coefficient model into SciPy inputs and its output into common result
     fields. Slack measures the remaining allowance in an inequality or variable bound.
@@ -205,7 +223,7 @@ def solve_linear_program(
         Returned design, objective, status, and empty pivot history. ``slack_values`` holds
         ``b - A @ x`` for each inequality row, then ``x - lower`` and ``upper - x`` for each
         variable. ``phase_one_status`` and ``phase_two_status`` are None, because HiGHS does
-        not report separate phase results. Use simplex to retain Python pivot records.
+        not report separate phase results. To retain Python pivot records, use simplex.
     """
 
     options = LPBackendOptions() if options is None else options

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check Gaussian process models, acquisition functions, and Bayesian optimization results.
 
 A Gaussian process (GP) gives a predictive mean and standard deviation for each query design.
@@ -5,8 +8,7 @@ Literal two-point posteriors and Gaussian integrals give analytic prediction and
 The selected result keeps one complete observation: objective and residuals from the same row.
 Success requires a feasible threshold certificate. Budget completion alone is not convergence.
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from collections.abc import Callable, Sequence
@@ -58,8 +60,8 @@ def _observation_stream(
 
     Notes
     -----
-    Use a local cursor and repeat later_value after the supplied observations. Coordinate
-    equality does not imply observation equality for this stream.
+    The callback keeps a local cursor and repeats ``later_value`` after the supplied
+    observations. Coordinate equality does not imply observation equality for this stream.
     """
     offset = 0
 
@@ -349,7 +351,7 @@ def test_gaussian_process_rejects_data_outside_the_float64_range(
     values : list[float]
         One response per training row, with extreme finite values in the response-range case.
     message : str
-        Expected diagnostic expression naming the overflowing training-data channel. Cases:
+        Expected diagnostic expression naming the overflowing training-data array. Cases:
         ``'training_values.*numerical range'``, ``'training_points.*numerical range'``.
 
     Returns
@@ -442,11 +444,11 @@ def test_gaussian_process_noise_lower_bound_applies_in_response_units() -> None:
 
     Notes
     -----
-    A response that varies by about 1e-6 has ``0.01 * std(y)`` far below 1e-3, so the fitted
-    noise standard deviation stays at least 1e-3 in response units, the documented
-    default. A smaller explicit bound lets the noise follow the response scale. The data-
-    based noise start ``max(1e-3, std(y) / sqrt(2))`` also has the absolute part 1e-3, so
-    the free fit starts from explicit near-interpolating settings instead.
+    A response that varies by about 1e-6 has ``0.01 * std(y)`` far below 1e-3. The fitted
+    noise standard deviation therefore stays at least 1e-3 in response units. A smaller
+    explicit bound lets the noise follow the response scale. The data-based noise start
+    ``max(1e-3, std(y) / sqrt(2))`` also has the absolute part 1e-3, so the free fit starts
+    from explicit near-interpolating settings instead.
     """
     points = np.linspace(-2.0, 2.0, 15).reshape(-1, 1)
     values = 1e-6 * np.sin(2.5 * points[:, 0])
@@ -910,8 +912,8 @@ def test_bayesian_known_designs_are_not_repeated_unless_noisy_mode_is_explicit(
     Notes
     -----
     Without repeats, the first acquisition returns only the known design 0.5. That iteration
-    did real acquisition work, so it counts in ``n_iterations`` and keeps a record with its
-    two candidates and no evaluated point.
+    did real acquisition work. It therefore counts in ``n_iterations`` and keeps a record
+    with its two candidates and no evaluated point.
     """
     problem = OptimizationProblem(lambda x: x[:, 0] ** 2, [[0.5]], Bounds([0.0], [1.0]))
     result = bayesian_optimization(

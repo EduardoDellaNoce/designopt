@@ -1,22 +1,26 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Approximate a feasible nondominated archive with evolutionary population search.
 
-Accept finite bounds and an objective callback returning at least two columns per design row. Return
-feasible archive designs/objectives, final population data, counts, stopping evidence, and archive
-history. Minimize the objective columns directly without scalarization. Project initial designs and
-offspring through the problem's design-domain rules. Success requires the archive-stall stop
-(CONVERGED) and a nonempty feasible archive. An iteration-budget stop reports MAX_ITERATIONS with
-success False; a nonempty archive (``feasible`` True) then still marks usable tradeoffs. Success
-does not certify that the complete Pareto front has been found.
+The function accepts finite bounds and an objective callback returning at least two columns per
+design row. It returns feasible archive designs and objectives, final population data, counts,
+stopping evidence, and archive history. It minimizes the objective columns directly without
+scalarization. It projects initial designs and offspring through the problem's design-domain
+rules. Success requires the archive-stall stop (CONVERGED) and a nonempty feasible archive. An
+iteration-budget stop reports MAX_ITERATIONS with success False; a nonempty archive
+(``feasible`` True) then still marks usable tradeoffs. Success does not certify that the complete
+Pareto front has been found.
 
 A design dominates another when it is no worse in every objective and significantly better in at
-least one. Rank feasible members by Pareto dominance and crowding distance. Crowding distance favors
-objective-space coverage within each rank. Rank infeasible members after feasible members using
-the summed overall constraint violation. Tournament selection, convex crossover, and Gaussian
-mutation produce offspring. Rank combined parents and offspring to choose survivors. Keep a
-separate feasible nondominated archive, optionally limited by crowding distance. Stop after
-successive archive changes remain within front_tolerance. ParetoIteration records the
-post-selection population, its (n_population, n_objectives) values, violations, and updated
-archive.
+least one. The function ranks feasible members by Pareto dominance and crowding distance.
+Crowding distance favors objective-space coverage within each rank. It ranks infeasible members
+after feasible members using the summed overall constraint violation. Tournament selection,
+convex crossover, and Gaussian mutation produce offspring. The function ranks combined parents
+and offspring to choose survivors. It keeps a separate feasible nondominated archive, optionally
+limited by crowding distance. The search stops after successive archive changes remain within
+front_tolerance. ParetoIteration records the post-selection population, its
+(n_population, n_objectives) values, violations, and updated archive.
 
 When the problem ``evaluation_budget`` denies a callback batch, the run returns MAX_EVALUATIONS
 with ``success`` False instead of raising. A denied initial population leaves no evaluated design:
@@ -44,8 +48,7 @@ Examples
 True
 >>> archive_after_first_generation = result.history[0].pareto_designs
 
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
+Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
@@ -83,11 +86,12 @@ from designopt.point.results import (
 class ParetoSearchOptions(ImmutableArrayRecord):
     """Configure feasibility-aware nondominated population search.
 
-    Default to 100 members, 100 generations, and the same offspring count as the population. Use
-    crossover_rate=0.8, per-coordinate mutation_rate=0.2, and mutation_scale=0.1 of the bound width.
-    Stop after ten successive archive changes no larger than front_tolerance=1e-6. history_limit and
-    archive_size_limit are absent by default. Archive caps select representative points through
-    crowding distance rather than certifying a complete front.
+    The defaults are 100 members, 100 generations, and the same offspring count as the
+    population. The variation defaults are crossover_rate=0.8, per-coordinate mutation_rate=0.2,
+    and mutation_scale=0.1 of the bound width. The search stops after ten successive archive
+    changes no larger than front_tolerance=1e-6. history_limit and archive_size_limit are absent
+    by default. Archive caps select representative points through crowding distance rather than
+    certifying a complete front.
 
     Attributes
     ----------
@@ -95,8 +99,8 @@ class ParetoSearchOptions(ImmutableArrayRecord):
         Maximum retained iteration records after stride thinning; None retains all selected records.
         A positive integer when supplied.
     history_stride : int
-        Retain first/latest and every stride-th iteration; defaults to the full trace.
-        A positive integer.
+        The history retains the first and latest iterations and every stride-th iteration; it
+        defaults to the full trace. A positive integer.
     archive_size_limit : int | None
         Optional maximum representative nondominated archive size, selected
         by crowding distance. None retains every nondominated point.
@@ -131,7 +135,7 @@ class ParetoSearchOptions(ImmutableArrayRecord):
         or None for fresh operating-system entropy. The solver converts it with
         ``numpy.random.default_rng``. An integer seed creates a new generator at each solve.
     stop_callback : ParetoStopCallback | None
-        Optional callback called after each iteration. Return true to request termination.
+        Optional callback called after each iteration. A true return value requests termination.
     """
 
     history_stride: int = 1
@@ -151,9 +155,18 @@ class ParetoSearchOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate population, variation, archive, and retention controls.
 
-        Require nonnegative finite mutation scale and front tolerance.
+        The method requires nonnegative finite mutation scale and front tolerance.
         These values define mutation spread, significant dominance, and archive-change stopping.
-        Freeze the validated configuration before the solver generates candidates.
+        The method freezes the validated configuration before the solver generates candidates.
+
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`ParetoSearchOptions`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this ParetoSearchOptions instance in place. It
+            returns no value.
 
         Raises
         ------
@@ -191,12 +204,13 @@ def pareto_search(
 ) -> MultiobjectiveOptimizationResult:
     """Approximate a bounded feasible Pareto front with evolutionary population comparisons.
 
-    Require at least two finite objective columns per evaluated design row. Project supplied and
-    sampled initial designs, rank them by feasibility and dominance, and evolve bounded offspring.
-    Return the feasible nondominated archive, final population, residuals, counts, and generation
-    history. Recheck the returned archive against bounds, integer restrictions, and original
-    residual constraints. Remove rows failing this independent final check. Success requires the
-    archive-stall stop and a nonempty archive after this check. An iteration-budget stop is never a
+    The function requires at least two finite objective columns per evaluated design row. It
+    projects supplied and sampled initial designs, ranks them by feasibility and dominance, and
+    evolves bounded offspring. It returns the feasible nondominated archive, final population,
+    residuals, counts, and generation history. It rechecks the returned archive against bounds,
+    integer restrictions, and original residual constraints, and removes rows failing this
+    independent final check. Success requires the archive-stall stop and a nonempty archive after
+    this check. An iteration-budget stop is never a
     success: it reports MAX_ITERATIONS, and a nonempty archive (``feasible`` True) marks usable
     tradeoffs without convergence. Success does not prove completeness of the front. A batch that
     the problem ``evaluation_budget`` denies ends the run with MAX_EVALUATIONS (see the module
@@ -213,7 +227,7 @@ def pareto_search(
     options : ParetoSearchOptions | None
         Population size, generation budget, mutation scale, archive
         tolerance, and random generator controls; source constraints retain their tolerances.
-        :class:`ParetoSearchOptions` defaults are used when omitted.
+        :class:`ParetoSearchOptions` defaults apply when omitted.
 
     Returns
     -------
@@ -262,7 +276,7 @@ def pareto_search(
             status=OptimizationStatus.MAX_EVALUATIONS,
             success=False,
             message=(
-                f"Evaluation budget denied a {error.channel} batch of {error.requested_rows} "
+                f"Evaluation budget denied a {error.callback_kind} batch of {error.requested_rows} "
                 "rows of the initial population; no design was evaluated."
             ),
             n_iterations=0,
@@ -387,7 +401,8 @@ def pareto_search(
         # A budget stop keeps the population and archive of the last completed generation.
         status = OptimizationStatus.MAX_EVALUATIONS
         message = (
-            f"Evaluation budget denied a {error.channel} batch of {error.requested_rows} rows; "
+            f"Evaluation budget denied a {error.callback_kind} batch of "
+            f"{error.requested_rows} rows; "
             "the result keeps the population and archive of the last completed generation."
         )
 
@@ -441,10 +456,10 @@ def pareto_search(
 def nondominated_mask(objectives: ArrayLike, *, tolerance: float = 0.0) -> np.ndarray:
     """Return the minimization nondominance mask for an objective-row matrix.
 
-    Require finite rows and a finite nonnegative strict-improvement tolerance.
+    The function requires finite rows and a finite nonnegative strict-improvement tolerance.
     A competing row must be exactly no worse in every objective and better beyond
     tolerance in at least one.
-    Keep equal rows nondominated.
+    Equal rows stay nondominated.
     Exact weak dominance keeps the comparison relation acyclic while tolerance
     controls significant improvement.
 
@@ -492,8 +507,9 @@ def _initial_population(
 ) -> FloatArray:
     """Fill missing initial population rows with bounded uniform samples.
 
-    Append samples to the supplied designs, then project every row through the problem's domain
-    rules. Return population_size rows while preserving valid supplied seeds.
+    The function appends samples to the supplied designs, then projects every row through the
+    problem's domain rules. It returns population_size rows while preserving valid supplied
+    seeds.
 
     Parameters
     ----------
@@ -522,8 +538,8 @@ def _initial_population(
 def _objective_values(problem: OptimizationProblem, points: FloatArray) -> FloatArray:
     """Return a finite objective matrix with one row per supplied design.
 
-    For one design, normalize a one-dimensional response to one objective row.
-    Reject other shape mismatches or NaN or infinite values and return a copy.
+    For one design, the function normalizes a one-dimensional response to one objective row.
+    It rejects other shape mismatches or NaN or infinite values and returns a copy.
     Each column remains a separate minimization objective.
 
     Parameters
@@ -556,8 +572,9 @@ def _objective_values(problem: OptimizationProblem, points: FloatArray) -> Float
 def _constraint_values(problem: OptimizationProblem, points: FloatArray) -> ConstraintValues:
     """Return evaluated constraint residuals or empty families for every design row.
 
-    Evaluate the linear rows and the nonlinear callbacks of the problem. Without constraint
-    sources, return an empty record with the same sample count. Each residual column keeps the
+    The function evaluates the linear rows and the nonlinear callbacks of the problem. Without
+    constraint sources, it returns an empty record with the same sample count. Each residual
+    column keeps the
     feasibility tolerance of its source.
 
     Parameters
@@ -586,9 +603,9 @@ def _offspring(
 ) -> FloatArray:
     """Generate projected offspring from rank-and-crowding tournament parents.
 
-    Apply optional coordinatewise convex crossover and independent Gaussian mutation decisions.
-    Scale mutation deviation by the corresponding design-bound width. Project each completed child
-    to the problem's bounded design domain.
+    The function applies optional coordinatewise convex crossover and independent Gaussian
+    mutation decisions. It scales the mutation deviation by the corresponding design-bound width.
+    It projects each completed child to the problem's bounded design domain.
 
     For each child, two tournaments select parents a and b. With probability
     ``crossover_rate`` the child is ``f * a + (1 - f) * b`` with one uniform factor f in
@@ -639,8 +656,8 @@ def _offspring(
 def _tournament(ranks: np.ndarray, crowding: FloatArray, generator: Generator) -> int:
     """Choose one of two sampled members by rank and crowding distance.
 
-    Prefer lower rank, then larger crowding distance.
-    If both comparisons tie, select either member with equal probability.
+    The function prefers lower rank, then larger crowding distance.
+    If both comparisons tie, it selects either member with equal probability.
     This selection favors dominance while preserving objective-space diversity.
     The two members are drawn with replacement, so they can be the same member.
 
@@ -675,10 +692,10 @@ def _constrained_ranking(
 ) -> tuple[np.ndarray, FloatArray]:
     """Return member ranks and crowding values with feasible members first.
 
-    Rank feasible rows by successive nondominated fronts and compute crowding within each front.
-    Place infeasible rows after all feasible ranks and order them by their overall constraint
-    violation. Close violation values share a dense rank; their crowding value is negative
-    violation.
+    The function ranks feasible rows by successive nondominated fronts and computes crowding within
+    each front. It places infeasible rows after all feasible ranks and orders them by their
+    overall constraint violation. Close violation values share a dense rank; their crowding value
+    is negative violation.
 
     The overall violation of this constrained-domination rule is the sum of the positive
     inequality and absolute equality excesses (``ConstraintValues.total_violation``). Every
@@ -737,16 +754,16 @@ def _constrained_ranking(
 def _nondominated_ranks(objectives: FloatArray, tolerance: float) -> np.ndarray:
     """Assign successive integer Pareto-front ranks to objective rows.
 
-    Use finite validated objective rows and a nonnegative strict-improvement tolerance.
-    Sort rows lexicographically, comparing the first objective before later objectives.
-    Exact weak dominance places every dominator before the row it dominates.
+    The function uses finite validated objective rows and a nonnegative strict-improvement
+    tolerance. It sorts rows lexicographically, comparing the first objective before later
+    objectives. Exact weak dominance places every dominator before the row it dominates.
     At the first differing objective, the dominator has a smaller value.
     A strict-improvement tolerance removes edges without changing this acyclic order.
-    Give a row rank zero if no earlier row dominates it. Otherwise, give it one
+    A row gets rank zero if no earlier row dominates it. Otherwise, it gets one
     plus the highest dominating predecessor rank.
     This longest-path rule matches successive removal of nondominated fronts.
-    Compare each earlier/later pair once, using quadratic work and linear input-sized
-    storage. Do not store a quadratic dominance graph.
+    The function compares each earlier and later pair once, using quadratic work and linear
+    input-sized storage. It does not store a quadratic dominance graph.
 
     Parameters
     ----------
@@ -787,17 +804,17 @@ def _nondominated_ranks(objectives: FloatArray, tolerance: float) -> np.ndarray:
 def _crowding_distance(objectives: FloatArray) -> FloatArray:
     """Compute objective-space crowding for one nondominated front.
 
-    Use the Non-dominated Sorting Genetic Algorithm II (NSGA-II) distance rule. Give boundary
-    members infinite distance and sum normalized neighboring gaps for interior members. Include
-    every positive resolved span, regardless of objective units. For at most two members, return
-    infinite distance for every member. Larger distance favors wider objective-space coverage
-    within the same rank.
+    The function uses the Non-dominated Sorting Genetic Algorithm II (NSGA-II) distance rule. It
+    gives boundary members infinite distance and sums normalized neighboring gaps for interior
+    members. It includes every positive resolved span, regardless of objective units. For at most
+    two members, every member gets infinite distance. Larger distance favors wider
+    objective-space coverage within the same rank.
 
     The span is the plain difference of the largest and smallest column values. Two finite
     objectives of opposite sign near the float64 limit give a span above the largest float, so
     the subtraction overflows to infinity. The numeric-domain policy uses plain formulas and owned
-    errors outside ordinary engineering magnitudes, so the function raises an error instead of
-    rescaling the column.
+    errors outside ordinary engineering magnitudes. The function therefore raises an error instead
+    of rescaling the column.
 
     Parameters
     ----------
@@ -848,9 +865,10 @@ def _update_archive(
 ) -> tuple[FloatArray, FloatArray]:
     """Merge new feasible observations into the nondominated archive.
 
-    Ignore infeasible new rows and remove duplicate design/objective pairs. Keep only nondominated
-    rows under front_tolerance. If archive_size_limit is exceeded, retain the highest crowding
-    distances with stable ordering. Return the archive designs and their aligned objectives.
+    The function ignores infeasible new rows and removes duplicate design and objective pairs. It
+    keeps only nondominated rows under front_tolerance. If archive_size_limit is exceeded, it
+    retains the highest crowding distances with stable ordering. It returns the archive designs
+    and their aligned objectives.
 
     Parameters
     ----------
@@ -893,9 +911,10 @@ def _update_archive(
 def _front_change(previous: FloatArray, current: FloatArray) -> float:
     """Return the symmetric nearest-neighbor distance between two objective fronts.
 
-    If shapes differ or the previous front is empty, return positive infinity.
-    Otherwise, take the larger maximum nearest-neighbor Euclidean distance in the two
-    directions. Use raw objective coordinates without crowding's per-objective normalization.
+    If shapes differ or the previous front is empty, the function returns positive infinity.
+    Otherwise, it takes the larger maximum nearest-neighbor Euclidean distance in the two
+    directions. It uses raw objective coordinates without crowding's per-objective
+    normalization.
     This set-distance check detects archive changes without depending on row
     ordering. This set distance is the Hausdorff distance.
 

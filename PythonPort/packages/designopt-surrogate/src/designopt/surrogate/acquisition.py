@@ -1,18 +1,18 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Validate acquisition candidates and retain optimizer completion and selection evidence.
 
 A bounded finite candidate can remain useful when optimization reaches an iteration limit.
-Keep candidate coordinates separate from convergence status and apply the selected acceptance
-policy. A selection record keeps the selected designs together with the evidence of how they
-were chosen.
+The module keeps candidate coordinates separate from convergence status and applies the
+selected acceptance policy. A selection record keeps the selected designs together with the
+evidence of how they were chosen.
 
 An acquisition function assigns each proposed design a score for choosing the next
 expensive evaluation.
 Convergence means the optimizer met its numerical convergence criteria.
 Reaching an iteration limit alone does not establish convergence.
 Useful coordinates can exist before convergence.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -52,8 +52,8 @@ class AcquisitionOptimizationResult(ImmutableArrayRecord):
     Raises
     ------
     ValueError
-        If designs are not a finite matrix, the objective is not one finite value per
-        design, a count is negative or not an integer, or a status code is not an
+        If designs are not a finite matrix. If the objective is not one finite value per
+        design. If a count is negative or not an integer. If a status code is not an
         integer.
     TypeError
         If ``converged`` is neither bool nor None.
@@ -62,8 +62,8 @@ class AcquisitionOptimizationResult(ImmutableArrayRecord):
     -----
     Acquisition is the score used to rank proposed designs. Its negative converts
     maximization into minimization.
-    Convergence records whether the optimizer met its convergence criteria. A valid bounded
-    design does not require convergence.
+    Convergence records whether the optimizer met its convergence criteria. A finite candidate
+    inside the bounds does not require convergence.
     The record prevents field reassignment and stores independent, read-only arrays.
     This makes its numeric results immutable through ordinary record access.
     """
@@ -77,6 +77,22 @@ class AcquisitionOptimizationResult(ImmutableArrayRecord):
     status_codes: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
+        """Validate optimizer coordinates and retain immutable completion evidence.
+
+        No call-time inputs.
+
+        The method reads ``designs``, the optional ``objective``, the convergence state,
+        work counts, and status codes. Designs are a finite real matrix. A supplied
+        objective has one finite value per row. Convergence is Boolean or None; optional
+        counts are nonnegative non-Boolean integers. Status codes are integers. The
+        method copies arrays into read-only storage. Boundedness remains the caller's
+        check, and finite coordinates alone do not establish convergence.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         designs = _real_numeric_array(self.designs, "optimizer designs")
         if designs.ndim != 2 or np.any(~np.isfinite(designs)):
             raise ValueError("optimizer designs must be a finite sample-major matrix")
@@ -134,8 +150,8 @@ class CandidateSelection(ImmutableArrayRecord):
     Raises
     ------
     ValueError
-        If designs or acquisition values are not finite, or if acquisition values,
-        membership labels, or the saved pool do not match their designs.
+        If selected designs or selected acquisition values are not finite. If acquisition
+        values, membership labels, or the saved pool do not match their designs.
     TypeError
         If ``used_region_fallback`` is neither bool nor None.
 
@@ -147,6 +163,9 @@ class CandidateSelection(ImmutableArrayRecord):
     predictions, which a new evaluation can contradict. A fallback keeps a useful
     proposal when the region holds no candidate. The record states it, because such a
     design is not a member of the requested region.
+
+    Saved pool designs and scores are checked for real numeric values and matching
+    shapes. This constructor does not check their finiteness or domain bounds.
     """
 
     designs: FloatArray
@@ -158,7 +177,23 @@ class CandidateSelection(ImmutableArrayRecord):
     optimizer_result: AcquisitionOptimizationResult | None = None
 
     def __post_init__(self) -> None:
-        """Validate shapes, finiteness, and evidence types, then store read-only copies."""
+        """Validate shapes, finiteness, and evidence types, then store read-only copies.
+
+        No call-time inputs.
+
+        The method reads the selected designs and the optional acquisition, pool,
+        membership, and fallback evidence. Selected designs are a finite real matrix.
+        Acquisition values align with rows; membership is a Boolean row vector, and
+        fallback is Boolean or None. Pool designs and pool scores must be supplied
+        together with matching row counts. The method copies retained arrays into
+        read-only storage. This validates reported evidence without predicting responses
+        or establishing that a selected design satisfies true requirements.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         designs = _real_numeric_array(self.designs, "designs")
         if designs.ndim != 2 or np.any(~np.isfinite(designs)):
             raise ValueError("selected designs must be a finite sample-major matrix")
@@ -205,8 +240,9 @@ def accepted_optimizer_designs(
     box : Box
         Inclusive usable candidate domain.
     nonconvergence : {"use_candidate", "error"}, default="use_candidate"
-        Keep validated useful coordinates after ordinary nonconvergence, or
-        raise a convergence error. Configuration and callback errors propagate.
+        ``"use_candidate"`` keeps validated useful coordinates after ordinary
+        nonconvergence, and ``"error"`` raises a convergence error. Configuration and
+        callback errors propagate.
 
     Returns
     -------
@@ -222,9 +258,9 @@ def accepted_optimizer_designs(
 
     Notes
     -----
-    Validate coordinates against the inclusive box before applying the nonconvergence
-    policy. Missing convergence information from coordinate-only callbacks remains
-    unknown.
+    The function validates coordinates against the inclusive box before it applies the
+    nonconvergence policy. Missing convergence information from coordinate-only callbacks
+    remains unknown.
 
     Nonconvergence means the optimizer stopped without meeting its convergence criteria.
     A finite coordinate contains neither NaN (not a number) nor infinity. Bounds include

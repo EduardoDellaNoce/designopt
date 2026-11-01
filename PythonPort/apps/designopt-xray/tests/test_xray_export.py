@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check X-Ray exports: saved evidence, portable file names, staging, and failure recovery.
 
 A save writes a combined figure, one image per projection, a results table, and a numeric
 archive into a new timestamped folder. Archived numbers must equal the current session
 evidence. Variable names become portable file-name parts. Staged output is committed only when
 complete, and a failed save keeps the controller usable.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -64,7 +64,12 @@ class _SwitchableDeficits(RadialDeficits):
         Returns
         -------
         DesignEvaluation
-            The radial DesignEvaluation, or RuntimeError when fail is true.
+            The radial DesignEvaluation when fail is False.
+
+        Raises
+        ------
+        RuntimeError
+            If fail is True.
 
         Notes
         -----
@@ -230,9 +235,9 @@ def test_figure_that_cannot_show_the_retained_projections_blocks_saving(
     try:
         assert controller.ready
         if failure == "artist option":
-            controller.domain.configure(plot_options_good={"invalid_artist_option": 1})
+            controller.domain.configure(plot_options_valid={"invalid_artist_option": 1})
         elif failure == "math text":
-            controller.domain.configure(plot_options_good={"label": r"$\unknowncommand$"})
+            controller.domain.configure(plot_options_valid={"label": r"$\unknowncommand$"})
         else:
             controller.domain.set_plot_desired_pairs(((1, 2),))
         controller.refresh(evaluate=failure == "pair edit")
@@ -281,6 +286,10 @@ def test_gui_discard_recovers_combined_save_and_preserves_manual_geometry(tmp_pa
         canvas.callbacks.process(
             "key_press_event", KeyEvent("key_press_event", canvas, "ctrl+enter")
         )
+        assert not controller.ready
+        controller.figure.canvas.callbacks.process(
+            "key_press_event", KeyEvent("key_press_event", controller.figure.canvas, "u")
+        )
         _finish(controller)
         assert controller.ready
         assert controller.save_safely(tmp_path) is None
@@ -313,8 +322,8 @@ def test_save_sanitizes_and_disambiguates_axis_image_names(tmp_path: Path) -> No
 
     Notes
     -----
-    Keep all six projection pairs. Draw at 40 and export at 20 dots per inch (DPI), because
-    filename safety does not depend on image resolution and small images save quickly.
+    The test keeps all six projection pairs. It draws at 40 and exports at 20 dots per inch
+    (DPI). Filename safety does not depend on image resolution, and small images save quickly.
 
     Regression: axis names escaping the export folder or overwriting other images.
     """

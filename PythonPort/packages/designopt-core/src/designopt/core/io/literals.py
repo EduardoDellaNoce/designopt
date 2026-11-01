@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Parse a restricted set of spreadsheet literals without executing code.
 
 Supported text describes numbers, strings, numeric matrices, and cell arrays. Other text remains
 unchanged. Text length, nesting depth, and parsed element counts limit parsing work.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -205,6 +205,12 @@ def _consume_elements(state: list[int], count: int, maximum_elements: int) -> No
     maximum_elements : int
         Largest accepted total for the whole literal.
 
+    Returns
+    -------
+    None
+        The function updates ``state[0]`` in place. It raises after the update if the total
+        exceeds the limit.
+
     Raises
     ------
     ValueError
@@ -263,8 +269,9 @@ def _numeric_array(
 
     Notes
     -----
-    Split rows before columns and decode each complete numeric token. Equal row widths permit
-    direct rectangular array construction. Count values before constructing the final array.
+    The function splits rows before columns and decodes each complete numeric token. Equal row
+    widths permit direct rectangular array construction. It counts values before constructing
+    the final array.
     """
     if not contents.strip():
         return np.empty((0, 0), dtype=np.float64)

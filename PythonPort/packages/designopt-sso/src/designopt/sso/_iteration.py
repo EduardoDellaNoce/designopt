@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Retain iteration data and assemble metrics for solution space optimization (SSO).
 
 Saved iteration records copy retained arrays. Disabled fields remain None.
 Metric helpers align phase indices, measures, counts, and elapsed seconds with those records.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ def _retained_fields(
     """Select retained arrays and metadata for a read-only iteration record.
 
     Each retention flag of ``options`` fills one record field. ``save_evaluation`` retains the
-    complete evaluation and also fills ``evaluation_output``. Disabled fields remain ``None``.
+    complete evaluation and also fills ``evaluation_metadata``. Disabled fields remain ``None``.
 
     The receiving record copies selected arrays so later caller edits cannot change saved data.
     These are defensive copies; the constructor creates them.
@@ -53,9 +53,9 @@ def _retained_fields(
     return dict(
         evaluated_samples=samples if options.save_evaluated_samples else None,
         evaluation=evaluation_data if options.save_evaluation else None,
-        evaluation_output=(
+        evaluation_metadata=(
             evaluation_data.metadata
-            if options.save_evaluation_output or options.save_evaluation
+            if options.save_evaluation_metadata or options.save_evaluation
             else None
         ),
         design_score=labels.score if options.save_design_score else None,
@@ -182,9 +182,10 @@ def _common_metric_fields(
     Returns
     -------
     dict[str, Any]
-        Keyword arguments of the run-metrics record: phase labels and indices, counts,
-        cumulative evaluations, purity, raw and normalized measures, change ratios, growth
-        rates, and per-stage and cumulative times. Every series has one entry per record.
+        Keyword arguments of the run-metrics record. They hold phase labels and indices,
+        counts, cumulative evaluations, purity, raw and normalized measures, change ratios,
+        growth rates, and per-stage and cumulative times. Every series has one entry per
+        record.
     """
     phases = tuple(item.phase for item in records)
     evaluations = np.asarray([item.number_evaluated_samples for item in records], dtype=int)

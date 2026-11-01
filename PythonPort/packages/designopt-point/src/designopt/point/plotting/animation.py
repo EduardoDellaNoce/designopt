@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Animate recorded optimization frames with a slider and export images or an animation file.
 
 A plot builds its figure once and supplies one update callback that redraws a selected frame.
@@ -8,9 +11,6 @@ The controller uses the same callback for playback, slider changes, and exports.
 An artist is a drawable Matplotlib object, such as a line or marker collection.
 A callback is a function that the controller calls for each frame.
 A writer converts animation frames into an output file.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -76,8 +76,16 @@ class SliderOptions:
     def __post_init__(self) -> None:
         """Validate the slider rectangle, label, and initial-frame representation.
 
-        Require a positive rectangle inside the figure and an integer frame index.
+        The method requires a positive rectangle inside the figure and an integer frame index.
         Figure-relative coordinates keep slider placement independent of image resolution.
+
+        No explicit inputs. The initialized fields are documented on :class:`SliderOptions`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this SliderOptions instance in place. It returns no
+            value.
         """
         if not isinstance(self.enabled, bool):
             raise TypeError("enabled must be a boolean.")
@@ -101,8 +109,9 @@ class SliderOptions:
 class AnimationOptions(ImmutableArrayRecord):
     """Animation, frame-export, writer, slider, and pacing policy.
 
-    Configure playback, slider selection, individual images, and optional animation export.
-    Validate rates and export settings before updates, then protect copied option containers.
+    The record configures playback, slider selection, individual images, and optional animation
+    export. It validates rates and export settings before updates, then protects copied option
+    containers.
 
     A writer is the object that converts frames into an animation file.
     Option mappings pair setting names with values, as dictionaries do.
@@ -166,8 +175,16 @@ class AnimationOptions(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate playback and export controls, then protect copied option mappings.
 
-        Require a positive finite rate and integer image resolution before rendering.
-        Keep writer objects shared because export advances their Matplotlib state.
+        The method requires a positive finite rate and integer image resolution before
+        rendering. It keeps writer objects shared because export advances their Matplotlib state.
+
+        No explicit inputs. The initialized fields are documented on :class:`AnimationOptions`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this AnimationOptions instance in place. It returns
+            no value.
         """
         rate = float(self.frames_per_second)
         if not np.isfinite(rate) or rate <= 0.0:
@@ -240,7 +257,17 @@ class AnimationController:
     def close(self) -> None:
         """Stop playback and close the figure managed by this controller.
 
-        Stop the animation event source, when present, then close the associated figure.
+        The method stops the animation event source, when present, then closes the associated
+        figure.
+
+        No explicit inputs. It reads ``animation``, ``figure`` from this AnimationController
+        instance.
+
+        Returns
+        -------
+        None
+            The method stops the animation event source, when present, and closes the associated
+            figure.
         """
         if self.animation.event_source is not None:
             cast(Callable[[], None], self.animation.event_source.stop)()
@@ -250,16 +277,35 @@ class AnimationController:
         """Return this controller for figure cleanup when a managed block exits.
 
         The returned controller supports a ``with`` block that closes the figure on exit.
+
+        No explicit inputs. The method uses this AnimationController instance.
+
+        Returns
+        -------
+        Self
+            This controller. The managed block closes its figure on exit.
         """
         return self
 
     def __exit__(self, *_exception: object) -> None:
         """Release animation and figure resources on context exit.
 
-        Call ``close`` even when the managed block raises an exception.
+        The method calls ``close`` even when the managed block raises an exception.
 
         Python calls this method when a with block ends.
         Cleanup also runs when the block exits with an error.
+
+        Parameters
+        ----------
+        _exception : object
+            Exception type, instance, and traceback supplied by the context manager protocol. The
+            method ignores these values.
+
+        Returns
+        -------
+        None
+            The method closes the animation and its figure. It returns no suppression flag, so an
+            active exception propagates.
         """
         self.close()
 
@@ -278,9 +324,9 @@ class AnimationController:
 
         Notes
         -----
-        Validate the requested index before calling the update callback.
-        Synchronize the slider without triggering its callback again.
-        Request a canvas redraw and apply the configured interactive pause.
+        The method validates the requested index before calling the update callback.
+        It synchronizes the slider without triggering its callback again.
+        It requests a canvas redraw and applies the configured interactive pause.
         """
 
         if isinstance(frame, bool) or not isinstance(frame, (int, np.integer)):
@@ -337,10 +383,11 @@ class AnimationController:
 
         Notes
         -----
-        Use the configured writer, frame rate, and resolution unless explicit values override them.
-        For Graphics Interchange Format (GIF) files, an unspecified writer defaults to Pillow. Write
-        to a temporary file in the target directory, then replace the destination after successful
-        export. Always remove the temporary file and restore the selected frame.
+        The method uses the configured writer, frame rate, and resolution unless explicit values
+        override them. For Graphics Interchange Format (GIF) files, an unspecified writer defaults
+        to Pillow. The method writes to a temporary file in the target directory, then replaces the
+        destination after successful export. It always removes the temporary file and restores the
+        selected frame.
         """
 
         frames_per_second = (
