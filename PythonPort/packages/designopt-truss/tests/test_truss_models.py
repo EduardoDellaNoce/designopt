@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test the truss application models: tube designs and movable nodes.
 
 Analytic tube areas, masses, stiffnesses, and Euler loads give the expected responses.
 Rejected designs and numeric range failures must keep separate signals.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

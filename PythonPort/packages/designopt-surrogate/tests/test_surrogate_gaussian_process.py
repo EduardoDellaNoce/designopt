@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test Gaussian process (GP) kernels, uncertainty, hyperparameters, and numerical recovery.
 
 Kernel fixtures check interpolation and analytic prior limits far from the data.
@@ -9,9 +12,6 @@ design standardization.
 Each output is an independent GP, so adding an output must not change another output.
 Injected kernels and optimizers expose numerical failures and configuration errors.
 A failed replacement fit must leave the earlier fitted predictions usable.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

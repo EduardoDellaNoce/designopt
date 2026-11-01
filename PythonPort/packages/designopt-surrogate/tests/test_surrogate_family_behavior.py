@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test linear, polynomial, nonlinear, cascade, and estimator-based surrogate families.
 
 Formula-based affine and quadratic responses provide expected predictions.
 Controlled estimators and optimizers expose row alignment, weights, and failure handling.
 A failed replacement fit must leave the earlier fitted predictions usable.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

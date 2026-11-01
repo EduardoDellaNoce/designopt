@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test validation and budget planning of box and component SSO options.
 
 Solution space optimization (SSO) options define sample schedules, iteration limits, and
 evaluation budgets. Each test checks a derived plan or a rejected input.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -415,7 +415,7 @@ def test_option_spellings_normalize_to_behavioral_enums() -> None:
     """
 
     compatible = BoxSsoOptions(
-        apply_leanness="end-only",  # type: ignore[arg-type]
+        apply_leanness="end_only",  # type: ignore[arg-type]
         trimming_order="score-ascending",  # type: ignore[arg-type]
     )
     assert compatible.apply_leanness is LeannessPolicy.END_ONLY
@@ -448,6 +448,13 @@ def test_option_defaults_select_both_score_directions() -> None:
         BoxSsoOptions(trimming_order="score-ascending-then-descending").trimming_order  # type: ignore[arg-type]
         is TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING
     )
-    for removed in ("both", "low-to-high", "high_to_low", "score"):
+    for removed in (
+        "both",
+        "low-to-high",
+        "high_to_low",
+        "score",
+        "SCORE_ASCENDING",
+        "Score-Ascending",
+    ):
         with pytest.raises(TypeError, match="TrimmingOrderMode"):
             BoxSsoOptions(trimming_order=removed)  # type: ignore[arg-type]

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Define the read-only Box X-Ray records, work plans, and resource limits.
 
 A design variable, a quantity of interest, and a constant parameter are each one frozen
@@ -14,9 +17,6 @@ Each record validates its own values at construction, so every stored record is 
 Each resource limit is a positive finite number that the caller sets directly. A work plan
 holds exact counts only, not memory or output estimates. A request larger than the
 available memory raises ``MemoryError``.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -221,10 +221,6 @@ class XRayOptimizationWorkPlan:
         Maximum evaluator rows across both phases.
     largest_batch_size : int
         Largest sample batch of either phase.
-    hard_deadline_enforced : bool
-        Whether the execution boundary can stop arbitrary evaluator code. The
-        in-process application worker reports ``False``: its deadline only stops work at
-        cooperative checks.
 
     Notes
     -----
@@ -239,7 +235,6 @@ class XRayOptimizationWorkPlan:
     consolidation_iterations: int
     evaluation_count: int
     largest_batch_size: int
-    hard_deadline_enforced: bool = False
 
     def __post_init__(self) -> None:
         """Require nonnegative integer counts, a Boolean flag, and a batch for nonzero work.
@@ -259,10 +254,7 @@ class XRayOptimizationWorkPlan:
         """
         for item in fields(self):
             value = getattr(self, item.name)
-            if item.name == "hard_deadline_enforced":
-                if not isinstance(value, bool):
-                    raise TypeError("hard_deadline_enforced must be bool")
-            elif isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"{item.name} must be a nonnegative integer")
         if self.evaluation_count > 0 and self.largest_batch_size <= 0:
             raise ValueError("a nonempty optimization requires a positive batch size")

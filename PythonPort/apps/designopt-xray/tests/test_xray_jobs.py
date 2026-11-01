@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check background X-Ray jobs and controller result commitment.
 
 Control model completion with synchronization signals and deadlines with a controlled clock.
 Verify that isolated work leaves the live session unchanged until its controller commits the result.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -507,7 +507,6 @@ def test_optimization_proposal_is_handed_off_without_live_commitment() -> None:
         )
         assert isinstance(completion.result, XRayOptimizationResult)
         assert completion.result.work_plan.evaluation_count == 60
-        assert not completion.result.work_plan.hard_deadline_enforced
         assert session.optimization is None
         np.testing.assert_allclose(
             session.domain.solution_box.as_array(),

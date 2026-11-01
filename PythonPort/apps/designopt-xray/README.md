@@ -144,7 +144,6 @@ Both paths derive their generator in the same way, so one seed gives the same sa
   An optimization reports the timeout when the optimizer returns.
   A result that arrives after the deadline is discarded.
 - No check can interrupt model code that is running, so a model call that never returns keeps the job active.
-  `XRayOptimizationWorkPlan.hard_deadline_enforced` is therefore `False` for this in-process worker.
 - `controller.close()` waits for the worker at most until the job deadline.
   A window close event does not wait.
 - A model call that is still running can delay Python process exit, because Python cannot stop a thread from outside.

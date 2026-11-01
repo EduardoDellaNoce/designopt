@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Define options, function interfaces, and records of solution space optimization (SSO).
 
 Box and component workflows exchange these option objects, iteration records, and processed metric
@@ -14,9 +17,6 @@ A seed initializes a random generator; its state identifies the current point in
 
 Values that can change in place are mutable. The stored numeric array elements cannot change here;
 these arrays are immutable.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -112,16 +112,15 @@ def _resolve_logging_level(value: int | str | None) -> int | None:
 
 
 def _coerce_enum[EnumT: StrEnum](value: object, enum_type: type[EnumT]) -> EnumT:
-    """Convert a named option choice or its case-insensitive string spelling.
+    """Convert a named option choice or the exact text of its value.
 
-    An enum is a fixed set of named choices.
-
-    Hyphens and underscores are treated equivalently.
+    An enum is a fixed set of named choices. Each choice has one text form, its value, so a
+    configuration reads the same everywhere.
 
     Parameters
     ----------
     value : object
-        Enum member, or text that matches a member name or value without regard to case.
+        Enum member, or text equal to a member value.
     enum_type : type[EnumT]
         String enumeration to convert to.
 
@@ -138,12 +137,8 @@ def _coerce_enum[EnumT: StrEnum](value: object, enum_type: type[EnumT]) -> EnumT
     if isinstance(value, enum_type):
         return value
     if isinstance(value, str):
-        normalized = value.casefold().replace("-", "_")
         for member in enum_type:
-            if normalized in (
-                member.name.casefold().replace("-", "_"),
-                member.value.casefold().replace("-", "_"),
-            ):
+            if value == member.value:
                 return member
     raise TypeError(f"value must be a {enum_type.__name__}")
 

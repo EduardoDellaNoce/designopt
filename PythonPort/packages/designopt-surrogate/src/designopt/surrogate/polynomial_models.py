@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Fit and predict total-degree polynomial response models.
 
 The module enumerates only retained exponent combinations and evaluates their monomial
@@ -10,9 +13,6 @@ A monomial multiplies variables raised to nonnegative integer powers. Total degr
 the sum of those powers.
 A basis is the set of monomials used by the fitted model. Tiles are small blocks of
 temporary feature calculations.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

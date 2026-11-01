@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Fit independent nonlinear least-squares models for each response output.
 
 The module predicts with fitted parameters or an explicitly reported linear fallback.
 Numerical failures or optimizer nonconvergence can permit fallback.
 Malformed callbacks and configuration errors propagate instead.
 This module depends on core arrays and shared model interfaces.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

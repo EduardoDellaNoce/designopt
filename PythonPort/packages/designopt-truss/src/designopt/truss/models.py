@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Evaluate truss designs with variable tube dimensions, materials, or node positions.
 
 The evaluators return displacement, mass, stress, buckling, and physical feasibility measures
@@ -13,9 +16,6 @@ responses. This is a model rejection signal.
 Supported input domain: ordinary engineering magnitudes in double precision, the same domain as
 :mod:`designopt.truss.analysis`. Formulas are written in their plain form. A performance value
 that is not finite raises ValueError that names the quantity.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

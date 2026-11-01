@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Trim component regions and record cut outcomes.
 
 Removal masks describe which sample rows each proposed cut excludes. Ordered criteria select cuts
@@ -6,9 +9,6 @@ Leanness removes unsupported geometry while preserving every kept sample.
 The Cartesian product requires a row to lie inside every component region.
 Leanness means removing geometry unsupported by kept evaluated samples.
 A removal mask contains true for each row that a proposed cut would remove.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -1146,7 +1146,6 @@ def _component_trim_pass(
     exclude: BoolArray,
     column: np.ndarray,
     regions: Sequence[CandidateRegion],
-    layout: ComponentLayout,
     anchor: int | None,
     initial_component_inside: BoolArray,
     *,
@@ -1174,8 +1173,6 @@ def _component_trim_pass(
         Ordered zero-based indices of rejected rows to process.
     regions : sequence of CandidateRegion
         Current component geometries in layout order.
-    layout : ComponentLayout
-        Mapping from components to full-design coordinate columns.
     anchor : int or None
         Extra protected row for this pass, or no extra anchor. The protection is relaxed only
         when no cut can keep it (see Notes).
@@ -1672,7 +1669,6 @@ def trim_components(
                 excluded,
                 column,
                 regions,
-                layout,
                 anchor,
                 initial_component_inside,
                 cut_cost=cut_cost,

@@ -1,10 +1,10 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Evaluate ellipse scores and distances that define spherical requirement regions.
 
 These dimensionless models show how numerical limits classify designs.
 Running the file prints ellipse scores and distances for small sample sets.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

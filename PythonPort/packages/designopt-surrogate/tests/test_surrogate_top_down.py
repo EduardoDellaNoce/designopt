@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test top-down active learning, its mapping facade, and its candidate strategies.
 
 A coordinate model predicts each response equal to its design coordinate, so limit and
 exploration regions have analytic members. Controlled strategies, samplers, and mappings
 expose selected designs, forwarded options, and retained evaluation results.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

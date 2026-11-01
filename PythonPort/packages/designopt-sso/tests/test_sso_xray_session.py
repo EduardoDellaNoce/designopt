@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test Box X-Ray sessions: projection evaluation, result freshness, and exports.
 
 A session evaluates projections for the current domain and retains the results with a record of
 the inputs that produced them. A result is stale when those inputs change. Stale results cannot
 be committed or exported.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -1585,7 +1585,6 @@ def test_xray_optimization_plan_preflights_schedule() -> None:
     assert plan.iterations == 3
     assert plan.evaluation_count == 60
     assert plan.largest_batch_size == 30
-    assert not plan.hard_deadline_enforced
     # An evaluation cap keeps the iteration limits and bounds the planned rows instead.
     capped = session.plan_optimization(
         BoxSsoOptions(

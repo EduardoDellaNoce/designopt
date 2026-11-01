@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test support-vector machine (SVM) classification and classifier active learning.
 
 Classifier labels state whether physical responses satisfy their response limits.
 A controlled classifier with its decision boundary at x = 0.5 isolates candidate ranking
 from classifier fitting. Controlled samplers propose known, novel, and repeated designs,
 and the in-run ledger excludes past observations without inventing their responses.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -320,9 +320,7 @@ def test_svm_search_score_ignores_a_zero_weight_row() -> None:
 
 
 @pytest.mark.parametrize(("per_label", "fold_count"), [(2, 4), (3, 5)])
-def test_svm_search_folds_follow_a_stratified_partition(
-    per_label: int, fold_count: int
-) -> None:
+def test_svm_search_folds_follow_a_stratified_partition(per_label: int, fold_count: int) -> None:
     """2+2 and 3+3 rows give min(5, n) nonempty folds with both labels in every training part.
 
     Parameters

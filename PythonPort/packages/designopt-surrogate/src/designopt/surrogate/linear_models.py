@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Fit and query linear least-squares response models.
 
 The module fits one coefficient matrix to paired design and response rows, with optional
 weights.
 Prediction multiplies the design basis by the fitted coefficients.
 This module depends on core arrays and shared prediction and training interfaces.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

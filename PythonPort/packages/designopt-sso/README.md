@@ -1467,7 +1467,7 @@ It rejects a model request above the total-sample rule. Stored plans record each
 The plan of a computed result also records the numeric array layout of the evaluator output and the retained numeric bytes.
 `XRaySession.plan_optimization()` returns an `XRayOptimizationWorkPlan` with the phase iteration limits, evaluator rows, and the largest batch.
 The plans are diagnostic records of exact counts; they hold no memory or output estimates, and the optimizer's own evaluation caps stop its work.
-Its `hard_deadline_enforced` is `False`: the in-process worker cannot stop a running evaluator.
+The in-process worker cannot stop a running evaluator.
 
 The workbook reader opens files read-only with OpenPyXL. It checks the ZIP container first and rejects encryption and duplicate members.
 It parses theme XML with `defusedxml`. These checks bound what the parser reads; they do not sandbox code.

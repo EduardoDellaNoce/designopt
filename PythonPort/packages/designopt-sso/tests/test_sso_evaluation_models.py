@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test requirement labels, measure deficits, and the mapping and fast-forward evaluators.
 
 A deficit at or below zero satisfies a requirement; a positive deficit violates it. Positive
 infinity marks an explicit model rejection, and negative infinity marks an inactive requirement.
 Evaluators convert model results into these deficit matrices.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

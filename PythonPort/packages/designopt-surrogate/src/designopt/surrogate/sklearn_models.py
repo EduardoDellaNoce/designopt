@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Wrap scikit-learn estimators as multi-output surrogate models.
 
 The wrapper clones and fits one estimator per response output.
@@ -11,9 +14,6 @@ unfitted object with the same settings.
 Standardization subtracts each training-column mean and divides by its standard
 deviation. The wrapper translates estimator methods into the shared surrogate
 interface; this is an adapter.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check Gaussian process models, acquisition functions, and Bayesian optimization results.
 
 A Gaussian process (GP) gives a predictive mean and standard deviation for each query design.
@@ -6,9 +9,6 @@ The selected result keeps one complete observation: objective and residuals from
 Success requires a feasible threshold certificate. Budget completion alone is not convergence.
 
 Here, feasible means that the configured optimization constraints are satisfied.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from collections.abc import Callable, Sequence

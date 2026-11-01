@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Fit independent Gaussian process models per output and select kernel and basis families.
 
 The module returns posterior means and latent or response standard deviations.
@@ -23,9 +26,6 @@ so the optimizer does not search them.
 The optimizer fits the length scales, signal standard deviation, rational-quadratic shape,
 and noise standard deviation by maximum marginal likelihood.
 The noise standard deviation has a lower bound in response units.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Compute Box X-Ray projections and optimizations, and retain them in a session.
 
 A session separates computation from acceptance. ``compute_projections`` and
@@ -7,9 +10,6 @@ meantime. ``evaluate_projections`` and ``optimize`` do both steps. The applicati
 the two steps separately, so that a background worker never changes the live session.
 Stored-data sessions filter and relabel their observations instead of sampling or calling a
 model. Their optimization trims only the stored evidence and never grows the box.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -1002,7 +1002,6 @@ class XRaySession:
             consolidation,
             exploration_rows + consolidation_rows,
             max(exploration_batch, consolidation_batch),
-            hard_deadline_enforced=False,
         )
 
     def _selected_optimization_options(self, options: BoxSsoOptions | None) -> BoxSsoOptions:

@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Fit and predict with a cascade-forward neural-network surrogate.
 
 Each hidden layer receives the original standardized inputs and earlier hidden activations.
@@ -8,9 +11,6 @@ Standardization subtracts a column mean and divides by its standard deviation.
 An activation is a hidden unit output after applying its configured nonlinear function.
 Cascade-forward connections carry the original inputs and earlier hidden outputs
 directly to later layers.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

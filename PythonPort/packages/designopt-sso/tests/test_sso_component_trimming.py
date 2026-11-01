@@ -1,11 +1,11 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Test component trimming, leanness trimming, and trimming-choice criteria.
 
 Component trimming removes requested sample rows by cutting one component region at a time.
 Leanness trimming removes unsupported geometry and keeps every protected kept row. Selection
 criteria rank the proposed cuts.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

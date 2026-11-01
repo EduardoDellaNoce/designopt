@@ -1,3 +1,6 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Write Box X-Ray session results to files and to a portable session record.
 
 The ``XRaySession`` export methods call these functions. A projection table is a
@@ -15,9 +18,6 @@ and renames it, so a failure leaves the destination absent. The existence check 
 rename are separate steps; a file that another program creates between them is replaced.
 The session record tags unavailable values separately from NaN and infinity, because strict
 JavaScript Object Notation (JSON) has neither.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations
@@ -164,7 +164,6 @@ def _session_record(session: XRaySession) -> dict[str, object]:
             if projection_freshness["provenance_verifiable"]
             else "unverifiable_hidden_state"
         ),
-        "hard_deadline_enforced": False,
         "raw_measures_available": [
             _metadata_value(item, "performance_measure") is not None for item in session.projections
         ],

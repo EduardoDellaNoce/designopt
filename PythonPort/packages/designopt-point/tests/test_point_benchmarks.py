@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check benchmark functions and registry entries against analytic and published values.
 
 Vectorized evaluation processes several design rows in one call.
 Shifted minima distinguish an optimum from an arbitrary zero design.
 Configurable benchmarks reject missing parameters when their reference defaults do not apply.
 The registry supplies each function with design bounds and requirement limits.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

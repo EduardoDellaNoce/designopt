@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check X-Ray exports: saved evidence, portable file names, staging, and failure recovery.
 
 A save writes a combined figure, one image per projection, a results table, and a numeric
 archive into a new timestamped folder. Archived numbers must equal the current session
 evidence. Variable names become portable file-name parts. Staged output is committed only when
 complete, and a failed save keeps the controller usable.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from __future__ import annotations

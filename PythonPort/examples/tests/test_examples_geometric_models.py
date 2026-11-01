@@ -1,12 +1,12 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 """Check ellipse scores and center distances against formula-based geometry.
 
 The tests use known centers, rotated axes, and a three-four-five triangle to verify
 values and input validation.
 
 pytest.mark.parametrize runs a test once for each specified input case.
-
-Copyright 2026 Eduardo Rodrigues Della Noce
-SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 import numpy as np
