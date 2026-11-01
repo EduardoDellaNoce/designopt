@@ -11,6 +11,14 @@
 
 ## Unreleased
 
+### Rust audit remediation: review round 1
+
+- Component leanness decides proposal safety from final-update membership. A proposal without a mask or a helper applies with `trial=false`, and the first safe proposal reuses that update. Before, a proposal could pass on its trial geometry and then remove protected rows in its final update, while the run reported completion.
+  A custom region now receives one `trial=false` call per such proposal instead of one `trial=true` call.
+- The support-vector default `gamma` uses the population variance of the design entries, as scikit-learn `gamma="scale"` does. Before, it used their mean square, which differs when `standardize=false`.
+- Python `optimize_constrained` applies the absolute tolerance `1e-6` to every residual row when both tolerance families are omitted. Before, this failed with "requires at least one residual". It calls the constraint callback once at the start point to learn the row counts, outside the solver counts, as the other Python methods and the bridge do.
+- Corner growth moves the cuts of a region without evidence. Before, only the envelope grew. The grown region now holds its anchors as evidence.
+
 ### Rust audit remediation: point method names
 
 - Every point method selector and method-name value uses the hyphenated spelling of the Python package:

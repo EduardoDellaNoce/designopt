@@ -11,6 +11,29 @@ fn square_domain() -> DesignBox {
     DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap()
 }
 
+/// Protects a regression: a region without evidence grew its envelope but kept its anchor, so it excluded grown space.
+/// Diagonal growth needs no evidence. It moves this anchor to 0.5 + 0.1/sqrt(2) in each coordinate.
+#[test]
+fn corner_growth_moves_the_cuts_of_a_region_without_evidence() {
+    let domain = square_domain();
+    let cut = CornerCut::new(array![0.5, 0.5], array![true, true]).unwrap();
+    let corner = CornerRemovalRegion::from_box(domain.clone(), domain, vec![cut])
+        .unwrap()
+        .with_options(CornerRegionOptions {
+            growth_direction: CornerGrowthDirection::Diagonal,
+            ..Default::default()
+        })
+        .unwrap();
+    let grown = corner
+        .expanded(0.1, &GeometryWorkPolicy::default())
+        .unwrap();
+    let moved = 0.5 + 0.1 / 2.0_f64.sqrt();
+    let anchor = grown.cuts()[0].anchor();
+    assert!((anchor[0] - moved).abs() < 1e-12 && (anchor[1] - moved).abs() < 1e-12);
+    let query = array![[0.55, 0.55]];
+    assert!(grown.classify(query.view()).unwrap().is_inside[0]);
+}
+
 /// A real triangle hull excludes its envelope's missing corner and reports triangle area.
 #[test]
 fn triangle_hull_keeps_geometric_membership_and_area() {

@@ -441,7 +441,8 @@ Ranking executes separate `trial=true` operations. Selection executes a fresh `t
 The updated provider must certify containment in the source region. Finite sample agreement cannot supply that proof.
 Unavailable final geometry cannot reuse an available trial as its accepted result.
 Other component choices remain eligible, with incomplete search evidence preserved.
-Leanness also applies combined final descriptions and validates actual protected-row membership.
+Leanness has no `trial=true` step. It applies each proposal with `trial=false`, because its safety decision needs final membership, and it reuses that update for the first safe proposal.
+It also applies combined final descriptions and validates actual protected-row membership.
 
 Provider comparisons retain their declared metric names and optional numerical tolerances.
 They never claim a native convex Hausdorff metric without that calculation.

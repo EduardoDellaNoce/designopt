@@ -18,8 +18,8 @@ pub struct SupportVectorRegressionOptions {
     pub kernel: RegressionKernel,
     pub c: f64,
     pub epsilon: f64,
-    /// Kernel coefficient. `None` follows scikit-learn's `gamma="scale"`: one over the number of
-    /// coordinates times the variance of all standardized design entries, or 1 when that variance is zero.
+    /// Kernel coefficient. `None` follows scikit-learn's `gamma="scale"`: one over the number of coordinates
+    /// times the population variance of all design entries after the optional standardization, or 1 when that variance is zero.
     pub gamma: Option<f64>,
     pub degree: u32,
     pub coefficient: f64,
@@ -152,8 +152,10 @@ impl TrainableModel for SupportVectorSurrogate {
         let (mean, scale) = location_scale(data.samples.view(), self.options.standardize)?;
         let centers = transform(data.samples.view(), &mean, &scale)?;
         let gamma = self.options.gamma.unwrap_or_else(|| {
-            // The standardized columns have zero mean, so the entry variance is the mean square.
-            let variance = centers.iter().map(|v| v * v).sum::<f64>() / centers.len() as f64;
+            // Without standardization the entries need not have zero mean, so the mean is subtracted.
+            let entries = centers.len() as f64;
+            let mean = centers.iter().sum::<f64>() / entries;
+            let variance = centers.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / entries;
             if variance > 0.0 {
                 1.0 / (centers.ncols() as f64 * variance)
             } else {

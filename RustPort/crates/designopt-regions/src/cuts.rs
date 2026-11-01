@@ -961,10 +961,18 @@ impl CandidateRegion for CornerRemovalRegion {
         // Growth can add points anywhere in the grown envelope, so the face search starts there.
         grown.sampling_start = None;
         grown.measure_cache.clear();
-        let Some(definition) = &self.definition else {
+        if self.definition.is_none() && self.cuts.is_empty() {
             return Ok(grown);
-        };
-        let active = definition.active_design();
+        }
+        // Diagonal and corner-direction growth need no evidence, so cuts of a region without evidence still move.
+        let prior = self.definition.as_ref().map_or_else(
+            || Array2::zeros((0, self.bounds.dimension())),
+            |definition| definition.samples().clone(),
+        );
+        let active = self.definition.as_ref().map_or_else(
+            || Array2::zeros((0, self.bounds.dimension())),
+            |definition| definition.active_design(),
+        );
         let widths = self.bounds.lengths();
         let scale = if self.options.normalize_growth_direction {
             widths.clone()
@@ -1033,9 +1041,9 @@ impl CandidateRegion for CornerRemovalRegion {
         }
         detach_corners(&mut cuts, active.view(), self.options.detach_tolerance)?;
         grown.cuts = cuts;
-        let center = inside_center(Some(definition), &self.bounds)?;
+        let center = inside_center(self.definition.as_ref(), &self.bounds)?;
         let positive = moved_evidence(
-            definition.samples().view(),
+            prior.view(),
             &self.bounds,
             &center,
             rate,
@@ -1043,15 +1051,15 @@ impl CandidateRegion for CornerRemovalRegion {
             1.0,
         )?;
         let negative = moved_evidence(
-            definition.samples().view(),
+            prior.view(),
             &self.bounds,
             &center,
             rate,
             self.options.normalize_growth_direction,
             -1.0,
         )?;
-        let contained = self.bounds.contains(definition.samples().view())?;
-        let outside = definition.samples().select(
+        let contained = self.bounds.contains(prior.view())?;
+        let outside = prior.select(
             ndarray::Axis(0),
             &contained
                 .iter()
@@ -1059,7 +1067,7 @@ impl CandidateRegion for CornerRemovalRegion {
                 .filter_map(|(i, inside)| (!inside).then_some(i))
                 .collect::<Vec<_>>(),
         );
-        let extremes = extreme_evidence(Some(definition), self.bounds.dimension(), true);
+        let extremes = extreme_evidence(self.definition.as_ref(), self.bounds.dimension(), true);
         let contained_extremes = self.bounds.contains(extremes.view())?;
         let extremes = extremes.select(
             ndarray::Axis(0),

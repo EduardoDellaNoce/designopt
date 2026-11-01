@@ -402,6 +402,25 @@ fn weighted_trees_and_bootstrap_forests_predict_piecewise_responses() {
     );
 }
 
+/// Protects a regression: without standardization the default gamma used the mean square, 3/14, and the model smoothed the peak away.
+/// scikit-learn `gamma="scale"` uses the variance, so gamma is 1.5 here and its prediction at x=2 is 0.9.
+#[test]
+fn support_vector_default_gamma_uses_the_variance_without_standardization() {
+    let x = array![[1.0], [2.0], [3.0]];
+    let y = array![[0.0], [1.0], [0.0]];
+    let predict_at_peak = |gamma: Option<f64>| {
+        let mut model = SupportVectorSurrogate::new(SupportVectorRegressionOptions {
+            standardize: false,
+            gamma,
+            ..SupportVectorRegressionOptions::default()
+        });
+        model.fit(x.view(), y.view()).unwrap();
+        model.predict(array![[2.0]].view()).unwrap().mean[[0, 0]]
+    };
+    assert_eq!(predict_at_peak(None), predict_at_peak(Some(1.5)));
+    close(predict_at_peak(None), 0.9, 1e-4);
+}
+
 /// Native epsilon-insensitive regression recovers a line within the requested response tolerance.
 #[test]
 fn support_vector_regression_fits_a_known_line_and_exposes_dual_evidence() {

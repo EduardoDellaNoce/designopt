@@ -44,6 +44,17 @@ class NativeConstrainedBehavior(unittest.TestCase):
         self.assertIs(solve(5e-7), True)
         self.assertIsNot(solve(5e-6), True)
 
+    def test_optimize_constrained_applies_the_default_for_omitted_tolerances(self) -> None:
+        """Protect against 'requires at least one residual': omission means 1e-6 on every row."""
+        def solve(excess: float) -> bool | None:
+            """Report physical feasibility of a penalty run with one constant inequality residual."""
+            result = optimize_constrained("penalty", lambda x: float((x[0] - 0.25) ** 2),
+                lambda x: ConstraintResiduals([excess]), [0.0], DesignBox([-1.0], [1.0]))
+            return result["feasible"]
+
+        self.assertIs(solve(5e-7), True)
+        self.assertIs(solve(5e-6), False)
+
     def test_inner_differential_evolution_seed_repeats_the_trajectory(self) -> None:
         """Protect the seeded inner solver: one seed repeats the result, and default penalty runs need finite bounds."""
         def run(seed: int) -> FloatArray:

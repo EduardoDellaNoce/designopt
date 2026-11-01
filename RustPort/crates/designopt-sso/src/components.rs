@@ -802,8 +802,10 @@ pub struct ComponentLeannessResult {
 /// Auxiliary shape/padding rows are neither protected nor requested for removal.
 /// Offer non-useful targets in stable ascending score order to every component.
 /// Refresh each region with the rows first, so that the trials and the output start from the same regions.
+/// A proposal is safe by its final-update membership: a mask, a box or hull helper, or a `trial=false` update gives it.
 /// Combine all proposals that remove an unprotected row and no protected row in one update.
-/// If the combination loses a protected row, retains the target, or is unavailable, apply the first safe proposal.
+/// If the combination loses a protected row, retains the target, or is unavailable, use the first safe proposal.
+/// A proposal that a `trial=false` update measured keeps that update. A mask or a helper membership must match its update, otherwise this returns a numerical error.
 /// The guarantee concerns supplied protected rows. It does not certify unsampled performance.
 pub fn make_components_lean(
     regions: &[Region],
@@ -826,8 +828,8 @@ struct LeannessTrial {
     cut: RegionCut,
     labels: Array1<bool>,
     membership: Array1<bool>,
-    /// A trial region gave the membership. The final update then has the authoritative membership.
-    from_trial: bool,
+    /// The final update that gave the membership. `None` means that a mask or a helper gave it, so a later update must confirm it.
+    applied: Option<Region>,
 }
 
 /// Remove unsupported evaluated evidence with a checked custom low-to-high exclusion order.
@@ -968,7 +970,7 @@ pub fn make_components_lean_with_ordering(
                         cut: proposal.cut,
                         membership: labels.clone(),
                         labels,
-                        from_trial: false,
+                        applied: None,
                     });
                     continue;
                 }
@@ -978,23 +980,25 @@ pub fn make_components_lean_with_ordering(
                     &options.geometry_work,
                 );
                 let observed = match helper {
-                    Ok(Some(value)) => Ok((value, false)),
+                    Ok(Some(value)) => Ok((value, None)),
                     Ok(None) => {
+                        // The safety decision needs the membership of the final update, so this is not a trial=true update.
                         result.candidates_evaluated += 1;
                         current[component]
-                            .apply_trimming_trial(
+                            .apply_trimming(
                                 local_all.view(),
                                 labels.view(),
                                 &proposal.cut,
-                                true,
                                 &options.geometry_work,
                             )
-                            .and_then(|trial| trial.classify(local_all.view()))
-                            .map(|value| (value.is_inside, true))
+                            .and_then(|region| {
+                                let inside = region.classify(local_all.view())?.is_inside;
+                                Ok((inside, Some(region)))
+                            })
                     }
                     Err(error) => Err(error),
                 };
-                let (actual, from_trial) = match observed {
+                let (actual, applied) = match observed {
                     Ok(value) => value,
                     Err(RegionError::GeometryUnavailable { status, .. }) => {
                         note_leanness_unavailable(&mut result, status);
@@ -1009,7 +1013,7 @@ pub fn make_components_lean_with_ordering(
                     cut: proposal.cut,
                     labels,
                     membership: &members & &actual,
-                    from_trial,
+                    applied,
                 });
             }
             // A safe proposal removes at least one unprotected row and no protected row.
@@ -1071,27 +1075,31 @@ pub fn make_components_lean_with_ordering(
                     .cloned()
                     .chain(std::iter::once(first.cut.clone()))
                     .collect();
-                result.candidates_evaluated += 1;
-                let region = source
-                    .apply_trimmings(
-                        local_all.view(),
-                        first.labels.view(),
-                        &first_cuts,
-                        &options.geometry_work,
-                    )
-                    .map_err(region_error)?;
-                let actual = region
-                    .classify(local_all.view())
-                    .map_err(region_error)?
-                    .is_inside;
-                // Only a membership from a mask or a helper is a claim about the final update.
-                if !first.from_trial && (&members & &actual) != first.membership {
-                    return Err(DesignOptError::Numerical(
-                        "an applied leanness cut must remove exactly the rows of its proposal"
-                            .into(),
-                    ));
+                if let Some(region) = &first.applied {
+                    // A second update could differ from the one that this proposal's safety was proven on.
+                    accepted = Some((region.clone(), first.membership.clone(), 1, first_cuts));
+                } else {
+                    result.candidates_evaluated += 1;
+                    let region = source
+                        .apply_trimmings(
+                            local_all.view(),
+                            first.labels.view(),
+                            &first_cuts,
+                            &options.geometry_work,
+                        )
+                        .map_err(region_error)?;
+                    let actual = region
+                        .classify(local_all.view())
+                        .map_err(region_error)?
+                        .is_inside;
+                    if (&members & &actual) != first.membership {
+                        return Err(DesignOptError::Numerical(
+                            "an applied leanness cut must remove exactly the rows of its proposal"
+                                .into(),
+                        ));
+                    }
+                    accepted = Some((region, actual, 1, first_cuts));
                 }
-                accepted = Some((region, actual, 1, first_cuts));
             }
             let (region, actual, applied, cuts) = accepted.expect("a proposal was accepted");
             for i in 0..rows {

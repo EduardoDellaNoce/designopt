@@ -2,12 +2,15 @@
 
 use designopt_core::{DesignBox, DesignEvaluation, Result};
 use designopt_regions::{
-    CandidateRegion, CornerCut, CornerRemovalRegion, PlanarRegion, PlanarRegionOptions, Region,
-    RegionSamplingOptions, RegionSamplingTermination, ShapeDefinition,
+    CandidateRegion, CornerCut, CornerRemovalRegion, DynamicCutPayload, DynamicRegion,
+    DynamicRegionProvider, DynamicRegionSnapshot, DynamicSubsetEvidence, DynamicTrimmingProposal,
+    GeometryWorkPolicy, PlanarRegion, PlanarRegionOptions, Region, RegionCapabilities,
+    RegionClassification, RegionDescriptor, RegionResult, RegionSamplingOptions,
+    RegionSamplingTermination, ShapeDefinition,
 };
 use designopt_sso::components::*;
 use designopt_sso::{LeannessPolicy, RequirementSpace};
-use ndarray::{Array2, ArrayView2, array};
+use ndarray::{Array2, ArrayView1, ArrayView2, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
@@ -165,6 +168,127 @@ fn leanness_protects_evaluated_rows_and_ignores_synthetic_anchors() {
     assert_eq!(lean.residual_removals, 0);
     assert_eq!(lean.is_inside, array![true, true, false, false]);
     assert!(lean.cuts_applied > 0);
+}
+
+/// Opaque cut of the interval fixture. Its geometry is decided by the update mode.
+#[derive(Clone)]
+struct IntervalCut;
+
+impl DynamicCutPayload for IntervalCut {
+    fn clone_box(&self) -> RegionResult<Box<dyn DynamicCutPayload>> {
+        Ok(Box::new(self.clone()))
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// Interval `[0, upper]` whose proposal cuts at 0.5 in a trial and at 0.1 in the final update.
+/// `DYNAMIC_REGIONS.md` allows a provider to separate the two.
+#[derive(Clone)]
+struct TrialDiffersFromFinal {
+    upper: f64,
+}
+
+impl DynamicRegionProvider for TrialDiffersFromFinal {
+    fn clone_box(&self) -> RegionResult<Box<dyn DynamicRegionProvider>> {
+        Ok(Box::new(self.clone()))
+    }
+    fn config_snapshot(&self) -> RegionResult<DynamicRegionSnapshot> {
+        let domain = interval_domain();
+        DynamicRegionSnapshot::new(
+            RegionDescriptor::new("test.interval", 1, serde_json::json!({"upper": self.upper}))?,
+            domain.clone(),
+            domain.clone(),
+            Some(domain),
+            None,
+            RegionCapabilities {
+                trimming: true,
+                containment: true,
+                ..Default::default()
+            },
+        )
+    }
+    fn classify(&mut self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
+        let score = samples.column(0).mapv(|x| (x - self.upper).max(-x));
+        Ok(RegionClassification {
+            is_inside: score.mapv(|x| x <= 0.0),
+            score,
+        })
+    }
+    fn propose_trimming(
+        &mut self,
+        samples: ArrayView2<'_, f64>,
+        _target: usize,
+        _keep: ArrayView1<'_, bool>,
+        _policy: &GeometryWorkPolicy,
+    ) -> RegionResult<Vec<DynamicTrimmingProposal>> {
+        Ok(vec![DynamicTrimmingProposal {
+            removal: samples.column(0).mapv(|x| x > 0.5),
+            metadata: serde_json::Value::Null,
+            payload: Box::new(IntervalCut),
+        }])
+    }
+    fn apply_trimmings(
+        &mut self,
+        _samples: ArrayView2<'_, f64>,
+        _retained: ArrayView1<'_, bool>,
+        cuts: &[Box<dyn DynamicCutPayload>],
+        trial: bool,
+        _policy: &GeometryWorkPolicy,
+    ) -> RegionResult<Box<dyn DynamicRegionProvider>> {
+        let upper = match (cuts.is_empty(), trial) {
+            (true, _) => self.upper,
+            (false, true) => 0.5,
+            (false, false) => 0.1,
+        };
+        Ok(Box::new(Self { upper }))
+    }
+    fn geometry_subset_evidence(
+        &mut self,
+        container: &Region,
+        _policy: &GeometryWorkPolicy,
+    ) -> RegionResult<DynamicSubsetEvidence> {
+        let prior = container
+            .as_dynamic()
+            .unwrap()
+            .provider_as_any()
+            .downcast_ref::<Self>()
+            .unwrap();
+        Ok(DynamicSubsetEvidence {
+            is_subset: Some(self.upper <= prior.upper),
+            complete: true,
+            status: None,
+            method: "interval upper endpoints".into(),
+            work: None,
+        })
+    }
+}
+
+/// Protects a regression: a trial kept the protected row 0.2, the final update removed it, and the run reported completion.
+/// Safety follows the final update, which gives the applied membership. This cut is not safe.
+#[test]
+fn leanness_rejects_a_cut_whose_final_update_loses_a_protected_row() {
+    let layout = ComponentLayout::new(vec![vec![0]], 1).unwrap();
+    let region = DynamicRegion::new(Box::new(TrialDiffersFromFinal { upper: 1.0 })).unwrap();
+    let data = ComponentTrimData {
+        samples: array![[0.2], [0.8]],
+        acceptable: array![true, true],
+        useful: array![true, false],
+        score: array![0.0, 1.0],
+        is_auxiliary: array![false, false],
+    };
+    let lean = make_components_lean(
+        &[Region::Dynamic(region)],
+        &layout,
+        &data,
+        &ComponentTrimmingOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(lean.protected_rows, 1);
+    assert_eq!(lean.is_inside, array![true, true]);
+    assert_eq!(lean.cuts_applied, 0);
+    assert_eq!(lean.residual_removals, 1);
 }
 
 /// Consolidation reuse and synthetic shape/padding augmentation add no model rows.

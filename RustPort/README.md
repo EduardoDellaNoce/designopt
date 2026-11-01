@@ -75,8 +75,8 @@ Continue with the [Python guide](python/README.md), [operation bridge](crates/de
 Build the shared native library with `cargo build --release -p designopt-capi` from `RustPort`.
 The [C++ guide](cpp/README.md) shows CMake configuration and native callback examples.
 The [Julia guide](julia/DesignOptRust/README.md) shows local package setup and shared-library selection.
-Both expose core numerics, point optimization, regions, solution-space workflows, and surrogate models.
-Their initial scope excludes scientific file/table IO, truss/application workflows, plotting, and X-Ray.
+Both expose core numerics, point optimization, regions, solution-space workflows, surrogate models, and truss analysis.
+Their scope excludes scientific file/table IO, application workflows, plotting, and X-Ray.
 
 Calls retain native defaults, work limits, optional histories, and feasibility evidence.
 A successful foreign call does not imply a successful optimization.

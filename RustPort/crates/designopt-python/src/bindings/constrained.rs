@@ -755,7 +755,8 @@ pub(super) fn result_to_python<'py>(
 /// Minimize a scalar with native penalty, barrier, multiplier, sequential, or reciprocal models.
 ///
 /// Constraint callback returns ConstraintResiduals. Tolerance vectors define the
-/// exact inequality/equality dimensions; provide at least one residual tolerance.
+/// exact inequality/equality dimensions. Omitting both gives 1e-6 on every residual
+/// row, and calls the constraint callback once at initial_point to learn the rows.
 /// Callbacks receive owned points. Positive-infinity objective/residual rejection
 /// remains physical rejection after finite solver views. Options contain common
 /// controls plus method-specific penalty parameters. Progress observes copied
@@ -890,15 +891,6 @@ fn optimize_constrained<'py>(
             }
         }
     }
-    let tolerances = ConstraintTolerances::new(
-        inequality_tolerances
-            .map(|array| array.0)
-            .unwrap_or_else(|| Array1::zeros(0)),
-        equality_tolerances
-            .map(|array| array.0)
-            .unwrap_or_else(|| Array1::zeros(0)),
-    )
-    .map_err(native_error)?;
     let mut scalar = |point: ArrayView1<'_, f64>| {
         if errors.borrow().is_some() {
             return Err(DesignOptError::Evaluation(
@@ -950,6 +942,16 @@ fn optimize_constrained<'py>(
             }
         }
     };
+    let tolerances = tolerances_or_default(
+        inequality_tolerances,
+        equality_tolerances,
+        initial_point.as_array(),
+        &mut residuals,
+    );
+    if let Some(error) = errors.borrow_mut().take() {
+        return Err(error);
+    }
+    let tolerances = tolerances.map_err(native_error)?;
     let mut constraints =
         NonlinearConstraints::new(&mut residuals, tolerances).map_err(native_error)?;
     let progress = if progress.is_some() {

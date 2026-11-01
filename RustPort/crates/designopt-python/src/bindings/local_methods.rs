@@ -309,7 +309,7 @@ fn py_trust_region<'py>(
 /// convergence evidence, exact counts, free coordinates, and optional history.
 /// Small normalized simplex diameter and objective spread certify geometric
 /// contraction only. They do not prove stationarity or global optimality.
-/// Optional constraints returns ConstraintResiduals; tolerance vectors define its nonempty families.
+/// Optional constraints returns ConstraintResiduals. Tolerance vectors define its nonempty families; omitting both gives 1e-6 on every row.
 /// Search comparisons use the raw objective. Each accepted vertex keeps its own observed residuals.
 /// Final feasibility reuses that witness without another callback.
 #[pyfunction(name = "nelder_mead", signature = (objective, initial_point, bounds, *, constraints=None, inequality_tolerances=None, equality_tolerances=None, options=None, progress=None))]
