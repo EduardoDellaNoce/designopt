@@ -128,7 +128,7 @@ fn scalarize<'py>(
     let aggregation = match aggregation {
         "linear" => Aggregation::Linear,
         "quadratic" => Aggregation::Quadratic,
-        "worst_case" => Aggregation::WorstCase,
+        "worst-case" => Aggregation::WorstCase,
         _ => {
             return Err(PyValueError::new_err(
                 "aggregation must be linear, quadratic, or worst_case",

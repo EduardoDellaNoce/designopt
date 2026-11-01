@@ -11,6 +11,24 @@
 
 ## Unreleased
 
+### Rust audit remediation: bindings
+
+- Bindings report native result names unchanged, with hyphens: `work-limit`, `iteration-limit`, `not-run`, and the others. Remove both `enum_name` rewrites.
+  Native serialized enums use `kebab-case`, so a default record reenters as options. Python keeps `squared_exponential` and `rational_quadratic` for Gaussian kernels, and native kernels follow it.
+  Point status, method, and termination names keep underscores, as the Python reference does.
+- Hyphenate option values in Python, C++, and Julia: `per-row`, `max-distance`, `forward-euler`, `input-sites`, `standardized-euclidean`, `squared-euclidean`, `third-order`, `latin-hypercube`, `verify-all`, `input-order`, and the others. Component batch tables take the same names.
+  The underscore spellings no longer parse.
+- Remove the model-work ledger from all bindings: `model_work` keywords and results, `work_limit`, `partial_evaluation`, and the structured limit evidence. `NativeEvaluator` returns a `DesignEvaluation`, and `diagnostics` holds its row counts.
+- Remove `maximum_candidates`, the strategy limits, `phase_policy`, `growth_policy`, `stop_on_pure_consolidation`, `search`, `certificate`, the family caps, `final_evaluation_source`, `initial_counts`, the coordinate compensation optimizer, and the removed selection entry points. `cross_validate` and `select_model` take `training_weights`, `diagnostic_weights`, and `plan` in their options.
+- Add `optimize_components_from_box`, `leanness_ordering`, component `geometry_change`, component scoring and weight options, `reject_positive_infinity`, and the elite and stall options of the genetic assignment search. `initialize_component_regions` no longer takes `options`.
+- The constrained inner solver takes `differential-evolution` and `quasi-newton` with a seed, and `None` selects the method default. Default penalty and barrier runs need finite bounds and give seed-dependent trajectories.
+- A caller that omits both tolerance families gets `DEFAULT_CONSTRAINT_TOLERANCE` on every row. This calls the residual callback once to learn the row counts, outside the solver counts. A population method probes the midpoint of its bounds.
+- Convert `CommonDesignResult.reason`, `SubproblemEvidence.reason`, the family method names, and compensation `status` and `solver_status` to native enums.
+- Add the `svm` regression-factory family to both stacks, and `XRayDomain.from_stored_data` to Python.
+- Add truss analysis and parametric truss batches to the shared bridge, so C++ and Julia reach them by the generic call. A rejected design has category `Evaluation` and the detail `truss_rejection`.
+- Remove the ignored callback thread-safety flag. The C `flags` field is reserved and must be zero.
+- `xtask` runs a behavior binary with its required features. The C header holds no hand-kept symbol count.
+
 ### Rust audit remediation: X-Ray and examples
 
 - Positive infinity always rejects a row in X-Ray, also without an upper limit. Add `XRayDomain::from_stored_data`, a stored-data GUI, layered display categories,

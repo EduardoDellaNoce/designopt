@@ -53,7 +53,7 @@ pub(super) fn solution_result(record: &GaussianCovarianceSolution) -> BridgeResu
         "status",
         match record.status {
             GaussianOptimizerStatus::Converged => "converged",
-            GaussianOptimizerStatus::LineSearchStopped => "line_search_stopped",
+            GaussianOptimizerStatus::LineSearchStopped => "line-search-stopped",
             GaussianOptimizerStatus::Nonconverged => "nonconverged",
         },
     )?;
@@ -201,7 +201,7 @@ pub(super) fn termination(value: designopt_surrogate::HyperparameterTermination)
     match value {
         T::Fixed => "fixed",
         T::StepTolerance => "step_tolerance",
-        T::IterationLimit => "iteration_limit",
+        T::IterationLimit => "iteration-limit",
         T::NumericalFailure => "numerical_failure",
         T::OptimizerConverged => "optimizer_converged",
         T::OptimizerNonconvergence => "optimizer_nonconvergence",

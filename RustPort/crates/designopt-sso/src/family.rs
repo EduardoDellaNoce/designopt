@@ -76,6 +76,7 @@ impl AssignmentScheme {
 
 /// Repeatable ordering for lazy set-partition enumeration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum AssignmentOrder {
     /// Increase group count first, then increase canonical labels lexicographically.
     ByGroups,
@@ -412,6 +413,7 @@ fn validate_patterns(patterns: &[Vec<bool>], width: usize) -> Result<()> {
 
 /// Logical termination of a family operation. Completion describes work, not global optimality.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum FamilyTermination {
     /// The requested discrete/native schedule ended, or a caller bounded algorithm returned normally.
     /// This does not certify numerical convergence or optimality.
@@ -457,9 +459,10 @@ pub struct FamilyDiagnostics {
     pub singleton_fallbacks: usize,
     /// Retained conclusive subset and assignment records in this call.
     pub cache_entries: usize,
-    /// Requested and resolved clique methods, when applicable.
-    pub requested_method: Option<String>,
-    pub selected_method: Option<String>,
+    /// Requested clique method, when applicable.
+    pub requested_method: Option<CliqueSelectionMethod>,
+    /// Resolved clique method. `None` means that no method applied, for example without regions.
+    pub selected_method: Option<CliqueSelectionMethod>,
     /// Product and selected component variant counts, when applicable.
     pub number_product_variants: Option<usize>,
     pub number_component_variants: Option<usize>,
@@ -827,6 +830,7 @@ pub fn vectors_for_assignment_scheme(
 
 /// Evidence status of a common-design search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum SearchOutcome {
     /// A finite design passed every membership and constraint check.
     Feasible,
@@ -838,6 +842,7 @@ pub enum SearchOutcome {
 
 /// Native continuous search strategy. Both methods are finite heuristics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ContinuousSearchMethod {
     /// One local native sequential quadratic programming solve; high-level APIs supply raw residual channels.
     SequentialQuadraticProgramming,

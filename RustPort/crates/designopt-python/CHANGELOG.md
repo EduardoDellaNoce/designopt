@@ -6,6 +6,7 @@
 
 ## Unreleased
 
+- Follow the native audit remediation. Report native hyphenated names, remove the ledger, removed options, and removed entry points, and add `optimize_components_from_box`. See the workspace changelog.
 - Use native scoring/SSO policy names, constrained callback applicability, and named evaluation counters.
   Preserve Python array coercion, metadata identity, generator probes, callback exceptions, and result fields.
 

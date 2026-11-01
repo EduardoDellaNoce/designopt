@@ -60,8 +60,7 @@ No native invocation is available on such a Value. Re-encoding preserves its CAL
 Native status exceptions inherit BindingError <: DesignOptError.
 Their message field preserves native text. Their details field contains a copied pure NamedTuple or nothing.
 Present details require schema="designopt.error-details/1". None remains nothing.
-All nested fields remain intact, including work_limit, model_work, partial_evaluation,
-case_id, geometry_status, and region_operation when present.
+All nested fields remain intact, including case_id, geometry_status, region_operation, and truss_rejection.
 Partial evaluation frames contain plain copied data, never DesignEvaluation handles.
 Objects, callbacks, scopes, pointers, and arbitrary Julia objects are rejected in details.
 Native real bit patterns, array shapes, and unavailable fields remain unchanged.

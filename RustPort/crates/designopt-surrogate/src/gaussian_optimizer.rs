@@ -13,6 +13,7 @@ use ndarray::{Array1, ArrayView1};
 
 /// Meaning and order of one logarithmic covariance-fit coordinate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum GaussianLogParameter {
     LengthScale {
         coordinate: usize,
@@ -62,6 +63,7 @@ pub struct GaussianCovarianceProblem<'a> {
 
 /// Provider-reported completion. Convergence describes its stopping rule, not predictive accuracy or a global optimum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum GaussianOptimizerStatus {
     Converged,
     /// Accept only when independently recomputed likelihood improves on the start.
@@ -134,6 +136,7 @@ where
 
 /// Optimizer identity for a configured or fitted process. Callback names do not serialize code or captured state.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum GaussianOptimizerProvenance {
     Fixed,
     NativeBfgs,

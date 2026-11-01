@@ -24,7 +24,7 @@ class CoreSamplingWorkflows(unittest.TestCase):
         original = samples.copy()
         result = relax_lloyd_unit(samples, options={"maximum_iterations": 1, "tolerance": 0.0,
                                                   "retain_history": True, "retain_geometry": True})
-        self.assertEqual(result["termination"], "maximum_iterations")
+        self.assertEqual(result["termination"], "maximum-iterations")
         self.assertFalse(result["converged"])
         self.assertEqual(result["iterations"], 1)
         np.testing.assert_array_equal(samples, original)
@@ -43,7 +43,7 @@ class CoreSamplingWorkflows(unittest.TestCase):
             if not accepted:
                 np.testing.assert_array_equal(result["samples"][row], original[row])
         limited = relax_lloyd_unit(samples, options={"maximum_geometry_work": 0})
-        self.assertEqual(limited["termination"], "maximum_geometry_work")
+        self.assertEqual(limited["termination"], "maximum-geometry-work")
         self.assertFalse(limited["converged"])
         self.assertEqual(limited["iterations"], 0)
         self.assertEqual(limited["work"]["total"], 0)
@@ -60,7 +60,7 @@ class CoreSamplingWorkflows(unittest.TestCase):
                                                        "maximum_iterations": 1, "maximum_geometry_work": 0}}}, seed=2)
         self.assertIsNone(result["history"])
         self.assertEqual(result["lloyd_free_coordinates"], [0, 2])
-        self.assertEqual(result["lloyd_terminations"], ["maximum_geometry_work", "maximum_geometry_work"])
+        self.assertEqual(result["lloyd_terminations"], ["maximum-geometry-work", "maximum-geometry-work"])
         work = result["lloyd_work"]
         selected = result["lloyd"]
         assert work is not None and selected is not None
@@ -108,16 +108,10 @@ class CoreSamplingWorkflows(unittest.TestCase):
             rows[:] = -99.0
             return labels
 
-        empty = sample_hit_and_run(bounds, 2, accept, options={"max_evaluations": 0, "retain_history": True})
-        self.assertEqual(empty["termination"], "evaluation_budget_exhausted")
-        self.assertEqual(empty["evaluations"], 0)
-        self.assertEqual(empty["calls"], 0)
-        self.assertIsNone(empty["current_point"])
-        self.assertEqual(calls, [])
         sampled = sample_hit_and_run(bounds, 2, accept, options={"burn_in_steps": 0, "thinning_steps": 1,
                                    "ball_walk_probability": 1.0, "ball_walk_ensure_in_box": True,
                                    "thinning_criterion": "last", "retain_history": True}, seed=2)
-        self.assertEqual(sampled["termination"], "sample_count_reached")
+        self.assertEqual(sampled["termination"], "sample-count-reached")
         self.assertEqual(sampled["evaluations"], sum(calls))
         self.assertEqual(sampled["calls"], len(calls))
         self.assertTrue(np.all((sampled["samples"] >= 0.0) & (sampled["samples"] <= 1.0)))
@@ -147,23 +141,27 @@ class CoreSamplingWorkflows(unittest.TestCase):
             rows[:] = -10.0
             return labels
 
-        result = sample_box_region(bounds, 3, criterion=first_only, method="latin_hypercube",
+        with self.assertRaises(RuntimeError):
+            sample_box_region(bounds, 3, criterion=first_only, method="latin-hypercube",
+                              latin_options={"scramble": False}, options={"max_iterations": 2}, seed=1)
+        calls.clear()
+        result = sample_box_region(bounds, 3, criterion=first_only, method="latin-hypercube",
                                    latin_options={"scramble": False, "retain_history": True},
-                                   options={"max_iterations": 2, "retain_history": True}, seed=1)
+                                   options={"max_iterations": 3, "retain_history": True}, seed=1)
         sampling = result["sampling"]
-        self.assertEqual(calls, [3, 3])
-        self.assertEqual(sampling["samples"].shape, (2, 1))
-        self.assertEqual(sampling["termination"], "proposal_budget_exhausted")
-        self.assertEqual(sampling["proposals"], 6)
-        self.assertEqual(sampling["batches"], 2)
+        self.assertEqual(calls, [3, 3, 3])
+        self.assertEqual(sampling["samples"].shape, (3, 1))
+        self.assertEqual(sampling["proposals"], 9)
+        self.assertEqual(sampling["batches"], 3)
         history = sampling["history"]
         latin = result["latin_batches"]
         assert history is not None and latin is not None
-        self.assertEqual(len(latin), 2)
-        self.assertEqual(history["proposals"].shape, (6, 1))
+        self.assertEqual(len(latin), 3)
+        self.assertEqual(history["proposals"].shape, (9, 1))
         self.assertTrue(np.all(sampling["samples"] >= 0.0))
+        calls.clear()
         zero = sample_box_region(bounds, 0, criterion=first_only)
-        self.assertEqual(calls, [3, 3])
+        self.assertEqual(calls, [])
         self.assertEqual(zero["sampling"]["proposals"], 0)
         self.assertIsNone(zero["sampling"]["history"])
         self.assertIsNone(zero["latin_batches"])

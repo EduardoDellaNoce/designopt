@@ -356,6 +356,7 @@ pub trait CandidateRegion {
 
 /// Owned native candidate geometry. Each variant retains its concrete mathematical rule.
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Region {
     /// An inclusive axis-aligned box.
     BoundingBox(BoundingBoxRegion),

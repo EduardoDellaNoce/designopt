@@ -28,7 +28,7 @@ class CandidateRegion:
     def planar(domain: DesignBox, cuts: Sequence[tuple[ArrayLike, ArrayLike, ArrayLike]], *, candidate: DesignBox | None = None, variant_score: bool = False) -> CandidateRegion: ...
     @staticmethod
     def corner_removal(domain: DesignBox, cuts: Sequence[tuple[ArrayLike, ArrayLike]], *, candidate: DesignBox | None = None, variant_score: bool = False) -> CandidateRegion: ...
-    kind: Literal["bounding_box", "convex_hull", "planar", "corner_removal", "dynamic"]
+    kind: Literal["bounding-box", "convex-hull", "planar", "corner-removal", "dynamic"]
     bounds: DesignBox
     sampling_box: DesignBox
     membership_box: DesignBox | None
@@ -47,22 +47,23 @@ class ComponentLayout:
     n_components: int
     def project_box(self, bounds: DesignBox, component: int) -> DesignBox: ...
 
-def sample_region(region: CandidateRegion, count: int, *, method: Literal["native", "rejection", "hit_and_run"] = "rejection", options: RegionSamplingOptions | HitAndRunOptions | None = None, seed: int = 0) -> RegionSamplingResult: ...
+def sample_region(region: CandidateRegion, count: int, *, method: Literal["native", "rejection", "hit-and-run"] = "rejection", options: RegionSamplingOptions | HitAndRunOptions | None = None, seed: int = 0) -> RegionSamplingResult: ...
 def estimate_region_measure(region: CandidateRegion, *, options: MeasureOptions | None = None, geometry_work: GeometryWorkPolicy | None = None) -> MeasureEstimate: ...
 def component_sso_defaults() -> ComponentSsoOptions: ...
 def component_phase_iterations(*, options: ComponentSsoOptions | None = None) -> tuple[int, int]: ...
-def initialize_component_regions(initial: DesignBox, domain: DesignBox, layout: ComponentLayout, kinds: Sequence[str] | None = None, *, geometry_work: GeometryWorkPolicy | None = None, options: ComponentSsoOptions | None = None) -> list[CandidateRegion]: ...
-def optimize_components(evaluator: Callable[[FloatArray], DesignEvaluation], initial_regions: Sequence[CandidateRegion], domain: DesignBox, layout: ComponentLayout, *, options: ComponentSsoOptions | None = None, seed: int = 0, progress: Callable[[ComponentIterationRecord], bool] | None = None, trimmer: ComponentWholeTrimmer | None = None, cut_ranker: ComponentCutRanker | None = None, component_ranker: ComponentCutRanker | None = None, pass_ranker: ComponentPassRanker | None = None, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None, strategy_limits: ComponentStrategyLimits | None = None) -> ComponentOptimizationResult: ...
+def initialize_component_regions(initial: DesignBox, domain: DesignBox, layout: ComponentLayout, kinds: Sequence[str] | None = None, *, geometry_work: GeometryWorkPolicy | None = None) -> list[CandidateRegion]: ...
+def optimize_components(evaluator: Callable[[FloatArray], DesignEvaluation], initial_regions: Sequence[CandidateRegion], domain: DesignBox, layout: ComponentLayout, *, options: ComponentSsoOptions | None = None, seed: int = 0, progress: Callable[[ComponentIterationRecord], bool] | None = None, trimmer: ComponentWholeTrimmer | None = None, cut_ranker: ComponentCutRanker | None = None, component_ranker: ComponentCutRanker | None = None, pass_ranker: ComponentPassRanker | None = None, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None) -> ComponentOptimizationResult: ...
+def optimize_components_from_box(evaluator: Callable[[FloatArray], DesignEvaluation], initial: DesignBox, domain: DesignBox, layout: ComponentLayout, *, kinds: Sequence[Literal["bounding-box", "convex-hull", "planar", "corner-removal"]] | None = None, options: ComponentSsoOptions | None = None, seed: int = 0) -> ComponentOptimizationResult: ...
 def trim_components(regions: Sequence[CandidateRegion], layout: ComponentLayout, samples: ArrayLike, acceptable: ArrayLike, useful: ArrayLike, scores: ArrayLike, *, options: ComponentTrimmingOptions | None = None, seed: int = 0) -> ComponentTrimResult: ...
 def sample_individual_feasible(regions: Sequence[CandidateRegion], layout: ComponentLayout, count: int, *, options: RegionSamplingOptions | None = None, seed: int = 0) -> RegionSamplingResult: ...
 def sample_component_shapes(regions: Sequence[CandidateRegion], layout: ComponentLayout, *, shape_type: Literal["simple", "advanced"] = "advanced", options: RegionSamplingOptions | None = None, seed: int = 0) -> RegionSamplingResult: ...
 ```
 
 Region domains need finite positive widths. Seed boxes may contain fixed coordinates.
-Numeric initialization checks the effective growth options before converting its DesignBox seed into regions.
-A zero-width numeric seed needs positive effective growth when exploration is enabled.
-Pass the intended ComponentSsoOptions to initialize_component_regions through options.
-optimize_components accepts explicit region sequences. Those inputs bypass numeric seed validation.
+`optimize_components_from_box` starts from a numeric DesignBox seed and one region kind per component.
+It checks the effective growth options before converting the seed into regions. A zero-width seed needs positive effective growth.
+The seed defines no earlier solution space, so the first accepted batch makes no geometry comparison and cannot converge.
+optimize_components accepts explicit region sequences. Those inputs have no numeric seed check.
 A hull needs full-dimensional inside evidence. Degenerate evidence raises RuntimeError with geometry_status.
 Planar cuts retain `(point - anchor) dot (inward_normal / normalization) >= 0`, with native roundoff allowance.
 Corner cuts remove a point only when every directed anchor inequality is strict.
@@ -137,7 +138,7 @@ class RegionSamplingResult(TypedDict):
     attempted_count: int
     batches: int
     direction_draws: int
-    termination: Literal["complete", "proposal_limit", "batch_limit", "no_seed", "direction_limit"]
+    termination: Literal["complete", "proposal-limit", "batch-limit", "no-seed", "direction-limit"]
     history: list[RegionSamplingRecord] | None
     elapsed_seconds: float
 
@@ -189,7 +190,7 @@ class RandomProvenance(TypedDict):
     seed: int
 
 class ComponentTrimmingOptions(TypedDict, total=False):
-    ranking: Literal["sample_counts", "viable_then_measure"]
+    ranking: Literal["sample-counts", "viable-then-measure"]
     passes: Literal["single", "full", "reduced"]
     order: Literal["score-ascending", "score-descending", "score-ascending-then-descending", "random"]
     maximum_passes: int | None
@@ -201,8 +202,6 @@ class ComponentTrimmingOptions(TypedDict, total=False):
     retain_diagnostics: bool
 
 class ComponentSsoOptions(TypedDict, total=False):
-    phase_policy: Literal["source", "native"]
-    growth_policy: Literal["source", "purity_ratio"]
     sample_schedule: CountSchedule | None
     exploration_samples: CountSchedule | None
     consolidation_samples: CountSchedule | None
@@ -246,7 +245,6 @@ class ComponentSsoOptions(TypedDict, total=False):
     maximum_growth_rate: float
     target_accepted_fraction: float
     minimum_purity_reset: float
-    stop_on_pure_consolidation: bool
     sampling: RegionSamplingOptions
     trimming: ComponentTrimmingOptions
     retain_iterations: bool
@@ -262,11 +260,10 @@ class ComponentCutRecord(TypedDict):
     retained_viable: int
     residual_exclusions: int
     weighted_measure: float | None
-    measure_status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable", "membership_tolerance"] | None
+    measure_status: Literal["work-limit", "degenerate", "arithmetic-unavailable", "hull-consistency", "capability-unavailable", "membership-tolerance"] | None
 
 class ComponentTrimResult(TypedDict):
     timings: TrimmingTimings | None
-    applied_box_components: list[int]
     candidate_regions: list[CandidateRegion]
     is_inside: BooleanArray
     measure: float | None
@@ -275,12 +272,9 @@ class ComponentTrimResult(TypedDict):
     residual_exclusions: int
     passes_completed: int
     candidates_evaluated: int
-    trial_membership_requests: int
-    trial_membership_rows: int
-    trial_membership_classification_calls: int
     search_complete: bool
-    status: Literal["complete", "work_limit", "geometry_unavailable", "no_viable_evidence", "completion_unavailable"]
-    geometry_status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable", "membership_tolerance"] | None
+    status: Literal["complete", "work-limit", "geometry-unavailable", "completion-unavailable"]
+    geometry_status: Literal["work-limit", "degenerate", "arithmetic-unavailable", "hull-consistency", "capability-unavailable", "membership-tolerance"] | None
     diagnostics: list[ComponentCutRecord] | None
 
 class ComponentTrimData(TypedDict):
@@ -298,8 +292,8 @@ class ComponentLeannessResult(TypedDict):
     candidates_evaluated: int
     cuts_applied: int
     search_complete: bool
-    status: Literal["complete", "work_limit", "geometry_unavailable", "no_viable_evidence", "completion_unavailable"]
-    geometry_status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable", "membership_tolerance"] | None
+    status: Literal["complete", "work-limit", "geometry-unavailable", "completion-unavailable"]
+    geometry_status: Literal["work-limit", "degenerate", "arithmetic-unavailable", "hull-consistency", "capability-unavailable", "membership-tolerance"] | None
     measure: float | None
     diagnostics: list[ComponentCutRecord] | None
     elapsed_seconds: float
@@ -307,7 +301,7 @@ class ComponentLeannessResult(TypedDict):
 class ComponentGeometryEvidence(TypedDict):
     change: float | None
     complete: bool
-    status: Literal["complete", "work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable", "membership_tolerance"]
+    status: Literal["complete", "work-limit", "degenerate", "arithmetic-unavailable", "hull-consistency", "capability-unavailable", "membership-tolerance"]
     metric: Literal["box_endpoints", "convex_hausdorff", "corner_exposed_faces", "empty_set_convention", "provider_defined"]
     planned_linear_programs: int
     linear_programs: int
@@ -381,7 +375,7 @@ class ComponentIterationRecord(TypedDict):
     evaluation: DesignEvaluation | None
     labels: DesignLabels | None
     trimming: ComponentTrimResult | None
-    trimming_status: Literal["complete", "work_limit", "geometry_unavailable", "no_viable_evidence", "completion_unavailable"] | None
+    trimming_status: Literal["complete", "work-limit", "geometry-unavailable", "completion-unavailable"] | None
     trimming_search_complete: bool | None
     residual_exclusions: int | None
     trimming_passes: int
@@ -391,7 +385,7 @@ class ComponentIterationRecord(TypedDict):
 
 class ComponentOptimizationResult(TypedDict):
     trimming_strategy_work: list[ComponentStrategyWork]
-    final_leanness_status: Literal["complete", "work_limit", "geometry_unavailable", "no_viable_evidence", "completion_unavailable"] | None
+    final_leanness_status: Literal["complete", "work-limit", "geometry-unavailable", "completion-unavailable"] | None
     final_leanness: ComponentLeannessResult | None
     geometry_linear_programs: int
     geometry_linear_program_iterations: int
@@ -411,7 +405,7 @@ class ComponentOptimizationResult(TypedDict):
     termination_reason: SsoTerminationReason
     termination_reasons: list[SsoTerminationReason]
     has_useful_retained_evidence: bool
-    geometry_status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable", "membership_tolerance"] | None
+    geometry_status: Literal["work-limit", "degenerate", "arithmetic-unavailable", "hull-consistency", "capability-unavailable", "membership-tolerance"] | None
     final_measure: float | None
     final_component_measures: list[MeasureEstimate]
     elapsed_seconds: float
@@ -427,26 +421,25 @@ Results retain native work counts, elapsed times, geometry failures, optional di
 Evidence conversion preserves signed infinity, Boolean and integer dtypes, zero axes, and None.
 These additions do not establish complete PythonPort parity.
 
-## Stateful composite and actual-model-work interfaces
+## Stateful composite evaluators
 
 ```python
 class NativeEvaluator:
     @staticmethod
-    def prediction(performance: Callable[[FloatArray], ArrayLike] | None = None, physical: Callable[[FloatArray], ArrayLike] | None = None, *, performance_default: ArrayLike | None = None, physical_default: ArrayLike | None = None, performance_conversion: DeficitConversionOptions | None = None, physical_conversion: DeficitConversionOptions | None = None, performance_range: PredictionRange | DesignBox | Literal["unrestricted", "reject_all"] | None = None, physical_range: PredictionRange | DesignBox | Literal["unrestricted", "reject_all"] | None = None, retain_diagnostics: bool = False) -> NativeEvaluator: ...
+    def prediction(performance: Callable[[FloatArray], ArrayLike] | None = None, physical: Callable[[FloatArray], ArrayLike] | None = None, *, performance_default: ArrayLike | None = None, physical_default: ArrayLike | None = None, performance_conversion: DeficitConversionOptions | None = None, physical_conversion: DeficitConversionOptions | None = None, performance_range: PredictionRange | DesignBox | Literal["unrestricted", "reject-all"] | None = None, physical_range: PredictionRange | DesignBox | Literal["unrestricted", "reject-all"] | None = None, retain_diagnostics: bool = False) -> NativeEvaluator: ...
     @staticmethod
     def leaf(callback: Callable[[FloatArray], DesignEvaluation]) -> NativeEvaluator: ...
     @staticmethod
-    def multi_fidelity(low: NativeEvaluator, high: NativeEvaluator, decision: Callable[[FloatArray, DesignEvaluation], ArrayLike], *, physical_policy: Literal["verify_all", "trust_low_fidelity"] = "verify_all", model_work: ModelWorkPolicy | None = None, retain_evaluations: bool = False) -> NativeEvaluator: ...
+    def multi_fidelity(low: NativeEvaluator, high: NativeEvaluator, decision: Callable[[FloatArray, DesignEvaluation], ArrayLike], *, physical_policy: Literal["verify-all", "trust-low-fidelity"] = "trust-low-fidelity", retain_evaluations: bool = False) -> NativeEvaluator: ...
     @staticmethod
-    def compensation(base: NativeEvaluator, a_mask: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, options: CompensationOptions | None = None, optimizer: Literal["sequential", "coordinate"] = "sequential", precomputed_designs: ArrayLike | None = None, distance: Callable[[FloatArray, FloatArray], float] | None = None, scorers: ScorerCallbacks | None = None) -> NativeEvaluator: ...
-    def evaluate(self, samples: ArrayLike, *, model_work: ModelWorkPolicy | None = None) -> ModelWorkEvaluation: ...
+    def compensation(base: NativeEvaluator, a_mask: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, options: CompensationOptions | None = None, precomputed_designs: ArrayLike | None = None, distance: Callable[[FloatArray, FloatArray], float] | None = None, scorers: ScorerCallbacks | None = None) -> NativeEvaluator: ...
     def __call__(self, samples: ArrayLike) -> DesignEvaluation: ...
     diagnostics: MultiFidelityDiagnostics | CompensationDiagnostics | FastForwardDiagnostics | None
 
 def compensation_defaults() -> CompensationOptions: ...
 
 # Existing positional arguments and keywords retain their current meaning.
-def optimize_box(evaluator: Callable[[FloatArray], DesignEvaluation] | NativeEvaluator, initial: DesignBox, domain: DesignBox, *, options: BoxSsoOptions | None = None, seed: int = 0, progress: Callable[[BoxIteration], bool] | None = None, measure: Callable[[DesignBox, float], float] | None = None, sampler: Callable[[DesignBox, int, int], ArrayLike] | None = None, trimmer: Callable[[FloatArray, BooleanArray, list[list[int]], DesignBox, TrimOptions], TrimResult] | None = None, growth_adaptation: Callable[[float, float, int, float], float] | None = None, geometry_change: Callable[[DesignBox, DesignBox], float] | None = None, scorers: ScorerCallbacks | None = None, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None, model_work: ModelWorkPolicy | None = None) -> BoxOptimizationResult: ...
+def optimize_box(evaluator: Callable[[FloatArray], DesignEvaluation] | NativeEvaluator, initial: DesignBox, domain: DesignBox, *, options: BoxSsoOptions | None = None, seed: int = 0, progress: Callable[[BoxIteration], bool] | None = None, measure: Callable[[DesignBox, float], float] | None = None, sampler: Callable[[DesignBox, int, int], ArrayLike] | None = None, trimmer: Callable[[FloatArray, BooleanArray, list[list[int]], DesignBox, TrimOptions], TrimResult] | None = None, growth_adaptation: Callable[[float, float, int, float], float] | None = None, geometry_change: Callable[[DesignBox, DesignBox], float] | None = None, scorers: ScorerCallbacks | None = None, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None, leanness_ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None) -> BoxOptimizationResult: ...
 
 class BoxOptimizationResult(TypedDict):
     initial_design: DesignBox
@@ -460,8 +453,6 @@ class BoxOptimizationResult(TypedDict):
     termination_reason: SsoTerminationReason
     termination_reasons: list[SsoTerminationReason]
     has_useful_retained_evidence: bool
-    model_work: ModelWorkSummary | None
-    partial_evaluation: list[PartialEvaluation]
     final_measure: float
     elapsed_seconds: float
     random_provenance: RandomProvenance | None
@@ -469,16 +460,9 @@ class BoxOptimizationResult(TypedDict):
 
 NativeEvaluator keeps native state on its creating Python thread. Shared children keep their state across composite calls.
 Compensation retains its configured warm-start cache. It does not rebuild the evaluator for each call.
-Only leaf batches charge actual model rows. Composite dispatch never adds logical rows to actual-model counters.
-Each cap applies before a whole leaf batch. Rejected work increments no counter and invokes no callback.
-Nested caps apply simultaneously. All admitted rows remain counted when a callback fails.
-
-`evaluate()` returns ordinary work-limit termination with explicit partial evidence. Missing rows have no fabricated deficits.
-`__call__()` returns a DesignEvaluation. A work limit raises RuntimeError with work_limit, model_work, and partial_evaluation attributes.
-Both paths raise the original Python callback exception unchanged when a callback fails.
-`optimize_box()` uses native contextual accounting for NativeEvaluator or an explicit model_work keyword.
-An ordinary evaluator with no model_work argument retains model_work=None in its box result.
-Box results now also contain `partial_evaluation: list[PartialEvaluation]`.
+Calling the object returns a DesignEvaluation. `diagnostics` holds row counts and optional retained evidence.
+A failed Python callback raises its original exception unchanged.
+Row counts are metadata. Budgets of designs in the options are the only caps.
 
 Both box and component results expose all applicable termination facts in native priority order.
 termination_reason is the first termination_reasons entry. Sampled completion does not prove global feasibility.
@@ -487,13 +471,13 @@ It remains available when iteration history is disabled. An earlier removed witn
 
 ```python
 SsoTerminationReason = Literal[
-    "not_run", "no_valid_sample", "consolidation_complete", "exploration_converged",
-    "work_limit", "geometry_unavailable", "evaluation_limit", "consolidation_evaluation_limit",
-    "exploration_evaluation_limit", "iteration_limit", "stopped",
+    "not-run", "no-valid-sample", "consolidation-complete", "exploration-converged",
+    "work-limit", "geometry-unavailable", "evaluation-limit", "consolidation-evaluation-limit",
+    "exploration-evaluation-limit", "iteration-limit", "stopped",
 ]
 GrowthRateUpdate = Literal[
-    "not_adaptive", "reduced_after_rollback", "adapted", "skipped_full_purity",
-    "skipped_unavailable_measure", "skipped_no_measured_increase",
+    "not-adaptive", "reduced-after-rollback", "adapted", "skipped-full-purity",
+    "skipped-unavailable-measure", "skipped-no-measured-increase",
 ]
 ```
 
@@ -512,14 +496,14 @@ Native growth and sampling can use a temporary sampling-box size without claimin
 MeasureOptions.number_samples defaults to None. The native region resolves its applicable sample-count default.
 refresh defaults to False. confidence_level defaults to 0.95.
 
-The default multi-fidelity physical policy verifies every physical row using high fidelity.
-Trusting low-fidelity physical evidence reduces work and can change physical labels.
+The default multi-fidelity physical policy trusts low-fidelity physical deficits on unselected rows, as the Python package does.
+The `"verify-all"` policy evaluates every physical row with high fidelity. It costs more rows and can change physical labels.
 A low-model positive-infinity rejection forces high-fidelity replacement.
 Selection callbacks return Boolean arrays. Numeric truthiness is invalid.
 
 The compensation default uses native sequential quadratic optimization. SciPy SLSQP trajectories can differ.
-Coordinate search is an explicit alternative. The selected point is examined evidence, not a certified optimum.
-The satisfying initial-start shortcut saves work and can change the selected margin.
+The selected point is examined evidence, not a certified optimum. A row changes its incumbent only for an evaluated start or a verified refinement.
+The valid initial-start shortcut saves work and can change the selected margin.
 PhysicalViolationThenPerformance selection can sacrifice performance to reduce physical violation.
 Pooled statistical distances prepare parameters from complete participating populations once per operation.
 Pseudoinverse covariance drops unresolved directions. Its resulting distance is a seminorm.
@@ -560,13 +544,13 @@ class MahalanobisParameters(TypedDict):
 class MahalanobisMetric(TypedDict):
     mahalanobis: MahalanobisParameters
 
-DistanceMetric = Literal["euclidean", "squared_euclidean", "manhattan", "chebyshev", "cosine", "correlation"] | MinkowskiMetric | StandardizedMetric | MahalanobisMetric
+DistanceMetric = Literal["euclidean", "squared-euclidean", "manhattan", "chebyshev", "cosine", "correlation"] | MinkowskiMetric | StandardizedMetric | MahalanobisMetric
 
 class SuppliedDistance(TypedDict):
     supplied: DistanceMetric
 
 class PooledDistanceParameters(TypedDict, total=False):
-    metric: Literal["standardized_euclidean", "mahalanobis"]
+    metric: Literal["standardized-euclidean", "mahalanobis"]
 
 class PooledDistance(TypedDict):
     pooled: PooledDistanceParameters
@@ -581,28 +565,7 @@ class NearestNeighborParameters(TypedDict, total=False):
 class NearestNeighborPath(TypedDict):
     nearest_neighbor: NearestNeighborParameters
 
-CompensationPathPolicy = Literal["input_order"] | NearestNeighborPath
-
-class ModelWorkPolicy(TypedDict, total=False):
-    maximum_rows: int | None
-
-class ModelWorkSummary(TypedDict):
-    total_rows: int
-    low_rows: int
-    high_rows: int
-    base_rows: int
-
-class ModelWorkLimitError(TypedDict):
-    summary: ModelWorkSummary
-    maximum_rows: int
-    requested_rows: int
-    operation_depth: int
-
-class PartialEvaluation(TypedDict):
-    adapter: str
-    sample_indices: list[int]
-    evaluation: DesignEvaluation
-    finalized: list[bool]
+CompensationPathPolicy = Literal["input-order"] | NearestNeighborPath
 
 class CompensationScoring(TypedDict, total=False):
     performance_weights: FloatArray | None
@@ -610,18 +573,10 @@ class CompensationScoring(TypedDict, total=False):
     performance_policy: DeficitScoringOptions
     physical_policy: DeficitScoringOptions
 
-class CompensationSearchOptions(TypedDict, total=False):
-    initial_step_fraction: float
-    contraction: float
-    minimum_step_fraction: float
-    maximum_sweeps: int
-    stop_when_satisfied: bool
-
 class CompensationRetention(TypedDict, total=False):
     path: bool
     designs: bool
     scores: bool
-    initial_counts: bool
     searches: bool
     evaluations: bool
     base_evaluations: bool
@@ -644,20 +599,19 @@ class CompensationOptions(TypedDict, total=False):
     noisy_repeats: bool
     accept_full_space_samples: bool
     requirement_widths: tuple[int, int] | None
-    model_work: ModelWorkPolicy
     scoring: CompensationScoring
-    selection_policy: Literal["performance_score", "physical_violation_then_performance"]
-    search: CompensationSearchOptions
+    selection_policy: Literal["performance-score", "physical-violation-then-performance"]
     path: CompensationPathPolicy
     distance: CompensationDistancePolicy
     component_index: list[list[int]] | None
     retention: CompensationRetention
 
 class MultiFidelityDiagnostics(TypedDict):
-    model_work: ModelWorkSummary
+    low_rows: int
+    high_rows: int
     elapsed_seconds: float
     completed: bool
-    physical_policy: Literal["verify_all", "trust_low_fidelity"]
+    physical_policy: Literal["verify-all", "trust-low-fidelity"]
     performance_selected: BooleanArray | None
     high_evaluated: BooleanArray | None
     low_evaluation: DesignEvaluation | None
@@ -694,38 +648,32 @@ class CompensationBaseEvaluationRecord(TypedDict):
 
 class CompensationSampleDiagnostics(TypedDict):
     number_of_evaluations: int
-    status: Literal["not_processed", "complete", "incomplete"]
-    final_evaluation_source: Literal["owned_model_evaluation", "fresh_final_verification"] | None
+    termination: Literal["valid-start", "valid-refinement", "refinement-limit", "starts-exhausted"] | None
+    attempted_starts: int
+    attempted_refinements: int
+    skipped_starts: int
+    skipped_refinements: int
+    status: Literal["not-processed", "complete", "incomplete"]
     b_space_selected: FloatArray | None
     performance_score: float | None
-    number_initial_evaluations: int | None
     search_outputs: list[CompensationSearchResult] | None
     solver_evidence: list[CompensationSolverEvidence | None] | None
     selected_evaluation: DesignEvaluation | None
     base_evaluation_records_optimization: list[CompensationBaseEvaluationRecord] | None
 
 class CompensationDiagnostics(TypedDict):
-    model_work: ModelWorkSummary
+    number_of_evaluations: int
     elapsed_seconds: float
     completed: bool
-    search_policy: CompensationSearchOptions
-    selection_policy: Literal["performance_score", "physical_violation_then_performance"]
+    selection_policy: Literal["performance-score", "physical-violation-then-performance"]
     distance_policy: CompensationDistancePolicy
     path_metric: DistanceMetric | None
     closest_metric: DistanceMetric | None
     custom_distance: bool
-    optimizer: str
     samples: list[CompensationSampleDiagnostics]
     a_space_path_order: list[int] | None
     a_space_path_distance: list[float] | None
 
-class ModelWorkEvaluation(TypedDict):
-    evaluation: DesignEvaluation | None
-    model_work: ModelWorkSummary
-    termination: Literal["complete", "work_limit"]
-    work_limit: ModelWorkLimitError | None
-    partial_evaluation: list[PartialEvaluation]
-    diagnostics: MultiFidelityDiagnostics | CompensationDiagnostics | FastForwardDiagnostics | None
 ```
 
 ## Prediction, region proposals, and component leanness additions
@@ -738,7 +686,7 @@ Native prediction evaluation checks that schema. An empty trusted subset does no
 class PredictionRange:
     @staticmethod
     def from_bounds(lower: ArrayLike, upper: ArrayLike) -> PredictionRange: ...
-    kind: Literal["unrestricted", "training_box", "trusted_box", "training_data", "reject_all"]
+    kind: Literal["unrestricted", "training-box", "trusted-box", "training-data", "reject-all"]
     bounds: DesignBox | None
     lower: FloatArray | None
     upper: FloatArray | None
@@ -747,14 +695,14 @@ class PredictionRange:
 ```
 
 ```python
-def prediction_range_from_training(samples: ArrayLike, measures: ArrayLike, *, conversion: DeficitConversionOptions | None = None, empty_policy: Literal["error", "reject_all"] = "error") -> PredictionRange: ...
+def prediction_range_from_training(samples: ArrayLike, measures: ArrayLike, *, conversion: DeficitConversionOptions | None = None, empty_policy: Literal["error", "reject-all"] = "error") -> PredictionRange: ...
 def score_threshold_decision(samples: ArrayLike, low_evaluation: DesignEvaluation, *, performance: ScoreThreshold | None = None, physical: ScoreThreshold | None = None) -> BooleanArray: ...
 
 class ScoreThreshold(TypedDict, total=False):
     interval: tuple[float, float] | None
     weights: FloatArray | None
     scoring: DeficitScoringOptions
-    calibration: Literal["unspecified", "observed_errors", "no_errors_conservative", "no_errors_empirical", "insufficient_evidence"]
+    calibration: Literal["unspecified", "observed-errors", "no-errors-conservative", "no-errors-empirical", "insufficient-evidence"]
 
 class FastForwardDiagnostics(TypedDict):
     performance_measure: FloatArray
@@ -763,20 +711,19 @@ class FastForwardDiagnostics(TypedDict):
     physical_prediction_range_valid: BooleanArray | None
     elapsed_seconds: float
 
-def region_trimming_candidates(samples: ArrayLike, target: int, keep: ArrayLike, *, kind: Literal["planar", "corner_removal"] = "planar", options: PlanarTrimmingOptions | CornerTrimmingOptions | None = None, geometry_work: GeometryWorkPolicy | None = None) -> list[TrimmingProposal]: ...
+def region_trimming_candidates(samples: ArrayLike, target: int, keep: ArrayLike, *, kind: Literal["planar", "corner-removal"] = "planar", options: PlanarTrimmingOptions | CornerTrimmingOptions | None = None, geometry_work: GeometryWorkPolicy | None = None) -> list[TrimmingProposal]: ...
 def make_components_lean(regions: Sequence[CandidateRegion], layout: ComponentLayout, samples: ArrayLike, acceptable: ArrayLike, useful: ArrayLike, scores: ArrayLike, is_auxiliary: ArrayLike, *, options: ComponentTrimmingOptions | None = None) -> ComponentLeannessResult: ...
 
 class DynamicWorkEvidence(TypedDict):
     geometry_cells: int | None
     candidates: int | None
-    membership_evaluations: int | None
     callback_calls: int | None
     elapsed_seconds: float | None
 
 class RegionGeometryEvidence(TypedDict):
     change: float | None
     complete: bool
-    status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable", "membership_tolerance"] | None
+    status: Literal["work-limit", "degenerate", "arithmetic-unavailable", "hull-consistency", "capability-unavailable", "membership-tolerance"] | None
     metric: Literal["box_endpoints", "convex_hausdorff", "corner_exposed_faces", "empty_set_convention", "provider_defined"]
     planned_linear_programs: int
     linear_programs: int
@@ -833,7 +780,7 @@ Component leanness protects only supplied evaluated acceptable/useful evidence, 
 Assignments use canonical restricted-growth labels. `order="rgs"` selects that traversal explicitly.
 Lazy traversal avoids collecting a Bell-sized space. Collectors retain checked integer ranges without retired item-cap arguments.
 An empty variant set has one empty partition.
-The default grouping method is `clique_auto`.
+The default grouping method is `clique-auto`.
 High-level common/family solves default to native sequential quadratic programming.
 Standalone `ContinuousSearchOptions` retains differential evolution as its general default.
 Explicit global exploration can spend more work and change selected assignments or solution quality.
@@ -882,11 +829,11 @@ class AssignmentIterator:
     def __next__(self) -> AssignmentScheme:
         ...
 
-def iter_assignment_schemes(n_variants: int, *, order: Literal['by_groups', 'rgs']='by_groups', allowed_patterns: Sequence[Sequence[bool]] | None=None) -> AssignmentIterator:
+def iter_assignment_schemes(n_variants: int, *, order: Literal['by-groups', 'rgs']='by-groups', allowed_patterns: Sequence[Sequence[bool]] | None=None) -> AssignmentIterator:
     """Use checked native inputs and return copied evidence for iter_assignment_schemes."""
     ...
 
-def assignment_schemes(n_variants: int, *, order: Literal['by_groups', 'rgs']='by_groups') -> list[AssignmentScheme]:
+def assignment_schemes(n_variants: int, *, order: Literal['by-groups', 'rgs']='by-groups') -> list[AssignmentScheme]:
     ...
 
 def group_intervals(intervals: Sequence[Sequence[float]]) -> BoxGrouping:
@@ -898,7 +845,7 @@ def group_boxes(boxes: Sequence[DesignBox], component_indices: Sequence[Sequence
 def find_common_design(regions: Sequence[CandidateRegion], *, options: CommonDesignOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[CommonOptimizerOptionT] | None=None) -> CommonDesignResult:
     ...
 
-def group_regions(regions: Sequence[CandidateRegion], *, method: Literal['clique_auto', 'clique_repeat_search', 'clique_depth_level', 'clique_pure_backtracking', 'random']='clique_auto', common_options: CommonDesignOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, options: GroupingOptions | RandomGroupingOptions | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, finder: CommonDesignFinder | None=None, sampler: PopulationSampler | None=None) -> GroupingResult:
+def group_regions(regions: Sequence[CandidateRegion], *, method: Literal['clique-auto', 'clique-repeat-search', 'clique-depth-level', 'clique-pure-backtracking', 'random']='clique-auto', common_options: CommonDesignOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, options: GroupingOptions | RandomGroupingOptions | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, finder: CommonDesignFinder | None=None, sampler: PopulationSampler | None=None) -> GroupingResult:
     ...
 
 def validate_component_commonality(regions: Sequence[CandidateRegion], patterns: Sequence[Sequence[bool]] | None=None, *, common_options: CommonDesignOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, options: GroupingOptions | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, finder: CommonDesignFinder | None=None) -> CommonalityValidationResult:
@@ -932,7 +879,7 @@ class GeneticAssignmentSearch(TypedDict):
     genetic: AssignmentGeneticOptions
 
 class ContinuousSearchOptions(TypedDict, total=False):
-    method: Literal['sequential_quadratic_programming', 'differential_evolution', 'coordinate_poll']
+    method: Literal['sequential-quadratic-programming', 'differential-evolution', 'coordinate-poll']
     maximum_iterations: int
     maximum_evaluations: int | None
     population_per_dimension: int
@@ -949,7 +896,6 @@ class CommonDesignOptions(TypedDict, Generic[MembershipOptionT, CommonOptimizerO
     check_existing_samples: bool
     use_variant_score: bool
     feasibility_tolerance: float
-    maximum_classification_cells: int | None
     search: ContinuousSearchOptions
     initial_design: ArrayLike | None
     stop_when_existing_feasible: bool
@@ -962,7 +908,6 @@ class CommonDesignOptions(TypedDict, Generic[MembershipOptionT, CommonOptimizerO
     score_optimizer_options: dict[str, CommonOptimizerOptionT] | None
 
 class GroupingOptions(TypedDict, total=False):
-    maximum_classification_cells: int | None
     retain_history: bool
     evaluation_budget: int | None
     auto_repeat_search_maximum_variants: int
@@ -984,8 +929,6 @@ class AssignmentGeneticOptions(TypedDict, total=False):
 class FamilyOptimizationOptions(TypedDict, Generic[MembershipOptionT, CommonOptimizerOptionT], total=False):
     assignment_search: FamilyAssignmentSearch
     evaluation_budget: int | None
-    maximum_objective_evaluations: int | None
-    maximum_classification_cells: int | None
     continuous: ContinuousSearchOptions
     common_design: CommonDesignOptions[MembershipOptionT, CommonOptimizerOptionT]
     feasibility_tolerance: float
@@ -1043,7 +986,6 @@ class CommonDesignResult(TypedDict):
     adapter_output: ContinuousOptimizerOutput | None
     evidence: SubproblemEvidence | None
     reason: str
-    certificate: str | None
 
 class BoxGrouping(TypedDict):
     assignment: AssignmentScheme
@@ -1152,7 +1094,7 @@ class ComponentRunMetrics(TypedDict):
     evaluation_batches: int
     sampler_proposals: int
     termination_reason: SsoTerminationReason
-    geometry_status: Literal['work_limit', 'degenerate', 'arithmetic_unavailable', 'hull_consistency', 'capability_unavailable', 'membership_tolerance'] | None
+    geometry_status: Literal['work-limit', 'degenerate', 'arithmetic-unavailable', 'hull-consistency', 'capability-unavailable', 'membership-tolerance'] | None
     final_measure: float | None
     final_component_measures: list[MeasureEstimate]
     elapsed_seconds: float
@@ -1204,17 +1146,17 @@ class ComponentBatchRun(TypedDict):
     case: ComponentBatchCase
     result: ComponentBatchOutput
 
-FamilyTermination: TypeAlias = Literal['complete', 'assignment_limit', 'pattern_limit', 'common_design_limit', 'classification_limit', 'evaluation_limit', 'cancelled', 'search_miss', 'witness_found']
+FamilyTermination: TypeAlias = Literal['complete', 'assignment_limit', 'pattern_limit', 'common_design_limit', 'classification_limit', 'evaluation-limit', 'cancelled', 'search-miss', 'witness_found']
 
 FamilyStopReason: TypeAlias = Literal['completed', 'evaluation-budget', 'cancelled']
 
-SearchOutcome: TypeAlias = Literal['feasible', 'certified_infeasible', 'search_miss']
+SearchOutcome: TypeAlias = Literal['feasible', 'certified-infeasible', 'search-miss']
 
 SampleRanking: TypeAlias = Literal['worst-case', 'cumulative']
 
 FamilyAssignmentSearch: TypeAlias = Literal['exhaustive'] | GeneticAssignmentSearch
 
-def restricted_assignment_schemes(n_variants: Sequence[int], patterns_by_component: Sequence[Sequence[Sequence[bool]]], *, order: Literal['by_groups', 'rgs']='by_groups', evaluation_budget: int | None=None) -> RestrictedAssignmentEnumeration:
+def restricted_assignment_schemes(n_variants: Sequence[int], patterns_by_component: Sequence[Sequence[Sequence[bool]]], *, order: Literal['by-groups', 'rgs']='by-groups', evaluation_budget: int | None=None) -> RestrictedAssignmentEnumeration:
     ...
 
 class RestrictedAssignmentEnumeration(TypedDict):
@@ -1291,9 +1233,9 @@ Iteration limits cap each resolved phase independently. Evaluation limits do not
 `CaseLimitsWarning` reports changed/equalized execution settings.
 `executed_options` remains available with metrics-only retention.
 Optional measures and all SSO stop facts remain available according to their native presence.
-A preflight work refusal with no evaluated rows reports `not_run` before `work_limit`.
+A preflight work refusal with no evaluated rows reports `not-run` before `work-limit`.
 Component metrics retain `final_measure=None` when geometry measurement is unavailable.
-The `membership_tolerance` tag identifies comparison unavailability caused by a positive explicit membership tolerance.
+The `membership-tolerance` tag identifies comparison unavailability caused by a positive explicit membership tolerance.
 Batch failures preserve original Python callback errors; other native failures identify the case.
 Sample variance uses `n-1`; one observation leaves variance and standard error unavailable.
 CSV/XLSX case tables use the bounded native literal grammar. Blank cells inherit fixed options.
@@ -1440,7 +1382,7 @@ class DynamicProviderProposal(TypedDict):
 class DynamicGeometryEvidence(TypedDict):
     change: float | None
     complete: bool
-    status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable", "membership_tolerance"] | None
+    status: Literal["work-limit", "degenerate", "arithmetic-unavailable", "hull-consistency", "capability-unavailable", "membership-tolerance"] | None
     metric: str
     work: DynamicWorkEvidence | None
     numerical_tolerance: float | None
@@ -1448,7 +1390,7 @@ class DynamicGeometryEvidence(TypedDict):
 class DynamicSubsetEvidence(TypedDict):
     is_subset: bool | None
     complete: bool
-    status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable", "membership_tolerance"] | None
+    status: Literal["work-limit", "degenerate", "arithmetic-unavailable", "hull-consistency", "capability-unavailable", "membership-tolerance"] | None
     method: str
     work: DynamicWorkEvidence | None
 
@@ -1481,8 +1423,6 @@ class RegionMetadataData(TypedDict):
     format_version: int
     source_snapshot: int
     snapshot: DynamicRegionSnapshot
-    executable_in_export: bool
-    portable_restore: bool
 
 class RegionMetadata:
     @staticmethod
@@ -1674,22 +1614,11 @@ Set consider_sampling_box=True when the intended mathematical set also includes 
 ```python
 from collections.abc import Generator
 
-class ComponentStrategyLimits(TypedDict, total=False):
-    maximum_geometry_queries: int | None
-    maximum_membership_evaluations: int | None
-
 class ComponentExternalWork(TypedDict, total=False):
     passes_completed: int | None
     candidates_evaluated: int | None
     search_complete: bool | None
     provider_work: DynamicWorkEvidence | None
-
-class ComponentMembershipAdmission(TypedDict):
-    operation: Literal["classification", "evidence_attachment", "cut_application", "proposal_masks", "trial_membership", "measure"]
-    rows_admitted: int
-    classification_calls_admitted: int
-    completed_rows: int | None
-    completed_classification_calls: int | None
 
 class ComponentStrategyWork(TypedDict):
     passes_completed: int
@@ -1697,11 +1626,6 @@ class ComponentStrategyWork(TypedDict):
     proposals_considered: int
     trial_regions: int
     final_regions: int
-    geometry_queries: int
-    classification_calls: int
-    membership_evaluations: int
-    membership_rows_reserved: int
-    membership_admissions: list[ComponentMembershipAdmission]
     measure_requests: int
     trial_measure_requests: int
     containment_queries: int
@@ -1709,7 +1633,7 @@ class ComponentStrategyWork(TypedDict):
     callback_internal_work: DynamicWorkEvidence | None
     provider_operations: list[DynamicWorkEvidence | None]
     external: ComponentExternalWork | None
-    unavailable: list[Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable", "membership_tolerance"]]
+    unavailable: list[Literal["work-limit", "degenerate", "arithmetic-unavailable", "hull-consistency", "capability-unavailable", "membership-tolerance"]]
 
 class ComponentStrategyOutcome(TypedDict):
     trimming: ComponentTrimResult | None
@@ -1720,8 +1644,6 @@ class DynamicCutMetadata(TypedDict):
     source_snapshot: int
     descriptor: RegionDescriptor
     metadata: RegionJson
-    executable_in_export: bool
-    portable_restore: bool
 
 class DynamicCutTag(TypedDict):
     dynamic: DynamicCutMetadata
@@ -1763,7 +1685,7 @@ class ComponentPassDiagnostic(TypedDict):
 
 class ComponentMeasureReply(TypedDict):
     value: float | None
-    status: Literal["work_limit", "degenerate", "arithmetic_unavailable", "hull_consistency", "capability_unavailable", "membership_tolerance"] | None
+    status: Literal["work-limit", "degenerate", "arithmetic-unavailable", "hull-consistency", "capability-unavailable", "membership-tolerance"] | None
 
 ComponentCutMeasureQuery = Literal["viable_volume", "component_measure", "total_measure", "weighted_measure"]
 ComponentCutRanker = Callable[[ComponentCutDiagnostic], ArrayLike | Generator[ComponentCutMeasureQuery, ComponentMeasureReply, ArrayLike]]
@@ -1781,7 +1703,6 @@ class ComponentTrimmerRequest(TypedDict):
 
 class ComponentTrimmingControls(TypedDict):
     options: ComponentTrimmingOptions
-    limits: ComponentStrategyLimits
 
 class ComponentTrimmerOutput(TypedDict):
     candidate_regions: Sequence[CandidateRegion]
@@ -1789,7 +1710,7 @@ class ComponentTrimmerOutput(TypedDict):
 
 ComponentWholeTrimmer = Callable[[ComponentTrimmerRequest, ComponentTrimmingControls, int], ComponentTrimmerOutput | Generator[Literal["run_builtin"], ComponentTrimmerOutput, ComponentTrimmerOutput]]
 
-def trim_components_with_strategies(regions: Sequence[CandidateRegion], layout: ComponentLayout, samples: ArrayLike, acceptable: ArrayLike, useful: ArrayLike, scores: ArrayLike, *, protected: ArrayLike | None = None, options: ComponentTrimmingOptions | None = None, seed: int = 0, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None, trimmer: ComponentWholeTrimmer | None = None, cut_ranker: ComponentCutRanker | None = None, component_ranker: ComponentCutRanker | None = None, pass_ranker: ComponentPassRanker | None = None, limits: ComponentStrategyLimits | None = None) -> ComponentStrategyOutcome: ...
+def trim_components_with_strategies(regions: Sequence[CandidateRegion], layout: ComponentLayout, samples: ArrayLike, acceptable: ArrayLike, useful: ArrayLike, scores: ArrayLike, *, protected: ArrayLike | None = None, options: ComponentTrimmingOptions | None = None, seed: int = 0, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None, trimmer: ComponentWholeTrimmer | None = None, cut_ranker: ComponentCutRanker | None = None, component_ranker: ComponentCutRanker | None = None, pass_ranker: ComponentPassRanker | None = None) -> ComponentStrategyOutcome: ...
 ```
 
 The input contains finite full-design rows and aligned actual Boolean masks.
@@ -1806,10 +1727,9 @@ These regions describe the actual current pass, even when detailed cut diagnosti
 Each cut record keeps the selected component, target row, optional anchor, and owning immutable cut.
 Snapshots remain valid after callback return. Editing copied dictionaries, lists, arrays, or descriptions cannot alter native evidence.
 Creating snapshots executes no membership query, measure query, or provider callback.
-Explicit Python queries on retained region snapshots are external collaborator work outside the controlled strategy ledger.
-For example, calling snapshot_region.contains(...) does not consume a native strategy query admission.
+Explicit Python queries on retained region snapshots are external collaborator work outside the native strategy counters.
 Callbacks must honor and report their own opaque work. Native counters do not imply zero external work.
-Lazy measure requests and built-in delegation requests remain inside the native controlled ledger and its original caps.
+Lazy measure requests and built-in delegation requests add to the native strategy counters.
 No callback receives a callable native measure handle, borrowed diagnostic, or borrowed control.
 A callback can return a one-dimensional numeric rank directly.
 Alternatively, it returns a generator that yields an allowed measure-name string.
@@ -1830,29 +1750,24 @@ The default count policy performs no trial measures. Selected output measurement
 Numeric rank arrays use the separate numeric-array contract, including Boolean arrays converted to real values.
 Integer and Boolean controls and scalar evidence use strict scalar extraction.
 
-A whole trimmer receives copied prepared input, copied options and limits, and a native-derived unsigned 64-bit seed.
+A whole trimmer receives copied prepared input, copied options, and a native-derived unsigned 64-bit seed.
 Its output supplies geometry and separate optional work facts. It cannot supply authoritative labels or counts.
 The whole trimmer may return directly, or yield "run_builtin" from a generator.
-Delegation uses the original synchronous native request, controls, rankers, random stream, and cumulative ledger.
+Delegation uses the original synchronous native request, controls, rankers, random stream, and counters.
 Editing request copies or reply arrays cannot change those inputs.
 The delegation reply owns candidate wrappers and actual optional work facts.
-Repeated delegation cannot reset the native work caps.
+Repeated delegation cannot reset the native counters.
 Unavailable built-in geometry retains the native source product and false completion evidence in the delegation reply.
-Its exact unavailable status remains in the shared native work ledger.
+Its exact unavailable status remains in the native work record.
 Delegation errors propagate from the native Result boundary. The binding never infers statuses from error text.
 Generators close on protocol or native failure. A later close error cannot replace the original failure.
 
 Every candidate undergoes native whole-set containment checks, original-row classification, and protected-row checks.
 No design model is evaluated during this validation.
 Externally reported passes, constructions, completion, and provider work remain None when omitted.
-Applicable native pass and construction caps require their explicit external evidence.
-The work ledger records native observed operations separately from the callback's opaque work.
-membership_admissions records each admitted known native row and classification-call cost.
-Native ProposalMasks retain selected proposal evidence and determine exact classification admission costs.
-The native trimming cost uses samples, retained labels, cuts, trial mode, and geometry policy.
-The binding adds no membership or provider query to discover that cost.
-Its operation is classification, evidence_attachment, cut_application, proposal_masks, trial_membership, or measure.
-Exact native box trial membership consumes admitted rows without constructing trial geometry or computing classification scores.
+The work record keeps native observed operations separate from the opaque work of the callback.
+Planar and corner proposals rank from masks when detachment is zero. Accepted cuts apply once per trim.
+Exact native box trial membership constructs no trial geometry and computes no classification scores.
 Successful wrappers report completed_rows and completed_classification_calls, including actual zeros.
 A failed wrapper may conceal internal completion. Both completion fields then remain None.
 The admitted unresolved rows remain in membership_rows_reserved and still consume the native row budget.
@@ -1899,7 +1814,6 @@ Measurements inside the trimmer remain in trim. Total excludes the progress call
 Skipped stages stay zero. Progress receives box timings when retain_history is False.
 
 optimize_components accepts the same whole trimmer and independent rankers.
-Its strategy_limits keyword selects additional native query and membership caps.
 The standalone interface calls that keyword limits.
 The ordering callback returns complete local exclusion permutations. Native code validates those orders.
 Omitting these callbacks preserves the native built-in workflow.
@@ -1931,8 +1845,8 @@ Corner `redundancy_neighbor_count` defaults to 24; zero disables the neighbor pr
 The tightened sampling box limits proposal generation. It does not replace the authoritative membership envelope.
 
 Trimming order names are `"score-ascending"`, `"score-descending"`, `"score-ascending-then-descending"`, and `"random"`.
-Native component trimming retains its `"full"` pass default. PythonPort uses a cheaper default policy.
-The native default therefore remains an explicit search-quality choice.
+Component trimming defaults to `"reduced"` passes, and box trimming defaults to `"full"` passes, as in the Python package.
+`"full"` remains available. It costs more trial work and can select other regions.
 
 `"geometry-incomplete"` reports an unavailable final attempted convergence comparison.
 A diagnostic-only comparison during fixed iterations does not set this stopping fact.
@@ -1943,21 +1857,8 @@ Each record keeps the verified design and raw performance and physical feasibili
 It makes no extra model call. Failed verification can leave fewer records than `search_outputs`.
 The default `False` keeps this evidence unavailable as `None`.
 
-Native `ModelWorkPolicy`, summaries, partial evaluations, and structured limit evidence remain supported.
-PythonPort removed its separate ledger. The native controls remain useful for nested callbacks and foreign diagnostics.
-This deliberate difference does not imply complete interface parity.
-
 ## Component trial-work counters
 
 `ComponentTrimResult.candidates_evaluated` counts actual construction attempts. It does not count every cheap membership trial.
-Three separate counters describe coordinator-owned exact-membership helpers, even when detailed diagnostics are disabled:
-
-- `trial_membership_requests` counts eligibility requests, including unavailable helpers and execution denied after eligibility.
-- `trial_membership_rows` counts rows in successfully returned helper masks.
-- `trial_membership_classification_calls` counts scored classifications confirmed by those completed masks.
-  A box helper reports zero. An eligible hull helper reports one.
-
-A failed helper contributes no completed mask rows or classification calls.
-Strategy work retains its separate admission and reservation evidence for attempted work.
+`ComponentTrimResult.unavailable_trials` counts proposals dropped because their trial geometry was unavailable. The trim stays in use.
 These counters do not describe private work inside a custom whole-trimmer callback. That work remains unavailable unless reported separately.
-The ordinary and strategy coordinator results use the same counter meanings.

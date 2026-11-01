@@ -4,8 +4,8 @@ This package calls the native DesignOpt numerical library through C interface ve
 It uses Base and Libdl at runtime. Tests add the Test standard library.
 It does not load Python. It has no external Julia package dependency.
 
-The scope covers core geometry and numerics, point optimization, SSO, regions, and surrogate models.
-Callbacks and native diagnostics are included. GUI, truss, file I/O, plotting, and applications are excluded.
+The scope covers core geometry and numerics, point optimization, SSO, regions, surrogate models, and truss analysis.
+Callbacks and native diagnostics are included. GUI, file I/O, plotting, and applications are excluded, because the host language owns them.
 The registry lists only operations present in the loaded native library.
 
 Julia 1.10 or later is required. Local qualification uses Julia 1.13.2.
@@ -314,7 +314,7 @@ Each BindingError preserves its native message and an independent pure details f
 The details field is nothing when the C accessor returns owned None.
 Present details are a NamedTuple with schema="designopt.error-details/1".
 The wrapper preserves all fields and their nesting.
-Fields can include work_limit, model_work, partial_evaluation, case_id, geometry_status, and region_operation.
+Fields can include case_id, geometry_status, region_operation, and truss_rejection.
 Partial evaluation frames contain copied plain deficit data, rather than DesignEvaluation handles.
 Typed arrays retain logical shape and real bit patterns. Unavailable fields remain nothing.
 Julia can store Boolean arrays in packed BitArray storage.

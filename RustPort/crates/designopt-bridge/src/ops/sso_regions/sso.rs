@@ -1,12 +1,11 @@
 //! Native sso options and operation handlers.
 
-use super::evidence::to_value;
-use super::model_work::{CallbackSet, Evaluator, partial_value, work_policy};
+use super::evaluators::{CallbackSet, Evaluator};
 use super::shared::*;
+use crate::ops::evidence::to_value;
 use crate::*;
 use designopt_core::DesignBox;
 use designopt_core::{BadScorePolicy, DeficitScoringPolicy, GoodScorePolicy};
-use designopt_sso::model_work::ModelWorkContext;
 use designopt_sso::*;
 use ndarray::{Array1, ArrayView1, ArrayView2};
 use rand::{RngCore, SeedableRng};
@@ -256,11 +255,6 @@ pub(super) fn result_value(result: &BoxOptimizationResult) -> BridgeResult<Value
                 .collect::<BridgeResult<_>>()?,
         ),
     )?;
-    set(
-        &mut value,
-        "partial_evaluation",
-        partial_value(&result.partial_evaluation)?,
-    )?;
     Ok(value)
 }
 /// Supply custom samples using an independent seed drawn from the optimizer's explicit generator.
@@ -371,6 +365,10 @@ fn optimize(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .optional("ordering")
         .map(|v| v.as_callback().cloned())
         .transpose()?;
+    let leanness_ordering = args
+        .optional("leanness_ordering")
+        .map(|v| v.as_callback().cloned())
+        .transpose()?;
     let mut sampler = args
         .optional("sampler")
         .map(|v| {
@@ -448,6 +446,19 @@ fn optimize(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             .and_then(|value| read::<Vec<Vec<usize>>>(&value))
             .map_err(native_callback)
     };
+    let mut leanness_order_callback = |scores: ArrayView1<'_, f64>| {
+        to_value(&scores.to_owned())
+            .and_then(|value| {
+                slot.invoke(
+                    leanness_ordering
+                        .as_ref()
+                        .expect("supplied leanness ordering callback"),
+                    vec![value],
+                )
+            })
+            .and_then(|value| read::<Vec<Vec<usize>>>(&value))
+            .map_err(native_callback)
+    };
     let mut scorers = CallbackSet::parse(args.optional("scorers"), &slot)?;
     let mut callbacks = BoxSsoCallbacks {
         progress: progress
@@ -468,28 +479,18 @@ fn optimize(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         ordering: ordering
             .as_ref()
             .map(|_| &mut order_callback as &mut dyn BoxOrdering),
+        leanness_ordering: leanness_ordering
+            .as_ref()
+            .map(|_| &mut leanness_order_callback as &mut dyn BoxOrdering),
     };
-    let mut work = ModelWorkContext::new(work_policy(args.optional("model_work"))?);
-    let result = if evaluator.contextual() || args.optional("model_work").is_some() {
-        optimize_box_with_work(
-            &mut evaluator,
-            &initial,
-            &domain,
-            &options,
-            &mut rng,
-            &mut work,
-            &mut callbacks,
-        )
-    } else {
-        optimize_box_with(
-            &mut evaluator,
-            &initial,
-            &domain,
-            &options,
-            &mut rng,
-            &mut callbacks,
-        )
-    };
+    let result = optimize_box_with(
+        &mut evaluator,
+        &initial,
+        &domain,
+        &options,
+        &mut rng,
+        &mut callbacks,
+    );
     context.failure_latch.check()?;
     let mut result = result?;
     result.random_provenance = Some(RandomProvenance {
@@ -557,7 +558,7 @@ pub(super) fn register(registry: &mut Registry) {
                     k("geometry_change", Optional(&Callback), "None"),
                     k("scorers", Optional(&Record), "None"),
                     k("ordering", Optional(&Callback), "None"),
-                    k("model_work", Optional(&Record), "None"),
+                    k("leanness_ordering", Optional(&Callback), "None"),
                 ],
                 run: optimize,
             },

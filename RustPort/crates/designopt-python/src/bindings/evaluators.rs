@@ -1,4 +1,5 @@
-//! Stateful native composite evaluators with explicit actual-model-row accounting.
+//! Stateful native composite evaluators. Evaluators report row counts as diagnostics.
+//! Only logical design budgets stop a run.
 
 use super::regions::to_python;
 use super::scalars::checked_extract;
@@ -12,7 +13,6 @@ use designopt_core::{
 };
 use designopt_sso::LabelScorers;
 use designopt_sso::evaluation::*;
-use designopt_sso::model_work::*;
 use ndarray::{Array1, ArrayView1, ArrayView2};
 use numpy::IntoPyArray;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -44,10 +44,10 @@ impl PyPredictionRange {
     fn kind(&self) -> &'static str {
         match self.inner {
             PredictionRange::Unrestricted => "unrestricted",
-            PredictionRange::TrainingBox(_) => "training_box",
-            PredictionRange::TrustedBox { .. } => "trusted_box",
-            PredictionRange::TrainingData { .. } => "training_data",
-            PredictionRange::RejectAll => "reject_all",
+            PredictionRange::TrainingBox(_) => "training-box",
+            PredictionRange::TrustedBox { .. } => "trusted-box",
+            PredictionRange::TrainingData { .. } => "training-data",
+            PredictionRange::RejectAll => "reject-all",
         }
     }
     /// Return copied finite ordered trust bounds, or None when no DesignBox represents this policy.
@@ -118,24 +118,6 @@ impl PyPredictionRange {
     fn response_width(&self) -> Option<usize> {
         self.inner.response_width()
     }
-}
-
-/// Read an actual-leaf-row cap. None disables the cap; rejected batches do not change native counters.
-pub(super) fn work_policy(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<ModelWorkPolicy> {
-    let mut policy = ModelWorkPolicy::default();
-    if let Some(dictionary) = dictionary {
-        for (key, value) in dictionary {
-            match key.extract::<String>()?.as_str() {
-                "maximum_rows" => policy.maximum_rows = checked_extract(&value)?,
-                name => {
-                    return Err(PyValueError::new_err(format!(
-                        "unknown model-work option: {name}"
-                    )));
-                }
-            }
-        }
-    }
-    Ok(policy)
 }
 
 /// Invoke an ordinary Python leaf model with owned input and preserve its original exception.
@@ -289,14 +271,9 @@ impl CallbackSet {
 /// Share one stateful native child inside an acyclic composite graph on the creating Python thread.
 #[derive(Clone)]
 pub(super) struct SharedEvaluator(Rc<RefCell<Node>>);
-impl WorkEvaluator for SharedEvaluator {
-    /// Forward the same context through children; only native leaf adapters admit actual model rows.
-    fn evaluate_with_context(
-        &mut self,
-        samples: ArrayView2<'_, f64>,
-        context: &mut ModelWorkContext,
-        channel: WorkChannel,
-    ) -> EvaluationResult<DesignEvaluation> {
+impl DesignEvaluator for SharedEvaluator {
+    /// Forward rows to the concrete native evaluator. A recursive call returns an error.
+    fn evaluate(&mut self, samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
         self.0
             .try_borrow_mut()
             .map_err(|_| {
@@ -304,18 +281,18 @@ impl WorkEvaluator for SharedEvaluator {
                     "a native evaluator cannot recursively evaluate itself".into(),
                 )
             })?
-            .evaluate_with_context(samples, context, channel)
+            .evaluate(samples)
     }
 }
 
 /// Own one heap-stored evaluator while shared child handles retain graph state.
 enum Node {
     Prediction {
-        evaluator: Box<LeafEvaluator<FastForwardEvaluator<'static>>>,
+        evaluator: Box<FastForwardEvaluator<'static>>,
         errors: ErrorSlot,
     },
     Leaf {
-        evaluator: Box<LeafEvaluator<PythonLeaf>>,
+        evaluator: Box<PythonLeaf>,
         errors: ErrorSlot,
     },
     Multi {
@@ -330,41 +307,19 @@ enum Node {
         callbacks: CallbackSet,
         errors: ErrorSlot,
     },
-    CoordinateCompensation {
-        evaluator: Box<CompensationEvaluator<SharedEvaluator, CoordinateCompensationOptimizer>>,
-        base: SharedEvaluator,
-        callbacks: CallbackSet,
-        errors: ErrorSlot,
-    },
 }
-impl WorkEvaluator for Node {
-    /// Execute the concrete native adapter and pass the unchanged accounting context to nested children.
-    fn evaluate_with_context(
-        &mut self,
-        samples: ArrayView2<'_, f64>,
-        context: &mut ModelWorkContext,
-        channel: WorkChannel,
-    ) -> EvaluationResult<DesignEvaluation> {
+impl DesignEvaluator for Node {
+    /// Execute the concrete native adapter with its optional callbacks.
+    fn evaluate(&mut self, samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
         match self {
-            Self::Prediction { evaluator, .. } => {
-                evaluator.evaluate_with_context(samples, context, channel)
-            }
-            Self::Leaf { evaluator, .. } => {
-                evaluator.evaluate_with_context(samples, context, channel)
-            }
-            Self::Multi { evaluator, .. } => {
-                evaluator.evaluate_with_context(samples, context, channel)
-            }
+            Self::Prediction { evaluator, .. } => evaluator.evaluate(samples),
+            Self::Leaf { evaluator, .. } => evaluator.evaluate(samples),
+            Self::Multi { evaluator, .. } => evaluator.evaluate(samples),
             Self::Compensation {
                 evaluator,
                 callbacks,
                 ..
-            } => evaluator.evaluate_with_callbacks(samples, context, &mut callbacks.native()),
-            Self::CoordinateCompensation {
-                evaluator,
-                callbacks,
-                ..
-            } => evaluator.evaluate_with_callbacks(samples, context, &mut callbacks.native()),
+            } => evaluator.evaluate_with_callbacks(samples, &mut callbacks.native()),
         }
     }
 }
@@ -383,8 +338,7 @@ impl SharedEvaluator {
                 .take()
                 .or_else(|| low.take_error())
                 .or_else(|| high.take_error()),
-            Node::Compensation { errors, base, .. }
-            | Node::CoordinateCompensation { errors, base, .. } => {
+            Node::Compensation { errors, base, .. } => {
                 errors.borrow_mut().take().or_else(|| base.take_error())
             }
         }
@@ -399,7 +353,6 @@ impl SharedEvaluator {
         match &*node {
             Node::Leaf { .. } => Ok(None),
             Node::Prediction { evaluator, .. } => evaluator
-                .inner()
                 .diagnostics()
                 .map(|value| to_python(py, value))
                 .transpose(),
@@ -432,10 +385,6 @@ impl SharedEvaluator {
                 .diagnostics()
                 .map(|value| compensation_diagnostics(py, value))
                 .transpose(),
-            Node::CoordinateCompensation { evaluator, .. } => evaluator
-                .diagnostics()
-                .map(|value| compensation_diagnostics(py, value))
-                .transpose(),
         }
     }
 }
@@ -463,34 +412,15 @@ fn compensation_diagnostics(
     Ok(output.into_any().unbind())
 }
 
-/// Copy partial actual-model evidence without inventing deficits for missing input rows.
-pub(super) fn partial_to_python<'py>(
-    py: Python<'py>,
-    frames: &[PartialEvaluation],
-) -> PyResult<Bound<'py, PyList>> {
-    let output = PyList::empty(py);
-    for frame in frames {
-        let item = to_python(py, frame)?.into_bound(py).cast_into::<PyDict>()?;
-        item.set_item(
-            "evaluation",
-            PyDesignEvaluation {
-                inner: frame.evaluation.clone(),
-            },
-        )?;
-        output.append(item)?;
-    }
-    Ok(output)
-}
-
 /// Own stateful native leaf or composite evaluators without cross-thread callback requirements.
 /// Children share native state. Compensation can retain bounded warm-start caches across calls.
-/// evaluate() returns actual-row counts and ordinary work-limit evidence. __call__ returns only checked deficits.
+/// Calling the object returns checked deficits. `diagnostics` holds row counts and optional retained evidence.
 #[pyclass(name = "NativeEvaluator", unsendable, module = "designopt_rust")]
 pub(super) struct PyNativeEvaluator {
     inner: SharedEvaluator,
 }
 impl PyNativeEvaluator {
-    /// Borrow a stateful evaluator handle for native contextual optimization without charging logical dispatch rows.
+    /// Borrow a stateful evaluator handle for a native workflow.
     pub(super) fn shared(&self) -> SharedEvaluator {
         self.inner.clone()
     }
@@ -536,38 +466,37 @@ impl PyNativeEvaluator {
         evaluator.set_diagnostics(retain_diagnostics);
         Ok(Self {
             inner: SharedEvaluator(Rc::new(RefCell::new(Node::Prediction {
-                evaluator: Box::new(LeafEvaluator::new(evaluator)),
+                evaluator: Box::new(evaluator),
                 errors,
             }))),
         })
     }
 
-    /// Mark an ordinary Python callable as an actual-model leaf. Its owned batch determines admitted row counts.
+    /// Mark an ordinary Python callable as a model leaf.
     #[staticmethod]
     fn leaf(callback: Py<PyAny>) -> Self {
         let errors = ErrorSlot::default();
         Self {
             inner: SharedEvaluator(Rc::new(RefCell::new(Node::Leaf {
-                evaluator: Box::new(LeafEvaluator::new(PythonLeaf {
+                evaluator: Box::new(PythonLeaf {
                     callback,
                     errors: errors.clone(),
-                })),
+                }),
                 errors,
             }))),
         }
     }
 
     /// Combine native children with a design-aware Boolean decision and explicit physical-fidelity policy.
-    /// verify_all checks every physical row with high fidelity. trust_low_fidelity can change physical labels.
-    /// Low-model rejection forces detailed replacement. Per-call model_work limits actual nested leaf rows.
+    /// trust-low-fidelity keeps low physical deficits on unselected rows. It is the default, as in the Python package.
+    /// verify-all evaluates every physical row with high fidelity. Low-model rejection forces detailed replacement.
     #[staticmethod]
-    #[pyo3(signature = (low, high, decision, *, physical_policy="verify_all", model_work=None, retain_evaluations=false))]
+    #[pyo3(signature = (low, high, decision, *, physical_policy="trust-low-fidelity", retain_evaluations=false))]
     fn multi_fidelity(
         low: &Self,
         high: &Self,
         decision: Py<PyAny>,
         physical_policy: &str,
-        model_work: Option<&Bound<'_, PyDict>>,
         #[pyo3(from_py_with = checked_extract)] retain_evaluations: bool,
     ) -> PyResult<Self> {
         let errors = ErrorSlot::default();
@@ -580,15 +509,14 @@ impl PyNativeEvaluator {
             },
         );
         evaluator.set_physical_policy(match physical_policy {
-            "verify_all" => PhysicalFidelityPolicy::VerifyAll,
-            "trust_low_fidelity" => PhysicalFidelityPolicy::TrustLowFidelity,
+            "verify-all" => PhysicalFidelityPolicy::VerifyAll,
+            "trust-low-fidelity" => PhysicalFidelityPolicy::TrustLowFidelity,
             _ => {
                 return Err(PyValueError::new_err(
-                    "physical_policy must be verify_all or trust_low_fidelity",
+                    "physical_policy must be verify-all or trust-low-fidelity",
                 ));
             }
         });
-        evaluator.set_model_work(work_policy(model_work)?);
         evaluator.set_retain_evaluations(retain_evaluations);
         Ok(Self {
             inner: SharedEvaluator(Rc::new(RefCell::new(Node::Multi {
@@ -600,12 +528,12 @@ impl PyNativeEvaluator {
         })
     }
 
-    /// Search bounded B coordinates for each fixed A row with a native sequential or coordinate optimizer.
-    /// Boolean a_mask selects A coordinates. Bounds cover B coordinates or the full design.
+    /// Search bounded B-space coordinates for each fixed A-space row with the native sequential optimizer.
+    /// Boolean a_mask selects A-space coordinates. Bounds cover B-space coordinates or the full design.
     /// The default native sequential quadratic solver can follow different trajectories from SciPy SLSQP.
     /// Custom scorers change ranking only. Custom distance receives copied A vectors and returns a real scalar.
     #[staticmethod]
-    #[pyo3(signature = (base, a_mask, lower, upper, *, options=None, optimizer="sequential", precomputed_designs=None, distance=None, scorers=None))]
+    #[pyo3(signature = (base, a_mask, lower, upper, *, options=None, precomputed_designs=None, distance=None, scorers=None))]
     #[allow(
         clippy::too_many_arguments,
         reason = "Independent Python keywords expose model, partition, solver, and hooks."
@@ -616,7 +544,6 @@ impl PyNativeEvaluator {
         lower: RealArray1,
         upper: RealArray1,
         options: Option<&Bound<'_, PyDict>>,
-        optimizer: &str,
         precomputed_designs: Option<RealArray2>,
         distance: Option<Py<PyAny>>,
         scorers: Option<&Bound<'_, PyDict>>,
@@ -655,129 +582,32 @@ impl PyNativeEvaluator {
                 }
             }
         }
-        let node = match optimizer {
-            "sequential" => {
-                let mut evaluator = CompensationEvaluator::new(base.shared(), space, options)
-                    .map_err(native_error)?;
-                if let Some(samples) = precomputed_designs {
-                    evaluator
-                        .set_precomputed_designs(samples.as_array())
-                        .map_err(native_error)?;
-                }
-                Node::Compensation {
-                    evaluator: Box::new(evaluator),
-                    base: base.shared(),
-                    callbacks,
-                    errors,
-                }
-            }
-            "coordinate" => {
-                let mut evaluator = CompensationEvaluator::with_optimizer(
-                    base.shared(),
-                    space,
-                    options,
-                    CoordinateCompensationOptimizer,
-                )
+        let mut evaluator =
+            CompensationEvaluator::new(base.shared(), space, options).map_err(native_error)?;
+        if let Some(samples) = precomputed_designs {
+            evaluator
+                .set_precomputed_designs(samples.as_array())
                 .map_err(native_error)?;
-                if let Some(samples) = precomputed_designs {
-                    evaluator
-                        .set_precomputed_designs(samples.as_array())
-                        .map_err(native_error)?;
-                }
-                Node::CoordinateCompensation {
-                    evaluator: Box::new(evaluator),
-                    base: base.shared(),
-                    callbacks,
-                    errors,
-                }
-            }
-            _ => {
-                return Err(PyValueError::new_err(
-                    "optimizer must be sequential or coordinate",
-                ));
-            }
-        };
+        }
         Ok(Self {
-            inner: SharedEvaluator(Rc::new(RefCell::new(node))),
+            inner: SharedEvaluator(Rc::new(RefCell::new(Node::Compensation {
+                evaluator: Box::new(evaluator),
+                base: base.shared(),
+                callbacks,
+                errors,
+            }))),
         })
     }
 
-    /// Evaluate finite sample-major rows with a fresh outer actual-model-row cap.
-    /// Return evaluation or None, actual work counts, termination, work_limit, partial_evaluation, and latest diagnostics.
-    /// A cap rejects a complete leaf batch before invocation. Original Python callback exceptions propagate unchanged.
-    #[pyo3(signature = (samples, *, model_work=None))]
-    fn evaluate<'py>(
-        &self,
-        py: Python<'py>,
-        samples: RealArray2,
-        model_work: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<Bound<'py, PyDict>> {
-        let operation = evaluate_with_work(
-            &mut self.shared(),
-            samples.as_array(),
-            work_policy(model_work)?,
-        );
+    /// Evaluate finite sample-major rows and return checked deficits. Original Python callback exceptions propagate unchanged.
+    fn __call__(&self, samples: RealArray2) -> PyResult<PyDesignEvaluation> {
+        let result = self.shared().evaluate(samples.as_array());
         if let Some(error) = self.inner.take_error() {
             return Err(error);
         }
-        let output = PyDict::new(py);
-        output.set_item("model_work", to_python(py, &operation.model_work)?)?;
-        output.set_item("diagnostics", self.inner.diagnostics(py)?)?;
-        match operation.result {
-            Ok(evaluation) => {
-                output.set_item("evaluation", PyDesignEvaluation { inner: evaluation })?;
-                output.set_item("termination", "complete")?;
-                output.set_item("work_limit", py.None())?;
-                output.set_item("partial_evaluation", PyList::empty(py))?;
-            }
-            Err(failure) => {
-                if let Some(limit) = failure.work_limit() {
-                    output.set_item("evaluation", py.None())?;
-                    output.set_item("termination", "work_limit")?;
-                    output.set_item("work_limit", to_python(py, limit)?)?;
-                    output.set_item(
-                        "partial_evaluation",
-                        partial_to_python(py, &failure.partial_evidence)?,
-                    )?;
-                } else {
-                    return Err(native_error(failure.into_core_error()));
-                }
-            }
-        }
-        Ok(output)
-    }
-
-    /// Evaluate finite rows and return checked deficits; an ordinary work limit raises RuntimeError with native work_limit evidence.
-    fn __call__(&self, py: Python<'_>, samples: RealArray2) -> PyResult<PyDesignEvaluation> {
-        let operation = evaluate_with_work(
-            &mut self.shared(),
-            samples.as_array(),
-            ModelWorkPolicy::default(),
-        );
-        if let Some(error) = self.inner.take_error() {
-            return Err(error);
-        }
-        match operation.result {
-            Ok(evaluation) => Ok(PyDesignEvaluation { inner: evaluation }),
-            Err(failure) => {
-                if let Some(limit) = failure.work_limit() {
-                    let error = PyRuntimeError::new_err(limit.to_string());
-                    error
-                        .value(py)
-                        .setattr("work_limit", to_python(py, limit)?)?;
-                    error
-                        .value(py)
-                        .setattr("model_work", to_python(py, &operation.model_work)?)?;
-                    error.value(py).setattr(
-                        "partial_evaluation",
-                        partial_to_python(py, &failure.partial_evidence)?,
-                    )?;
-                    Err(error)
-                } else {
-                    Err(native_error(failure.into_core_error()))
-                }
-            }
-        }
+        Ok(PyDesignEvaluation {
+            inner: result.map_err(native_error)?,
+        })
     }
 
     /// Return copied latest adapter diagnostics, or None before the first attempt and for plain leaves.
@@ -815,7 +645,7 @@ fn distance_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationDistancePol
         let metric = if let Ok(name) = value.extract::<String>() {
             match name.as_str() {
                 "euclidean" => DistanceMetric::Euclidean,
-                "squared_euclidean" => DistanceMetric::SquaredEuclidean,
+                "squared-euclidean" => DistanceMetric::SquaredEuclidean,
                 "manhattan" => DistanceMetric::Manhattan,
                 "chebyshev" => DistanceMetric::Chebyshev,
                 "cosine" => DistanceMetric::Cosine,
@@ -848,7 +678,7 @@ fn distance_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationDistancePol
                             .ok_or_else(|| PyValueError::new_err("missing power"))?,
                     )?,
                 },
-                "standardized_euclidean" => DistanceMetric::StandardizedEuclidean {
+                "standardized-euclidean" => DistanceMetric::StandardizedEuclidean {
                     variance: named
                         .get_item("variance")?
                         .ok_or_else(|| PyValueError::new_err("missing variance"))?
@@ -876,7 +706,7 @@ fn distance_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationDistancePol
         match key.extract::<String>()?.as_str() {
             "metric" => {
                 metric = match value.extract::<String>()?.as_str() {
-                    "standardized_euclidean" => StatisticalDistance::StandardizedEuclidean,
+                    "standardized-euclidean" => StatisticalDistance::StandardizedEuclidean,
                     "mahalanobis" => StatisticalDistance::Mahalanobis,
                     _ => return Err(PyValueError::new_err("invalid pooled distance metric")),
                 }
@@ -895,17 +725,17 @@ fn distance_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationDistancePol
 fn path_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationPathPolicy> {
     if value
         .extract::<String>()
-        .is_ok_and(|value| value == "input_order")
+        .is_ok_and(|value| value == "input-order")
     {
         return Ok(CompensationPathPolicy::InputOrder);
     }
     let dictionary = value.cast::<PyDict>()?;
     if dictionary.len() != 1 {
-        return Err(PyValueError::new_err("path needs exactly nearest_neighbor"));
+        return Err(PyValueError::new_err("path needs exactly nearest-neighbor"));
     }
     let value = dictionary
-        .get_item("nearest_neighbor")?
-        .ok_or_else(|| PyValueError::new_err("path needs input_order or nearest_neighbor"))?;
+        .get_item("nearest-neighbor")?
+        .ok_or_else(|| PyValueError::new_err("path needs input-order or nearest-neighbor"))?;
     let dictionary = value.cast::<PyDict>()?;
     let (mut starts, mut maximum_starts, mut normalize) = (Some(1), 256, true);
     for (key, value) in dictionary {
@@ -972,30 +802,6 @@ fn compensation_scoring(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Comp
     Ok(options)
 }
 
-/// Parse CompensationSearchOptions overrides while preserving omitted native choices and strict scalar domains.
-fn compensation_search(
-    dictionary: Option<&Bound<'_, PyDict>>,
-) -> PyResult<CompensationSearchOptions> {
-    let mut options = CompensationSearchOptions::default();
-    if let Some(dictionary) = dictionary {
-        for (key, value) in dictionary {
-            match key.extract::<String>()?.as_str() {
-                "initial_step_fraction" => options.initial_step_fraction = checked_extract(&value)?,
-                "contraction" => options.contraction = checked_extract(&value)?,
-                "minimum_step_fraction" => options.minimum_step_fraction = checked_extract(&value)?,
-                "maximum_sweeps" => options.maximum_sweeps = checked_extract(&value)?,
-                "stop_when_satisfied" => options.stop_when_satisfied = checked_extract(&value)?,
-                name => {
-                    return Err(PyValueError::new_err(format!(
-                        "unknown compensation_search option: {name}"
-                    )));
-                }
-            }
-        }
-    }
-    Ok(options)
-}
-
 /// Parse CompensationRetention overrides while preserving omitted native choices and strict scalar domains.
 fn compensation_retention(
     dictionary: Option<&Bound<'_, PyDict>>,
@@ -1007,7 +813,6 @@ fn compensation_retention(
                 "path" => options.path = checked_extract(&value)?,
                 "designs" => options.designs = checked_extract(&value)?,
                 "scores" => options.scores = checked_extract(&value)?,
-                "initial_counts" => options.initial_counts = checked_extract(&value)?,
                 "searches" => options.searches = checked_extract(&value)?,
                 "evaluations" => options.evaluations = checked_extract(&value)?,
                 "base_evaluations" => options.base_evaluations = checked_extract(&value)?,
@@ -1066,12 +871,11 @@ fn compensation_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Comp
                     options.accept_full_space_samples = checked_extract(&value)?
                 }
                 "requirement_widths" => options.requirement_widths = checked_extract(&value)?,
-                "model_work" => options.model_work = work_policy(Some(value.cast::<PyDict>()?))?,
                 "scoring" => options.scoring = compensation_scoring(Some(value.cast::<PyDict>()?))?,
                 "selection_policy" => {
                     options.selection_policy = match value.extract::<String>()?.as_str() {
-                        "performance_score" => CompensationSelectionPolicy::PerformanceScore,
-                        "physical_violation_then_performance" => {
+                        "performance-score" => CompensationSelectionPolicy::PerformanceScore,
+                        "physical-violation-then-performance" => {
                             CompensationSelectionPolicy::PhysicalViolationThenPerformance
                         }
                         _ => {
@@ -1081,7 +885,6 @@ fn compensation_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Comp
                         }
                     }
                 }
-                "search" => options.search = compensation_search(Some(value.cast::<PyDict>()?))?,
                 "path" => options.path = path_policy(&value)?,
                 "distance" => options.distance = distance_policy(&value)?,
                 "component_index" => options.component_index = checked_extract(&value)?,
@@ -1139,10 +942,10 @@ fn prediction_group(
         } else {
             match range.extract::<String>()?.as_str() {
                 "unrestricted" => PredictionRange::Unrestricted,
-                "reject_all" => PredictionRange::RejectAll,
+                "reject-all" => PredictionRange::RejectAll,
                 _ => {
                     return Err(PyValueError::new_err(
-                        "prediction range needs PredictionRange, DesignBox, unrestricted, or reject_all",
+                        "prediction range needs PredictionRange, DesignBox, unrestricted, or reject-all",
                     ));
                 }
             }
@@ -1182,10 +985,10 @@ fn prediction_range_from_training(
 ) -> PyResult<PyPredictionRange> {
     let policy = match empty_policy {
         "error" => EmptyPredictionRangePolicy::Error,
-        "reject_all" => EmptyPredictionRangePolicy::RejectAll,
+        "reject-all" => EmptyPredictionRangePolicy::RejectAll,
         _ => {
             return Err(PyValueError::new_err(
-                "empty_policy must be error or reject_all",
+                "empty_policy must be error or reject-all",
             ));
         }
     };
@@ -1220,10 +1023,10 @@ fn threshold_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<ScoreTh
                 "calibration" => {
                     threshold.calibration = match value.extract::<String>()?.as_str() {
                         "unspecified" => CalibrationEvidence::Unspecified,
-                        "observed_errors" => CalibrationEvidence::ObservedErrors,
-                        "no_errors_conservative" => CalibrationEvidence::NoErrorsConservative,
-                        "no_errors_empirical" => CalibrationEvidence::NoErrorsEmpirical,
-                        "insufficient_evidence" => CalibrationEvidence::InsufficientEvidence,
+                        "observed-errors" => CalibrationEvidence::ObservedErrors,
+                        "no-errors-conservative" => CalibrationEvidence::NoErrorsConservative,
+                        "no-errors-empirical" => CalibrationEvidence::NoErrorsEmpirical,
+                        "insufficient-evidence" => CalibrationEvidence::InsufficientEvidence,
                         _ => return Err(PyValueError::new_err("invalid calibration evidence")),
                     }
                 }

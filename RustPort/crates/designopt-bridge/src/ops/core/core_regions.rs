@@ -27,7 +27,7 @@ fn source(value: &Value) -> BridgeResult<DistanceMetricSource> {
                 .ok_or_else(|| BridgeError::invalid("pooled metric requires metric"))?
                 .as_text()?;
             parameters.retain(|(key, _)| {
-                !((key == "variance" && metric != "standardized_euclidean")
+                !((key == "variance" && metric != "standardized-euclidean")
                     || (key == "inverse_covariance" && metric != "mahalanobis"))
             });
             if parameters.len() != 1 || parameters[0].0 != "metric" {
@@ -36,7 +36,7 @@ fn source(value: &Value) -> BridgeResult<DistanceMetricSource> {
                 ));
             }
             Ok(DistanceMetricSource::Pooled(match metric {
-                "standardized_euclidean" => {
+                "standardized-euclidean" => {
                     designopt_core::StatisticalDistance::StandardizedEuclidean
                 }
                 "mahalanobis" => designopt_core::StatisticalDistance::Mahalanobis,
@@ -73,26 +73,26 @@ fn boundary_schema(value: &Value) -> BridgeResult<()> {
     match source {
         "supplied" => match metric.unwrap_or("euclidean") {
             "euclidean"
-            | "squared_euclidean"
+            | "squared-euclidean"
             | "manhattan"
             | "chebyshev"
             | "cosine"
             | "correlation"
             | "minkowski"
-            | "standardized_euclidean"
+            | "standardized-euclidean"
             | "mahalanobis" => Ok(()),
             _ => Err(BridgeError::invalid("unsupported native distance metric")),
         },
         "pooled" => {
             let metric =
                 metric.ok_or_else(|| BridgeError::invalid("pooled metric requires metric"))?;
-            if !matches!(metric, "standardized_euclidean" | "mahalanobis") {
+            if !matches!(metric, "standardized-euclidean" | "mahalanobis") {
                 return Err(BridgeError::invalid(
                     "pooled metric must be standardized_euclidean or mahalanobis",
                 ));
             }
             if value.field("power")?.is_some()
-                || (metric == "standardized_euclidean" && value.field("variance")?.is_some())
+                || (metric == "standardized-euclidean" && value.field("variance")?.is_some())
                 || (metric == "mahalanobis" && value.field("inverse_covariance")?.is_some())
             {
                 return Err(BridgeError::invalid(

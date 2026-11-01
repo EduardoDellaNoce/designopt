@@ -73,6 +73,7 @@ impl<D> LearningEvaluation<D> {
 
 /// Select the physical channel used as response-regression targets. Signed infinity marks rejected training rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum LearningResponseChoice {
     Performance,
     PhysicalFeasibility,

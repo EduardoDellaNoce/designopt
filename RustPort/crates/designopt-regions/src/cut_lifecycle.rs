@@ -54,6 +54,7 @@ impl ShapeDefinition {
 
 /// Plane-anchor direction used during growth.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum PlanarGrowthDirection {
     /// Move along the outward normal in domain unit coordinates.
     #[default]
@@ -64,6 +65,7 @@ pub enum PlanarGrowthDirection {
 
 /// Corner-anchor axis weights used during growth.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum CornerGrowthDirection {
     /// Count the limiting coordinate of each prior inside row.
     #[default]

@@ -43,7 +43,7 @@ pub(super) fn evaluate(
 pub(super) fn response_choice(value: &str) -> BridgeResult<LearningResponseChoice> {
     match value {
         "performance" => Ok(LearningResponseChoice::Performance),
-        "physical_feasibility" => Ok(LearningResponseChoice::PhysicalFeasibility),
+        "physical-feasibility" => Ok(LearningResponseChoice::PhysicalFeasibility),
         _ => Err(BridgeError::invalid(
             "response must be performance or physical_feasibility",
         )),

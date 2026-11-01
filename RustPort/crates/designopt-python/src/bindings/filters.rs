@@ -10,7 +10,7 @@ use pyo3::types::PyDict;
 /// Parse the two native first-order filter operations without changing native defaults.
 fn filter_kind(value: &str) -> PyResult<FilterKind> {
     match value {
-        "low_pass" => Ok(FilterKind::LowPass),
+        "low-pass" => Ok(FilterKind::LowPass),
         "derivative" => Ok(FilterKind::Derivative),
         _ => Err(PyValueError::new_err("kind must be low_pass or derivative")),
     }
@@ -29,7 +29,7 @@ struct PyFilterState {
 impl PyFilterState {
     /// Construct finite saved filter evidence; kind selects low-pass or derivative updates.
     #[new]
-    #[pyo3(signature = (value, signal_value, time, time_constant, *, kind="low_pass"))]
+    #[pyo3(signature = (value, signal_value, time, time_constant, *, kind="low-pass"))]
     fn new(
         #[pyo3(from_py_with = checked_extract)] value: f64,
         #[pyo3(from_py_with = checked_extract)] signal_value: f64,
@@ -85,7 +85,7 @@ impl PyFilterState {
     #[getter]
     fn kind(&self) -> &'static str {
         match self.inner.kind {
-            FilterKind::LowPass => "low_pass",
+            FilterKind::LowPass => "low-pass",
             FilterKind::Derivative => "derivative",
         }
     }
@@ -136,7 +136,7 @@ fn filter_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<FilterOptions
 ///
 /// Fresh filtering needs two samples. Continuation permits one or more later samples.
 /// Native trapezoidal updates use the saved effective time constant across chunks.
-#[pyfunction(name = "filter_first_order", signature = (signal, times, *, kind="low_pass", options=None))]
+#[pyfunction(name = "filter_first_order", signature = (signal, times, *, kind="low-pass", options=None))]
 fn py_filter<'py>(
     py: Python<'py>,
     signal: RealArray1,

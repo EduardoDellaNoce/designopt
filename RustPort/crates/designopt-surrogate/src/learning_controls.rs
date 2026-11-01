@@ -24,6 +24,7 @@ use std::{cell::Cell, rc::Rc, time::Instant};
 
 /// State retained before an expensive evaluation and model update.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum LearningSnapshotMode {
     MetricsOnly,
     Parameters,
@@ -52,6 +53,7 @@ impl Default for LearningSnapshotPolicy {
 
 /// A replacement fit creates a fresh model. An append update preserves model-specific update behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum LearningFitPolicy {
     FreshFit,
     AppendUpdate,
@@ -59,6 +61,7 @@ pub enum LearningFitPolicy {
 
 /// Apply the configured physical batch cap, or evaluate every novel proposal within the scientific budget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum LearningBatchPolicy {
     ConfiguredBatch,
     AllProposals,
@@ -126,6 +129,7 @@ pub enum LearningWorkflowInitialization<M> {
 
 /// The model operation requested from a typed custom fitter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum LearningFitOperation {
     Initial,
     Replace,
@@ -176,6 +180,7 @@ pub enum LearningWorkflowSnapshot<M, P> {
 
 /// Native sampling evidence retained without changing the established `CandidateSelection` interface.
 #[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum LearningSamplingEvidence {
     TwoRay(Box<LineSearchSamplingDiagnostics>),
     RegionalPool(Box<RegionalSamplingDiagnostics>),

@@ -71,7 +71,7 @@ class ClassificationEvaluationArrays(TypedDict):
 
 def evaluate_samples(
     function: Callable[[FloatArray], ArrayLike], samples: ArrayLike, *,
-    mode: Literal["vectorized", "per_row"] = "vectorized",
+    mode: Literal["vectorized", "per-row"] = "vectorized",
     output_shape: Sequence[int] | None = None,
 ) -> FloatArray: ...
 def classification_metrics(expected: ArrayLike, predicted: ArrayLike) -> ClassificationMetrics: ...
@@ -316,7 +316,7 @@ class CoreHitAndRunOptions(TypedDict, total=False):
     initial_line_scan_grid_points: int
     burn_in_steps: int
     thinning_steps: int
-    thinning_criterion: Literal["last", "max_distance"]
+    thinning_criterion: Literal["last", "max-distance"]
     ball_walk_probability: float
     ball_walk_initial_radius_factor: float
     ball_walk_minimum_radius_factor: float
@@ -339,7 +339,7 @@ class CoreHitAndRunTransition(TypedDict):
     """One completed native chain transition, including discarded burn-in transitions."""
     transition: int
     burn_in: bool
-    proposal: Literal["directional", "ball_walk_shell"]
+    proposal: Literal["directional", "ball-walk-shell"]
     accepted: bool
     moved: bool
     point: FloatArray
@@ -355,7 +355,7 @@ class CoreHitAndRunResult(TypedDict):
     """Accepted sample prefix and truthful initialization, budget, and work evidence."""
     samples: FloatArray
     current_point: FloatArray | None
-    termination: Literal["sample_count_reached", "evaluation_budget_exhausted", "initialization_failed"]
+    termination: Literal["sample-count-reached", "initialization-failed"]
     evaluations: int
     calls: int
     transitions: int
@@ -384,7 +384,7 @@ def sample_hit_and_run(
 ) -> CoreHitAndRunResult: ...
 def sample_box_region(
     bounds: DesignBox, count: int, *, criterion: Callable[[FloatArray], ArrayLike] | None = None,
-    method: Literal["uniform", "latin_hypercube"] = "uniform",
+    method: Literal["uniform", "latin-hypercube"] = "uniform",
     latin_options: LatinHypercubeOptions | None = None, options: BoxRegionSamplingOptions | None = None,
     seed: int = 0,
 ) -> BoxRegionSamplingResult: ...
@@ -397,7 +397,7 @@ Positive batches need at least two free coordinates. Empty samples and zero free
 Planar geometry uses native Delaunay triangulation. Higher dimensions enumerate native empty circumspheres.
 Each update moves toward the arithmetic mean of a cell's finite vertices with a decaying relaxation factor.
 Outside or nonfinite proposals are rejected. Finite Voronoi vertices are never clipped to the unit box.
-The default geometry adds a geometry-only sample mean site. `input_sites` uses only supplied sites.
+The default geometry adds a geometry-only sample mean site. `input-sites` uses only supplied sites.
 The implementation does not reproduce random Qhull joggle trajectories.
 
 Default controls allow ten iterations, a minimum-pairwise-L1-distance change tolerance of `1e-5`, and 50 million charged operations.
@@ -425,7 +425,7 @@ All Lloyd fields are present as `None` when that optimization is not requested.
 
 ```python
 LloydTermination: TypeAlias = Literal[
-    "tolerance_satisfied", "maximum_iterations", "maximum_geometry_work", "maximum_vertices",
+    "tolerance-satisfied", "maximum_iterations", "maximum-geometry-work", "maximum-vertices",
     "no_samples", "no_free_coordinates", "degenerate_geometry", "numerical_geometry",
 ]
 
@@ -437,7 +437,7 @@ class LloydOptions(TypedDict, total=False):
     maximum_vertices: int
     geometry_tolerance: float
     minimum_reciprocal_condition: float
-    voronoi_mode: Literal["scipy_mean_site", "input_sites"]
+    voronoi_mode: Literal["scipy-mean-site", "input-sites"]
     retain_history: bool
     history_stride: int
     history_limit: int | None
@@ -451,7 +451,7 @@ class EffectiveLloydOptions(TypedDict):
     maximum_vertices: int
     geometry_tolerance: float
     minimum_reciprocal_condition: float
-    voronoi_mode: Literal["scipy_mean_site", "input_sites"]
+    voronoi_mode: Literal["scipy-mean-site", "input-sites"]
     retain_history: bool
     history_stride: int
     history_limit: int | None

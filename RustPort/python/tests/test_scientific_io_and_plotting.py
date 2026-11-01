@@ -100,7 +100,7 @@ class ScientificIoAndPlottingBehavior(unittest.TestCase):
     def test_native_rendering_counts_missing_records_and_retains_sampled_geometry(self) -> None:
         """Native SVG remains XML and sampled boundaries retain their mathematical axes."""
         plot = diagnostic_svg([{"points": [[0.0, 1.0], [1.0, float("nan")], [2.0, 3.0]],
-            "label": "model < measured", "style": "line_and_markers", "order": "strictly_increasing"}])
+            "label": "model < measured", "style": "line-and-markers", "order": "strictly-increasing"}])
         self.assertEqual((plot.plotted, plot.skipped), (2, 1))
         contour = contours_2d([0.0, 1.0], [0.0, 1.0], [[0.0, 1.0], [0.0, 1.0]], [0.5])
         self.assertGreater(len(contour.segments), 0)

@@ -60,7 +60,7 @@ pub(super) fn scoring_result(policy: &DeficitScoringPolicy) -> BridgeResult<Reco
 /// Copy validation_status without changing unavailable evidence or policy names.
 pub(super) fn validation_status(value: UncertaintyValidationStatus) -> &'static str {
     match value {
-        UncertaintyValidationStatus::ObservedErrors => "observed_errors",
+        UncertaintyValidationStatus::ObservedErrors => "observed-errors",
         UncertaintyValidationStatus::NoErrorsObserved => "no_errors_observed",
     }
 }

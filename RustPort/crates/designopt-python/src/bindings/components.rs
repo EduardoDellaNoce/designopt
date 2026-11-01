@@ -1,8 +1,6 @@
 //! Checked component layouts, native component optimization, and retained sampled evidence.
 
-use super::component_strategies::{
-    PythonWholeTrimmer, cut_rank, pass_rank, strategy_limits as parse_strategy_limits,
-};
+use super::component_strategies::{PythonWholeTrimmer, cut_rank, pass_rank};
 use super::dynamic_regions::{finish_native, take_region_error};
 use super::regions::{
     PyCandidateRegion, geometry_options, measure_options, sampling_options, to_python,
@@ -236,8 +234,8 @@ pub(super) fn trimming_options(
             match name.as_str() {
                 "ranking" => {
                     options.ranking = match value.extract::<String>()?.as_str() {
-                        "sample_counts" => ComponentCutRanking::SampleCounts,
-                        "viable_then_measure" => ComponentCutRanking::ViableThenMeasure,
+                        "sample-counts" => ComponentCutRanking::SampleCounts,
+                        "viable-then-measure" => ComponentCutRanking::ViableThenMeasure,
                         _ => {
                             return Err(PyValueError::new_err(format!("invalid ranking: {value}")));
                         }
@@ -254,7 +252,6 @@ pub(super) fn trimming_options(
                         .ok_or_else(|| PyValueError::new_err(format!("invalid order: {value}")))?;
                 }
                 "maximum_passes" => options.maximum_passes = checked_extract(&value)?,
-                "maximum_candidates" => options.maximum_candidates = checked_extract(&value)?,
                 "planar" => options.planar = planar_options(Some(value.cast::<PyDict>()?))?,
                 "corner" => options.corner = corner_options(Some(value.cast::<PyDict>()?))?,
                 "geometry_work" => {
@@ -280,28 +277,6 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Co
         for (key, value) in dictionary {
             let name: String = key.extract()?;
             match name.as_str() {
-                "phase_policy" => {
-                    options.phase_policy = match value.extract::<String>()?.as_str() {
-                        "source" => ComponentPhasePolicy::Source,
-                        "native" => ComponentPhasePolicy::Native,
-                        _ => {
-                            return Err(PyValueError::new_err(format!(
-                                "invalid phase_policy: {value}"
-                            )));
-                        }
-                    }
-                }
-                "growth_policy" => {
-                    options.growth_policy = match value.extract::<String>()?.as_str() {
-                        "source" => ComponentGrowthPolicy::Source,
-                        "purity_ratio" => ComponentGrowthPolicy::PurityRatio,
-                        _ => {
-                            return Err(PyValueError::new_err(format!(
-                                "invalid growth_policy: {value}"
-                            )));
-                        }
-                    }
-                }
                 "sample_schedule" => options.sample_schedule = count_schedule(&value)?,
                 "exploration_samples" => options.exploration_samples = count_schedule(&value)?,
                 "consolidation_samples" => options.consolidation_samples = count_schedule(&value)?,
@@ -429,8 +404,33 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Co
                     options.target_accepted_fraction = checked_extract(&value)?
                 }
                 "minimum_purity_reset" => options.minimum_purity_reset = checked_extract(&value)?,
-                "stop_on_pure_consolidation" => {
-                    options.stop_on_pure_consolidation = checked_extract(&value)?
+                "performance_scoring" => {
+                    options.performance_scoring =
+                        super::sso::scoring_from_python(value.cast::<PyDict>()?)?
+                }
+                "physical_scoring" => {
+                    options.physical_scoring =
+                        super::sso::scoring_from_python(value.cast::<PyDict>()?)?
+                }
+                "performance_weights" => {
+                    options.performance_weights = if value.is_none() {
+                        None
+                    } else {
+                        super::scalar_or_vector(
+                            Some(value.extract::<super::RealArrayDyn>()?),
+                            "performance_weights",
+                        )?
+                    }
+                }
+                "physical_weights" => {
+                    options.physical_weights = if value.is_none() {
+                        None
+                    } else {
+                        super::scalar_or_vector(
+                            Some(value.extract::<super::RealArrayDyn>()?),
+                            "physical_weights",
+                        )?
+                    }
                 }
                 "sampling" => options.sampling = sampling_options(Some(value.cast::<PyDict>()?))?,
                 "trimming" => options.trimming = trimming_options(Some(value.cast::<PyDict>()?))?,
@@ -611,10 +611,26 @@ fn component_phase_iterations(options: Option<&Bound<'_, PyDict>>) -> PyResult<(
         .map_err(native_error)
 }
 
+/// Read one region kind per component. None selects bounding boxes for every component.
+fn region_kinds(kinds: Option<Vec<String>>, count: usize) -> PyResult<Vec<ComponentRegionKind>> {
+    kinds
+        .unwrap_or_else(|| vec!["bounding-box".into(); count])
+        .iter()
+        .map(|kind| match kind.as_str() {
+            "bounding-box" => Ok(ComponentRegionKind::BoundingBox),
+            "convex-hull" => Ok(ComponentRegionKind::ConvexHull),
+            "planar" => Ok(ComponentRegionKind::Planar),
+            "corner-removal" => Ok(ComponentRegionKind::CornerRemoval),
+            _ => Err(PyValueError::new_err(format!(
+                "invalid region kind: {kind}"
+            ))),
+        })
+        .collect()
+}
+
 /// Initialize concrete component geometry from contained finite seed/domain boxes and a complete layout.
-/// Kinds contains one native geometry name per component. None selects bounding_box for each component.
-/// Check numeric seed growth under options before constructing any region. Explicit Region inputs bypass this entry point.
-#[pyfunction(name = "initialize_component_regions", signature = (initial, domain, layout, kinds=None, *, geometry_work=None, options=None))]
+/// Kinds contains one native geometry name per component. None selects bounding-box for each component.
+#[pyfunction(name = "initialize_component_regions", signature = (initial, domain, layout, kinds=None, *, geometry_work=None))]
 fn py_initialize<'py>(
     py: Python<'py>,
     initial: &PyDesignBox,
@@ -622,24 +638,8 @@ fn py_initialize<'py>(
     layout: &PyComponentLayout,
     #[pyo3(from_py_with = checked_extract)] kinds: Option<Vec<String>>,
     geometry_work: Option<&Bound<'_, PyDict>>,
-    options: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Bound<'py, PyList>> {
-    sso_options(options)?
-        .validate_numeric_seed(&initial.inner)
-        .map_err(native_error)?;
-    let kinds = kinds.unwrap_or_else(|| vec!["bounding_box".into(); layout.inner.n_components()]);
-    let kinds = kinds
-        .iter()
-        .map(|kind| match kind.as_str() {
-            "bounding_box" => Ok(ComponentRegionKind::BoundingBox),
-            "convex_hull" => Ok(ComponentRegionKind::ConvexHull),
-            "planar" => Ok(ComponentRegionKind::Planar),
-            "corner_removal" => Ok(ComponentRegionKind::CornerRemoval),
-            _ => Err(PyValueError::new_err(format!(
-                "invalid region kind: {kind}"
-            ))),
-        })
-        .collect::<PyResult<Vec<_>>>()?;
+    let kinds = region_kinds(kinds, layout.inner.n_components())?;
     regions_to_python(
         py,
         &initialize_component_regions(
@@ -657,10 +657,10 @@ fn py_initialize<'py>(
 /// Evaluator receives owned sample-major float64 arrays and returns DesignEvaluation.
 /// Progress receives independent iteration evidence; a strict Boolean True requests an ordinary stop.
 /// Optional trimming rankers request lazy measures through owned generator messages. A whole trimmer returns proposed geometry.
-/// Native code controls original work caps, validates containment and membership, and retains unknown completion separately.
+/// Native code validates containment and membership, and retains unknown completion separately.
 /// Return native counts, termination, geometry status, selected regions, and optional diagnostics.
 /// Finite sampled purity does not certify feasibility between evaluated designs.
-#[pyfunction(name = "optimize_components", signature = (evaluator, initial_regions, domain, layout, *, options=None, seed=0, progress=None, trimmer=None, cut_ranker=None, component_ranker=None, pass_ranker=None, ordering=None, strategy_limits=None))]
+#[pyfunction(name = "optimize_components", signature = (evaluator, initial_regions, domain, layout, *, options=None, seed=0, progress=None, trimmer=None, cut_ranker=None, component_ranker=None, pass_ranker=None, ordering=None, leanness_ordering=None, geometry_change=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Python keywords expose distinct model, geometry, and callback controls."
@@ -679,10 +679,129 @@ fn py_optimize_components<'py>(
     component_ranker: Option<Bound<'py, PyAny>>,
     pass_ranker: Option<Bound<'py, PyAny>>,
     ordering: Option<Bound<'py, PyAny>>,
-    strategy_limits: Option<&Bound<'py, PyDict>>,
+    leanness_ordering: Option<Bound<'py, PyAny>>,
+    geometry_change: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let start = ComponentStart::Regions(region_values(initial_regions)?);
+    run_components(
+        py,
+        evaluator,
+        start,
+        domain,
+        layout,
+        options,
+        seed,
+        ComponentHooks {
+            progress,
+            trimmer,
+            cut_ranker,
+            component_ranker,
+            pass_ranker,
+            ordering,
+            leanness_ordering,
+            geometry_change,
+        },
+    )
+}
+
+/// Run `optimize_components` from a numeric seed box and one region kind per component.
+/// The seed defines no earlier solution space, so the first accepted batch makes no geometry comparison and cannot converge.
+/// Kinds contains one native geometry name per component. None selects bounding-box for each component.
+#[pyfunction(name = "optimize_components_from_box", signature = (evaluator, initial, domain, layout, *, kinds=None, options=None, seed=0, progress=None, trimmer=None, cut_ranker=None, component_ranker=None, pass_ranker=None, ordering=None, leanness_ordering=None, geometry_change=None))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Python keywords expose distinct model, geometry, and callback controls."
+)]
+fn py_optimize_components_from_box<'py>(
+    py: Python<'py>,
+    evaluator: Bound<'py, PyAny>,
+    initial: &PyDesignBox,
+    domain: &PyDesignBox,
+    layout: &PyComponentLayout,
+    #[pyo3(from_py_with = checked_extract)] kinds: Option<Vec<String>>,
+    options: Option<&Bound<'py, PyDict>>,
+    #[pyo3(from_py_with = checked_extract)] seed: u64,
+    progress: Option<Bound<'py, PyAny>>,
+    trimmer: Option<Bound<'py, PyAny>>,
+    cut_ranker: Option<Bound<'py, PyAny>>,
+    component_ranker: Option<Bound<'py, PyAny>>,
+    pass_ranker: Option<Bound<'py, PyAny>>,
+    ordering: Option<Bound<'py, PyAny>>,
+    leanness_ordering: Option<Bound<'py, PyAny>>,
+    geometry_change: Option<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let start = ComponentStart::SeedBox {
+        initial: initial.inner.clone(),
+        kinds: region_kinds(kinds, layout.inner.n_components())?,
+    };
+    run_components(
+        py,
+        evaluator,
+        start,
+        domain,
+        layout,
+        options,
+        seed,
+        ComponentHooks {
+            progress,
+            trimmer,
+            cut_ranker,
+            component_ranker,
+            pass_ranker,
+            ordering,
+            leanness_ordering,
+            geometry_change,
+        },
+    )
+}
+
+/// The start of a component run: prepared regions, or a numeric seed box with one region kind per component.
+enum ComponentStart {
+    Regions(Vec<designopt_regions::Region>),
+    SeedBox {
+        initial: designopt_core::DesignBox,
+        kinds: Vec<ComponentRegionKind>,
+    },
+}
+
+/// Optional Python callbacks of one component run. `None` selects the native built-in choice.
+struct ComponentHooks<'py> {
+    progress: Option<Bound<'py, PyAny>>,
+    trimmer: Option<Bound<'py, PyAny>>,
+    cut_ranker: Option<Bound<'py, PyAny>>,
+    component_ranker: Option<Bound<'py, PyAny>>,
+    pass_ranker: Option<Bound<'py, PyAny>>,
+    ordering: Option<Bound<'py, PyAny>>,
+    leanness_ordering: Option<Bound<'py, PyAny>>,
+    geometry_change: Option<Bound<'py, PyAny>>,
+}
+
+/// Run native growth, sampling, evaluation, and qualified component strategies from one start.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The evaluator, the start, the domain, the layout, the options, the seed, and the hooks are independent."
+)]
+fn run_components<'py>(
+    py: Python<'py>,
+    evaluator: Bound<'py, PyAny>,
+    start: ComponentStart,
+    domain: &PyDesignBox,
+    layout: &PyComponentLayout,
+    options: Option<&Bound<'py, PyDict>>,
+    seed: u64,
+    hooks: ComponentHooks<'py>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let ComponentHooks {
+        progress,
+        trimmer,
+        cut_ranker,
+        component_ranker,
+        pass_ranker,
+        ordering,
+        leanness_ordering,
+        geometry_change,
+    } = hooks;
     let options = sso_options(options)?;
-    let regions = region_values(initial_regions)?;
     let errors = RefCell::new(None);
     let returned_regions = RefCell::new(Vec::new());
     let mut evaluator = PythonEvaluator {
@@ -747,6 +866,32 @@ fn py_optimize_components<'py>(
             Err(error) => callback_failure(&errors, error),
         }
     };
+    let mut leanness_order = |scores: ndarray::ArrayView1<'_, f64>| {
+        let result = leanness_ordering
+            .as_ref()
+            .expect("supplied leanness ordering callback")
+            .call1((scores.to_owned().into_pyarray(py),))
+            .and_then(|value| checked_extract::<Vec<Vec<usize>>>(&value));
+        match result {
+            Ok(value) => Ok(value),
+            Err(error) => callback_failure(&errors, error),
+        }
+    };
+    let mut geometry = |previous: &[designopt_regions::Region],
+                        current: &[designopt_regions::Region]| {
+        let result = regions_to_python(py, previous)
+            .and_then(|old| {
+                geometry_change
+                    .as_ref()
+                    .expect("supplied geometry-change callback")
+                    .call1((old, regions_to_python(py, current)?))
+            })
+            .and_then(|value| checked_extract::<f64>(&value));
+        match result {
+            Ok(value) => Ok(value),
+            Err(error) => callback_failure(&errors, error),
+        }
+    };
     let mut callbacks = ComponentSsoCallbacks {
         progress: progress
             .as_ref()
@@ -754,6 +899,12 @@ fn py_optimize_components<'py>(
         ordering: ordering
             .as_ref()
             .map(|_| &mut order as &mut dyn designopt_sso::BoxOrdering),
+        leanness_ordering: leanness_ordering
+            .as_ref()
+            .map(|_| &mut leanness_order as &mut dyn designopt_sso::BoxOrdering),
+        geometry_change: geometry_change
+            .as_ref()
+            .map(|_| &mut geometry as &mut ComponentGeometryChange<'_>),
         trimming: ComponentTrimmingStrategies {
             trimmer: whole
                 .as_mut()
@@ -769,26 +920,41 @@ fn py_optimize_components<'py>(
                     .as_ref()
                     .map(|_| &mut pass as &mut ComponentPassRanker<'_>),
             },
-            limits: parse_strategy_limits(strategy_limits)?,
         },
         ..ComponentSsoCallbacks::default()
     };
-    let result = optimize_components_with_callbacks(
-        &mut evaluator,
-        &regions,
-        &domain.inner,
-        &layout.inner,
-        &options,
-        &mut rng,
-        &mut callbacks,
-    );
+    let result = match &start {
+        ComponentStart::Regions(regions) => optimize_components_with_callbacks(
+            &mut evaluator,
+            regions,
+            &domain.inner,
+            &layout.inner,
+            &options,
+            &mut rng,
+            &mut callbacks,
+        ),
+        ComponentStart::SeedBox { initial, kinds } => optimize_components_from_box(
+            &mut evaluator,
+            initial,
+            &domain.inner,
+            &layout.inner,
+            kinds,
+            &options,
+            &mut rng,
+            &mut callbacks,
+        ),
+    };
     if let Some(error) = errors.borrow_mut().take() {
         return Err(error);
     }
     if let Some(error) = take_region_error(returned_regions.borrow().iter()) {
         return Err(error);
     }
-    let mut result = finish_native(result, &regions)?;
+    let start_regions: &[designopt_regions::Region] = match &start {
+        ComponentStart::Regions(regions) => regions,
+        ComponentStart::SeedBox { .. } => &[],
+    };
+    let mut result = finish_native(result, start_regions)?;
     result.random_provenance = Some(RandomProvenance {
         algorithm: "ChaCha8Rng (rand_chacha 0.9)".into(),
         seed,
@@ -905,6 +1071,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(component_phase_iterations, module)?)?;
     module.add_function(wrap_pyfunction!(py_initialize, module)?)?;
     module.add_function(wrap_pyfunction!(py_optimize_components, module)?)?;
+    module.add_function(wrap_pyfunction!(py_optimize_components_from_box, module)?)?;
     module.add_function(wrap_pyfunction!(py_trim_components, module)?)?;
     module.add_function(wrap_pyfunction!(py_sample_components, module)?)?;
     module.add_function(wrap_pyfunction!(py_sample_shapes, module)?)?;

@@ -40,7 +40,7 @@ fn metric_source(value: &Bound<'_, PyDict>) -> PyResult<DistanceMetricSource> {
                 .get_item("metric")?
                 .ok_or_else(|| PyValueError::new_err("pooled metric requires metric"))?
                 .extract()?;
-            if name != "standardized_euclidean" && parameters.contains("variance")? {
+            if name != "standardized-euclidean" && parameters.contains("variance")? {
                 parameters.del_item("variance")?;
             }
             if name != "mahalanobis" && parameters.contains("inverse_covariance")? {
@@ -52,7 +52,7 @@ fn metric_source(value: &Bound<'_, PyDict>) -> PyResult<DistanceMetricSource> {
                 ));
             }
             Ok(DistanceMetricSource::Pooled(match name.as_str() {
-                "standardized_euclidean" => StatisticalDistance::StandardizedEuclidean,
+                "standardized-euclidean" => StatisticalDistance::StandardizedEuclidean,
                 "mahalanobis" => StatisticalDistance::Mahalanobis,
                 _ => {
                     return Err(PyValueError::new_err(
@@ -111,26 +111,26 @@ fn boundary_metric_schema(value: &Bound<'_, PyDict>) -> PyResult<()> {
     match source.as_str() {
         "supplied" => match metric.as_deref().unwrap_or("euclidean") {
             "euclidean"
-            | "squared_euclidean"
+            | "squared-euclidean"
             | "manhattan"
             | "chebyshev"
             | "cosine"
             | "correlation"
             | "minkowski"
-            | "standardized_euclidean"
+            | "standardized-euclidean"
             | "mahalanobis" => Ok(()),
             _ => Err(PyValueError::new_err("unsupported native distance metric")),
         },
         "pooled" => {
             let metric =
                 metric.ok_or_else(|| PyValueError::new_err("pooled metric requires metric"))?;
-            if !matches!(metric.as_str(), "standardized_euclidean" | "mahalanobis") {
+            if !matches!(metric.as_str(), "standardized-euclidean" | "mahalanobis") {
                 return Err(PyValueError::new_err(
                     "pooled metric must be standardized_euclidean or mahalanobis",
                 ));
             }
             if value.contains("power")?
-                || (metric == "standardized_euclidean" && value.contains("variance")?)
+                || (metric == "standardized-euclidean" && value.contains("variance")?)
                 || (metric == "mahalanobis" && value.contains("inverse_covariance")?)
             {
                 return Err(PyValueError::new_err(

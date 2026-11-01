@@ -175,6 +175,7 @@ pub fn finite_differences_derivative(
 
 /// Derivative information to calculate for every sample and model output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum DerivativeOrder {
     /// First partial derivatives, assembled into a Jacobian matrix per sample.
     Jacobian,
@@ -217,6 +218,7 @@ impl Default for DifferentiationOptions {
 
 /// Ordinary derivative-work termination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum DifferentiationTermination {
     /// Every supplied sample has complete derivative information.
     AllSamplesCompleted,

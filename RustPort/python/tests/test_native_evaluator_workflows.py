@@ -1,4 +1,4 @@
-"""Protect actual model-row budgets, composite evidence, compensation, and custom box hooks."""
+"""Protect native evaluator row counts, compensation evidence, prediction trust, and custom box hooks."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import cast
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt_rust import DesignBox, DesignEvaluation, NativeEvaluator, optimize_box, prediction_range_from_training, trim_box
+from designopt_rust import DesignBox, DesignEvaluation, NativeEvaluator, box_sso_defaults, component_sso_defaults, optimize_box, prediction_range_from_training, trim_box
 from designopt_rust.contracts import CompensationDiagnostics, FastForwardDiagnostics, MultiFidelityDiagnostics, TrimOptions, TrimResult
 
 FloatArray = NDArray[np.float64]
@@ -26,29 +26,15 @@ def no_replacement(samples: FloatArray, evaluation: DesignEvaluation) -> Boolean
     return np.zeros(len(samples), dtype=bool)
 
 
-class ModelWorkBehavior(unittest.TestCase):
-    """Check native model work without deriving counts from retained histories."""
+class NativeEvaluatorBehavior(unittest.TestCase):
+    """Check native evaluator results and the row counts in their diagnostics."""
 
-    def test_multifidelity_default_verifies_every_physical_row(self) -> None:
-        """No selected performance row still requires high-model physical verification under verify_all."""
-        evaluator = NativeEvaluator.multi_fidelity(
-            NativeEvaluator.leaf(negative_model), NativeEvaluator.leaf(negative_model), no_replacement,
-        )
-        result = evaluator.evaluate(np.array([[0.0], [1.0]]))
-        self.assertEqual(result["termination"], "complete")
-        self.assertEqual(result["model_work"], {"total_rows": 4, "low_rows": 2, "high_rows": 2, "base_rows": 0})
-        diagnostics = cast(MultiFidelityDiagnostics, result["diagnostics"])
-        assert diagnostics is not None
-        self.assertIsNone(diagnostics["low_evaluation"])
-        self.assertIsNone(diagnostics["performance_selected"])
-        self.assertTrue(diagnostics["completed"])
-
-    def test_actual_row_limit_preserves_low_partial_evidence_and_skips_high_callback(self) -> None:
-        """A two-row high batch cannot fit after two admitted low rows in a three-row operation."""
+    def test_multifidelity_default_trusts_low_fidelity_rows(self) -> None:
+        """Protect the trust-low-fidelity default: unselected rows never reach the high model."""
         high_calls = 0
 
         def high(samples: FloatArray) -> DesignEvaluation:
-            """Count any high-model invocation; the work cap must prevent it here."""
+            """Count each high-model invocation."""
             nonlocal high_calls
             high_calls += 1
             return negative_model(samples)
@@ -56,22 +42,30 @@ class ModelWorkBehavior(unittest.TestCase):
         evaluator = NativeEvaluator.multi_fidelity(
             NativeEvaluator.leaf(negative_model), NativeEvaluator.leaf(high), no_replacement,
         )
-        result = evaluator.evaluate([[0.0], [1.0]], model_work={"maximum_rows": 3})
+        evaluation = evaluator(np.array([[0.0], [1.0]]))
+        self.assertEqual(evaluation.n_samples, 2)
         self.assertEqual(high_calls, 0)
-        self.assertEqual(result["termination"], "work_limit")
-        self.assertIsNone(result["evaluation"])
-        self.assertEqual(result["model_work"]["total_rows"], 2)
-        limit = result["work_limit"]
-        assert limit is not None
-        self.assertEqual(limit["requested_rows"], 2)
-        self.assertGreaterEqual(len(result["partial_evaluation"]), 1)
-        partial = result["partial_evaluation"][0]
-        self.assertEqual(partial["sample_indices"], [0, 1])
-        self.assertEqual(partial["evaluation"].n_samples, 2)
-        self.assertFalse(any(partial["finalized"]))
+        diagnostics = cast(MultiFidelityDiagnostics, evaluator.diagnostics)
+        assert diagnostics is not None
+        self.assertEqual(diagnostics["low_rows"], 2)
+        self.assertEqual(diagnostics["high_rows"], 0)
+        self.assertEqual(diagnostics["physical_policy"], "trust-low-fidelity")
+        self.assertIsNone(diagnostics["low_evaluation"])
+        self.assertTrue(diagnostics["completed"])
 
-    def test_contextual_box_stop_keeps_prior_geometry_and_truthful_actual_work(self) -> None:
-        """A composite work stop leaves zero completed logical iterations and its actual low-model counts."""
+    def test_multifidelity_verify_all_evaluates_every_physical_row(self) -> None:
+        """Protect the verify-all policy: every physical row reaches the high model."""
+        evaluator = NativeEvaluator.multi_fidelity(
+            NativeEvaluator.leaf(negative_model), NativeEvaluator.leaf(negative_model), no_replacement,
+            physical_policy="verify-all",
+        )
+        evaluator(np.array([[0.0], [1.0]]))
+        diagnostics = cast(MultiFidelityDiagnostics, evaluator.diagnostics)
+        assert diagnostics is not None
+        self.assertEqual(diagnostics["high_rows"], 2)
+
+    def test_native_evaluator_reports_hyphenated_box_termination(self) -> None:
+        """Protect B-01: box results report the native termination names."""
         evaluator = NativeEvaluator.multi_fidelity(
             NativeEvaluator.leaf(negative_model), NativeEvaluator.leaf(negative_model), no_replacement,
         )
@@ -79,22 +73,32 @@ class ModelWorkBehavior(unittest.TestCase):
         result = optimize_box(evaluator, bounds, bounds, options={
             "number_samples": 2, "maximum_exploration_iterations": 1,
             "maximum_consolidation_iterations": 0,
-        }, model_work={"maximum_rows": 3})
-        self.assertEqual(result["termination_reason"], "not_run")
-        self.assertEqual(result["termination_reasons"], ["not_run", "work_limit"])
-        self.assertEqual(result["n_iterations"], 0)
-        self.assertEqual(result["evaluated_rows"], 0)
-        model_work = result["model_work"]
-        assert model_work is not None
-        self.assertEqual(model_work["total_rows"], 2)
-        self.assertEqual(model_work["low_rows"], 2)
-        self.assertEqual(model_work["high_rows"], 0)
-        self.assertTrue(result["partial_evaluation"])
-        np.testing.assert_array_equal(result["candidate_box"].lower, bounds.lower)
-        np.testing.assert_array_equal(result["candidate_box"].upper, bounds.upper)
+        })
+        self.assertEqual(result["n_iterations"], 1)
+        self.assertEqual(result["evaluated_rows"], 2)
+        self.assertNotIn("_", result["termination_reason"])
+        for reason in result["termination_reasons"]:
+            self.assertNotIn("_", reason)
+
+    def test_default_records_reenter_as_options(self) -> None:
+        """Protect B-01: every native name in a default record is accepted back as an option value."""
+        defaults = box_sso_defaults()
+        for key in ("requirement_space", "trimming_order", "apply_leanness", "growth_adaptation"):
+            self.assertNotIn("_", defaults[key])
+        bounds = DesignBox([0.0], [1.0])
+        optimize_box(negative_model, bounds, bounds, options={
+            "number_samples": 2, "maximum_iterations": 1,
+            "requirement_space": defaults["requirement_space"],
+            "trimming_order": defaults["trimming_order"],
+            "apply_leanness": defaults["apply_leanness"],
+            "growth_adaptation": defaults["growth_adaptation"],
+        })
+        components = component_sso_defaults()
+        self.assertEqual(components["trimming"]["passes"], "reduced")
+        self.assertEqual(components["trimming"]["order"], "score-ascending-then-descending")
 
     def test_compensation_retention_keeps_native_infinity_and_unrequested_fields_absent(self) -> None:
-        """A satisfying start needs one actual model row; inactive deficits remain negative infinity."""
+        """A valid start needs one model row, and inactive deficits remain negative infinity."""
         def inactive(samples: FloatArray) -> DesignEvaluation:
             """Declare inactive performance and no physical requirements for every full design."""
             return DesignEvaluation(np.full((len(samples), 1), -np.inf), np.empty((len(samples), 0)))
@@ -103,17 +107,15 @@ class ModelWorkBehavior(unittest.TestCase):
             NativeEvaluator.leaf(inactive), [True, False], [0.0, 0.0], [1.0, 1.0],
             options={"retention": {"evaluations": True, "designs": True}},
         )
-        result = evaluator.evaluate([[0.25]])
-        self.assertEqual(result["termination"], "complete")
-        self.assertEqual(result["model_work"]["base_rows"], 1)
-        evaluation = result["evaluation"]
-        assert evaluation is not None
+        evaluation = evaluator([[0.25]])
         self.assertTrue(np.isneginf(evaluation.performance_deficit[0, 0]))
-        diagnostics = cast(CompensationDiagnostics, result["diagnostics"])
+        diagnostics = cast(CompensationDiagnostics, evaluator.diagnostics)
         assert diagnostics is not None
+        self.assertEqual(diagnostics["number_of_evaluations"], 1)
         self.assertIsNone(diagnostics["a_space_path_order"])
         row = diagnostics["samples"][0]
         self.assertEqual(row["status"], "complete")
+        self.assertEqual(row["termination"], "valid-start")
         self.assertIsNone(row["search_outputs"])
         self.assertIsNone(row["performance_score"])
         selected = row["selected_evaluation"]
@@ -132,9 +134,10 @@ class ModelWorkBehavior(unittest.TestCase):
 
         evaluator = NativeEvaluator.multi_fidelity(
             NativeEvaluator.leaf(negative_model), NativeEvaluator.leaf(broken), no_replacement,
+            physical_policy="verify-all",
         )
         try:
-            evaluator.evaluate([[0.0]])
+            evaluator([[0.0]])
         except ValueError as caught:
             self.assertIs(caught, failure)
             frames: list[str] = []
@@ -145,8 +148,6 @@ class ModelWorkBehavior(unittest.TestCase):
             self.assertIn("broken", frames)
         else:
             self.fail("the original nested callback error was not raised")
-        with self.assertRaises(TypeError):
-            evaluator.evaluate([[0.0]], model_work={"maximum_rows": cast(int, True)})
 
     def test_custom_box_sampler_receives_seed_and_owned_arrays(self) -> None:
         """A supplied sampler controls samples; native code still checks containment and counts."""
@@ -181,13 +182,11 @@ class ModelWorkBehavior(unittest.TestCase):
 
         evaluator = NativeEvaluator.prediction(predict,
             performance_range=DesignBox([0.0], [1.0]), retain_diagnostics=True)
-        result = evaluator.evaluate([[0.5], [2.0]])
-        evaluation = result["evaluation"]
-        assert evaluation is not None
+        evaluation = evaluator([[0.5], [2.0]])
         self.assertEqual(evaluation.performance_deficit[0, 0], -1.0)
         self.assertTrue(np.isposinf(evaluation.performance_deficit[1, 0]))
         self.assertEqual(evaluation.physical_feasibility_deficit.shape, (2, 0))
-        diagnostics = cast(FastForwardDiagnostics, result["diagnostics"])
+        diagnostics = cast(FastForwardDiagnostics, evaluator.diagnostics)
         assert diagnostics is not None
         np.testing.assert_array_equal(diagnostics["performance_prediction_range_valid"], [True, False])
         np.testing.assert_array_equal(diagnostics["performance_measure"], [[-1.0], [np.inf]])
@@ -195,8 +194,8 @@ class ModelWorkBehavior(unittest.TestCase):
 
     def test_empty_training_trust_retains_response_schema_validation(self) -> None:
         """Explicit universal rejection preserves trained design/response widths and still rejects wrong predictor shapes."""
-        trust = prediction_range_from_training([[0.0], [1.0]], [[1.0], [2.0]], empty_policy="reject_all")
-        self.assertEqual(trust.kind, "training_data")
+        trust = prediction_range_from_training([[0.0], [1.0]], [[1.0], [2.0]], empty_policy="reject-all")
+        self.assertEqual(trust.kind, "training-data")
         self.assertIsNone(trust.bounds)
         self.assertEqual(trust.design_dimension, 1)
         self.assertEqual(trust.response_width, 1)
@@ -207,14 +206,14 @@ class ModelWorkBehavior(unittest.TestCase):
 
         evaluator = NativeEvaluator.prediction(wrong_width, performance_range=trust)
         with self.assertRaises(RuntimeError):
-            evaluator.evaluate([[0.5]])
+            evaluator([[0.5]])
 
     def test_box_strategy_hooks_keep_native_labels_and_checked_trimming(self) -> None:
         """Custom score/order/growth/trimmer strategies retain native satisfaction and independent callback storage."""
         observed_growth: list[float] = []
 
         def evaluate(samples: FloatArray) -> DesignEvaluation:
-            """Label coordinates at most one-half as satisfying the performance requirement."""
+            """Label coordinates at most one-half as meeting the performance requirement."""
             return DesignEvaluation(samples - 0.5)
 
         def sampler(bounds: DesignBox, count: int, seed: int) -> FloatArray:

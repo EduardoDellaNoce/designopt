@@ -60,10 +60,6 @@ impl HostCallback for Objective {
         let (_, point) = args.as_list().unwrap()[0].as_real_array().unwrap();
         Ok(Value::Real(point.iter().map(|value| value * value).sum()))
     }
-    /// Keep test callbacks on their creating thread.
-    fn thread_safe(&self) -> bool {
-        false
-    }
 }
 
 /// Zero objective budget leaves values and feasibility unavailable without invoking the host.
@@ -160,10 +156,6 @@ impl HostCallback for ProbingGradient {
         }
         Ok(vector(&[2.0]))
     }
-    /// Retain owner-thread affinity for scope probes.
-    fn thread_safe(&self) -> bool {
-        false
-    }
 }
 
 /// Derivative scope probes count actual objective calls and preserve native budget status after denial.
@@ -248,10 +240,97 @@ impl HostCallback for Residual {
         self.calls.set(self.calls.get() + 1);
         Err(HostFailure::new("denied residual callback was invoked"))
     }
-    /// Keep this stateful test callback on its creating thread.
-    fn thread_safe(&self) -> bool {
-        false
+}
+
+/// Return one constant inequality residual and count each call.
+struct ConstantResidual {
+    excess: f64,
+    calls: Rc<Cell<usize>>,
+}
+impl HostCallback for ConstantResidual {
+    /// Own the native residual record.
+    fn call(&self, _: &Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        self.calls.set(self.calls.get() + 1);
+        let registry = Registry::standard();
+        registry
+            .new_object(
+                "ConstraintResiduals",
+                &arguments(vec![vector(&[self.excess])], vec![]),
+            )
+            .map(|output| Value::Object(output.object))
+            .map_err(|error| HostFailure::new(error.message))
     }
+}
+
+/// Protect the host default: omitted tolerances accept a residual up to `DEFAULT_CONSTRAINT_TOLERANCE`.
+#[test]
+fn omitted_tolerances_use_the_default_on_every_row() {
+    let registry = Registry::standard();
+    let run = |excess: f64| {
+        let calls = Rc::new(Cell::new(0));
+        let output = registry
+            .call(
+                "find_feasible_start",
+                &arguments(
+                    vec![
+                        Value::Callback(CallbackCell::new(ConstantResidual {
+                            excess,
+                            calls: Rc::clone(&calls),
+                        })),
+                        vector(&[0.5]),
+                        domain(&registry),
+                    ],
+                    vec![],
+                ),
+            )
+            .unwrap()
+            .value;
+        (required(&output, "feasible").clone(), calls.get())
+    };
+    let (feasible, calls) = run(5e-7);
+    assert!(matches!(feasible, Value::Bool(true)));
+    assert!(calls >= 2, "one width probe precedes the solver calls");
+    let (feasible, _) = run(5e-6);
+    assert!(!matches!(feasible, Value::Bool(true)));
+}
+
+/// Protect the option rule: controls of an inner solver need a named solver.
+#[test]
+fn inner_options_need_a_named_inner_solver() {
+    let registry = Registry::standard();
+    let calls = Rc::new(Cell::new(0));
+    let options = Value::Record(vec![(
+        "common".into(),
+        Value::Record(vec![(
+            "inner_options".into(),
+            Value::Record(vec![("seed".into(), Value::UInt(3))]),
+        )]),
+    )]);
+    let error = registry
+        .call(
+            "optimize_constrained",
+            &arguments(
+                vec![
+                    Value::Text("penalty".into()),
+                    Value::Callback(CallbackCell::new(Objective {
+                        calls: Rc::clone(&calls),
+                        fail: false,
+                    })),
+                    Value::Callback(CallbackCell::new(Residual {
+                        calls: Rc::clone(&calls),
+                    })),
+                    vector(&[1.0]),
+                    domain(&registry),
+                ],
+                vec![
+                    ("inequality_tolerances", vector(&[0.0])),
+                    ("options", options),
+                ],
+            ),
+        )
+        .expect_err("inner options without a solver");
+    assert_eq!(error.message, "inner_options needs a named inner_solver");
+    assert_eq!(calls.get(), 0);
 }
 
 /// A later residual denial preserves the admitted objective row and leaves physical qualification unavailable.
@@ -324,10 +403,6 @@ impl HostCallback for MmaSolver {
                 .map_err(|error| HostFailure::new(error.message))?;
         }
         Ok(Value::List(vec![args[1].clone(), Value::None]))
-    }
-    /// Native model callbacks remain owner-thread-affine.
-    fn thread_safe(&self) -> bool {
-        false
     }
 }
 

@@ -14,9 +14,9 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
-named_enum!(IntegerProjection { "ties_to_even" => TiesToEven, "ties_away_from_zero" => TiesAwayFromZero });
-named_enum!(PopulationViolationMeasure { "maximum_excess" => MaximumExcess, "euclidean_excess" => EuclideanExcess, "sum_excess" => SumExcess });
-named_enum!(InfeasibleSpreadPolicy { "continue_search" => ContinueSearch, "stop_with_evidence" => StopWithEvidence });
+named_enum!(IntegerProjection { "ties-to-even" => TiesToEven, "ties-away-from-zero" => TiesAwayFromZero });
+named_enum!(PopulationViolationMeasure { "maximum-excess" => MaximumExcess, "euclidean-excess" => EuclideanExcess, "sum-excess" => SumExcess });
+named_enum!(InfeasibleSpreadPolicy { "continue-search" => ContinueSearch, "stop-with-evidence" => StopWithEvidence });
 named_enum!(SamplingOutsidePolicy { "reject" => Reject, "sweep" => Sweep });
 option_record!(PopulationFeasibilityOptions, "population feasibility" { max_constraint_evaluations,
     integer_projection, violation_measure, infeasible_spread });
@@ -226,14 +226,24 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             None,
         )
     };
-    let tolerances = super::constrained::tolerances(args)?;
-    let mut nonlinear = constraints
-        .map(|_| NonlinearConstraints::new(&mut residual, tolerances))
+    let integer_variables = optional::<Vec<usize>>(args, "integer_variables")?.unwrap_or_default();
+    let tolerances = if constraints.is_some() {
+        let probe = super::constrained::width_probe(&domain, &integer_variables)?;
+        Some(super::constrained::tolerances(
+            args,
+            probe.view(),
+            &mut residual,
+        )?)
+    } else {
+        super::constrained::reject_unused_tolerances(args)?;
+        None
+    };
+    let mut nonlinear = tolerances
+        .map(|tolerances| NonlinearConstraints::new(&mut residual, tolerances))
         .transpose()?;
     let mut problem = PopulationProblem::new(&mut scalar, &domain);
     problem.constraints = nonlinear.as_mut();
-    problem.integer_variables =
-        optional::<Vec<usize>>(args, "integer_variables")?.unwrap_or_default();
+    problem.integer_variables = integer_variables;
     let mut sampler = |bounds: &DesignBox, count: usize, rng: &mut dyn RngCore| {
         callbacks.call::<Array2<f64>>(
             sampling.expect("supplied sampler"),
@@ -437,14 +447,24 @@ fn pareto(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             None,
         )
     };
-    let tolerances = super::constrained::tolerances(args)?;
-    let mut nonlinear = constraints
-        .map(|_| NonlinearConstraints::new(&mut residual, tolerances))
+    let integer_variables = optional::<Vec<usize>>(args, "integer_variables")?.unwrap_or_default();
+    let tolerances = if constraints.is_some() {
+        let probe = super::constrained::width_probe(&bounds, &integer_variables)?;
+        Some(super::constrained::tolerances(
+            args,
+            probe.view(),
+            &mut residual,
+        )?)
+    } else {
+        super::constrained::reject_unused_tolerances(args)?;
+        None
+    };
+    let mut nonlinear = tolerances
+        .map(|tolerances| NonlinearConstraints::new(&mut residual, tolerances))
         .transpose()?;
     let mut problem = ParetoProblem::new(&mut vector, &bounds);
     problem.constraints = nonlinear.as_mut();
-    problem.integer_variables =
-        optional::<Vec<usize>>(args, "integer_variables")?.unwrap_or_default();
+    problem.integer_variables = integer_variables;
     problem.violation_ties = ties;
     let mut sampler = |bounds: &DesignBox, count: usize, rng: &mut dyn RngCore| {
         callbacks.call::<Array2<f64>>(

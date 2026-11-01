@@ -520,6 +520,34 @@ fn headless_engine_and_optional_gui_have_separate_qualification_configurations()
     );
 }
 
+/// Protects against the behavior group running a binary without its required features, which Cargo refuses to build.
+#[test]
+fn behavior_group_runs_binaries_with_their_required_features() {
+    let fixture = Fixture::new();
+    fixture.add_package("native_first", "[features]\ndefault = []\ncatalogue = []\n[[bin]]\nname = \"catalogue_lesson\"\npath = \"src/bin/catalogue_lesson.rs\"\nrequired-features = [\"catalogue\"]\n");
+    let binaries = fixture.root.join("RustPort/crates/native_first/src/bin");
+    fs::create_dir(&binaries).expect("create binary folder");
+    fs::write(
+        binaries.join("catalogue_lesson.rs"),
+        "#[cfg(not(feature = \"catalogue\"))]\ncompile_error!(\"catalogue feature was not enabled\");\n/// Report successful execution.\nfn main() { println!(\"catalogue lesson ran\"); }\n",
+    )
+    .expect("write feature-required binary");
+    let output = fixture.execute("test", "required-features", &["--package", "native_first"]);
+    let report = fixture.report("required-features");
+    assert!(
+        output.status.success(),
+        "{}\n{report}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let step = report["steps"]
+        .as_array()
+        .expect("command evidence")
+        .iter()
+        .find(|step| step["label"] == "native_first: binary catalogue_lesson")
+        .expect("binary command");
+    assert_eq!(step["status"], "passed");
+}
+
 /// Package qualification builds featureless and native feature-required examples without running them.
 /// A small fixture checks actual executables, per-example feature arguments, and unchanged default library controls.
 #[test]

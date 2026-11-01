@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Follow the native audit remediation. Report native hyphenated names, remove the ledger and removed options, and add the `truss` family and default constraint tolerances. See the workspace changelog.
 - Use native workflow policy names, constrained callback applicability, and named evaluation counters.
   Keep typed host conversion, errors, and optional evidence unchanged. Python retains its separate PyO3 path.
 

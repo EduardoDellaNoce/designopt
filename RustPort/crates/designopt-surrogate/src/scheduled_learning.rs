@@ -18,6 +18,7 @@ use rand::RngCore;
 
 /// Limit scheduling. Combined rounds request both limits of each bounded output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum IndividualLimitCadence {
     Disabled,
     CombinedOnly,

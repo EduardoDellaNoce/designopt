@@ -91,7 +91,7 @@ end
     registry = describe()
     @test registry.schema == "designopt.bridge.registry/1"
     @test isabspath(library_path())
-    record = (status="evaluation_limit", success=false, feasible=true, evidence=nothing, score=NaN)
+    record = (status="evaluation-limit", success=false, feasible=true, evidence=nothing, score=NaN)
     result = call("_bridge_identity", record)
     @test result.status == record.status
     @test result.success === false

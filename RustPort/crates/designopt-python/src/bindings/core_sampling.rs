@@ -38,8 +38,8 @@ fn lloyd_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LloydOption
                 "retain_geometry" => options.retain_geometry = checked_extract(&value)?,
                 "voronoi_mode" => {
                     options.voronoi_mode = match value.extract::<String>()?.as_str() {
-                        "scipy_mean_site" => LloydVoronoiMode::ScipyMeanSite,
-                        "input_sites" => LloydVoronoiMode::InputSites,
+                        "scipy-mean-site" => LloydVoronoiMode::ScipyMeanSite,
+                        "input-sites" => LloydVoronoiMode::InputSites,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "voronoi_mode must be scipy_mean_site or input_sites",
@@ -76,8 +76,8 @@ fn lloyd_options_result<'py>(
     result.set_item(
         "voronoi_mode",
         match options.voronoi_mode {
-            LloydVoronoiMode::ScipyMeanSite => "scipy_mean_site",
-            LloydVoronoiMode::InputSites => "input_sites",
+            LloydVoronoiMode::ScipyMeanSite => "scipy-mean-site",
+            LloydVoronoiMode::InputSites => "input-sites",
         },
     )?;
     result.set_item("retain_history", options.retain_history)?;
@@ -453,7 +453,7 @@ fn hit_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HitAndRunOpti
                 "thinning_criterion" => {
                     options.thinning_criterion = match value.extract::<String>()?.as_str() {
                         "last" => HitAndRunThinning::Last,
-                        "max_distance" => HitAndRunThinning::MaxDistance,
+                        "max-distance" => HitAndRunThinning::MaxDistance,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "thinning_criterion must be last or max_distance",
@@ -529,8 +529,8 @@ fn sample_hit_and_run<'py>(
     result.set_item(
         "termination",
         match record.termination {
-            HitAndRunTermination::SampleCountReached => "sample_count_reached",
-            HitAndRunTermination::InitializationFailed => "initialization_failed",
+            HitAndRunTermination::SampleCountReached => "sample-count-reached",
+            HitAndRunTermination::InitializationFailed => "initialization-failed",
         },
     )?;
     result.set_item("evaluations", record.evaluations)?;
@@ -555,7 +555,7 @@ fn sample_hit_and_run<'py>(
                     "proposal",
                     match record.proposal {
                         HitAndRunProposal::Directional => "directional",
-                        HitAndRunProposal::BallWalkShell => "ball_walk_shell",
+                        HitAndRunProposal::BallWalkShell => "ball-walk-shell",
                     },
                 )?;
                 item.set_item("accepted", record.accepted)?;
@@ -625,7 +625,7 @@ fn sample_box_region<'py>(
             }
             BoxSamplingMethod::Uniform
         }
-        "latin_hypercube" => BoxSamplingMethod::LatinHypercube(self::latin_options(latin_options)?),
+        "latin-hypercube" => BoxSamplingMethod::LatinHypercube(self::latin_options(latin_options)?),
         _ => {
             return Err(PyValueError::new_err(
                 "method must be uniform or latin_hypercube",

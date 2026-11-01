@@ -13,6 +13,7 @@ use rand::Rng;
 
 /// Whether a finite validation sample contained a classification disagreement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum UncertaintyValidationStatus {
     ObservedErrors,
     NoErrorsObserved,

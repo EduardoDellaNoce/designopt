@@ -8,10 +8,9 @@ mod component_strategies;
 mod components;
 mod dynamic_regions;
 mod error_details;
-mod evidence;
+mod evaluators;
 mod family;
 mod family_execution;
-mod model_work;
 mod regions;
 mod shared;
 mod sso;
@@ -25,7 +24,7 @@ pub(crate) fn register(registry: &mut Registry) {
     sso::register(registry);
     components::register(registry);
     component_strategies::register(registry);
-    model_work::register(registry);
+    evaluators::register(registry);
     family::register(registry);
     batch::register(registry);
 }

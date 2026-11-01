@@ -70,7 +70,7 @@ fn solution_from_python(dictionary: &Bound<'_, PyDict>) -> PyResult<GaussianCova
         .ok_or_else(|| PyValueError::new_err("Gaussian optimizer report requires status"))?;
     let status = match status.extract::<String>()?.as_str() {
         "converged" => GaussianOptimizerStatus::Converged,
-        "line_search_stopped" => GaussianOptimizerStatus::LineSearchStopped,
+        "line-search-stopped" => GaussianOptimizerStatus::LineSearchStopped,
         "nonconverged" => GaussianOptimizerStatus::Nonconverged,
         _ => {
             return Err(PyValueError::new_err(
@@ -236,7 +236,7 @@ fn solution_result<'py>(
         "status",
         match record.status {
             GaussianOptimizerStatus::Converged => "converged",
-            GaussianOptimizerStatus::LineSearchStopped => "line_search_stopped",
+            GaussianOptimizerStatus::LineSearchStopped => "line-search-stopped",
             GaussianOptimizerStatus::Nonconverged => "nonconverged",
         },
     )?;
@@ -702,7 +702,7 @@ fn termination(value: designopt_surrogate::HyperparameterTermination) -> &'stati
     match value {
         T::Fixed => "fixed",
         T::StepTolerance => "step_tolerance",
-        T::IterationLimit => "iteration_limit",
+        T::IterationLimit => "iteration-limit",
         T::NumericalFailure => "numerical_failure",
         T::OptimizerConverged => "optimizer_converged",
         T::OptimizerNonconvergence => "optimizer_nonconvergence",

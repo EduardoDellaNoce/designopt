@@ -6,7 +6,7 @@ use designopt_core::{FilterKind, FilterOptions, FilterState, FilterTimeConstantP
 /// Select a native filter recurrence without changing its defaults.
 fn kind(name: &str) -> BridgeResult<FilterKind> {
     match name {
-        "low_pass" => Ok(FilterKind::LowPass),
+        "low-pass" => Ok(FilterKind::LowPass),
         "derivative" => Ok(FilterKind::Derivative),
         _ => Err(BridgeError::invalid("kind must be low_pass or derivative")),
     }
@@ -72,7 +72,7 @@ pub(super) fn register(registry: &mut Registry) {
                 req("signal_value", ParamKind::Real),
                 req("time", ParamKind::Real),
                 req("time_constant", ParamKind::Real),
-                kw("kind", ParamKind::Text, "low_pass"),
+                kw("kind", ParamKind::Text, "low-pass"),
             ]
         },
         |a, _| {
@@ -94,7 +94,7 @@ pub(super) fn register(registry: &mut Registry) {
                     signal_value: values[1],
                     time: values[2],
                     time_constant: values[3],
-                    kind: kind(text_or(a, "kind", "low_pass")?)?,
+                    kind: kind(text_or(a, "kind", "low-pass")?)?,
                 },
             )))
         },
@@ -121,7 +121,7 @@ pub(super) fn register(registry: &mut Registry) {
                     o.with::<FilterState, _>(|s| {
                         Ok(Value::Text(
                             match s.kind {
-                                FilterKind::LowPass => "low_pass",
+                                FilterKind::LowPass => "low-pass",
                                 FilterKind::Derivative => "derivative",
                             }
                             .into(),
@@ -139,7 +139,7 @@ pub(super) fn register(registry: &mut Registry) {
             &[
                 req("signal", ParamKind::RealArray),
                 req("times", ParamKind::RealArray),
-                kw("kind", ParamKind::Text, "low_pass"),
+                kw("kind", ParamKind::Text, "low-pass"),
                 kw("options", ParamKind::Any, "None"),
             ]
         },
@@ -147,7 +147,7 @@ pub(super) fn register(registry: &mut Registry) {
             let r = designopt_core::filter_first_order(
                 a1(a.required("signal")?)?.view(),
                 a1(a.required("times")?)?.view(),
-                kind(text_or(a, "kind", "low_pass")?)?,
+                kind(text_or(a, "kind", "low-pass")?)?,
                 &settings(a.optional("options"))?,
             )?;
             Ok(record([

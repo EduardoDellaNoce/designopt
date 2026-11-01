@@ -131,6 +131,7 @@ impl CornerTrimmingOptions {
 
 /// Defining geometry of a removal proposal.
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum RegionCut {
     /// An inclusive retained half-space. Box/hull updates use its removal labels to refit.
     Planar(PlanarCut),

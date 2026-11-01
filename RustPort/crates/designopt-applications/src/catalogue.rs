@@ -13,6 +13,7 @@ use serde::Serialize;
 
 /// The five component interfaces in physical feasibility and fleet-cost column order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum QuadrotorComponent {
     /// Motor speed constant `[rpm/V]`, maximum current `[A]`, and mass `[g]`.
     Motor,
@@ -123,6 +124,7 @@ impl CatalogueTolerance {
 
 /// Provenance of a catalogue boundary, distinct from product availability evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum CatalogueBoundarySource {
     /// The caller supplied precomputed facet reference points and inward normals.
     SuppliedFacets,

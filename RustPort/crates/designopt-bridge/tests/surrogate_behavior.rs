@@ -151,10 +151,6 @@ impl HostCallback for FailingAcquisition {
         self.calls.set(self.calls.get() + 1);
         Err(HostFailure::new("surrogate callback sentinel"))
     }
-    /// Report no cross-thread host capability.
-    fn thread_safe(&self) -> bool {
-        false
-    }
 }
 
 /// Native optimizer translations must return the first host failure and stop subsequent host invocations.

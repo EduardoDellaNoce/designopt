@@ -194,7 +194,7 @@ pub(super) fn evaluate(
 pub(super) fn response_choice(value: &str) -> PyResult<LearningResponseChoice> {
     match value {
         "performance" => Ok(LearningResponseChoice::Performance),
-        "physical_feasibility" => Ok(LearningResponseChoice::PhysicalFeasibility),
+        "physical-feasibility" => Ok(LearningResponseChoice::PhysicalFeasibility),
         _ => Err(PyValueError::new_err(
             "response must be performance or physical_feasibility",
         )),

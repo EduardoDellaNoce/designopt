@@ -77,14 +77,16 @@ impl PyAssignmentIterator {
 /// Parse the explicit native lazy assignment order.
 fn assignment_order(name: &str) -> PyResult<AssignmentOrder> {
     match name {
-        "by_groups" => Ok(AssignmentOrder::ByGroups),
-        "rgs" => Ok(AssignmentOrder::RestrictedGrowth),
-        _ => Err(PyValueError::new_err("order must be by_groups or rgs")),
+        "by-groups" => Ok(AssignmentOrder::ByGroups),
+        "restricted-growth" => Ok(AssignmentOrder::RestrictedGrowth),
+        _ => Err(PyValueError::new_err(
+            "order must be by-groups or restricted-growth",
+        )),
     }
 }
 
 /// Iterate every canonical partition, optionally restricting complete groups to supplied Boolean membership patterns.
-#[pyfunction(signature = (n_variants, *, order="by_groups", allowed_patterns=None))]
+#[pyfunction(signature = (n_variants, *, order="by-groups", allowed_patterns=None))]
 fn iter_assignment_schemes(
     #[pyo3(from_py_with = checked_extract)] n_variants: usize,
     order: &str,
@@ -101,7 +103,7 @@ fn iter_assignment_schemes(
 }
 
 /// Collect all canonical partitions without an item-count cap. Use the lazy iterator for a prefix.
-#[pyfunction(signature = (n_variants, *, order="by_groups"))]
+#[pyfunction(signature = (n_variants, *, order="by-groups"))]
 fn assignment_schemes(
     #[pyo3(from_py_with = checked_extract)] n_variants: usize,
     order: &str,
@@ -198,11 +200,11 @@ fn continuous_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Contin
             match key.extract::<String>()?.as_str() {
                 "method" => {
                     options.method = match value.extract::<String>()?.as_str() {
-                        "sequential_quadratic_programming" => {
+                        "sequential-quadratic-programming" => {
                             ContinuousSearchMethod::SequentialQuadraticProgramming
                         }
-                        "differential_evolution" => ContinuousSearchMethod::DifferentialEvolution,
-                        "coordinate_poll" => ContinuousSearchMethod::CoordinatePoll,
+                        "differential-evolution" => ContinuousSearchMethod::DifferentialEvolution,
+                        "coordinate-poll" => ContinuousSearchMethod::CoordinatePoll,
                         _ => return Err(PyValueError::new_err("invalid continuous search method")),
                     }
                 }
@@ -265,9 +267,6 @@ fn common_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<CommonDesi
                 }
                 "use_variant_score" => options.use_variant_score = checked_extract(&value)?,
                 "feasibility_tolerance" => options.feasibility_tolerance = checked_extract(&value)?,
-                "maximum_classification_cells" => {
-                    options.maximum_classification_cells = checked_extract(&value)?
-                }
                 "search" => options.search = continuous_options(Some(value.cast::<PyDict>()?))?,
                 name => {
                     return Err(PyValueError::new_err(format!(
@@ -292,9 +291,6 @@ fn grouping_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Grouping
                 }
                 "auto_depth_level_maximum_variants" => {
                     options.auto_depth_level_maximum_variants = checked_extract(&value)?
-                }
-                "maximum_classification_cells" => {
-                    options.maximum_classification_cells = checked_extract(&value)?
                 }
                 "retain_history" => options.retain_history = checked_extract(&value)?,
                 name => {
@@ -342,6 +338,9 @@ fn genetic_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Assignmen
                 "maximum_generations" => options.maximum_generations = checked_extract(&value)?,
                 "mutation_probability" => options.mutation_probability = checked_extract(&value)?,
                 "tournament_size" => options.tournament_size = checked_extract(&value)?,
+                "elite_count" => options.elite_count = checked_extract(&value)?,
+                "stall_generations" => options.stall_generations = checked_extract(&value)?,
+                "function_tolerance" => options.function_tolerance = checked_extract(&value)?,
                 name => {
                     return Err(PyValueError::new_err(format!(
                         "unknown genetic_options option: {name}"
@@ -381,12 +380,6 @@ fn family_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<FamilyOpti
                     }
                 }
                 "evaluation_budget" => options.evaluation_budget = checked_extract(&value)?,
-                "maximum_objective_evaluations" => {
-                    options.maximum_objective_evaluations = checked_extract(&value)?
-                }
-                "maximum_classification_cells" => {
-                    options.maximum_classification_cells = checked_extract(&value)?
-                }
                 "continuous" => {
                     options.continuous = continuous_options(Some(value.cast::<PyDict>()?))?
                 }
@@ -559,8 +552,8 @@ fn finder_value(
             .as_str()
         {
             "feasible" => SearchOutcome::Feasible,
-            "certified_infeasible" => SearchOutcome::CertifiedInfeasible,
-            "search_miss" => SearchOutcome::SearchMiss,
+            "certified-infeasible" => SearchOutcome::CertifiedInfeasible,
+            "search-miss" => SearchOutcome::SearchMiss,
             _ => return Err(PyValueError::new_err("invalid finder outcome")),
         };
         let design = setting(Some(dictionary), "design")?
@@ -586,12 +579,7 @@ fn finder_value(
             search: None,
             adapter_output: None,
             evidence: None,
-            reason: "configured-finder".into(),
-            certificate: if outcome == SearchOutcome::CertifiedInfeasible {
-                Some("configured-finder-certificate".into())
-            } else {
-                None
-            },
+            reason: CommonDesignReason::ConfiguredFinder,
         })
     })();
     match answer {
@@ -786,7 +774,7 @@ fn py_find_common_design<'py>(
 }
 
 /// Group regions with clique search or physically filtered random coverage. Removed score-grouping policies are not accepted.
-#[pyfunction(signature = (regions, *, method="clique_auto", common_options=None, options=None, seed=0, constraint=None, constraint_options=None, cancellation=None, finder=None, sampler=None))]
+#[pyfunction(signature = (regions, *, method="clique-auto", common_options=None, options=None, seed=0, constraint=None, constraint_options=None, cancellation=None, finder=None, sampler=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Keep independent Python keyword controls explicit."
@@ -927,10 +915,10 @@ fn group_regions<'py>(
             ));
         }
         let method = match method {
-            "clique_auto" => CliqueSelectionMethod::Auto,
-            "clique_repeat_search" => CliqueSelectionMethod::RepeatSearch,
-            "clique_depth_level" => CliqueSelectionMethod::DepthLevel,
-            "clique_pure_backtracking" => CliqueSelectionMethod::PureBacktracking,
+            "clique-auto" => CliqueSelectionMethod::Auto,
+            "clique-repeat-search" => CliqueSelectionMethod::RepeatSearch,
+            "clique-depth-level" => CliqueSelectionMethod::DepthLevel,
+            "clique-pure-backtracking" => CliqueSelectionMethod::PureBacktracking,
             _ => return Err(PyValueError::new_err("unsupported grouping method")),
         };
         let mut execution = GroupingExecution {
@@ -1384,7 +1372,7 @@ fn py_optimize_family<'py>(
 }
 
 /// Enumerate restricted component assignments under one shared admitted-state budget.
-#[pyfunction(name = "restricted_assignment_schemes", signature = (n_variants, patterns_by_component, *, order="by_groups", evaluation_budget=None))]
+#[pyfunction(name = "restricted_assignment_schemes", signature = (n_variants, patterns_by_component, *, order="by-groups", evaluation_budget=None))]
 fn py_restricted_assignments(
     py: Python<'_>,
     #[pyo3(from_py_with = checked_extract)] n_variants: Vec<usize>,

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reject every nonzero callback `flags` value. Remove `DOPT_CALLBACK_THREAD_SAFE`, which had no effect, and the hand-kept symbol count.
 - Add C ABI v1.0 with typed values, checked strided arrays, objects, callbacks, scopes, and diagnostics.
 - Expose numerical workflows through the safe operation bridge without requiring Python.
 - Add `dopt_error_details` for owned plain evidence, with None distinct from measured zero.

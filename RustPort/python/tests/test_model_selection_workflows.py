@@ -63,17 +63,13 @@ class _OwnershipModel:
 
 def _ownership_validation(template: CallbackSurrogate, route: str, *, retain_folds: bool = True) -> CrossValidationResult:
     """Run two native held-out fits and one final fit for the selected ordinary, vector, or quadratic route."""
-    from designopt_rust import cross_validate_with_weights
-
     options: CrossValidationOptions = {"folds": 2, "shuffle": False, "retain_folds": retain_folds}
     samples = np.ones((4, 1))
     measures = [[0.0], [10.0], [20.0], [30.0]]
     if route == "quadratic":
-        return cross_validate_with_weights(template, samples, measures, options=options,
-                                           weights={"training_weights": np.eye(4)})
+        options["training_weights"] = np.eye(4)
     if route == "vector":
-        options["sample_weights"] = np.ones(4)
-        options["fit_with_sample_weights"] = True
+        options["training_weights"] = np.ones(4)
     return cross_validate(template, samples, measures, options=options)
 
 
@@ -267,7 +263,7 @@ class ModelSelectionWorkflows(unittest.TestCase):
 
     def test_arbitrary_estimator_adapters_use_native_validation_and_policy_selection(self) -> None:
         """Explicit adapters support a minimal estimator signature while native folds, weights, losses, and fits remain observable."""
-        from designopt_rust import Prediction, estimator_surrogate, select_model_with_policy
+        from designopt_rust import Prediction, estimator_surrogate
 
         created: list[MinimalEstimator] = []
         weights_seen: list[FloatArray | None] = []
@@ -309,8 +305,8 @@ class ModelSelectionWorkflows(unittest.TestCase):
         measures = 1.0 + 2.0 * samples
         sample_weights = np.array([1.0, 2.0, 3.0, 4.0])
         validation = cross_validate(adapter, samples, measures, options={"folds": 2, "shuffle": False,
-                                                                        "sample_weights": sample_weights,
-                                                                        "fit_with_sample_weights": True})
+                                                                        "training_weights": sample_weights,
+                                                                        "diagnostic_weights": sample_weights})
         self.assertEqual(validation["model_fits"], 3)
         self.assertEqual(len(created), 3)
         self.assertIsNone(adapter.training_data)
@@ -334,8 +330,8 @@ class ModelSelectionWorkflows(unittest.TestCase):
             """Supply an explicit absolute-error scoring policy to the native selection driver."""
             return float(np.mean(np.abs(truth - predicted)))
 
-        selection = select_model_with_policy([("estimator", adapter), ("constant", Surrogate("polynomial", options={"degree": 0}))],
-                                              samples, measures, options={"validation": {"folds": 2, "shuffle": False}}, loss=loss)
+        selection = select_model([("estimator", adapter), ("constant", Surrogate("polynomial", options={"degree": 0}))],
+                                 samples, measures, options={"validation": {"folds": 2, "shuffle": False}}, loss=loss)
         self.assertEqual(selection["selected_index"], 0)
         self.assertEqual(selection["model_fits"], 5)
         prediction = selection["model"].predict([[5.0]])
@@ -434,12 +430,12 @@ class ModelSelectionWorkflows(unittest.TestCase):
             (True, 20.0, (25.0, 10.0, 25.0, 10.0)),
         )
         for fitting_enabled, final_mean, held_out in cases:
-            with self.subTest(fit_with_sample_weights=fitting_enabled):
+            with self.subTest(training_weights=fitting_enabled):
                 received.clear()
                 result = cross_validate(estimator_surrogate(factory, fit=fit, predict=predict),
                                         np.zeros((4, 1)), [[0.0], [10.0], [20.0], [30.0]],
-                                        options={"folds": 2, "shuffle": False, "sample_weights": [1.0, 1.0, 1.0, 3.0],
-                                                 "fit_with_sample_weights": fitting_enabled})
+                                        options={"folds": 2, "shuffle": False, "diagnostic_weights": [1.0, 1.0, 1.0, 3.0],
+                                                 "training_weights": [1.0, 1.0, 1.0, 3.0] if fitting_enabled else None})
                 np.testing.assert_allclose(result["predictions"][:, 0], held_out)
                 np.testing.assert_allclose(result["model"].predict([[0.0]]).mean, [[final_mean]])
                 self.assertEqual(result["model_fits"], 3)
@@ -451,7 +447,7 @@ class ModelSelectionWorkflows(unittest.TestCase):
 
     def test_explicit_validation_plan_keeps_literal_training_sets_and_copied_loss_alignment(self) -> None:
         """A non-complement plan trains literal rows and reconstructs predictions in accepted input order before custom loss."""
-        from designopt_rust import CallbackSurrogate, Prediction, ValidationPlan, select_model_with_policy
+        from designopt_rust import CallbackSurrogate, Prediction, ValidationPlan
 
         batches: list[FloatArray] = []
         losses: list[tuple[FloatArray, FloatArray]] = []
@@ -481,9 +477,9 @@ class ModelSelectionWorkflows(unittest.TestCase):
         copied = plan.folds
         copied[0]["training_indices"] = [3]
         self.assertEqual(plan.folds[0]["training_indices"], [2])
-        result = select_model_with_policy([("first", CallbackSurrogate(FirstResponseModel))],
-                                          [[0.0], [np.nan], [1.0], [2.0], [3.0]],
-                                          [[1.0], [999.0], [2.0], [3.0], [4.0]], plan=plan, loss=loss)
+        result = select_model([("first", CallbackSurrogate(FirstResponseModel))],
+                              [[0.0], [np.nan], [1.0], [2.0], [3.0]],
+                              [[1.0], [999.0], [2.0], [3.0], [4.0]], options={"plan": plan}, loss=loss)
         self.assertEqual(result["model_fits"], 3)
         self.assertEqual(result["scores"][0]["loss"], 2.0)
         self.assertEqual([batch[:, 0].tolist() for batch in batches], [[2.0], [0.0], [0.0, 1.0, 2.0, 3.0]])
@@ -494,7 +490,7 @@ class ModelSelectionWorkflows(unittest.TestCase):
 
     def test_validation_plan_and_custom_loss_reject_invalid_controls_and_keep_errors(self) -> None:
         """Plan controls stay strict and custom loss preflight preserves original Python errors before any model fit."""
-        from designopt_rust import ValidationPlan, select_model_with_policy
+        from designopt_rust import ValidationPlan
         from designopt_rust.contracts import ValidationSplit
 
         folds: list[ValidationSplit] = [{"training_indices": [1], "validation_indices": [0]},
@@ -512,8 +508,8 @@ class ModelSelectionWorkflows(unittest.TestCase):
             raise failure
 
         with self.assertRaises(LookupError) as raised:
-            select_model_with_policy([("linear", Surrogate())], [[0.0], [1.0]], [[0.0], [1.0]],
-                                     plan=plan, loss=broken_loss)
+            select_model([("linear", Surrogate())], [[0.0], [1.0]], [[0.0], [1.0]],
+                         options={"plan": plan}, loss=broken_loss)
         self.assertIs(raised.exception, failure)
 
         def boolean_loss(truth: FloatArray, predicted: FloatArray) -> float:
@@ -521,27 +517,27 @@ class ModelSelectionWorkflows(unittest.TestCase):
             return True
 
         with self.assertRaises(TypeError):
-            select_model_with_policy([("linear", Surrogate())], [[0.0], [1.0]], [[0.0], [1.0]],
-                                     plan=plan, loss=boolean_loss)
+            select_model([("linear", Surrogate())], [[0.0], [1.0]], [[0.0], [1.0]],
+                         options={"plan": plan}, loss=boolean_loss)
 
         def infinite_loss(truth: FloatArray, predicted: FloatArray) -> float:
             """Return an invalid infinite score, distinct from a numerical model-fit failure."""
             return float("inf")
 
         with self.assertRaises(ValueError):
-            select_model_with_policy([("linear", Surrogate())], [[0.0], [1.0]], [[0.0], [1.0]],
-                                     plan=plan, loss=infinite_loss)
+            select_model([("linear", Surrogate())], [[0.0], [1.0]], [[0.0], [1.0]],
+                         options={"plan": plan}, loss=infinite_loss)
 
     def test_new_native_families_fit_multiple_outputs_without_fabricated_uncertainty(self) -> None:
         """Every additional family trains native multi-output responses and retains its previous fit after invalid replacement data."""
         cases: tuple[tuple[SurrogateKind, SurrogateOptions, float], ...] = (
-            ("kernel_ridge", {"kernel": "linear", "alpha": 0.0, "standardize": False}, 1e-8),
-            ("support_vector_regression", {"kernel": "linear", "c": 100.0, "epsilon": 0.01}, 0.02),
-            ("regression_tree", {}, 1e-8),
-            ("ensemble_tree", {"trees": 3, "bootstrap": False}, 1e-8),
-            ("neural_network", {"hidden_layer_sizes": [], "l2_regularization": 0.0}, 1e-8),
+            ("kernel-ridge", {"kernel": "linear", "alpha": 0.0, "standardize": False}, 1e-8),
+            ("support-vector-regression", {"kernel": "linear", "c": 100.0, "epsilon": 0.01}, 0.02),
+            ("regression-tree", {}, 1e-8),
+            ("ensemble-tree", {"trees": 3, "bootstrap": False}, 1e-8),
+            ("neural-network", {"hidden_layer_sizes": [], "l2_regularization": 0.0}, 1e-8),
             ("nonlinear", {}, 1e-6),
-            ("stepwise_linear", {"upper": "linear"}, 1e-8),
+            ("stepwise-linear", {"upper": "linear"}, 1e-8),
         )
         samples = np.array([[-2.0], [-1.0], [1.0], [2.0]])
         measures = np.column_stack((2.0 * samples[:, 0], -samples[:, 0]))
@@ -559,7 +555,7 @@ class ModelSelectionWorkflows(unittest.TestCase):
                     model.fit([[np.nan]], [[1.0, 2.0]])
                 np.testing.assert_allclose(model.predict(samples).mean, prediction.mean)
         with self.assertRaises(TypeError):
-            Surrogate("neural_network", options={"hidden_layer_sizes": [cast(int, True)]})
+            Surrogate("neural-network", options={"hidden_layer_sizes": [cast(int, True)]})
 
     def test_cross_validation_aligns_filtered_rows_groups_and_zero_scoring_evidence(self) -> None:
         """One held-out fold has no scoring weight; its metrics remain None while aligned predictions and exact counts remain available."""
@@ -568,7 +564,7 @@ class ModelSelectionWorkflows(unittest.TestCase):
         measures = 1.0 + 2.0 * np.arange(7.0)[:, None]
         model = Surrogate()
         result = cross_validate(model, samples, measures, options={"partition": [0, 1, 2, 0, 1, 2, 0],
-                                "sample_weights": [0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0]})
+                                "diagnostic_weights": [0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0]})
         np.testing.assert_array_equal(result["accepted_rows"], list(range(6)))
         np.testing.assert_allclose(result["predictions"], measures[:6], atol=1e-10)
         self.assertEqual(result["model_fits"], 4)
@@ -598,14 +594,14 @@ class ModelSelectionWorkflows(unittest.TestCase):
         second = np.tile([-1.0, 2.0, 0.0, 1.0], 3)
         samples = np.column_stack((first, second))
         measures = np.column_stack((1.0 + 2.0 * first, 3.0 - second))
-        model = Surrogate("stepwise_linear", options={"upper": "linear", "retain_history": True})
+        model = Surrogate("stepwise-linear", options={"upper": "linear", "retain_history": True})
         model.fit(samples, measures)
         assert model.selected_terms is not None
         self.assertIn([0], model.selected_terms[0])
         self.assertIn([1], model.selected_terms[1])
         np.testing.assert_allclose(model.predict(samples).mean, measures, atol=1e-9)
         diagnostics = model.diagnostics
-        assert diagnostics is not None and diagnostics["kind"] == "stepwise_linear"
+        assert diagnostics is not None and diagnostics["kind"] == "stepwise-linear"
         self.assertGreater(diagnostics["least_squares_fits"], 2)
         self.assertTrue(all(output["history"] for output in diagnostics["outputs"]))
 
@@ -624,7 +620,7 @@ class IndependentValidationWeights(unittest.TestCase):
 
     def test_quadratic_callback_folds_preserve_both_axes_copies_and_raw_mapping(self) -> None:
         """Native filtering and fold selection deliver intact W; a native GLS backend produces the direct quadratic solution."""
-        from designopt_rust import CallbackSurrogate, Prediction, cross_validate_with_weights
+        from designopt_rust import CallbackSurrogate, Prediction
 
         batches: list[tuple[FloatArray, FloatArray]] = []
 
@@ -657,10 +653,10 @@ class IndependentValidationWeights(unittest.TestCase):
         matrix = np.eye(5)
         matrix[np.ix_(accepted, accepted)] = block
         template = CallbackSurrogate(NativeModel, generalized_fit=generalized)
-        result = cross_validate_with_weights(template, [[1.0], [np.nan], [1.0], [1.0], [1.0]],
-                                             [[0.0], [999.0], [10.0], [20.0], [30.0]],
-                                             options={"folds": 2, "shuffle": False},
-                                             weights={"training_weights": matrix, "diagnostic_weights": [4.0, 999.0, 1.0, 2.0, 3.0]})
+        result = cross_validate(template, [[1.0], [np.nan], [1.0], [1.0], [1.0]],
+                                [[0.0], [999.0], [10.0], [20.0], [30.0]],
+                                options={"folds": 2, "shuffle": False, "training_weights": matrix,
+                                         "diagnostic_weights": [4.0, 999.0, 1.0, 2.0, 3.0]})
         self.assertEqual(result["accepted_rows"], accepted)
         self.assertEqual(result["model_fits"], 3)
         self.assertIsNone(template.training_data)
@@ -686,14 +682,11 @@ class IndependentValidationWeights(unittest.TestCase):
 
     def test_observation_training_and_diagnostic_vectors_are_independent(self) -> None:
         """Training weights set the fitted constant; distinct reporting weights affect only native diagnostic metrics."""
-        from designopt_rust import cross_validate_with_weights
-
-        result = cross_validate_with_weights(Surrogate("linear", options={"include_intercept": False}),
-                                             [[1.0], [np.nan], [1.0], [1.0], [1.0]],
-                                             [[0.0], [999.0], [10.0], [20.0], [30.0]],
-                                             options={"folds": 2, "shuffle": False},
-                                             weights={"training_weights": [1.0, 999.0, 1.0, 1.0, 3.0],
-                                                      "diagnostic_weights": [4.0, 999.0, 1.0, 2.0, 3.0]})
+        result = cross_validate(Surrogate("linear", options={"include_intercept": False}),
+                                [[1.0], [np.nan], [1.0], [1.0], [1.0]],
+                                [[0.0], [999.0], [10.0], [20.0], [30.0]],
+                                options={"folds": 2, "shuffle": False, "training_weights": [1.0, 999.0, 1.0, 1.0, 3.0],
+                                         "diagnostic_weights": [4.0, 999.0, 1.0, 2.0, 3.0]})
         np.testing.assert_allclose(result["model"].predict([[1.0]]).mean, [[20.0]])
         data = result["model"].training_data
         assert data is not None
@@ -703,7 +696,7 @@ class IndependentValidationWeights(unittest.TestCase):
 
     def test_estimator_matrix_selection_keeps_literal_order_and_final_full_matrix(self) -> None:
         """A non-complement plan reorders both matrix axes; the selected final native estimator receives the full accepted block."""
-        from designopt_rust import Prediction, ValidationPlan, estimator_surrogate, select_model_with_weights
+        from designopt_rust import Prediction, ValidationPlan, estimator_surrogate
 
         observed: list[tuple[FloatArray, FloatArray]] = []
 
@@ -739,8 +732,8 @@ class IndependentValidationWeights(unittest.TestCase):
         plan = ValidationPlan(4, [{"training_indices": [3, 0, 2], "validation_indices": [1]},
                                   {"training_indices": [1], "validation_indices": [3, 2, 0]}])
         adapter = estimator_surrogate(factory, fit=fit, predict=predict, generalized_fit=generalized)
-        result = select_model_with_weights([("matrix", adapter)], np.ones((4, 1)), [[0.0], [10.0], [20.0], [30.0]],
-                                          plan=plan, loss=loss, weights={"training_weights": block})
+        result = select_model([("matrix", adapter)], np.ones((4, 1)), [[0.0], [10.0], [20.0], [30.0]],
+                              options={"plan": plan, "validation": {"training_weights": block}}, loss=loss)
         self.assertEqual(result["model_fits"], 3)
         self.assertNotIn("accepted_rows", result)
         np.testing.assert_array_equal(observed[0][0], [[30.0], [0.0], [20.0]])
@@ -752,8 +745,7 @@ class IndependentValidationWeights(unittest.TestCase):
 
     def test_weight_preflight_and_missing_hook_do_not_call_python_factory(self) -> None:
         """Native resource/diagnostic checks and explicit unsupported matrix capability fail before Python model creation."""
-        from designopt_rust import CallbackSurrogate, Prediction, cross_validate_with_weights
-        from designopt_rust.contracts import ValidationWeightOptions
+        from designopt_rust import CallbackSurrogate, Prediction
 
         created = [0]
 
@@ -774,26 +766,9 @@ class IndependentValidationWeights(unittest.TestCase):
                 return self.backend.predict(samples, latent=latent)
 
         model = CallbackSurrogate(NativeModel)
-        cases: tuple[ValidationWeightOptions, ...] = (
-            {"training_weights": np.eye(4), "maximum_matrix_entries": 15},
-            {"diagnostic_weights": [1.0, 0.0, 1.0, 0.0]},
-            {"maximum_model_fits": 2},
-        )
-        for weights in cases:
-            with self.subTest(weights=weights):
-                with self.assertRaises(ValueError):
-                    cross_validate_with_weights(model, np.arange(4.0)[:, None], np.arange(4.0)[:, None],
-                                                options={"folds": 2, "shuffle": False}, weights=weights)
-        with self.assertRaises(TypeError):
-            cross_validate_with_weights(model, [[0.0], [1.0]], [[0.0], [1.0]], options={"folds": 2},
-                                        weights={"maximum_matrix_entries": True})
         with self.assertRaises(ValueError):
-            cross_validate_with_weights(model, [[0.0], [1.0]], [[0.0], [1.0]],
-                                        options={"folds": 2, "sample_weights": [1.0, 1.0]}, weights={})
-        self.assertEqual(created[0], 0)
-        with self.assertRaises(ValueError):
-            cross_validate_with_weights(model, [[0.0], [1.0]], [[0.0], [1.0]], options={"folds": 2},
-                                        weights={"training_weights": np.eye(2)})
+            cross_validate(model, [[0.0], [1.0]], [[0.0], [1.0]],
+                           options={"folds": 2, "training_weights": np.eye(2)})
         self.assertEqual(created[0], 0)
 
         failure = LookupError("original generalized provider failure")
@@ -806,8 +781,8 @@ class IndependentValidationWeights(unittest.TestCase):
         fitted.fit([[0.0], [1.0]], [[1.0], [3.0]])
         before = fitted.predict([[0.5]]).mean
         try:
-            cross_validate_with_weights(fitted, [[0.0], [1.0]], [[0.0], [1.0]], options={"folds": 2},
-                                        weights={"training_weights": np.eye(2)})
+            cross_validate(fitted, [[0.0], [1.0]], [[0.0], [1.0]],
+                           options={"folds": 2, "training_weights": np.eye(2)})
         except LookupError as raised:
             self.assertIs(raised, failure)
             frames: list[str] = []

@@ -6,8 +6,8 @@ use super::{
 };
 use designopt_core::{
     DerivativeOrder, DifferentiationOptions, DifferentiationTermination, IntegrationOptions,
-    RungeKuttaMethod, RungeKuttaTableau, differentiate,
-    finite_differences_coefficients, finite_differences_derivative, integrate_ode_runge_kutta,
+    RungeKuttaMethod, RungeKuttaTableau, differentiate, finite_differences_coefficients,
+    finite_differences_derivative, integrate_ode_runge_kutta,
 };
 use ndarray::{ArrayView1, ArrayView2};
 use numpy::{IntoPyArray, PyArray1, PyArray2};
@@ -187,8 +187,8 @@ fn py_differentiate<'py>(
     dictionary.set_item(
         "termination",
         match result.termination {
-            DifferentiationTermination::AllSamplesCompleted => "all_samples_completed",
-            DifferentiationTermination::EvaluationBudgetExhausted => "evaluation_budget_exhausted",
+            DifferentiationTermination::AllSamplesCompleted => "all-samples-completed",
+            DifferentiationTermination::EvaluationBudgetExhausted => "evaluation-budget-exhausted",
         },
     )?;
     dictionary.set_item("elapsed_seconds", result.elapsed_seconds)?;
@@ -265,13 +265,13 @@ pub(super) fn integration_options(
             match name.as_str() {
                 "method" => {
                     settings.method = match value.extract::<String>()?.as_str() {
-                        "forward_euler" => RungeKuttaMethod::ForwardEuler,
+                        "forward-euler" => RungeKuttaMethod::ForwardEuler,
                         "heun" => RungeKuttaMethod::Heun,
                         "midpoint" => RungeKuttaMethod::Midpoint,
-                        "third_order" => RungeKuttaMethod::ThirdOrder,
-                        "fourth_order" => RungeKuttaMethod::FourthOrder,
-                        "three_eighths" => RungeKuttaMethod::ThreeEighths,
-                        "dormand_prince5" => RungeKuttaMethod::DormandPrince5,
+                        "third-order" => RungeKuttaMethod::ThirdOrder,
+                        "fourth-order" => RungeKuttaMethod::FourthOrder,
+                        "three-eighths" => RungeKuttaMethod::ThreeEighths,
+                        "dormand-prince5" => RungeKuttaMethod::DormandPrince5,
                         _ => return Err(PyValueError::new_err("unknown Runge-Kutta method")),
                     }
                 }

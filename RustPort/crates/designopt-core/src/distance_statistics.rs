@@ -12,6 +12,7 @@ use crate::{DesignOptError, Result};
 
 /// Statistical geometry estimated once from the complete participating point population.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum StatisticalDistance {
     /// Divide coordinate differences by unbiased pooled standard deviations.
     StandardizedEuclidean,

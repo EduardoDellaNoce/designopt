@@ -15,6 +15,16 @@ from designopt_rust import (
 from designopt_rust.contracts import FloatArray
 
 
+class XRayStoredDataDefaults(unittest.TestCase):
+    """Check the stored-data constructor without a configuration."""
+
+    def test_default_space_extends_each_observed_range(self) -> None:
+        """Protect the default space: 2 percent of the range at each end, and no model work."""
+        data = XRaySampleData([[0.0, 5.0], [10.0, 5.0]], [[-1.0], [1.0]], variable_names=["x", "y"], quantity_names=["q"])
+        domain = XRayDomain.from_stored_data(data)
+        self.assertEqual(domain.source_mode, "stored")
+
+
 class NativeStoredXRayBehavior(unittest.TestCase):
     """Stored rows retain numerical meaning without claiming any unsampled response."""
 

@@ -47,12 +47,12 @@ fn train_active(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                 continue;
             }
             let applies = match name.as_str() {
-                "candidate_count" | "retain_candidates" => strategy != "bayesian_uncertainty",
-                "exploration_factor" => matches!(strategy, "limit" | "top_down"),
-                "region" => matches!(strategy, "uncertainty" | "distance" | "top_down"),
-                "limit_count" => strategy == "top_down",
+                "candidate_count" | "retain_candidates" => strategy != "bayesian-uncertainty",
+                "exploration_factor" => matches!(strategy, "limit" | "top-down"),
+                "region" => matches!(strategy, "uncertainty" | "distance" | "top-down"),
+                "limit_count" => strategy == "top-down",
                 "starts_per_output" | "optimizer" | "use_nonconverged_candidates" => {
-                    strategy == "bayesian_uncertainty"
+                    strategy == "bayesian-uncertainty"
                 }
                 _ => true,
             };
@@ -93,7 +93,7 @@ fn train_active(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             "initial_measures requires initial_designs",
         ));
     }
-    if limits.is_some() && !matches!(strategy, "limit" | "top_down") {
+    if limits.is_some() && !matches!(strategy, "limit" | "top-down") {
         return Err(BridgeError::invalid(
             "limits require limit or top_down strategy",
         ));
@@ -121,7 +121,7 @@ fn train_active(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             candidate_count,
             retain_candidates,
         }),
-        "top_down" => Box::new(TopDownCandidateStrategy {
+        "top-down" => Box::new(TopDownCandidateStrategy {
             limit: LimitCandidateStrategy {
                 limits: limits
                     .ok_or_else(|| BridgeError::invalid("top_down strategy requires limits"))?,
@@ -137,7 +137,7 @@ fn train_active(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             },
             limit_count,
         }),
-        "bayesian_uncertainty" => Box::new(bayesian),
+        "bayesian-uncertainty" => Box::new(bayesian),
         "custom" => {
             let acquisition = acquisition
                 .ok_or_else(|| BridgeError::invalid("custom strategy requires acquisition"))?;

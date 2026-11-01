@@ -1,6 +1,6 @@
 //! Direct native evidence conversion. Numerical values never pass through JSON.
 //!
-//! This mirrors the owning Python region serializer. Enum tags use snake_case.
+//! Enum tags keep the spelling that the native type serializes. Native option values are hyphenated.
 //! Native field names, nonfinite reals, absent values, array rank, and row order remain unchanged.
 
 use crate::{BridgeError, BridgeResult, Value};
@@ -12,24 +12,8 @@ use serde::ser::{
 use std::fmt;
 
 /// Copy serializable native evidence into typed records and arrays without real-number serialization loss.
-pub(super) fn to_value<T: Serialize + ?Sized>(value: &T) -> BridgeResult<Value> {
+pub(crate) fn to_value<T: Serialize + ?Sized>(value: &T) -> BridgeResult<Value> {
     value.serialize(Serializer).map_err(|error| error.0)
-}
-
-/// Normalize native enum tags only. Arbitrary text and record fields remain unchanged.
-pub(super) fn enum_name(value: &str) -> String {
-    let mut output = String::new();
-    for (index, character) in value.chars().enumerate() {
-        if character == '-' {
-            output.push('_');
-        } else {
-            if index > 0 && character.is_ascii_uppercase() {
-                output.push('_');
-            }
-            output.push(character.to_ascii_lowercase());
-        }
-    }
-    output
 }
 
 #[derive(Debug)]
@@ -131,14 +115,14 @@ impl ser::Serializer for Serializer {
     fn serialize_unit_struct(self, _name: &'static str) -> Result<Value, Error> {
         Ok(Value::None)
     }
-    /// Normalize enum tags in the same way as the Python evidence conversion.
+    /// Copy the enum tag as the native type serializes it.
     fn serialize_unit_variant(
         self,
         _name: &'static str,
         _index: u32,
         variant: &'static str,
     ) -> Result<Value, Error> {
-        Ok(Value::Text(enum_name(variant)))
+        Ok(Value::Text(variant.to_owned()))
     }
     /// Preserve a native newtype's inner numerical domain.
     fn serialize_newtype_struct<T: Serialize + ?Sized>(
@@ -157,7 +141,7 @@ impl ser::Serializer for Serializer {
         value: &T,
     ) -> Result<Value, Error> {
         Ok(Value::Record(vec![(
-            enum_name(variant),
+            variant.to_owned(),
             value.serialize(self)?,
         )]))
     }
@@ -186,7 +170,7 @@ impl ser::Serializer for Serializer {
     ) -> Result<Sequence, Error> {
         Ok(Sequence {
             values: Vec::with_capacity(len),
-            tag: Some(enum_name(variant)),
+            tag: Some(variant.to_owned()),
         })
     }
     /// Start a native mapping with checked string keys.
@@ -212,7 +196,7 @@ impl ser::Serializer for Serializer {
         len: usize,
     ) -> Result<Mapping, Error> {
         let mut mapping = self.serialize_struct(name, len)?;
-        mapping.tag = Some(enum_name(variant));
+        mapping.tag = Some(variant.to_owned());
         Ok(mapping)
     }
 }
@@ -281,8 +265,17 @@ impl Mapping {
     fn finish(self) -> Result<Value, Error> {
         if self.name == "Array" {
             let record = Value::Record(self.values);
-            let shape: Vec<usize> = super::shared::read(super::shared::required(&record, "dim")?)?;
-            let data = super::shared::required(&record, "data")?.as_list()?;
+            let array_field = |name: &str| {
+                record
+                    .field(name)?
+                    .ok_or_else(|| BridgeError::invalid("native ndarray record is incomplete"))
+            };
+            let shape = array_field("dim")?
+                .as_list()?
+                .iter()
+                .map(Value::as_usize)
+                .collect::<BridgeResult<Vec<_>>>()?;
+            let data = array_field("data")?.as_list()?;
             return Ok(match self.dtype {
                 Some("real") => Value::real_array(
                     shape,

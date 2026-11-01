@@ -1,4 +1,4 @@
-//! Native held-out validation, literal validation plans, and heterogeneous selection.
+//! Native held-out validation, literal validation plans, weights, and heterogeneous selection.
 use super::*;
 #[path = "model_selection_results.rs"]
 mod results;
@@ -37,7 +37,24 @@ pub(super) fn plan_value(value: &Value) -> BridgeResult<ValidationPlan> {
         .with::<ValidationPlan, _>(|plan| Ok(plan.clone()))
 }
 
-/// Parse fold, partition, scoring-weight, and retention controls without changing native defaults.
+/// Parse a fitting weight vector or a quadratic residual weight matrix. Native code checks the row count and values.
+fn training_weights(value: &Value) -> BridgeResult<Option<ValidationTrainingWeights>> {
+    if matches!(value, Value::None) {
+        return Ok(None);
+    }
+    let (shape, _) = value.as_real_array()?;
+    match shape {
+        [_] => Ok(Some(ValidationTrainingWeights::Observation(vector(value)?))),
+        [_, _] => Ok(Some(ValidationTrainingWeights::QuadraticMatrix(matrix(
+            value,
+        )?))),
+        _ => Err(BridgeError::type_error(
+            "training_weights must be a vector or square matrix",
+        )),
+    }
+}
+
+/// Parse fold, partition, weight, and retention controls without changing native defaults.
 pub(super) fn validation_options(value: Option<&Value>) -> BridgeResult<CrossValidationOptions> {
     let mut options = CrossValidationOptions::default();
     if let Some(value) = value {
@@ -49,8 +66,8 @@ pub(super) fn validation_options(value: Option<&Value>) -> BridgeResult<CrossVal
                 "partition",
                 "shuffle",
                 "seed",
-                "sample_weights",
-                "fit_with_sample_weights",
+                "training_weights",
+                "diagnostic_weights",
                 "retain_folds",
             ],
         )? {
@@ -59,10 +76,8 @@ pub(super) fn validation_options(value: Option<&Value>) -> BridgeResult<CrossVal
                 "partition" => options.partition = checked_extract(value)?,
                 "shuffle" => options.shuffle = checked_extract(value)?,
                 "seed" => options.seed = checked_extract(value)?,
-                "sample_weights" => options.sample_weights = optional_vector(Some(value))?,
-                "fit_with_sample_weights" => {
-                    options.fit_with_sample_weights = checked_extract(value)?
-                }
+                "training_weights" => options.training_weights = training_weights(value)?,
+                "diagnostic_weights" => options.diagnostic_weights = optional_vector(Some(value))?,
                 "retain_folds" => options.retain_folds = checked_extract(value)?,
                 _ => unreachable!(),
             }
@@ -71,19 +86,25 @@ pub(super) fn validation_options(value: Option<&Value>) -> BridgeResult<CrossVal
     Ok(options)
 }
 
-/// Parse selection weights and the complete model-fit budget.
+/// Parse selection validation, output weights, and the optional explicit fold plan.
 pub(super) fn selection_options(value: Option<&Value>) -> BridgeResult<ModelSelectionOptions> {
     let mut options = ModelSelectionOptions::default();
     if let Some(value) = value {
         for (name, value) in Args::options(
             value,
             "model-selection",
-            &["validation", "output_weights", "maximum_model_fits"],
+            &["validation", "output_weights", "plan"],
         )? {
             match name.as_str() {
                 "validation" => options.validation = validation_options(Some(value))?,
                 "output_weights" => options.output_weights = optional_vector(Some(value))?,
-                "maximum_model_fits" => options.maximum_model_fits = checked_extract(value)?,
+                "plan" => {
+                    options.plan = if matches!(value, Value::None) {
+                        None
+                    } else {
+                        Some(plan_value(value)?)
+                    }
+                }
                 _ => unreachable!(),
             }
         }
@@ -107,36 +128,19 @@ fn regression_metrics(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
     Ok(metrics_result(&metrics)?.to_value())
 }
 
-/// Run native independent-fold validation. Weight policy is additive and never inferred from a matrix diagonal.
-pub(super) fn cross_validate_impl(
-    args: &Args,
-    context: &mut CallContext,
-    weighted: bool,
-) -> BridgeResult<Value> {
+/// Run native independent-fold validation. Native code never infers a weight policy from a matrix diagonal.
+fn cross_validate(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let model = model_template(args.object("model")?, context)?;
     let _model_call = model.scoped_latch(&context.failure_latch);
     let samples = matrix(args.required("samples")?)?;
     let measures = matrix(args.required("measures")?)?;
     let settings = validation_options(args.optional("options"))?;
-    let record = if weighted {
-        let weights =
-            super::validation_weights::weight_options(args.optional("weights"), samples.nrows())?;
-        designopt_surrogate::cross_validate_with_weights(
-            || model.clone(),
-            samples.view(),
-            measures.view(),
-            &settings,
-            &weights,
-        )?
-    } else {
-        designopt_surrogate::cross_validate(
-            || model.clone(),
-            samples.view(),
-            measures.view(),
-            &settings,
-        )?
-    };
-    cross_validation_result(record)
+    cross_validation_result(designopt_surrogate::cross_validate(
+        || model.clone(),
+        samples.view(),
+        measures.view(),
+        &settings,
+    )?)
 }
 
 /// Copy native validation evidence, retained fold models, and accepted-row mappings independently.
@@ -221,16 +225,11 @@ fn candidates(
     Ok((factories, sessions))
 }
 
-/// Run native selection with literal accepted-row folds and optional host loss.
-pub(super) fn select_impl(
-    args: &Args,
-    context: &mut CallContext,
-    weighted: bool,
-) -> BridgeResult<Value> {
+/// Select the minimum held-out loss with optional literal folds in `options.plan` and an optional host loss.
+fn select_model(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let samples = matrix(args.required("samples")?)?;
     let measures = matrix(args.required("measures")?)?;
     let settings = selection_options(args.optional("options"))?;
-    let plan = args.optional("plan").map(plan_value).transpose()?;
     let callback = callback(args, "loss")?;
     let latch = context.failure_latch.clone();
     let (mut candidates, sessions) = candidates(args.required("candidates")?, context)?;
@@ -258,28 +257,13 @@ pub(super) fn select_impl(
     } else {
         None
     };
-    let result = if weighted {
-        let weights =
-            super::validation_weights::weight_options(args.optional("weights"), samples.nrows())?;
-        designopt_surrogate::select_model_with_weights(
-            &mut candidates,
-            samples.view(),
-            measures.view(),
-            &settings,
-            plan.as_ref(),
-            loss,
-            &weights,
-        )?
-    } else {
-        designopt_surrogate::select_model_with_policy(
-            &mut candidates,
-            samples.view(),
-            measures.view(),
-            &settings,
-            plan.as_ref(),
-            loss,
-        )?
-    };
+    let result = designopt_surrogate::select_model(
+        &mut candidates,
+        samples.view(),
+        measures.view(),
+        &settings,
+        loss,
+    )?;
     let mut record = Record::new();
     record.set_item(
         "model",
@@ -393,19 +377,6 @@ fn selected_update(
         Ok(Value::None)
     })
 }
-/// Run unweighted native cross-validation.
-fn cross_validate(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
-    cross_validate_impl(args, context, false)
-}
-/// Run ordinary native selection with default mean-squared loss.
-fn select_model(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
-    select_impl(args, context, false)
-}
-/// Run native selection with optional literal plan and finite host loss.
-fn select_model_with_policy(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
-    select_impl(args, context, false)
-}
-
 pub(super) const VALIDATION_PARAMS: &[Param] = &[
     required("model", ParamKind::Object),
     required("samples", ParamKind::RealArray),
@@ -417,7 +388,6 @@ pub(super) const SELECTION_PARAMS: &[Param] = &[
     required("samples", ParamKind::RealArray),
     required("measures", ParamKind::RealArray),
     keyword("options", ParamKind::Optional(&ParamKind::Record), "None"),
-    keyword("plan", ParamKind::Optional(&ParamKind::Object), "None"),
     keyword("loss", ParamKind::Optional(&ParamKind::Callback), "None"),
 ];
 
@@ -455,23 +425,9 @@ pub(super) fn register(registry: &mut Registry) {
     operation(
         registry,
         "select_model",
-        "Select minimum held-out weighted mean-squared error and refit.",
-        const {
-            &[
-                required("candidates", ParamKind::List),
-                required("samples", ParamKind::RealArray),
-                required("measures", ParamKind::RealArray),
-                keyword("options", ParamKind::Optional(&ParamKind::Record), "None"),
-            ]
-        },
-        select_model,
-    );
-    operation(
-        registry,
-        "select_model_with_policy",
-        "Select with literal folds and optional complete-array host loss.",
+        "Select the minimum held-out loss and refit. options.plan holds literal folds. loss replaces weighted mean-squared error.",
         SELECTION_PARAMS,
-        select_model_with_policy,
+        select_model,
     );
     registry.register_class(const { Class { name: "ValidationPlan", doc: "Immutable literal accepted-row folds with exact held-out coverage.", constructor: Some(Operation { name: "ValidationPlan", family: "surrogate", doc: "Validate observation count and ordered disjoint training/validation index records.", params: &[required("observation_count", ParamKind::UInt), required("folds", ParamKind::List)], run: plan_new }), methods: &[], getters: &[Getter { name: "observation_count", doc: "Accepted observation count.", get: observation_count }, Getter { name: "folds", doc: "Detached literal fold records.", get: folds }] } }).expect("unique ValidationPlan class");
     registry

@@ -19,7 +19,7 @@ from designopt_rust import (
     box_sso_defaults,
     compensation_defaults,
     component_sso_defaults,
-    initialize_component_regions,
+    optimize_components_from_box,
     optimize_box,
     optimize_components,
     trim_components_with_strategies,
@@ -66,9 +66,9 @@ class SsoAlignmentBehavior(unittest.TestCase):
         }
         denied = optimize_box(counted, domain, domain, options=options)
         self.assertEqual(calls, [])
-        self.assertEqual(denied["termination_reason"], "not_run")
+        self.assertEqual(denied["termination_reason"], "not-run")
         self.assertEqual(denied["termination_reasons"][0], denied["termination_reason"])
-        self.assertIn("evaluation_limit", denied["termination_reasons"])
+        self.assertIn("evaluation-limit", denied["termination_reasons"])
         self.assertFalse(denied["has_useful_retained_evidence"])
         options["maximum_function_evaluations"] = 2
         completed = optimize_box(counted, domain, domain, options=options)
@@ -111,7 +111,7 @@ class SsoAlignmentBehavior(unittest.TestCase):
                      geometry_change=geometry)
         self.assertEqual(len(changes), 1)
         self.assertEqual(observed[-1]["geometry_change"], 0.25)
-        self.assertEqual(observed[-1]["growth_rate_update"], "not_adaptive")
+        self.assertEqual(observed[-1]["growth_rate_update"], "not-adaptive")
         self.assertIsNone(observed[-1]["growth_rate_after_rollback"])
         marker = LookupError("original geometry callback")
 
@@ -130,7 +130,7 @@ class SsoAlignmentBehavior(unittest.TestCase):
         upper = np.array([0.5])
         trust = PredictionRange.from_bounds(lower, upper)
         upper[:] = 99.0
-        self.assertEqual(trust.kind, "trusted_box")
+        self.assertEqual(trust.kind, "trusted-box")
         self.assertEqual(trust.design_dimension, 1)
         self.assertIsNone(trust.bounds)
         np.testing.assert_array_equal(trust.upper, [0.5])
@@ -142,9 +142,9 @@ class SsoAlignmentBehavior(unittest.TestCase):
             return -np.ones((len(samples), 1))
 
         evaluator = NativeEvaluator.prediction(predict, performance_range=trust, retain_diagnostics=True)
-        result = evaluator.evaluate([[0.25], [0.75]])
+        evaluator([[0.25], [0.75]])
         np.testing.assert_array_equal(predicted[0], [[0.25]])
-        diagnostics = cast(FastForwardDiagnostics, result["diagnostics"])
+        diagnostics = cast(FastForwardDiagnostics, evaluator.diagnostics)
         np.testing.assert_array_equal(diagnostics["performance_prediction_range_valid"], [True, False])
         np.testing.assert_array_equal(diagnostics["performance_measure"], [[-1.0], [np.inf]])
         self.assertIsNone(diagnostics["physical_prediction_range_valid"])
@@ -171,11 +171,11 @@ class SsoAlignmentBehavior(unittest.TestCase):
             "apply_leanness": "never",
         }
         with self.assertRaisesRegex(ValueError, "numeric initial design"):
-            initialize_component_regions(initial, domain, layout, ["convex_hull"], options=options)
+            optimize_components_from_box(satisfied_rows, initial, domain, layout, kinds=["convex-hull"], options=options)
         explicit = CandidateRegion.box_region(domain, initial)
         result = optimize_components(satisfied_rows, [explicit], domain, layout, options=options)
         self.assertEqual(result["evaluated_rows"], 0)
-        self.assertEqual(result["termination_reason"], "not_run")
+        self.assertEqual(result["termination_reason"], "not-run")
         self.assertFalse(result["has_useful_retained_evidence"])
         self.assertFalse(box_sso_defaults()["save_geometry_change"])
         self.assertFalse(component_sso_defaults()["save_geometry_change"])

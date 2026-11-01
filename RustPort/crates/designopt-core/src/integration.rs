@@ -92,6 +92,7 @@ impl RungeKuttaTableau {
 
 /// Built-in explicit integration methods. Orders apply to sufficiently smooth, resolved differential equations.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum RungeKuttaMethod {
     /// First-order forward Euler. This matches the original integration default.
     #[default]
@@ -407,6 +408,7 @@ impl OdeEvaluation {
 
 /// Rule for requesting model auxiliary outputs at stored integration points.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum AuxiliaryOutputPolicy {
     /// Detect available outputs for multi-time requests. Single-time requests remain state-only.
     #[default]

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Convert `CommonDesignResult.reason`, `SubproblemEvidence.reason`, `FamilyDiagnostics.requested_method`, `.selected_method`, and compensation `status` and `solver_status` to enums. A family without regions now has no selected method.
+- Serialize every option and result enum with `kebab-case`. Batch tables take the same names, for example `never`.
+
 - Remove the model-work ledger: `model_work`, `ModelWorkContext`, `ModelWorkPolicy`, `WorkEvaluator`, `LeafEvaluator`, `evaluate_with_work`, and `optimize_box_with_work`.
   Evaluators are plain `DesignEvaluator` values. Budgets of designs are the only caps. Evaluators report row counts as metadata.
 - Remove `ComponentStrategyLimits`, the membership admission records, `ComponentTrimmingOptions::maximum_candidates`, and the classification-row fields of `ComponentTrimResult`.

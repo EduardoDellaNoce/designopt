@@ -202,7 +202,7 @@ pub(super) fn construct(
             )))
         }
         "gaussian_process" => super::gaussian_optimizer::construct_model(dictionary),
-        "radial_basis" => {
+        "radial-basis" => {
             let mut options = RadialBasisOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary {
@@ -211,11 +211,11 @@ pub(super) fn construct(
                         "basis" => {
                             options.basis = match value.extract::<String>()?.as_str() {
                                 "gaussian" => RadialBasis::Gaussian,
-                                "inverse_multiquadric" => RadialBasis::InverseMultiquadric,
+                                "inverse-multiquadric" => RadialBasis::InverseMultiquadric,
                                 "multiquadric" => RadialBasis::Multiquadric,
                                 "linear" => RadialBasis::Linear,
                                 "cubic" => RadialBasis::Cubic,
-                                "thin_plate_spline" => RadialBasis::ThinPlateSpline,
+                                "thin-plate-spline" => RadialBasis::ThinPlateSpline,
                                 _ => return Err(PyValueError::new_err("unknown radial basis")),
                             }
                         }
@@ -246,7 +246,7 @@ pub(super) fn construct(
             }
             Ok(NativeSurrogate::Radial(RadialBasisSurrogate::new(options)))
         }
-        "kernel_ridge" => {
+        "kernel-ridge" => {
             let mut settings = KernelRidgeOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary {
@@ -268,7 +268,7 @@ pub(super) fn construct(
             }
             Ok(NativeSurrogate::Kernel(KernelRidgeSurrogate::new(settings)))
         }
-        "support_vector_regression" => {
+        "support-vector-regression" => {
             let mut settings = SupportVectorRegressionOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary {
@@ -303,7 +303,7 @@ pub(super) fn construct(
                 settings,
             )))
         }
-        "regression_tree" => {
+        "regression-tree" => {
             let mut settings = RegressionTreeOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary {
@@ -333,7 +333,7 @@ pub(super) fn construct(
                 settings,
             )))
         }
-        "neural_network" => {
+        "neural-network" => {
             let mut settings = NeuralNetworkOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary {
@@ -363,9 +363,6 @@ pub(super) fn construct(
                         }
                         "seed" => settings.seed = checked_extract(&value)?,
                         "memory" => settings.memory = checked_extract(&value)?,
-                        "maximum_parameters" => {
-                            settings.maximum_parameters = checked_extract(&value)?
-                        }
                         "initialize_output_least_squares" => {
                             settings.initialize_output_least_squares = checked_extract(&value)?
                         }
@@ -386,8 +383,8 @@ pub(super) fn construct(
                         }
                         "connections" => {
                             settings.connections = match value.extract::<String>()?.as_str() {
-                                "feed_forward" => NeuralConnections::FeedForward,
-                                "cascade_forward" => NeuralConnections::CascadeForward,
+                                "feed-forward" => NeuralConnections::FeedForward,
+                                "cascade-forward" => NeuralConnections::CascadeForward,
                                 _ => {
                                     return Err(PyValueError::new_err(
                                         "unknown neural connections",
@@ -451,7 +448,7 @@ pub(super) fn construct(
                 settings,
             )))
         }
-        "stepwise_linear" => {
+        "stepwise-linear" => {
             let mut settings = StepwiseLinearOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary {
@@ -491,11 +488,11 @@ pub(super) fn construct(
                 settings,
             )))
         }
-        "random_feature_kernel" => Ok(NativeSurrogate::RandomFeature(Box::new(
+        "random-feature-kernel" => Ok(NativeSurrogate::RandomFeature(Box::new(
             RandomFeatureKernelSurrogate::new(random_feature_options(dictionary)?),
         ))),
         "regression_factory" => regression_factory(dictionary),
-        "ensemble_tree" => {
+        "ensemble-tree" => {
             let mut settings = EnsembleTreeOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary {
@@ -507,7 +504,7 @@ pub(super) fn construct(
                         "tree" => {
                             let dictionary = value.cast::<PyDict>()?;
                             let NativeSurrogate::Tree(tree) =
-                                construct("regression_tree", Some(dictionary))?
+                                construct("regression-tree", Some(dictionary))?
                             else {
                                 unreachable!()
                             };
@@ -564,13 +561,20 @@ fn factory_family(
 ) -> PyResult<RegressionFactoryFamily> {
     if !matches!(
         kind,
-        "regression_tree" | "ensemble_tree" | "random_feature_kernel" | "neural_network"
+        "regression-tree" | "ensemble-tree" | "random-feature-kernel" | "neural-network" | "svm"
     ) {
         return Err(PyValueError::new_err(
-            "factory family must be regression_tree, ensemble_tree, random_feature_kernel, or neural_network",
+            "factory family must be regression-tree, ensemble-tree, random-feature-kernel, neural-network, or svm",
         ));
     }
-    match construct(kind, dictionary)? {
+    // The `svm` family holds the options of support-vector regression.
+    let estimator = if kind == "svm" {
+        "support-vector-regression"
+    } else {
+        kind
+    };
+    match construct(estimator, dictionary)? {
+        NativeSurrogate::SupportVector(model) => Ok(RegressionFactoryFamily::Svm(model.options)),
         NativeSurrogate::Tree(model) => Ok(RegressionFactoryFamily::Tree(model.options)),
         NativeSurrogate::Ensemble(model) => Ok(RegressionFactoryFamily::Ensemble(model.options)),
         NativeSurrogate::RandomFeature(model) => Ok(RegressionFactoryFamily::Kernel(model.options)),
@@ -583,7 +587,7 @@ fn factory_family(
 /// Candidate dictionaries contain complete native settings for the chosen family; they are not sklearn parameter aliases.
 fn regression_factory(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<NativeSurrogate> {
     let mut settings = RegressionFactoryOptions::default();
-    let mut family = "regression_tree".to_owned();
+    let mut family = "regression-tree".to_owned();
     let mut estimator_options = None;
     let mut candidate_options = None;
     if let Some(dictionary) = dictionary {
@@ -782,15 +786,15 @@ impl PySurrogate {
             NativeSurrogate::Linear(_) => "linear",
             NativeSurrogate::Polynomial(_) => "polynomial",
             NativeSurrogate::Gaussian(_) => "gaussian_process",
-            NativeSurrogate::Radial(_) => "radial_basis",
-            NativeSurrogate::Kernel(_) => "kernel_ridge",
-            NativeSurrogate::SupportVector(_) => "support_vector_regression",
-            NativeSurrogate::Tree(_) => "regression_tree",
-            NativeSurrogate::Neural(_) => "neural_network",
+            NativeSurrogate::Radial(_) => "radial-basis",
+            NativeSurrogate::Kernel(_) => "kernel-ridge",
+            NativeSurrogate::SupportVector(_) => "support-vector-regression",
+            NativeSurrogate::Tree(_) => "regression-tree",
+            NativeSurrogate::Neural(_) => "neural-network",
             NativeSurrogate::Nonlinear(_) => "nonlinear",
-            NativeSurrogate::Stepwise(_) => "stepwise_linear",
-            NativeSurrogate::Ensemble(_) => "ensemble_tree",
-            NativeSurrogate::RandomFeature(_) => "random_feature_kernel",
+            NativeSurrogate::Stepwise(_) => "stepwise-linear",
+            NativeSurrogate::Ensemble(_) => "ensemble-tree",
+            NativeSurrogate::RandomFeature(_) => "random-feature-kernel",
             NativeSurrogate::Factory(_) => "regression_factory",
         }
     }
@@ -1264,7 +1268,7 @@ pub(super) fn evidence<'py>(
 fn parse_regression_kernel(value: &Bound<'_, PyAny>) -> PyResult<RegressionKernel> {
     match value.extract::<String>()?.as_str() {
         "linear" => Ok(RegressionKernel::Linear),
-        "radial_basis" => Ok(RegressionKernel::RadialBasis),
+        "radial-basis" => Ok(RegressionKernel::RadialBasis),
         "polynomial" => Ok(RegressionKernel::Polynomial),
         "sigmoid" => Ok(RegressionKernel::Sigmoid),
         _ => Err(PyValueError::new_err("unknown regression kernel")),

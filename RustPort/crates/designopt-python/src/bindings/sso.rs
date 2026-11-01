@@ -1,6 +1,6 @@
 //! Bind sampled box optimization with explicit candidate and termination evidence.
 
-use super::model_work::{PyNativeEvaluator, PythonScore, partial_to_python, work_policy};
+use super::evaluators::{PyNativeEvaluator, PythonScore};
 use super::regions::to_python;
 use super::{
     BooleanArray1, PyDesignBox, PyDesignEvaluation, RealArray2, RealArrayDyn, callback_failure,
@@ -10,12 +10,11 @@ use designopt_core::{
     BadScorePolicy, DeficitScoringPolicy, DesignEvaluation, DesignEvaluator, GoodScorePolicy,
     Result,
 };
-use designopt_sso::model_work::{LeafEvaluator, ModelWorkContext};
 use designopt_sso::{
     BoxIterationRecord, BoxOptimizationResult, BoxSampler, BoxSsoCallbacks, BoxSsoOptions,
     BoxTrimmer, GrowthAdaptation, LabelScorers, LeannessPolicy, OptimizationPhase,
     RandomProvenance, RequirementSpace, TrimOptions, TrimResult, TrimmingOrderMode, TrimmingPasses,
-    optimize_box_with, optimize_box_with_work, trim_box,
+    optimize_box_with, trim_box,
 };
 use ndarray::{ArrayView1, ArrayView2};
 use numpy::IntoPyArray;
@@ -537,18 +536,6 @@ pub(super) fn result_to_python<'py>(
         "has_useful_retained_evidence",
         result.has_useful_retained_evidence,
     )?;
-    item.set_item(
-        "model_work",
-        result
-            .model_work
-            .as_ref()
-            .map(|value| to_python(py, value))
-            .transpose()?,
-    )?;
-    item.set_item(
-        "partial_evaluation",
-        partial_to_python(py, &result.partial_evaluation)?,
-    )?;
     item.set_item("final_measure", result.final_measure)?;
     item.set_item("elapsed_seconds", result.elapsed_seconds)?;
     let provenance = result
@@ -696,7 +683,7 @@ impl BoxTrimmer for PythonTrimmer<'_, '_> {
 /// certify feasibility between samples. A stop reason is not a global optimum.
 /// The geometry_change callback receives copied prior/current boxes and returns finite nonnegative change.
 /// Retain that optional exploration observation with save_geometry_change; no disabled diagnostic is fabricated.
-#[pyfunction(name = "optimize_box", signature = (evaluator, initial, domain, *, options=None, seed=0, progress=None, measure=None, sampler=None, trimmer=None, growth_adaptation=None, geometry_change=None, scorers=None, ordering=None, model_work=None))]
+#[pyfunction(name = "optimize_box", signature = (evaluator, initial, domain, *, options=None, seed=0, progress=None, measure=None, sampler=None, trimmer=None, growth_adaptation=None, geometry_change=None, scorers=None, ordering=None, leanness_ordering=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Python keyword controls expose distinct model, geometry, and callback inputs."
@@ -716,7 +703,7 @@ fn py_optimize_box<'py>(
     geometry_change: Option<Bound<'py, PyAny>>,
     scorers: Option<&Bound<'py, PyDict>>,
     ordering: Option<Bound<'py, PyAny>>,
-    model_work: Option<&Bound<'py, PyDict>>,
+    leanness_ordering: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let options = sso_options(options)?;
     let errors = Rc::new(RefCell::new(None));
@@ -815,6 +802,15 @@ fn py_optimize_box<'py>(
         Ok(value) => Ok(value),
         Err(error) => callback_failure(&errors, error),
     };
+    let mut leanness_order = |scores: ArrayView1<'_, f64>| match leanness_ordering
+        .as_ref()
+        .expect("supplied leanness ordering callback")
+        .call1((scores.to_owned().into_pyarray(py),))
+        .and_then(|value| super::scalars::checked_extract::<Vec<Vec<usize>>>(&value))
+    {
+        Ok(value) => Ok(value),
+        Err(error) => callback_failure(&errors, error),
+    };
     let (mut performance_good, mut performance_bad, mut physical_good, mut physical_bad) =
         (None, None, None, None);
     if let Some(scorers) = scorers {
@@ -882,26 +878,19 @@ fn py_optimize_box<'py>(
         } else {
             None
         },
+        leanness_ordering: if leanness_ordering.is_some() {
+            Some(&mut leanness_order)
+        } else {
+            None
+        },
     };
-    let mut context = ModelWorkContext::new(work_policy(model_work)?);
     let result = if let Some(evaluator) = contextual.as_mut() {
-        optimize_box_with_work(
+        optimize_box_with(
             evaluator,
             &initial.inner,
             &domain.inner,
             &options,
             &mut rng,
-            &mut context,
-            &mut callbacks,
-        )
-    } else if model_work.is_some() {
-        optimize_box_with_work(
-            &mut LeafEvaluator::new(evaluator),
-            &initial.inner,
-            &domain.inner,
-            &options,
-            &mut rng,
-            &mut context,
             &mut callbacks,
         )
     } else {

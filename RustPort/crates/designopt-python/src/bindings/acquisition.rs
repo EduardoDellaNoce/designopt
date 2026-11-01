@@ -203,7 +203,7 @@ pub(super) fn optimization_result<'py>(
             .iter()
             .map(|value| match value {
                 AcquisitionTermination::StepTolerance => "step_tolerance",
-                AcquisitionTermination::IterationLimit => "iteration_limit",
+                AcquisitionTermination::IterationLimit => "iteration-limit",
                 AcquisitionTermination::FixedDomain => "fixed_domain",
             })
             .collect::<Vec<_>>(),

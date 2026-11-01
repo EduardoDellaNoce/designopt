@@ -16,7 +16,7 @@ pub type ObjectRef = Arc<ObjectCell>;
 pub struct ObjectCell {
     class: &'static str,
     state: Mutex<Box<dyn Any>>,
-    owner_thread: Option<ThreadId>,
+    owner_thread: ThreadId,
 }
 
 impl ObjectCell {
@@ -29,7 +29,7 @@ impl ObjectCell {
         Arc::new(Self {
             class,
             state: Mutex::new(Box::new(state)),
-            owner_thread: Some(thread::current().id()),
+            owner_thread: thread::current().id(),
         })
     }
 
@@ -39,16 +39,13 @@ impl ObjectCell {
     }
 
     /// Return the creating thread. Every initial bridge object has an owner.
-    pub fn owner_thread(&self) -> Option<ThreadId> {
+    pub fn owner_thread(&self) -> ThreadId {
         self.owner_thread
     }
 
     /// Reject use outside the creating thread without locking or accessing native state.
     pub fn check_thread(&self) -> BridgeResult<()> {
-        if self
-            .owner_thread
-            .is_some_and(|owner| owner != thread::current().id())
-        {
+        if self.owner_thread != thread::current().id() {
             return Err(BridgeError::new(
                 ErrorKind::WrongThread,
                 "object used outside its owner thread",

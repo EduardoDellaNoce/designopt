@@ -38,7 +38,7 @@ pub(super) fn population_options(
             "invalid_objective" => {
                 options.invalid_objective = match value.extract::<String>()?.as_str() {
                     "error" => InvalidObjectivePolicy::Error,
-                    "positive_infinity" => InvalidObjectivePolicy::PositiveInfinity,
+                    "positive-infinity" => InvalidObjectivePolicy::PositiveInfinity,
                     "reject" => InvalidObjectivePolicy::Reject,
                     _ => {
                         return Err(PyValueError::new_err(
@@ -50,7 +50,7 @@ pub(super) fn population_options(
             "sampling" => {
                 options.sampling = match value.extract::<String>()?.as_str() {
                     "uniform" => PopulationSampling::Uniform,
-                    "latin_hypercube" => PopulationSampling::LatinHypercube,
+                    "latin-hypercube" => PopulationSampling::LatinHypercube,
                     _ => {
                         return Err(PyValueError::new_err(
                             "sampling must be uniform or latin_hypercube",
@@ -435,7 +435,7 @@ pub(super) fn scalar_options(
                 }
                 ("differential_evolution", "crossover") => {
                     differential.crossover = match value.extract::<String>()?.as_str() {
-                        "whole_vector" => DifferentialCrossover::WholeVector,
+                        "whole-vector" => DifferentialCrossover::WholeVector,
                         "binomial" => DifferentialCrossover::Binomial,
                         _ => {
                             return Err(PyValueError::new_err(
@@ -456,8 +456,8 @@ pub(super) fn scalar_options(
                 ("particle_swarm", "coefficients") => {
                     swarm.coefficients = match value.extract::<String>()?.as_str() {
                         "fixed" => SwarmCoefficients::Fixed,
-                        "signed_uniform" => SwarmCoefficients::SignedUniform,
-                        "positive_uniform" => SwarmCoefficients::PositiveUniform,
+                        "signed-uniform" => SwarmCoefficients::SignedUniform,
+                        "positive-uniform" => SwarmCoefficients::PositiveUniform,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "coefficients must be fixed, signed_uniform, or positive_uniform",
@@ -535,7 +535,7 @@ pub(super) fn scalar_options(
                     genetic.crossover = match value.extract::<String>()?.as_str() {
                         "heuristic" => GeneticCrossover::Heuristic,
                         "arithmetic" => GeneticCrossover::Arithmetic,
-                        "variable_exchange" => GeneticCrossover::VariableExchange,
+                        "variable-exchange" => GeneticCrossover::VariableExchange,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "genetic crossover must be heuristic, arithmetic, or variable_exchange",

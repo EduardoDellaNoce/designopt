@@ -6,6 +6,7 @@ use crate::{
 };
 use designopt_point::PatternSearchOptions;
 use designopt_point::constrained::*;
+use designopt_point::gradient_methods::LocalOptions;
 use ndarray::{Array1, Array2, ArrayView1};
 use std::rc::Rc;
 value_record!(CustomInnerResult {
@@ -133,7 +134,7 @@ option_record!(SequentialOptions, "sequential" { common, move_limit, relative_mo
     move_limit_update, minimum_move_limit, initial_penalty_weight, optimality_tolerance,
     simplex_options, use_bfgs, curvature_policy, minimum_subproblem_curvature, normalize_direction,
     initial_inequality_multipliers, initial_equality_multipliers, quadratic_program_options, line_search_options });
-option_record!(MovingAsymptotesOptions, "moving-asymptotes" { common, initial_asymptote_fraction,
+option_record!(MovingAsymptotesOptions, "moving_asymptotes" { common, initial_asymptote_fraction,
     asymptote_update, asymptote_relaxation_exponent, move_limit_fraction, asymptote_distance_bounds,
     raa0, artificial_linear_cost, artificial_quadratic_cost, subproblem_tolerance, subproblem_max_iterations });
 
@@ -173,8 +174,10 @@ impl ToValue for ConstrainedInnerResult {
     /// Copy the actual inner result and tag its native method. Inner counts keep their own scope.
     fn value(&self) -> Value {
         let (method, value) = match self {
-            Self::LimitedMemoryBfgs(result) => ("limited_memory_bfgs", result.value()),
-            Self::PatternSearch(result) => ("pattern_search", result.value()),
+            Self::DifferentialEvolution(result) => ("differential-evolution", result.value()),
+            Self::QuasiNewton(result) => ("quasi-newton", result.value()),
+            Self::LimitedMemoryBfgs(result) => ("limited-memory-bfgs", result.value()),
+            Self::PatternSearch(result) => ("pattern-search", result.value()),
             Self::Custom(result) => ("custom", result.value()),
         };
         let Value::Record(mut entries) = value else {
@@ -185,12 +188,59 @@ impl ToValue for ConstrainedInnerResult {
     }
 }
 
-/// Read physical tolerance vectors. Empty absent families remain zero-length arrays.
-pub(super) fn tolerances(args: &Args) -> BridgeResult<ConstraintTolerances> {
+/// Read physical tolerance vectors. A supplied family fixes both row counts: an omitted sibling family is empty.
+/// When a host omits both families, every row takes `DEFAULT_CONSTRAINT_TOLERANCE`. Native tolerances need the
+/// row counts, so this case calls the residual callback once at `initial` before the solver starts.
+/// That one call is outside the solver's own callback counts.
+pub(super) fn tolerances(
+    args: &Args,
+    initial: ArrayView1<'_, f64>,
+    residual: &mut dyn FnMut(ArrayView1<'_, f64>) -> designopt_core::Result<ConstraintResiduals>,
+) -> BridgeResult<ConstraintTolerances> {
+    let inequality = optional::<Array1<f64>>(args, "inequality_tolerances")?;
+    let equality = optional::<Array1<f64>>(args, "equality_tolerances")?;
+    if inequality.is_none() && equality.is_none() {
+        let rows = residual(initial)?;
+        return Ok(ConstraintTolerances::default_for(
+            rows.inequality.len(),
+            rows.equality.len(),
+        ));
+    }
     Ok(ConstraintTolerances::new(
-        optional::<Array1<f64>>(args, "inequality_tolerances")?.unwrap_or_else(|| Array1::zeros(0)),
-        optional::<Array1<f64>>(args, "equality_tolerances")?.unwrap_or_else(|| Array1::zeros(0)),
+        inequality.unwrap_or_else(|| Array1::zeros(0)),
+        equality.unwrap_or_else(|| Array1::zeros(0)),
     )?)
+}
+
+/// Return the midpoint of finite bounds, rounded on integer coordinates. A population method probes residual widths here.
+pub(super) fn width_probe(
+    domain: &designopt_core::DesignBox,
+    integers: &[usize],
+) -> BridgeResult<Array1<f64>> {
+    let mut point = (domain.lower() + domain.upper()) / 2.0;
+    if point.iter().any(|value| !value.is_finite()) {
+        return Err(BridgeError::invalid(
+            "omitted constraint tolerances need finite bounds",
+        ));
+    }
+    for &index in integers {
+        if let Some(value) = point.get_mut(index) {
+            *value = value.round();
+        }
+    }
+    Ok(point)
+}
+
+/// Reject tolerances that have no constraints callback, so an unused input cannot hide a mistake.
+pub(super) fn reject_unused_tolerances(args: &Args) -> BridgeResult<()> {
+    if optional::<Array1<f64>>(args, "inequality_tolerances")?.is_some()
+        || optional::<Array1<f64>>(args, "equality_tolerances")?.is_some()
+    {
+        return Err(BridgeError::invalid(
+            "nonlinear tolerances require a constraints callback",
+        ));
+    }
+    Ok(())
 }
 
 /// Overlay named controls onto existing native defaults, retaining tightened constrained inner settings.
@@ -208,33 +258,130 @@ fn overlay<T: ToValue + FromValue>(base: &T, value: &Value) -> BridgeResult<T> {
     T::read(&Value::Record(entries))
 }
 
+/// Overlay differential-evolution controls and the base seed onto the inner defaults.
+fn differential_evolution_inner(
+    mut settings: InnerDifferentialEvolution,
+    value: &Value,
+) -> BridgeResult<InnerDifferentialEvolution> {
+    for (name, value) in Args::options(
+        value,
+        "inner differential evolution",
+        &[
+            "seed",
+            "population",
+            "mutation_factor",
+            "crossover_probability",
+            "crossover",
+        ],
+    )? {
+        match name.as_str() {
+            "seed" => settings.seed = u64::read(value)?,
+            "population" => {
+                super::population::population_options(value, &mut settings.options.population)?
+            }
+            "mutation_factor" => settings.options.mutation_factor = f64::read(value)?,
+            "crossover_probability" => settings.options.crossover_probability = f64::read(value)?,
+            "crossover" => {
+                settings.options.crossover =
+                    designopt_point::population::DifferentialCrossover::read(value)?
+            }
+            _ => unreachable!("validated differential-evolution control"),
+        }
+    }
+    Ok(settings)
+}
+
+/// Overlay local gradient controls onto the quasi-Newton inner defaults of 300 iterations and tolerance 1e-12.
+fn quasi_newton_inner(mut settings: LocalOptions, value: &Value) -> BridgeResult<LocalOptions> {
+    for (name, value) in Args::options(
+        value,
+        "inner quasi-Newton",
+        &[
+            "max_iterations",
+            "max_evaluations",
+            "objective_tolerance",
+            "gradient_tolerance",
+            "gradient_step",
+            "hessian_step",
+            "typical_x",
+            "curvature_tolerance",
+            "normalize_direction",
+            "line_search",
+            "retain_history",
+            "retain_derivatives",
+            "retain_line_search",
+            "history_stride",
+            "history_limit",
+        ],
+    )? {
+        match name.as_str() {
+            "max_iterations" => settings.max_iterations = FromValue::read(value)?,
+            "max_evaluations" => settings.max_evaluations = FromValue::read(value)?,
+            "objective_tolerance" => settings.objective_tolerance = FromValue::read(value)?,
+            "gradient_tolerance" => settings.gradient_tolerance = FromValue::read(value)?,
+            "gradient_step" => settings.gradient_step = FromValue::read(value)?,
+            "hessian_step" => settings.hessian_step = FromValue::read(value)?,
+            "typical_x" => settings.typical_x = FromValue::read(value)?,
+            "curvature_tolerance" => settings.curvature_tolerance = FromValue::read(value)?,
+            "normalize_direction" => settings.normalize_direction = FromValue::read(value)?,
+            "line_search" => settings.line_search = FromValue::read(value)?,
+            "retain_history" => settings.retain_history = FromValue::read(value)?,
+            "retain_derivatives" => settings.retain_derivatives = FromValue::read(value)?,
+            "retain_line_search" => settings.retain_line_search = FromValue::read(value)?,
+            "history_stride" => settings.history_stride = FromValue::read(value)?,
+            "history_limit" => settings.history_limit = FromValue::read(value)?,
+            _ => unreachable!("validated quasi-Newton control"),
+        }
+    }
+    Ok(settings)
+}
+
 /// Read inner solver selection before its overrides, regardless of record field order.
+/// `current` is the method default. `None` lets the native method select its own solver.
+/// Differential evolution reads `seed` from `inner_options`. Other options need a named solver.
 fn inner(
     value: &Value,
-    mut solver: ConstrainedInnerSolver,
-) -> BridgeResult<ConstrainedInnerSolver> {
-    if let Some(kind) = value.field("inner_solver")? {
-        solver = match kind.as_text()? {
-            "limited_memory_bfgs" => ConstrainedInnerSolver::default(),
-            "pattern_search" => {
+    mut solver: Option<ConstrainedInnerSolver>,
+) -> BridgeResult<Option<ConstrainedInnerSolver>> {
+    if let Some(kind) = value.field("inner_solver")?
+        && !matches!(kind, Value::None)
+    {
+        solver = Some(match kind.as_text()? {
+            "differential-evolution" => ConstrainedInnerSolver::default(),
+            "quasi-newton" => ConstrainedInnerSolver::augmented_lagrangian_default(),
+            "limited-memory-bfgs" => FeasibleStartOptions::default().inner_solver,
+            "pattern-search" => {
                 ConstrainedInnerSolver::PatternSearch(PatternSearchOptions::default())
             }
             _ => {
                 return Err(BridgeError::invalid(
-                    "inner_solver must be limited_memory_bfgs or pattern_search",
+                    "inner_solver must be differential-evolution, quasi-newton, limited-memory-bfgs, or pattern-search",
                 ));
             }
-        };
+        });
     }
     if let Some(value) = value.field("inner_options")? {
-        solver = match solver {
+        let Some(selected) = solver else {
+            return Err(BridgeError::invalid(
+                "inner_options needs a named inner_solver",
+            ));
+        };
+        solver = Some(match selected {
+            ConstrainedInnerSolver::DifferentialEvolution(settings) => {
+                ConstrainedInnerSolver::DifferentialEvolution(differential_evolution_inner(
+                    settings, value,
+                )?)
+            }
+            ConstrainedInnerSolver::QuasiNewton(settings) => {
+                ConstrainedInnerSolver::QuasiNewton(quasi_newton_inner(settings, value)?)
+            }
             ConstrainedInnerSolver::LimitedMemoryBfgs(settings) => {
                 ConstrainedInnerSolver::LimitedMemoryBfgs(overlay(&settings, value)?)
             }
             ConstrainedInnerSolver::PatternSearch(settings) => {
                 ConstrainedInnerSolver::PatternSearch(overlay(&settings, value)?)
             }
-        };
+        });
     }
     Ok(solver)
 }
@@ -408,7 +555,8 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let mut residual = |point: ArrayView1<'_, f64>| {
         callbacks.call::<ConstraintResiduals>(constraint, vec![point.value()], None)
     };
-    let mut nonlinear = NonlinearConstraints::new(&mut residual, tolerances(args)?)?;
+    let limits = tolerances(args, initial.view(), &mut residual)?;
+    let mut nonlinear = NonlinearConstraints::new(&mut residual, limits)?;
     let mut observer = |record: &ConstrainedIteration| {
         callbacks.observe(progress.expect("supplied progress"), record.value())
     };
@@ -480,10 +628,11 @@ fn feasible(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let initial = Array1::read(args.required("initial_point")?)?;
     let mut settings = FeasibleStartOptions::default();
     if let Some(value) = args.optional("options") {
-        settings.inner_solver = inner(value, settings.inner_solver)?;
+        settings.inner_solver = inner(value, Some(settings.inner_solver))?
+            .expect("the feasible-start default names a solver");
         for (name, value) in Args::options(
             value,
-            "feasible-start",
+            "feasible_start",
             &[
                 "inner_solver",
                 "inner_options",
@@ -510,7 +659,8 @@ fn feasible(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let mut residual = |point: ArrayView1<'_, f64>| {
         callbacks.call::<ConstraintResiduals>(callback, vec![point.value()], None)
     };
-    let mut nonlinear = NonlinearConstraints::new(&mut residual, tolerances(args)?)?;
+    let limits = tolerances(args, initial.view(), &mut residual)?;
+    let mut nonlinear = NonlinearConstraints::new(&mut residual, limits)?;
     let result = super::constrained_callbacks::with_callbacks(
         args.optional("callbacks"),
         &domain,

@@ -60,7 +60,7 @@ fn response(object: &ObjectRef, _: &mut CallContext) -> BridgeResult<Value> {
     object.with::<ClassificationPredicate, _>(|v| {
         Ok(match v.response {
             LearningResponseChoice::Performance => "performance",
-            LearningResponseChoice::PhysicalFeasibility => "physical_feasibility",
+            LearningResponseChoice::PhysicalFeasibility => "physical-feasibility",
         }
         .to_value())
     })

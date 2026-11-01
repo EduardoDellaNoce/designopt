@@ -128,10 +128,6 @@ impl HostCallback for Failing {
         self.calls.set(self.calls.get() + 1);
         Err(HostFailure::new("original core failure"))
     }
-    /// Affine fixtures make no thread-safety claim.
-    fn thread_safe(&self) -> bool {
-        false
-    }
 }
 struct Twice;
 impl HostCallback for Twice {
@@ -141,10 +137,6 @@ impl HostCallback for Twice {
         assert!(scope.request("model", points).is_err());
         assert!(scope.request("model", points).is_err());
         Err(HostFailure::new("secondary adapter failure"))
-    }
-    /// The adapter is synchronous and affine.
-    fn thread_safe(&self) -> bool {
-        false
     }
 }
 
@@ -193,7 +185,7 @@ fn differentiation_budget_preserves_native_termination_and_empty_axes() -> Bridg
         .value;
     assert_eq!(
         field(&result, "termination").as_text()?,
-        "evaluation_budget_exhausted"
+        "evaluation-budget-exhausted"
     );
     assert_eq!(field(&result, "evaluations").as_uint()?, 0);
     assert_eq!(field(&result, "jacobian").as_real_array()?.0, &[0, 0, 1]);
@@ -227,10 +219,6 @@ impl HostCallback for Reenter {
             )
             .map(|out| Value::Object(out.object))
             .map_err(|e| HostFailure::new(e.message))
-    }
-    /// This test uses an affine host only.
-    fn thread_safe(&self) -> bool {
-        false
     }
 }
 

@@ -266,7 +266,7 @@ impl PyWorkbookCell {
             "bool" => CellValue::Bool(checked_extract(required()?)?),
             "text" => CellValue::Text(required()?.extract()?),
             "error" => CellValue::Error(required()?.extract()?),
-            "date_time" => CellValue::DateTime(required()?.extract()?),
+            "date-time" => CellValue::DateTime(required()?.extract()?),
             _ => return Err(PyValueError::new_err("unknown workbook cell kind")),
         };
         Ok(Self { inner })
@@ -280,7 +280,7 @@ impl PyWorkbookCell {
             CellValue::Text(_) => "text",
             CellValue::Bool(_) => "bool",
             CellValue::Error(_) => "error",
-            CellValue::DateTime(_) => "date_time",
+            CellValue::DateTime(_) => "date-time",
         }
     }
     /// Return the immutable scalar cell payload, or None for a missing cell.

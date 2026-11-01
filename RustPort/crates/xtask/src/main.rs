@@ -840,10 +840,11 @@ impl Runner {
                 .iter()
                 .filter(|target| target.kind.iter().any(|kind| kind == "bin"))
             {
+                // A binary with required features does not build without them.
                 commands.push((
                     target.name.as_str(),
                     vec!["run", "--bin", &target.name],
-                    &[],
+                    &target.required_features,
                 ));
             }
         }

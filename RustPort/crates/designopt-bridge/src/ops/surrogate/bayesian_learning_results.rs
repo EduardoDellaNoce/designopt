@@ -10,7 +10,7 @@ pub(super) fn bayesian_options_result(options: &BayesianWorkflowOptions) -> Brid
     result.set_item(
         "nonconvergence",
         match options.nonconvergence {
-            SamplingNonconvergence::UseCandidate => "use_candidate",
+            SamplingNonconvergence::UseCandidate => "use-candidate",
             SamplingNonconvergence::Error => "error",
         },
     )?;

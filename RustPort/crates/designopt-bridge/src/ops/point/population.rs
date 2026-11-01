@@ -9,11 +9,11 @@ use ndarray::{Array1, Array2, ArrayView1};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
-named_enum!(InvalidObjectivePolicy { "error" => Error, "positive_infinity" => PositiveInfinity, "reject" => Reject });
-named_enum!(PopulationSampling { "uniform" => Uniform, "latin_hypercube" => LatinHypercube });
-named_enum!(DifferentialCrossover { "whole_vector" => WholeVector, "binomial" => Binomial });
-named_enum!(SwarmCoefficients { "fixed" => Fixed, "signed_uniform" => SignedUniform, "positive_uniform" => PositiveUniform });
-named_enum!(GeneticCrossover { "heuristic" => Heuristic, "arithmetic" => Arithmetic, "variable_exchange" => VariableExchange });
+named_enum!(InvalidObjectivePolicy { "error" => Error, "positive-infinity" => PositiveInfinity, "reject" => Reject });
+named_enum!(PopulationSampling { "uniform" => Uniform, "latin-hypercube" => LatinHypercube });
+named_enum!(DifferentialCrossover { "whole-vector" => WholeVector, "binomial" => Binomial });
+named_enum!(SwarmCoefficients { "fixed" => Fixed, "signed-uniform" => SignedUniform, "positive-uniform" => PositiveUniform });
+named_enum!(GeneticCrossover { "heuristic" => Heuristic, "arithmetic" => Arithmetic, "variable-exchange" => VariableExchange });
 option_record!(PopulationHistoryOptions, "population history" { retain, stride, limit, populations, algorithm_details });
 
 impl FromValue for EvaluationLedger {

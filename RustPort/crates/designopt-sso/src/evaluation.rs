@@ -7,11 +7,11 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_point::PointBounds;
 use designopt_point::constrained::{
     ConstrainedOptimizationResult, ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
     SequentialOptions, sequential_quadratic_programming,
 };
+use designopt_point::{OptimizationStatus, PointBounds};
 use std::{cell::RefCell, cmp::Ordering, time::Instant};
 
 use crate::LabelScorers;
@@ -46,6 +46,7 @@ fn validate_evaluation_rows(evaluation: &DesignEvaluation, rows: usize) -> Resul
 
 /// Physical evidence policy for rows that the uncertainty decision does not select.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum PhysicalFidelityPolicy {
     /// Keep low-fidelity physical deficits for unselected rows, as the Python package does. This is the default.
     /// Only selected rows and rejected rows reach high fidelity, so the low model saves detailed-model rows.
@@ -243,6 +244,7 @@ impl<L: DesignEvaluator, H: DesignEvaluator, D: FidelityDecision> DesignEvaluato
 
 /// Calibration evidence attached to one score band's uncertainty decision.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum CalibrationEvidence {
     /// No explicit calibration statement. An absent interval disables this group.
     #[default]
@@ -430,6 +432,7 @@ impl FidelityDecision for ScoreThresholdDecision {
 
 /// Policy when no training row satisfies a predicted response group's requirements.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum EmptyPredictionRangePolicy {
     /// Report missing trusted evidence as an input error.
     #[default]
@@ -440,6 +443,7 @@ pub enum EmptyPredictionRangePolicy {
 
 /// Explicit design-domain trust for predictions. A training box is empirical evidence, not an accuracy certificate.
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum PredictionRange {
     /// Trust predictions at all finite design coordinates. This is an explicit extrapolation policy.
     Unrestricted,
@@ -1098,6 +1102,7 @@ impl CompensationScoring {
 
 /// Ordinary search stopping signals. None certifies a local or global minimum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum CompensationSearchTermination {
     /// Every B-space coordinate was fixed by equal bounds, so no solver ran.
     FixedCoordinates,
@@ -1187,13 +1192,23 @@ pub trait CompensationOptimizer {
     }
 }
 
+/// Write the stable name of a point status. The point crate owns the status type and its names.
+fn serialize_optimization_status<S: serde::Serializer>(
+    status: &OptimizationStatus,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.serialize_str(status.as_str())
+}
+
 /// Actual native constrained stopping evidence, separate from the compensation adapter's selected actual deficits.
 #[derive(Debug, Clone, Serialize)]
 pub struct CompensationSolverEvidence {
     /// Qualified native result status. It does not certify a global optimum or infeasibility.
-    pub status: String,
+    #[serde(serialize_with = "serialize_optimization_status")]
+    pub status: OptimizationStatus,
     /// Original algorithm status before final physical evidence qualification.
-    pub solver_status: String,
+    #[serde(serialize_with = "serialize_optimization_status")]
+    pub solver_status: OptimizationStatus,
     /// Whether the native solver's physical first-order checks passed.
     pub converged: bool,
     /// Final physical feasibility verdict under the supplied zero tolerances; None means required evidence is unavailable.
@@ -1414,8 +1429,8 @@ impl CompensationOptimizer for SequentialCompensationOptimizer {
         self.last_result
             .as_ref()
             .map(|result| CompensationSolverEvidence {
-                status: result.status.as_str().into(),
-                solver_status: result.solver_status.as_str().into(),
+                status: result.status,
+                solver_status: result.solver_status,
                 converged: result.converged,
                 feasible: result.feasible,
                 final_checked: result.final_checked,
@@ -1451,6 +1466,7 @@ where
 
 /// A-space traversal policy. Greedy paths can improve nearby warm starts without proving smooth compensation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum CompensationPathPolicy {
     /// Visit rows in their original input order.
     InputOrder,
@@ -1498,6 +1514,7 @@ pub struct CompensationRetention {
 /// Select examined compensation evidence after validity and physical-feasibility checks.
 /// The default preserves performance ranking among infeasible witnesses. Neither policy proves infeasibility.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum CompensationSelectionPolicy {
     /// Prefer lower performance scores after validity and physical feasibility, including among infeasible candidates.
     #[default]
@@ -1509,6 +1526,7 @@ pub enum CompensationSelectionPolicy {
 
 /// Shared-core distance preparation for path and nearby-start comparisons.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum CompensationDistancePolicy {
     /// Use supplied metric parameters without estimating new scales or covariance.
     Supplied(DistanceMetric),
@@ -1641,6 +1659,7 @@ impl Default for CompensationOptions {
 
 /// State of each requested compensation row, independent of optional copied arrays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum CompensationRowStatus {
     /// The call stopped before trying this A-space row.
     NotProcessed,
@@ -1652,7 +1671,7 @@ pub enum CompensationRowStatus {
 
 /// Reason why the search of one A-space row stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 pub enum CompensationRowTermination {
     /// An evaluated start was a valid design, and `do_not_optimize_if_initial_is_valid` skipped refinement.
     ValidStart,

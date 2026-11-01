@@ -31,8 +31,8 @@ end
     frame = reshape(copy(reinterpret(Float64, bits)), 2, 2)
     evidence = (
         schema="designopt.error-details/1",
-        work_limit=nothing,
-        model_work=(total_rows=0,),
+        unavailable_field=nothing,
+        measured_rows=(total_rows=0,),
         partial_evaluation=[(performance_deficit=frame, physical_feasibility_deficit=zeros(2, 0))],
         case_id="calibration-case",
         geometry_status=nothing,
@@ -43,7 +43,7 @@ end
     @test error isa DesignOptError
     @test error.message == "native evaluation failed"
     @test error.details.schema == evidence.schema
-    @test error.details.work_limit === nothing
+    @test error.details.unavailable_field === nothing
     @test error.details.case_id == "calibration-case"
     @test error.details.geometry_status === nothing
     @test error.details.region_operation === nothing
@@ -71,13 +71,13 @@ end
             throw(original)
         end
         leaf = call("NativeEvaluator.leaf", forbidden)
-        capped = nothing
+        mechanism = nothing
         copied = nothing
         try
-            capped = call("NativeEvaluator.multi_fidelity", leaf, leaf, forbidden;
-                model_work=(maximum_rows=0,))
+            mechanism = new_object(:TrussModel, [0.0 0.0; 1.0 0.0], [(0, 1)], 1.0, 1.0,
+                [0.0 0.0; 0.0 1.0], [0.0 0.0; NaN NaN])
             failure = try
-                call_method(capped, "__call__", reshape([0.5], 1, 1))
+                call(:analyze_truss, mechanism)
                 nothing
             catch error
                 error
@@ -86,22 +86,8 @@ end
             @test calls[] == 0
             copied = last_error_details()
             @test copied.schema == "designopt.error-details/1"
-            @test copied.model_work.total_rows == 0
-            @test copied.work_limit.maximum_rows == 0
-            @test copied.work_limit.requested_rows == 1
-            @test copied.work_limit.operation_depth == 1
-            @test isempty(copied.partial_evaluation)
-            mutable_copy = last_error_details()
-            push!(mutable_copy.partial_evaluation, nothing)
-            @test isempty(last_error_details().partial_evaluation)
-            @test isempty(failure.details.partial_evaluation)
-
-            # A normal work-limit result is not converted into a thrown binding failure.
-            ordinary = call_method(leaf, "evaluate", reshape([0.5], 1, 1);
-                model_work=(maximum_rows=0,))
-            @test ordinary.termination == "work_limit"
-            @test last_error_details() === nothing
-            @test calls[] == 0
+            @test copied.truss_rejection === true
+            @test failure.details.truss_rejection === true
 
             host_failure = try
                 call_method(leaf, "evaluate", reshape([0.5], 1, 1))
@@ -125,11 +111,11 @@ end
             @test unavailable.details === nothing
             @test last_error_details() === nothing
         finally
-            capped === nothing || close(capped)
+            mechanism === nothing || close(mechanism)
             close(leaf)
             drain_releases!()
         end
         @test copied.schema == "designopt.error-details/1"
-        @test copied.work_limit.requested_rows == 1
+        @test copied.truss_rejection === true
     end
 end

@@ -68,9 +68,9 @@ pub(super) fn run_options_result<'py>(
 /// Name the native scientific termination without treating budget exhaustion as convergence.
 pub(super) fn stop_reason(value: LearningStopReason) -> &'static str {
     match value {
-        LearningStopReason::IterationsCompleted => "iterations_completed",
-        LearningStopReason::EvaluationBudget => "evaluation_budget",
-        LearningStopReason::NoNovelDesigns => "no_novel_designs",
+        LearningStopReason::IterationsCompleted => "iterations-completed",
+        LearningStopReason::EvaluationBudget => "evaluation-budget",
+        LearningStopReason::NoNovelDesigns => "no-novel-designs",
     }
 }
 
@@ -220,12 +220,12 @@ fn train_active<'py>(
                 continue;
             }
             let applies = match name.as_str() {
-                "candidate_count" | "retain_candidates" => strategy != "bayesian_uncertainty",
-                "exploration_factor" => matches!(strategy, "limit" | "top_down"),
-                "region" => matches!(strategy, "uncertainty" | "distance" | "top_down"),
-                "limit_count" => strategy == "top_down",
+                "candidate_count" | "retain_candidates" => strategy != "bayesian-uncertainty",
+                "exploration_factor" => matches!(strategy, "limit" | "top-down"),
+                "region" => matches!(strategy, "uncertainty" | "distance" | "top-down"),
+                "limit_count" => strategy == "top-down",
                 "starts_per_output" | "optimizer" | "use_nonconverged_candidates" => {
-                    strategy == "bayesian_uncertainty"
+                    strategy == "bayesian-uncertainty"
                 }
                 _ => true,
             };
@@ -266,7 +266,7 @@ fn train_active<'py>(
             "initial_measures requires initial_designs",
         ));
     }
-    if limits.is_some() && !matches!(strategy, "limit" | "top_down") {
+    if limits.is_some() && !matches!(strategy, "limit" | "top-down") {
         return Err(PyValueError::new_err(
             "limits require limit or top_down strategy",
         ));
@@ -298,7 +298,7 @@ fn train_active<'py>(
             candidate_count,
             retain_candidates,
         }),
-        "top_down" => Box::new(TopDownCandidateStrategy {
+        "top-down" => Box::new(TopDownCandidateStrategy {
             limit: LimitCandidateStrategy {
                 limits: limits
                     .ok_or_else(|| PyValueError::new_err("top_down strategy requires limits"))?
@@ -316,7 +316,7 @@ fn train_active<'py>(
             },
             limit_count,
         }),
-        "bayesian_uncertainty" => Box::new(bayesian),
+        "bayesian-uncertainty" => Box::new(bayesian),
         "custom" => {
             let callback = acquisition
                 .ok_or_else(|| PyValueError::new_err("custom strategy requires acquisition"))?;

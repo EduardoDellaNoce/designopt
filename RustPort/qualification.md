@@ -45,7 +45,7 @@ An existing result directory is an error. Earlier evidence remains intact.
 ```
 
 `all` runs behavior tests, static checks, and package qualification in separate groups.
-The behavior group runs current native Cargo binary targets with a headless runtime policy.
+The behavior group runs current native Cargo binary targets with a headless runtime policy, each with its metadata-declared required features.
 It passes no program arguments. A manual runtime policy requires an explicit runtime invocation.
 Cargo metadata supplies binary targets. No tutorial or application list requires maintenance.
 Use it after the current workspace reaches a coherent checkpoint.
@@ -188,14 +188,14 @@ Every foreign command validates declared dependencies from current Cargo metadat
 The C API may depend only on the current safe bridge package.
 It must declare that bridge as a normal, nonoptional workspace path dependency.
 The bridge may declare these dependencies:
-`designopt-core`, `designopt-point`, `designopt-sso`, `designopt-regions`, `designopt-surrogate`,
+`designopt-core`, `designopt-point`, `designopt-sso`, `designopt-regions`, `designopt-surrogate`, `designopt-truss`,
 `ndarray`, `nalgebra`, `rand`, `rand_chacha`, `serde`, and `serde_json`.
 DesignOpt dependencies must reference their current workspace paths.
 These are architectural dependency choices. They are not an operation inventory.
 
 Checks inspect aliases, optional dependencies, development dependencies, build dependencies, and target-specific dependencies.
 Inactive declared edges also participate. Target conditions are not evaluated.
-The reachable workspace graph must exclude Python, GUI, truss, plotting, X-Ray, and application dependencies.
+The reachable workspace graph must exclude Python, GUI, plotting, X-Ray, and application dependencies.
 Known Python and GUI dependency names cannot hide behind aliases.
 `designopt-io` remains permitted through numerical packages. Direct bridge access remains forbidden.
 This check does not resolve or audit transitive registry dependencies.

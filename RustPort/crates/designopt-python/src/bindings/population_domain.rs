@@ -7,7 +7,7 @@ use super::{
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_point::constrained::{ConstraintTolerances, NonlinearConstraints};
 use designopt_point::population::*;
-use ndarray::{Array1, ArrayView1, ArrayView2};
+use ndarray::{ArrayView1, ArrayView2};
 use numpy::IntoPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -30,8 +30,8 @@ fn feasibility_options(
                 }
                 "integer_projection" => {
                     options.integer_projection = match value.extract::<String>()?.as_str() {
-                        "ties_to_even" => IntegerProjection::TiesToEven,
-                        "ties_away_from_zero" => IntegerProjection::TiesAwayFromZero,
+                        "ties-to-even" => IntegerProjection::TiesToEven,
+                        "ties-away-from-zero" => IntegerProjection::TiesAwayFromZero,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "integer_projection must be ties_to_even or ties_away_from_zero",
@@ -41,9 +41,9 @@ fn feasibility_options(
                 }
                 "violation_measure" => {
                     options.violation_measure = match value.extract::<String>()?.as_str() {
-                        "maximum_excess" => PopulationViolationMeasure::MaximumExcess,
-                        "euclidean_excess" => PopulationViolationMeasure::EuclideanExcess,
-                        "sum_excess" => PopulationViolationMeasure::SumExcess,
+                        "maximum-excess" => PopulationViolationMeasure::MaximumExcess,
+                        "euclidean-excess" => PopulationViolationMeasure::EuclideanExcess,
+                        "sum-excess" => PopulationViolationMeasure::SumExcess,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "violation_measure must be maximum_excess, euclidean_excess, or sum_excess",
@@ -53,8 +53,8 @@ fn feasibility_options(
                 }
                 "infeasible_spread" => {
                     options.infeasible_spread = match value.extract::<String>()?.as_str() {
-                        "continue_search" => InfeasibleSpreadPolicy::ContinueSearch,
-                        "stop_with_evidence" => InfeasibleSpreadPolicy::StopWithEvidence,
+                        "continue-search" => InfeasibleSpreadPolicy::ContinueSearch,
+                        "stop-with-evidence" => InfeasibleSpreadPolicy::StopWithEvidence,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "infeasible_spread must be continue_search or stop_with_evidence",
@@ -238,16 +238,16 @@ fn domain_to_python<'py>(
     item.set_item(
         "violation_measure",
         match violation_measure {
-            PopulationViolationMeasure::MaximumExcess => "maximum_excess",
-            PopulationViolationMeasure::EuclideanExcess => "euclidean_excess",
-            PopulationViolationMeasure::SumExcess => "sum_excess",
+            PopulationViolationMeasure::MaximumExcess => "maximum-excess",
+            PopulationViolationMeasure::EuclideanExcess => "euclidean-excess",
+            PopulationViolationMeasure::SumExcess => "sum-excess",
         },
     )?;
     item.set_item(
         "integer_projection",
         match integer_projection {
-            IntegerProjection::TiesToEven => "ties_to_even",
-            IntegerProjection::TiesAwayFromZero => "ties_away_from_zero",
+            IntegerProjection::TiesToEven => "ties-to-even",
+            IntegerProjection::TiesAwayFromZero => "ties-away-from-zero",
         },
     )?;
     Ok(())
@@ -439,7 +439,7 @@ fn optimize_population_domain<'py>(
     }
     if method != "brute_force_sampling" && direct.is_some() {
         return Err(PyValueError::new_err(
-            "direct controls require method=brute_force_sampling",
+            "direct controls require method=brute-force-sampling",
         ));
     }
     if constraints.is_none() && (inequality_tolerances.is_some() || equality_tolerances.is_some()) {
@@ -567,28 +567,26 @@ fn optimize_population_domain<'py>(
             Err(error) => callback_failure(&errors, error),
         }
     };
+    let integer_variables = integer_variables.unwrap_or_default();
     let mut nonlinear = if constraints.is_some() {
-        Some(
-            NonlinearConstraints::new(
-                &mut residuals,
-                ConstraintTolerances::new(
-                    inequality_tolerances
-                        .map(|array| array.0)
-                        .unwrap_or_else(|| Array1::zeros(0)),
-                    equality_tolerances
-                        .map(|array| array.0)
-                        .unwrap_or_else(|| Array1::zeros(0)),
-                )
-                .map_err(native_error)?,
-            )
-            .map_err(native_error)?,
-        )
+        let probe = super::constrained::width_probe(&bounds.inner, &integer_variables)?;
+        let tolerances = super::constrained::tolerances_or_default(
+            inequality_tolerances,
+            equality_tolerances,
+            probe.view(),
+            &mut residuals,
+        );
+        if let Some(error) = errors.borrow_mut().take() {
+            return Err(error);
+        }
+        let tolerances = tolerances.map_err(native_error)?;
+        Some(NonlinearConstraints::new(&mut residuals, tolerances).map_err(native_error)?)
     } else {
         None
     };
     let mut problem = PopulationProblem::new(&mut scalar, &bounds.inner);
     problem.constraints = nonlinear.as_mut();
-    problem.integer_variables = integer_variables.unwrap_or_default();
+    problem.integer_variables = integer_variables;
     let mut sampler = |bounds: &DesignBox, count: usize, rng: &mut dyn RngCore| {
         let result = sampling
             .as_ref()
@@ -1037,28 +1035,26 @@ fn pareto_search_domain<'py>(
             Err(error) => callback_failure(&errors, error),
         }
     };
+    let integer_variables = integer_variables.unwrap_or_default();
     let mut nonlinear = if constraints.is_some() {
-        Some(
-            NonlinearConstraints::new(
-                &mut residuals,
-                ConstraintTolerances::new(
-                    inequality_tolerances
-                        .map(|array| array.0)
-                        .unwrap_or_else(|| Array1::zeros(0)),
-                    equality_tolerances
-                        .map(|array| array.0)
-                        .unwrap_or_else(|| Array1::zeros(0)),
-                )
-                .map_err(native_error)?,
-            )
-            .map_err(native_error)?,
-        )
+        let probe = super::constrained::width_probe(&bounds.inner, &integer_variables)?;
+        let tolerances = super::constrained::tolerances_or_default(
+            inequality_tolerances,
+            equality_tolerances,
+            probe.view(),
+            &mut residuals,
+        );
+        if let Some(error) = errors.borrow_mut().take() {
+            return Err(error);
+        }
+        let tolerances = tolerances.map_err(native_error)?;
+        Some(NonlinearConstraints::new(&mut residuals, tolerances).map_err(native_error)?)
     } else {
         None
     };
     let mut problem = ParetoProblem::new(&mut vector, &bounds.inner);
     problem.constraints = nonlinear.as_mut();
-    problem.integer_variables = integer_variables.unwrap_or_default();
+    problem.integer_variables = integer_variables;
     problem.violation_ties = ties;
     let mut sampler = |bounds: &DesignBox, count: usize, rng: &mut dyn RngCore| {
         let result = sampling

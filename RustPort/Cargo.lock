@@ -486,6 +486,7 @@ dependencies = [
  "designopt-regions",
  "designopt-sso",
  "designopt-surrogate",
+ "designopt-truss",
  "nalgebra",
  "ndarray",
  "rand",

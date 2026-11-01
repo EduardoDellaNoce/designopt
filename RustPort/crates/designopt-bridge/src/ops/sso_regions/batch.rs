@@ -3,10 +3,10 @@
 //! The initial bridge scope excludes table IO. Every included batch executes native algorithms.
 
 use super::components::{layout, prepared_regions};
-use super::evidence::to_value;
-use super::model_work::Evaluator;
+use super::evaluators::Evaluator;
 use super::regions::regions_value;
 use super::shared::*;
+use crate::ops::evidence::to_value;
 use crate::*;
 use designopt_sso::batch::*;
 use designopt_sso::{BoxSsoOptions, components::ComponentSsoOptions};

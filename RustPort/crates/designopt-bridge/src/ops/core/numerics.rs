@@ -63,22 +63,18 @@ pub(super) fn integration_options(value: Option<&Value>) -> BridgeResult<Integra
     for (key, v) in options(
         value,
         "integration",
-        &[
-            "method",
-            "tableau",
-            "retain_stage_history",
-        ],
+        &["method", "tableau", "retain_stage_history"],
     )? {
         match key.as_str() {
             "method" => {
                 o.method = match v.as_text()? {
-                    "forward_euler" => RungeKuttaMethod::ForwardEuler,
+                    "forward-euler" => RungeKuttaMethod::ForwardEuler,
                     "heun" => RungeKuttaMethod::Heun,
                     "midpoint" => RungeKuttaMethod::Midpoint,
-                    "third_order" => RungeKuttaMethod::ThirdOrder,
-                    "fourth_order" => RungeKuttaMethod::FourthOrder,
-                    "three_eighths" => RungeKuttaMethod::ThreeEighths,
-                    "dormand_prince5" => RungeKuttaMethod::DormandPrince5,
+                    "third-order" => RungeKuttaMethod::ThirdOrder,
+                    "fourth-order" => RungeKuttaMethod::FourthOrder,
+                    "three-eighths" => RungeKuttaMethod::ThreeEighths,
+                    "dormand-prince5" => RungeKuttaMethod::DormandPrince5,
                     _ => return Err(BridgeError::invalid("unknown Runge-Kutta method")),
                 }
             }

@@ -21,6 +21,7 @@ pub type BoxRegionCriterion<'callback> =
 
 /// Construction used for each complete batch before optional region rejection.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum BoxSamplingMethod {
     /// Independent uniform coordinates in the finite box.
     #[default]

@@ -25,7 +25,7 @@ pub(super) fn metric_from_python(options: Option<&Bound<'_, PyDict>>) -> PyResul
             match key.extract::<String>()?.as_str() {
                 "metric" => {}
                 "power" => power = checked_extract(&value)?,
-                "variance" if metric == "standardized_euclidean" => {
+                "variance" if metric == "standardized-euclidean" => {
                     variance = if value.is_none() {
                         None
                     } else {
@@ -55,7 +55,7 @@ pub(super) fn metric_from_python(options: Option<&Bound<'_, PyDict>>) -> PyResul
     }
     Ok(match metric.as_str() {
         "euclidean" => DistanceMetric::Euclidean,
-        "squared_euclidean" => DistanceMetric::SquaredEuclidean,
+        "squared-euclidean" => DistanceMetric::SquaredEuclidean,
         "manhattan" => DistanceMetric::Manhattan,
         "chebyshev" => DistanceMetric::Chebyshev,
         "cosine" => DistanceMetric::Cosine,
@@ -63,7 +63,7 @@ pub(super) fn metric_from_python(options: Option<&Bound<'_, PyDict>>) -> PyResul
         "minkowski" => DistanceMetric::Minkowski {
             power: power.ok_or_else(|| PyValueError::new_err("minkowski requires power"))?,
         },
-        "standardized_euclidean" => DistanceMetric::StandardizedEuclidean {
+        "standardized-euclidean" => DistanceMetric::StandardizedEuclidean {
             variance: variance
                 .ok_or_else(|| PyValueError::new_err("standardized_euclidean requires variance"))?,
         },
@@ -82,7 +82,7 @@ pub(super) fn metric_to_python<'py>(
     let result = PyDict::new(py);
     let name = match metric {
         DistanceMetric::Euclidean => "euclidean",
-        DistanceMetric::SquaredEuclidean => "squared_euclidean",
+        DistanceMetric::SquaredEuclidean => "squared-euclidean",
         DistanceMetric::Manhattan => "manhattan",
         DistanceMetric::Chebyshev => "chebyshev",
         DistanceMetric::Cosine => "cosine",
@@ -93,7 +93,7 @@ pub(super) fn metric_to_python<'py>(
         }
         DistanceMetric::StandardizedEuclidean { variance } => {
             result.set_item("variance", variance.to_owned().into_pyarray(py))?;
-            "standardized_euclidean"
+            "standardized-euclidean"
         }
         DistanceMetric::Mahalanobis { inverse_covariance } => {
             result.set_item(
@@ -132,7 +132,7 @@ impl PyPreparedDistance {
     fn from_population(samples: RealArray2, metric: &str) -> PyResult<Self> {
         let metric = match metric {
             "mahalanobis" => StatisticalDistance::Mahalanobis,
-            "standardized_euclidean" => StatisticalDistance::StandardizedEuclidean,
+            "standardized-euclidean" => StatisticalDistance::StandardizedEuclidean,
             _ => {
                 return Err(PyValueError::new_err(
                     "pooled metric must be mahalanobis or standardized_euclidean",

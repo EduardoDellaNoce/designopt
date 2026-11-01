@@ -91,6 +91,7 @@ impl NeuralNetworkOptions {
 
 /// The numerical stopping condition of neural training.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum NeuralTrainingTermination {
     GradientTolerance,
     LossTolerance,

@@ -49,9 +49,6 @@ pub trait HostCallback {
     /// Call with positional arguments in a Value::List and the active probe scope.
     /// Return a typed value or the host failure. None is an explicit Value::None.
     fn call(&self, args: &Value, scope: &mut CallScope<'_>) -> Result<Value, HostFailure>;
-
-    /// Report host capability only. The initial bridge keeps every callback owner-thread-affine.
-    fn thread_safe(&self) -> bool;
 }
 
 /// Shared callback ownership. This Arc does not make a host callable Send or Sync.
@@ -241,11 +238,6 @@ impl CallbackCell {
     /// Return the callback's creating thread for foreign-handle metadata.
     pub fn owner_thread(&self) -> ThreadId {
         self.owner_thread
-    }
-
-    /// Return the host's declared capability. It does not relax initial affinity.
-    pub fn thread_safe(&self) -> bool {
-        self.host.thread_safe()
     }
 
     /// Reject use from another thread before accessing the host callable.

@@ -1,5 +1,4 @@
 # Native surrogate behavior through the generic Julia wrapper.
-# Private source only. Root includes this file from the package test runner.
 using Test
 using DesignOptRust
 

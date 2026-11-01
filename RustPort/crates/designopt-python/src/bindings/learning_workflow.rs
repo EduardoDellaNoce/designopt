@@ -57,8 +57,8 @@ pub(super) fn workflow_options_from(
                 }
                 "fit_policy" => {
                     options.fit_policy = match value.extract::<String>()?.as_str() {
-                        "fresh_fit" => LearningFitPolicy::FreshFit,
-                        "append_update" => LearningFitPolicy::AppendUpdate,
+                        "fresh-fit" => LearningFitPolicy::FreshFit,
+                        "append-update" => LearningFitPolicy::AppendUpdate,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "fit_policy must be fresh_fit or append_update",
@@ -68,8 +68,8 @@ pub(super) fn workflow_options_from(
                 }
                 "batch_policy" => {
                     options.batch_policy = match value.extract::<String>()?.as_str() {
-                        "configured_batch" => LearningBatchPolicy::ConfiguredBatch,
-                        "all_proposals" => LearningBatchPolicy::AllProposals,
+                        "configured-batch" => LearningBatchPolicy::ConfiguredBatch,
+                        "all-proposals" => LearningBatchPolicy::AllProposals,
                         _ => {
                             return Err(PyValueError::new_err(
                                 "batch_policy must be configured_batch or all_proposals",
@@ -88,10 +88,10 @@ pub(super) fn workflow_options_from(
                         match name.as_str() {
                             "mode" => {
                                 options.snapshot.mode = match value.extract::<String>()?.as_str() {
-                                    "metrics_only" => LearningSnapshotMode::MetricsOnly,
+                                    "metrics-only" => LearningSnapshotMode::MetricsOnly,
                                     "parameters" => LearningSnapshotMode::Parameters,
                                     "checkpoints" => LearningSnapshotMode::Checkpoints,
-                                    "full_models" => LearningSnapshotMode::FullModels,
+                                    "full-models" => LearningSnapshotMode::FullModels,
                                     _ => {
                                         return Err(PyValueError::new_err(
                                             "snapshot mode must be metrics_only, parameters, checkpoints, or full_models",
@@ -132,15 +132,15 @@ pub(super) fn options_result<'py>(
     result.set_item(
         "fit_policy",
         match options.fit_policy {
-            LearningFitPolicy::FreshFit => "fresh_fit",
-            LearningFitPolicy::AppendUpdate => "append_update",
+            LearningFitPolicy::FreshFit => "fresh-fit",
+            LearningFitPolicy::AppendUpdate => "append-update",
         },
     )?;
     result.set_item(
         "batch_policy",
         match options.batch_policy {
-            LearningBatchPolicy::ConfiguredBatch => "configured_batch",
-            LearningBatchPolicy::AllProposals => "all_proposals",
+            LearningBatchPolicy::ConfiguredBatch => "configured-batch",
+            LearningBatchPolicy::AllProposals => "all-proposals",
         },
     )?;
     result.set_item("retain_empty_rounds", options.retain_empty_rounds)?;
@@ -153,10 +153,10 @@ pub(super) fn options_result<'py>(
     snapshot.set_item(
         "mode",
         match options.snapshot.mode {
-            LearningSnapshotMode::MetricsOnly => "metrics_only",
+            LearningSnapshotMode::MetricsOnly => "metrics-only",
             LearningSnapshotMode::Parameters => "parameters",
             LearningSnapshotMode::Checkpoints => "checkpoints",
-            LearningSnapshotMode::FullModels => "full_models",
+            LearningSnapshotMode::FullModels => "full-models",
         },
     )?;
     snapshot.set_item("cadence", options.snapshot.cadence)?;
@@ -171,7 +171,7 @@ pub(super) fn options_result<'py>(
 fn learning_workflow_defaults<'py>(py: Python<'py>, profile: &str) -> PyResult<Bound<'py, PyDict>> {
     let options = match profile {
         "default" => LearningWorkflowOptions::default(),
-        "top_down" => LearningWorkflowOptions::top_down(),
+        "top-down" => LearningWorkflowOptions::top_down(),
         _ => return Err(PyValueError::new_err("profile must be default or top_down")),
     };
     options_result(py, &options)
@@ -270,11 +270,11 @@ pub(super) fn workflow_selection<'py>(
             let result = PyDict::new(py);
             let (kind, details) = match evidence {
                 LearningSamplingEvidence::TwoRay(value) => (
-                    "two_ray",
+                    "two-ray",
                     super::surrogate_sampling::line_diagnostics(py, value)?,
                 ),
                 LearningSamplingEvidence::RegionalPool(value) => (
-                    "regional_pool",
+                    "regional-pool",
                     super::surrogate_sampling::pool_diagnostics(py, value)?,
                 ),
                 LearningSamplingEvidence::Optimal(value) => (
@@ -523,7 +523,7 @@ pub(super) fn strategy_options(
                     options.individual_limit_cadence = if let Ok(name) = value.extract::<String>() {
                         match name.as_str() {
                             "disabled" => IndividualLimitCadence::Disabled,
-                            "combined_only" => IndividualLimitCadence::CombinedOnly,
+                            "combined-only" => IndividualLimitCadence::CombinedOnly,
                             _ => {
                                 return Err(PyValueError::new_err(
                                     "individual_limit_cadence must be disabled, combined_only, or a positive integer",

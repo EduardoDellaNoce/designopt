@@ -32,9 +32,9 @@ Configured batching applies `run.batch_size`; all-proposal batching evaluates ev
 The native default profile uses fresh fits, configured batching, and independent full-model snapshots.
 The snapshot defaults are cadence one and final retention.
 Basic fresh fits retain raw refit rows; Bayesian/top-down append routes retain accepted model rows.
-The `top_down` profile uses append updates, all proposals, and retained empty requested rounds.
+The `top-down` profile uses append updates, all proposals, and retained empty requested rounds.
 It continues after an empty requested round by default. Basic, Bayesian, and classifier profiles stop there.
-Call `learning_workflow_defaults(profile="top_down")` and pass the resulting dictionary to select this profile explicitly.
+Call `learning_workflow_defaults(profile="top-down")` and pass the resulting dictionary to select this profile explicitly.
 
 Snapshots describe the fitted model before each selected round's physical evaluation and update.
 Parameters use copied numeric arrays. Checkpoints and full models require independent fitted state.
@@ -75,19 +75,19 @@ These declarations use existing `LearningRunOptions`, `EffectiveLearningRunOptio
 
 ```python
 class LearningSnapshotOptions(TypedDict, total=False):
-    mode: Literal['metrics_only', 'parameters', 'checkpoints', 'full_models']
+    mode: Literal['metrics-only', 'parameters', 'checkpoints', 'full-models']
     cadence: int
     retain_final: bool
 
 class EffectiveLearningSnapshotOptions(TypedDict):
-    mode: Literal['metrics_only', 'parameters', 'checkpoints', 'full_models']
+    mode: Literal['metrics-only', 'parameters', 'checkpoints', 'full-models']
     cadence: int
     retain_final: bool
 
 class LearningWorkflowOptions(TypedDict, total=False):
     run: LearningRunOptions
-    fit_policy: Literal['fresh_fit', 'append_update']
-    batch_policy: Literal['configured_batch', 'all_proposals']
+    fit_policy: Literal['fresh-fit', 'append-update']
+    batch_policy: Literal['configured-batch', 'all-proposals']
     snapshot: LearningSnapshotOptions
     retain_empty_rounds: bool
     stop_without_progress: bool
@@ -95,8 +95,8 @@ class LearningWorkflowOptions(TypedDict, total=False):
 
 class EffectiveLearningWorkflowOptions(TypedDict):
     run: EffectiveLearningRunOptions
-    fit_policy: Literal['fresh_fit', 'append_update']
-    batch_policy: Literal['configured_batch', 'all_proposals']
+    fit_policy: Literal['fresh-fit', 'append-update']
+    batch_policy: Literal['configured-batch', 'all-proposals']
     snapshot: EffectiveLearningSnapshotOptions
     retain_empty_rounds: bool
     stop_without_progress: bool
@@ -106,7 +106,7 @@ class LearningWorkflowStrategyOptions(TypedDict, total=False):
     candidate_count: int | None
     retain_candidates: bool
     region: PredictedRegion | None
-    individual_limit_cadence: Literal['disabled', 'combined_only'] | int
+    individual_limit_cadence: Literal['disabled', 'combined-only'] | int
     exploration_cadence: int | None
     exploration_factor: float
 
@@ -176,7 +176,7 @@ class LearningWorkflowCallbacks(TypedDict, total=False):
     model_snapshotter: Callable[[Surrogate | CallbackSurrogate], Surrogate | CallbackSurrogate] | None
     trace_sink: Callable[[LearningWorkflowIteration], None] | None
 
-def learning_workflow_defaults(profile: Literal['default', 'top_down']='default') -> EffectiveLearningWorkflowOptions:
+def learning_workflow_defaults(profile: Literal['default', 'top-down']='default') -> EffectiveLearningWorkflowOptions:
     ...
 
 def train_learning_workflow(model: Surrogate | CallbackSurrogate, evaluate: Callable[[FloatArray], ArrayLike], bounds: DesignBox, *, initialization: Literal['sample', 'designs', 'observations', 'model']='sample', initial_designs: ArrayLike | None=None, initial_measures: ArrayLike | None=None, initial_region: DesignBox | None=None, strategy: Literal['uncertainty', 'distance', 'scheduled_top_down']='uncertainty', limits: ResponseLimits | None=None, options: LearningWorkflowOptions | EffectiveLearningWorkflowOptions | None=None, strategy_options: LearningWorkflowStrategyOptions | None=None, callbacks: LearningWorkflowCallbacks | None=None, limit_selector: ScheduledSelector | None=None, exploration_selector: ScheduledSelector | None=None, seed: int=0) -> LearningWorkflowResult:
@@ -298,7 +298,7 @@ class RandomFeatureOutputDiagnostics(TypedDict):
     objective_history: list[float] | None
 
 class RandomFeatureKernelDiagnostics(TypedDict):
-    kind: Literal['random_feature_kernel']
+    kind: Literal['random-feature-kernel']
     accepted_rows: int
     discarded_rows: int
     positive_weight_rows: int
@@ -311,7 +311,7 @@ class RandomFeatureKernelDiagnostics(TypedDict):
 RegressionFactoryEstimatorOptions: TypeAlias = RegressionTreeOptions | EnsembleTreeOptions | RandomFeatureKernelOptions | NeuralNetworkOptions
 
 class RegressionFactoryOptions(TypedDict, total=False):
-    family: Literal['regression_tree', 'ensemble_tree', 'random_feature_kernel', 'neural_network']
+    family: Literal['regression-tree', 'ensemble-tree', 'random-feature-kernel', 'neural-network', 'svm']
     search: Literal['auto', 'none']
     estimator_options: RegressionFactoryEstimatorOptions
     candidates: Sequence[RegressionFactoryEstimatorOptions]
@@ -400,10 +400,10 @@ It returns a strict native `Prediction`; unknown uncertainty remains `None`.
 
 Native filtering, weighted row association, cross-validation, validation plans, model selection, custom loss,
 updates, and learning loops continue through the existing native traits.
-Cross-validation `sample_weights` weight diagnostics by default.
-Set `fit_with_sample_weights=True` to also send aligned training weights to estimator fit adapters.
-This independent opt-in applies to `cross_validate` options and model-selection `options.validation`.
-With the flag disabled, fit adapters receive `None`, even when scoring uses supplied weights.
+Cross-validation `diagnostic_weights` weight the fold and overall metrics only.
+`training_weights` send aligned fitting weights to estimator fit adapters.
+These independent options apply to `cross_validate` options and model-selection `options.validation`.
+Without `training_weights`, fit adapters receive `None`, even when scoring uses diagnostic weights.
 An explicit fit adapter must apply supplied fitting weights or raise an unsupported-weight error.
 The bridge forwards the vector; it cannot verify an arbitrary estimator's internal use of those values.
 The existing validation routes use one vector for scoring and optional fitting.
@@ -730,13 +730,13 @@ All lifecycle hooks remain available, including independent model snapshots and 
 class BayesianWorkflowOptions(TypedDict, total=False):
     starts_per_output: int
     optimizer: AcquisitionOptimizerOptions
-    nonconvergence: Literal['use_candidate', 'error']
+    nonconvergence: Literal['use-candidate', 'error']
     retain_diagnostics: bool
 
 class EffectiveBayesianWorkflowOptions(TypedDict):
     starts_per_output: int
     optimizer: EffectiveAcquisitionOptimizerOptions
-    nonconvergence: Literal['use_candidate', 'error']
+    nonconvergence: Literal['use-candidate', 'error']
     retain_diagnostics: bool
 
 class BayesianOptimizationReport(TypedDict, total=False):
@@ -858,7 +858,7 @@ No native objective object or borrowed callback escapes to Python.
 The native driver checks finite parameter dimensions, counts actual queries, and recomputes accepted likelihood candidates.
 Numerical covariance rejection may produce positive infinity from an objective query.
 Provider-reported objectives must be finite when supplied.
-Converged finite candidates can win. `line_search_stopped` requires independently verified strict improvement over its start.
+Converged finite candidates can win. `line-search-stopped` requires independently verified strict improvement over its start.
 Other nonconverged candidates cannot win. Missing reports remain unavailable.
 Configured fit-failure policy controls complete reduced-family recovery.
 Original optimizer or covariance exceptions propagate directly and preserve their Python instance and traceback.
@@ -916,7 +916,7 @@ class GaussianCovarianceProblem(TypedDict):
     step_tolerance: float
 
 class GaussianCovarianceSolution(TypedDict, total=False):
-    status: Required[Literal['converged', 'line_search_stopped', 'nonconverged']]
+    status: Required[Literal['converged', 'line-search-stopped', 'nonconverged']]
     log_parameters: ArrayLike | None
     reported_objective: float | None
     reported_objective_calls: int | None
@@ -924,7 +924,7 @@ class GaussianCovarianceSolution(TypedDict, total=False):
     message: str | None
 
 class EffectiveGaussianCovarianceSolution(TypedDict):
-    status: Literal['converged', 'line_search_stopped', 'nonconverged']
+    status: Literal['converged', 'line-search-stopped', 'nonconverged']
     log_parameters: FloatArray | None
     reported_objective: float | None
     reported_objective_calls: int | None
@@ -974,9 +974,9 @@ Held-out indices must cover every accepted observation exactly once across the c
 Training sets need not be complements. Native selection preserves their literal order and contents.
 The plan is immutable. Its `folds` property returns fresh dictionaries and index lists.
 
-`select_model_with_policy` accepts this plan and an optional custom loss without changing `select_model`.
+`select_model` accepts this plan as `options["plan"]` and an optional custom loss.
 The plan cannot accompany `validation.partition` and must match the accepted observation count.
-All candidates reuse the same plan. Native fit budgets include every attempted candidate-fold fit and the final all-data fit.
+All candidates reuse the same plan. `model_fits` counts every attempted candidate-fold fit and the final all-data fit.
 Complete held-out predictions are reconstructed in accepted input order before custom scoring.
 The loss receives copied finite truth and prediction matrices in original response units.
 It returns one finite strict real scalar to minimize. Boolean, complex, and nonscalar loss responses are rejected.
@@ -1007,7 +1007,7 @@ class ValidationPlan:
 
 ModelSelectionLoss: TypeAlias = Callable[[FloatArray, FloatArray], float]
 
-def select_model_with_policy(candidates: Sequence[tuple[str, Surrogate | CallbackSurrogate]], samples: ArrayLike, measures: ArrayLike, *, options: ModelSelectionOptions | None=None, plan: ValidationPlan | None=None, loss: ModelSelectionLoss | None=None) -> ModelSelectionResult:
+def select_model(candidates: Sequence[tuple[str, Surrogate | CallbackSurrogate]], samples: ArrayLike, measures: ArrayLike, *, options: ModelSelectionOptions | None=None, loss: ModelSelectionLoss | None=None) -> ModelSelectionResult:
     ...
 ```
 
@@ -1015,7 +1015,7 @@ Shared release-note addition: expose explicit native held-out validation plans a
 Preserve literal training sets, accepted-row prediction alignment, exact attempted fit counts, and original callback errors.
 
 `Surrogate.kind` accepts the families listed by the current `SurrogateKind` alias below.
-Cascade-forward uses `neural_network` with `connections="cascade_forward"` and omitted L2 defaults to zero.
+Cascade-forward uses `neural-network` with `connections="cascade-forward"` and omitted L2 defaults to zero.
 All existing `Surrogate` methods remain available. `fit` and `update` return None.
 Finite paired training rows are retained. A failed fit preserves the prior successful native state.
 Only Gaussian processes provide predictive standard deviations. Other families return None.
@@ -1028,9 +1028,9 @@ Interactions require their main effects. Positive-weight rows and numerical rank
 Selected terms, names, coefficients, fit counts, and optional p-value history replace removed feature-count/CV interfaces.
 
 ```python
-SurrogateKind: TypeAlias = Literal['linear', 'polynomial', 'gaussian_process', 'radial_basis', 'kernel_ridge', 'support_vector_regression', 'regression_tree', 'ensemble_tree', 'neural_network', 'nonlinear', 'stepwise_linear', 'random_feature_kernel', 'regression_factory']
+SurrogateKind: TypeAlias = Literal['linear', 'polynomial', 'gaussian_process', 'radial-basis', 'kernel-ridge', 'support-vector-regression', 'regression-tree', 'ensemble-tree', 'neural-network', 'nonlinear', 'stepwise-linear', 'random-feature-kernel', 'regression_factory']
 
-RegressionKernel: TypeAlias = Literal['linear', 'radial_basis', 'polynomial', 'sigmoid']
+RegressionKernel: TypeAlias = Literal['linear', 'radial-basis', 'polynomial', 'sigmoid']
 
 GaussianCovariance: TypeAlias = Callable[[FloatArray, FloatArray, FloatArray], ArrayLike]
 
@@ -1078,7 +1078,7 @@ class EnsembleTreeOptions(TypedDict, total=False):
 class NeuralNetworkOptions(TypedDict, total=False):
     hidden_layer_sizes: list[int]
     activation: Literal['tanh', 'logistic', 'relu', 'identity']
-    connections: Literal['feed_forward', 'cascade_forward']
+    connections: Literal['feed-forward', 'cascade-forward']
     standardize_inputs: bool
     standardize_outputs: bool
     l2_regularization: float
@@ -1088,7 +1088,6 @@ class NeuralNetworkOptions(TypedDict, total=False):
     initial_weight_scale: float
     seed: int
     memory: int
-    maximum_parameters: int
     initialize_output_least_squares: bool
     allow_nonconvergence: bool
     retain_history: bool
@@ -1114,15 +1113,15 @@ class StepwiseLinearOptions(TypedDict, total=False):
 SurrogateOptions: TypeAlias = 'LinearSurrogateOptions | PolynomialSurrogateOptions | GaussianProcessOptions | RadialBasisOptions | KernelRidgeOptions | SupportVectorRegressionOptions | RegressionTreeOptions | EnsembleTreeOptions | NeuralNetworkOptions | NonlinearOptions | StepwiseLinearOptions | RandomFeatureKernelOptions | RegressionFactoryOptions'
 
 class KernelRidgeFitDiagnostics(TypedDict):
-    kind: Literal['kernel_ridge']
+    kind: Literal['kernel-ridge']
     numerical_rank: int
 
 class TreeFitDiagnostics(TypedDict):
-    kind: Literal['regression_tree']
+    kind: Literal['regression-tree']
     node_counts: list[int]
 
 class EnsembleFitDiagnostics(TypedDict):
-    kind: Literal['ensemble_tree']
+    kind: Literal['ensemble-tree']
     trees_per_output: int
 
 class SupportVectorOutputDiagnostics(TypedDict):
@@ -1135,7 +1134,7 @@ class SupportVectorOutputDiagnostics(TypedDict):
     improvement_history: list[float] | None
 
 class SupportVectorFitDiagnostics(TypedDict):
-    kind: Literal['support_vector_regression']
+    kind: Literal['support-vector-regression']
     outputs: list[SupportVectorOutputDiagnostics]
 
 class NeuralTrainingStep(TypedDict):
@@ -1145,7 +1144,7 @@ class NeuralTrainingStep(TypedDict):
     step_length: float
 
 class NeuralFitDiagnostics(TypedDict):
-    kind: Literal['neural_network']
+    kind: Literal['neural-network']
     converged: bool
     termination: Literal['GradientTolerance', 'LossTolerance', 'IterationLimit']
     iterations: int
@@ -1185,7 +1184,7 @@ class StepwiseOutputDiagnostics(TypedDict):
     history: list[StepwiseTrial] | None
 
 class StepwiseFitDiagnostics(TypedDict):
-    kind: Literal['stepwise_linear']
+    kind: Literal['stepwise-linear']
     accepted_rows: int
     discarded_rows: int
     least_squares_fits: int
@@ -1207,7 +1206,7 @@ class GaussianProvenance(TypedDict):
     configured: GaussianProcessProvenance
     fitted: list[GaussianProcessProvenance] | None
 
-GaussianHyperparameterTermination: TypeAlias = Literal['fixed', 'step_tolerance', 'iteration_limit', 'numerical_failure', 'optimizer_converged', 'optimizer_nonconvergence']
+GaussianHyperparameterTermination: TypeAlias = Literal['fixed', 'step_tolerance', 'iteration-limit', 'numerical_failure', 'optimizer_converged', 'optimizer_nonconvergence']
 
 class GaussianProcessFitDiagnostics(TypedDict):
     kind: Literal['gaussian_process']
@@ -1341,7 +1340,7 @@ class AcquisitionOptimizationResult(TypedDict):
     designs: FloatArray
     acquisition: FloatArray
     converged: bool
-    terminations: list[Literal['step_tolerance', 'iteration_limit', 'fixed_domain']]
+    terminations: list[Literal['step_tolerance', 'iteration-limit', 'fixed_domain']]
     predictor_rows: int
     optimizer_iterations: int
     objective_history: list[list[float]] | None
@@ -1430,8 +1429,8 @@ class CrossValidationOptions(TypedDict, total=False):
     partition: list[int] | None
     shuffle: bool
     seed: int
-    sample_weights: ArrayLike | None
-    fit_with_sample_weights: bool
+    training_weights: ArrayLike | None
+    diagnostic_weights: ArrayLike | None
     retain_folds: bool
 
 class CrossValidationFold(TypedDict):
@@ -1456,7 +1455,6 @@ class CrossValidationResult(TypedDict):
 class ModelSelectionOptions(TypedDict, total=False):
     validation: CrossValidationOptions
     output_weights: ArrayLike | None
-    maximum_model_fits: int
 
 class ModelSelectionScore(TypedDict):
     name: str
@@ -1514,7 +1512,7 @@ ResponseEvaluator: TypeAlias = Callable[[FloatArray], ArrayLike]
 
 LearningAcquisition: TypeAlias = 'Callable[[Prediction, FloatArray], ArrayLike]'
 
-LearningStrategy: TypeAlias = Literal['uncertainty', 'distance', 'limit', 'top_down', 'bayesian_uncertainty', 'custom']
+LearningStrategy: TypeAlias = Literal['uncertainty', 'distance', 'limit', 'top-down', 'bayesian-uncertainty', 'custom']
 
 LearningStopReason: TypeAlias = Literal['iterations_completed', 'evaluation_budget', 'no_novel_designs']
 
@@ -1648,7 +1646,7 @@ Rank endpoints round half away from zero. Region-width validation precedes model
 Conversion and scoring options reuse the public native deficit policies.
 
 ```python
-UncertaintyValidationStatus: TypeAlias = Literal['observed_errors', 'no_errors_observed']
+UncertaintyValidationStatus: TypeAlias = Literal['observed-errors', 'no_errors_observed']
 
 class FrozenConversionPolicy(TypedDict):
     lower_limit: FloatArray | None
@@ -1733,7 +1731,7 @@ RayDirectionSampler: TypeAlias = Callable[[int, int], ArrayLike]
 DesignBoxSampler: TypeAlias = 'Callable[[DesignBox, int], ArrayLike]'
 
 class SamplingDistanceOptions(TypedDict, total=False):
-    metric: Literal['euclidean', 'squared_euclidean', 'manhattan', 'chebyshev', 'cosine', 'correlation', 'minkowski', 'standardized_euclidean', 'mahalanobis']
+    metric: Literal['euclidean', 'squared-euclidean', 'manhattan', 'chebyshev', 'cosine', 'correlation', 'minkowski', 'standardized-euclidean', 'mahalanobis']
     power: float
     variance: ArrayLike
     inverse_covariance: ArrayLike
@@ -1882,7 +1880,7 @@ class OptimalSamplingOptions(TypedDict, total=False):
     trial_count: int
     exploration_factor: float
     optimizer: AcquisitionOptimizerOptions
-    nonconvergence: Literal['use_candidate', 'error']
+    nonconvergence: Literal['use-candidate', 'error']
     retain_candidates: bool
 
 class EffectiveAcquisitionOptimizerOptions(TypedDict):
@@ -1895,7 +1893,7 @@ class EffectiveOptimalSamplingOptions(TypedDict):
     trial_count: int
     exploration_factor: float
     optimizer: EffectiveAcquisitionOptimizerOptions
-    nonconvergence: Literal['use_candidate', 'error']
+    nonconvergence: Literal['use-candidate', 'error']
     retain_candidates: bool
 
 class SamplingOptimizationIteration(TypedDict):

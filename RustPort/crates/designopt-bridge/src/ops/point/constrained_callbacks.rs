@@ -378,10 +378,6 @@ impl HostCallback for MmaFunction {
         })();
         result.map_err(|error| HostFailure::new(error.message))
     }
-    /// Report owner-thread execution. No callback is sent to a worker thread.
-    fn thread_safe(&self) -> bool {
-        false
-    }
 }
 
 /// Invoke opaque native callback Values through the frozen scope-request ABI.

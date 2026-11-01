@@ -1,5 +1,4 @@
 // Native surrogate behavior through the generic C++17 wrapper.
-// Private source only. Root runs this executable after integration.
 #include <designopt/designopt.hpp>
 #include <cassert>
 #include <cmath>

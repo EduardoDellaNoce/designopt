@@ -100,7 +100,7 @@ class CoreContinuationBehavior(unittest.TestCase):
             return OdeEvaluation([1.0], state)
 
         result = integrate_ode_runge_kutta_with_outputs(model, [0.0, 1.0, 2.0], [0.0],
-            options={"method": "forward_euler"}, output_policy="required")
+            options={"method": "forward-euler"}, output_policy="required")
         np.testing.assert_allclose(result["states"], [[0.0], [1.0], [2.0]])
         outputs = result["outputs"]
         assert outputs is not None

@@ -184,7 +184,7 @@ fn detailed_error() -> BridgeError {
                 "schema".into(),
                 PlainValue::Text(ERROR_DETAILS_SCHEMA.into()),
             ),
-            ("work_limit".into(), PlainValue::None),
+            ("unavailable_field".into(), PlainValue::None),
             ("case_id".into(), PlainValue::UInt(u64::MAX)),
             (
                 "sample".into(),
@@ -220,7 +220,7 @@ fn typed_error_details_are_owned_pure_copies_and_preserve_real_bits() {
     drop(error);
     let value = copy_value(details.0).unwrap();
     assert!(matches!(
-        value.field("work_limit").unwrap(),
+        value.field("unavailable_field").unwrap(),
         Some(Value::None)
     ));
     assert!(matches!(
@@ -593,7 +593,7 @@ fn callback_scope_failure_keeps_plain_details_in_the_first_failure_latch() {
     };
     let value = Value::from(*details);
     assert!(matches!(
-        value.field("work_limit").unwrap(),
+        value.field("unavailable_field").unwrap(),
         Some(Value::None)
     ));
     assert!(latch.first().unwrap().details.is_some());

@@ -1,7 +1,7 @@
 //! Owned request/reply adapters for native lazy component rankings and whole trimming strategies.
 //!
 //! No diagnostic or control handle crosses a callback boundary. A generator requests each lazy
-//! observation explicitly. Native code owns geometry, work limits, validation, and selection.
+//! observation explicitly. Native code owns geometry, validation, and selection.
 
 use super::components::{
     PyComponentLayout, region_values, regions_to_python, trim_to_python, trimming_options,
@@ -358,7 +358,6 @@ impl ComponentWholeTrimmer for PythonWholeTrimmer<'_, '_> {
         let setup = (|| -> PyResult<_> {
             let owned_controls = PyDict::new(py);
             owned_controls.set_item("options", to_python(py, controls.options())?)?;
-            owned_controls.set_item("limits", to_python(py, controls.limits())?)?;
             self.callback.call1((
                 request_to_python(py, request)?,
                 owned_controls,
@@ -409,35 +408,10 @@ impl ComponentWholeTrimmer for PythonWholeTrimmer<'_, '_> {
     }
 }
 
-/// Parse additional operation-wide caps with strict integer controls and native None defaults.
-pub(super) fn strategy_limits(
-    value: Option<&Bound<'_, PyDict>>,
-) -> PyResult<ComponentStrategyLimits> {
-    let mut limits = ComponentStrategyLimits::default();
-    if let Some(value) = value {
-        for (key, value) in value {
-            match key.extract::<String>()?.as_str() {
-                "maximum_geometry_queries" => {
-                    limits.maximum_geometry_queries = checked_extract(&value)?
-                }
-                "maximum_membership_evaluations" => {
-                    limits.maximum_membership_evaluations = checked_extract(&value)?
-                }
-                name => {
-                    return Err(PyValueError::new_err(format!(
-                        "unknown component strategy limit: {name}"
-                    )));
-                }
-            }
-        }
-    }
-    Ok(limits)
-}
-
 /// Trim finite prepared full-design evidence using independent lazy rankers or a whole algorithm.
 /// Original Boolean labels stay authoritative. Native validation retains protected rows and proves whole-set containment.
 /// Return optional qualified trimming/current measures and separate actual native versus optional external work.
-#[pyfunction(name = "trim_components_with_strategies", signature = (regions, layout, samples, acceptable, useful, scores, *, protected=None, options=None, seed=0, ordering=None, trimmer=None, cut_ranker=None, component_ranker=None, pass_ranker=None, limits=None))]
+#[pyfunction(name = "trim_components_with_strategies", signature = (regions, layout, samples, acceptable, useful, scores, *, protected=None, options=None, seed=0, ordering=None, trimmer=None, cut_ranker=None, component_ranker=None, pass_ranker=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Prepared evidence and distinct strategy choices have separate documented roles."
@@ -458,7 +432,6 @@ fn py_trim_components_with_strategies<'py>(
     cut_ranker: Option<Bound<'py, PyAny>>,
     component_ranker: Option<Bound<'py, PyAny>>,
     pass_ranker: Option<Bound<'py, PyAny>>,
-    limits: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let regions = region_values(regions)?;
     let options = trimming_options(options)?;
@@ -517,7 +490,6 @@ fn py_trim_components_with_strategies<'py>(
                 .as_ref()
                 .map(|_| &mut pass as &mut ComponentPassRanker<'_>),
         },
-        limits: strategy_limits(limits)?,
     };
     let result = trim_components_with_strategies(
         ComponentTrimmingInput {

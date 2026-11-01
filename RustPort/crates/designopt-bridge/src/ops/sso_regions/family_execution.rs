@@ -3,9 +3,9 @@
 //! Solver callbacks request evaluate with a raw sample-major real matrix.
 //! Native work admission and final qualification stay authoritative.
 
-use super::evidence::to_value;
 use super::family::assignment;
 use super::shared::*;
+use crate::ops::evidence::to_value;
 use crate::*;
 use designopt_sso::family::*;
 use ndarray::ArrayView1;

@@ -76,17 +76,31 @@ pub struct SubproblemEvidence {
     /// Check of the supplied or prepared start.
     pub incumbent: Option<SubproblemCheck>,
     /// Group-preparation or ordinary stop explanation, when no pair of checks ran.
-    pub reason: Option<String>,
+    pub reason: Option<SubproblemStopReason>,
+}
+
+/// Why a family subproblem has no complete pair of checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SubproblemStopReason {
+    /// The caller cancelled the family search.
+    Cancelled,
+    /// The evaluation budget ended the family search.
+    EvaluationBudget,
+    /// A group of this assignment is certified infeasible.
+    CertifiedInfeasibleGroup,
+    /// The search found no design for a group. This does not prove infeasibility.
+    SearchMissGroup,
 }
 
 impl SubproblemEvidence {
     /// Describe an unavailable solve without inventing a checked design or residual.
-    pub fn unavailable(reason: impl Into<String>) -> Self {
+    pub fn unavailable(reason: SubproblemStopReason) -> Self {
         Self {
             source: CheckSource::None,
             candidate: None,
             incumbent: None,
-            reason: Some(reason.into()),
+            reason: Some(reason),
         }
     }
 }
@@ -476,8 +490,8 @@ pub(super) fn solve_subproblem<R: Rng>(
         ));
     }
     let mut evidence = SubproblemEvidence::unavailable(match stop.get() {
-        FamilyTermination::Cancelled => "cancelled",
-        _ => "evaluation-budget",
+        FamilyTermination::Cancelled => SubproblemStopReason::Cancelled,
+        _ => SubproblemStopReason::EvaluationBudget,
     });
     if stop.get() == FamilyTermination::Complete {
         let incumbent = match admit() {
@@ -502,8 +516,8 @@ pub(super) fn solve_subproblem<R: Rng>(
             candidate,
             reason: match stop.get() {
                 FamilyTermination::Complete => None,
-                FamilyTermination::Cancelled => Some("cancelled".into()),
-                _ => Some("evaluation-budget".into()),
+                FamilyTermination::Cancelled => Some(SubproblemStopReason::Cancelled),
+                _ => Some(SubproblemStopReason::EvaluationBudget),
             },
         };
         if evidence

@@ -118,7 +118,7 @@ class NativeWorkflowBehavior(unittest.TestCase):
         self.assertEqual(result["n_iterations"], 1)
         self.assertEqual(result["evaluated_rows"], 8)
         self.assertEqual(result["evaluation_batches"], 1)
-        self.assertEqual(result["termination_reason"], "iteration_limit")
+        self.assertEqual(result["termination_reason"], "iteration-limit")
         self.assertIsNotNone(result["random_provenance"])
         provenance = result["random_provenance"]
         assert provenance is not None

@@ -2,7 +2,7 @@
 
 use super::constrained::PyConstraintResiduals;
 use super::{RealArray1, RealArray2, callback_failure, counts_to_python, native_error};
-use designopt_point::constrained::{ConstraintTolerances, NonlinearConstraints};
+use designopt_point::constrained::NonlinearConstraints;
 use designopt_point::least_squares::*;
 use designopt_point::nelder_mead::*;
 use designopt_point::trust_region::*;
@@ -10,7 +10,7 @@ use designopt_point::{
     Gradient, Objective, ObjectiveGradient,
     differentiation::{Hessian, ObjectiveHessian},
 };
-use ndarray::{Array1, ArrayView1};
+use ndarray::ArrayView1;
 use numpy::IntoPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -330,18 +330,7 @@ fn py_nelder_mead<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let bounds = super::extract_point_bounds(bounds)?;
     let options = simplex_options(options)?;
-    let tolerances = ConstraintTolerances::new(
-        inequality_tolerances
-            .map(|array| array.0)
-            .unwrap_or_else(|| Array1::zeros(0)),
-        equality_tolerances
-            .map(|array| array.0)
-            .unwrap_or_else(|| Array1::zeros(0)),
-    )
-    .map_err(native_error)?;
-    if constraints.is_none()
-        && (!tolerances.inequality.is_empty() || !tolerances.equality.is_empty())
-    {
+    if constraints.is_none() && (inequality_tolerances.is_some() || equality_tolerances.is_some()) {
         return Err(PyValueError::new_err(
             "nonlinear tolerances require a constraints callback",
         ));
@@ -370,6 +359,16 @@ fn py_nelder_mead<'py>(
         }
     };
     let mut native_constraints = if constraints.is_some() {
+        let tolerances = super::constrained::tolerances_or_default(
+            inequality_tolerances,
+            equality_tolerances,
+            initial_point.as_array(),
+            &mut residuals,
+        );
+        if let Some(error) = errors.borrow_mut().take() {
+            return Err(error);
+        }
+        let tolerances = tolerances.map_err(native_error)?;
         Some(NonlinearConstraints::new(&mut residuals, tolerances).map_err(native_error)?)
     } else {
         None

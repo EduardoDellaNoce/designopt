@@ -10,6 +10,7 @@ use crate::{DesignOptError, Result};
 
 /// Whether a mutable callback receives the complete sample matrix or one design vector at a time.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum SampleEvaluationMode {
     /// Call once with a two-dimensional sample-major matrix, including for an empty batch.
     #[default]

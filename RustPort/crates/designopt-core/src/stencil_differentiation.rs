@@ -15,6 +15,7 @@ use crate::{
 
 /// Base-step selection before optional scaling by the coordinate magnitude.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum StencilStepSize {
     /// Infer a Jacobian step from stencil moments. Use 1e-4 for Hessians.
     #[default]

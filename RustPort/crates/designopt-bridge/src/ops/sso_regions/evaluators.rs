@@ -1,46 +1,29 @@
-//! Native model_work options and operation handlers.
+//! Native evaluator factories, their option parsers, and prediction ranges.
+//!
+//! Evaluators report their row counts as diagnostics. Only logical design budgets stop a run.
 
-use super::evidence::to_value;
 use super::shared::*;
+use crate::ops::evidence::to_value;
 use crate::*;
 use designopt_core::{
     DeficitConversionPolicy, DeficitScore, DesignEvaluation, DesignEvaluator, DistanceMetric,
     StatisticalDistance,
 };
 use designopt_sso::evaluation::*;
-use designopt_sso::model_work::*;
 use ndarray::{Array1, ArrayView1, ArrayView2};
-
-/// Read work_policy inputs with strict typed values and unchanged native defaults.
-pub(super) fn work_policy(dictionary: Option<&Value>) -> BridgeResult<ModelWorkPolicy> {
-    let mut policy = ModelWorkPolicy::default();
-    if let Some(dictionary) = dictionary {
-        for (key, value) in dictionary.as_record()? {
-            match key.as_str() {
-                "maximum_rows" => policy.maximum_rows = read(value)?,
-                name => {
-                    return Err(BridgeError::invalid(format!(
-                        "unknown model-work option: {name}"
-                    )));
-                }
-            }
-        }
-    }
-    Ok(policy)
-}
 
 /// Read path_policy inputs with strict typed values and unchanged native defaults.
 fn path_policy(value: &Value) -> BridgeResult<CompensationPathPolicy> {
-    if value.as_text().is_ok_and(|value| value == "input_order") {
+    if value.as_text().is_ok_and(|value| value == "input-order") {
         return Ok(CompensationPathPolicy::InputOrder);
     }
     let dictionary = value;
     if dictionary.as_record()?.len() != 1 {
-        return Err(BridgeError::invalid("path needs exactly nearest_neighbor"));
+        return Err(BridgeError::invalid("path needs exactly nearest-neighbor"));
     }
     let value = dictionary
-        .field("nearest_neighbor")?
-        .ok_or_else(|| BridgeError::invalid("path needs input_order or nearest_neighbor"))?;
+        .field("nearest-neighbor")?
+        .ok_or_else(|| BridgeError::invalid("path needs input-order or nearest-neighbor"))?;
     let dictionary = value;
     let (mut starts, mut maximum_starts, mut normalize) = (Some(1), 256, true);
     for (key, value) in dictionary.as_record()? {
@@ -99,28 +82,6 @@ fn compensation_scoring(dictionary: Option<&Value>) -> BridgeResult<Compensation
     Ok(options)
 }
 
-/// Read compensation_search inputs with strict typed values and unchanged native defaults.
-fn compensation_search(dictionary: Option<&Value>) -> BridgeResult<CompensationSearchOptions> {
-    let mut options = CompensationSearchOptions::default();
-    if let Some(dictionary) = dictionary {
-        for (key, value) in dictionary.as_record()? {
-            match key.as_str() {
-                "initial_step_fraction" => options.initial_step_fraction = read(value)?,
-                "contraction" => options.contraction = read(value)?,
-                "minimum_step_fraction" => options.minimum_step_fraction = read(value)?,
-                "maximum_sweeps" => options.maximum_sweeps = read(value)?,
-                "stop_when_satisfied" => options.stop_when_satisfied = read(value)?,
-                name => {
-                    return Err(BridgeError::invalid(format!(
-                        "unknown compensation_search option: {name}"
-                    )));
-                }
-            }
-        }
-    }
-    Ok(options)
-}
-
 /// Read compensation_retention inputs with strict typed values and unchanged native defaults.
 fn compensation_retention(dictionary: Option<&Value>) -> BridgeResult<CompensationRetention> {
     let mut options = CompensationRetention::default();
@@ -130,7 +91,6 @@ fn compensation_retention(dictionary: Option<&Value>) -> BridgeResult<Compensati
                 "path" => options.path = read(value)?,
                 "designs" => options.designs = read(value)?,
                 "scores" => options.scores = read(value)?,
-                "initial_counts" => options.initial_counts = read(value)?,
                 "searches" => options.searches = read(value)?,
                 "evaluations" => options.evaluations = read(value)?,
                 "base_evaluations" => options.base_evaluations = read(value)?,
@@ -184,12 +144,11 @@ fn compensation_options(dictionary: Option<&Value>) -> BridgeResult<Compensation
                 "noisy_repeats" => options.noisy_repeats = read(value)?,
                 "accept_full_space_samples" => options.accept_full_space_samples = read(value)?,
                 "requirement_widths" => options.requirement_widths = read(value)?,
-                "model_work" => options.model_work = work_policy(Some(value))?,
                 "scoring" => options.scoring = compensation_scoring(Some(value))?,
                 "selection_policy" => {
                     options.selection_policy = match value.as_text()? {
-                        "performance_score" => CompensationSelectionPolicy::PerformanceScore,
-                        "physical_violation_then_performance" => {
+                        "performance-score" => CompensationSelectionPolicy::PerformanceScore,
+                        "physical-violation-then-performance" => {
                             CompensationSelectionPolicy::PhysicalViolationThenPerformance
                         }
                         _ => {
@@ -199,7 +158,6 @@ fn compensation_options(dictionary: Option<&Value>) -> BridgeResult<Compensation
                         }
                     }
                 }
-                "search" => options.search = compensation_search(Some(value))?,
                 "path" => options.path = path_policy(value)?,
                 "distance" => options.distance = distance_policy(value)?,
                 "component_index" => options.component_index = read(value)?,
@@ -233,10 +191,10 @@ fn threshold_options(dictionary: Option<&Value>) -> BridgeResult<ScoreThreshold>
                 "calibration" => {
                     threshold.calibration = match value.as_text()? {
                         "unspecified" => CalibrationEvidence::Unspecified,
-                        "observed_errors" => CalibrationEvidence::ObservedErrors,
-                        "no_errors_conservative" => CalibrationEvidence::NoErrorsConservative,
-                        "no_errors_empirical" => CalibrationEvidence::NoErrorsEmpirical,
-                        "insufficient_evidence" => CalibrationEvidence::InsufficientEvidence,
+                        "observed-errors" => CalibrationEvidence::ObservedErrors,
+                        "no-errors-conservative" => CalibrationEvidence::NoErrorsConservative,
+                        "no-errors-empirical" => CalibrationEvidence::NoErrorsEmpirical,
+                        "insufficient-evidence" => CalibrationEvidence::InsufficientEvidence,
                         _ => return Err(BridgeError::invalid("invalid calibration evidence")),
                     }
                 }
@@ -262,7 +220,7 @@ fn distance_policy(value: &Value) -> BridgeResult<CompensationDistancePolicy> {
         let metric = if let Value::Text(name) = value {
             match name.as_str() {
                 "euclidean" => DistanceMetric::Euclidean,
-                "squared_euclidean" => DistanceMetric::SquaredEuclidean,
+                "squared-euclidean" => DistanceMetric::SquaredEuclidean,
                 "manhattan" => DistanceMetric::Manhattan,
                 "chebyshev" => DistanceMetric::Chebyshev,
                 _ => return Err(BridgeError::invalid("unsupported supplied distance metric")),
@@ -284,7 +242,7 @@ fn distance_policy(value: &Value) -> BridgeResult<CompensationDistancePolicy> {
                 "minkowski" => DistanceMetric::Minkowski {
                     power: read(required(parameters, "power")?)?,
                 },
-                "standardized_euclidean" => DistanceMetric::StandardizedEuclidean {
+                "standardized-euclidean" => DistanceMetric::StandardizedEuclidean {
                     variance: vector(required(parameters, "variance")?)?,
                 },
                 "mahalanobis" => DistanceMetric::Mahalanobis {
@@ -301,7 +259,7 @@ fn distance_policy(value: &Value) -> BridgeResult<CompensationDistancePolicy> {
         match key.as_str() {
             "metric" => {
                 metric = match value.as_text()? {
-                    "standardized_euclidean" => StatisticalDistance::StandardizedEuclidean,
+                    "standardized-euclidean" => StatisticalDistance::StandardizedEuclidean,
                     "mahalanobis" => StatisticalDistance::Mahalanobis,
                     _ => return Err(BridgeError::invalid("invalid pooled distance metric")),
                 }
@@ -344,7 +302,7 @@ fn conversion(value: Option<&Value>) -> BridgeResult<DeficitConversionPolicy> {
     Ok(policy)
 }
 
-/// Owned leaf callback. Native LeafEvaluator alone admits and charges actual model rows.
+/// Owned leaf callback. Native code validates the returned rows.
 pub(super) struct HostLeaf {
     callback: CallbackRef,
     slot: LatchSlot,
@@ -529,9 +487,9 @@ struct NativeEvaluator {
     slot: LatchSlot,
 }
 enum Node {
-    Leaf(LeafEvaluator<HostLeaf>),
+    Leaf(HostLeaf),
     // Keep the large native prediction state owned without enlarging every evaluator node.
-    Prediction(Box<LeafEvaluator<FastForwardEvaluator<'static>>>),
+    Prediction(Box<FastForwardEvaluator<'static>>),
     Multi {
         evaluator: Box<MultiFidelityEvaluator<SharedEvaluator, SharedEvaluator, HostDecision>>,
         low: SharedEvaluator,
@@ -539,11 +497,6 @@ enum Node {
     },
     Compensation {
         evaluator: Box<CompensationEvaluator<SharedEvaluator>>,
-        base: SharedEvaluator,
-        callbacks: CallbackSet,
-    },
-    Coordinate {
-        evaluator: Box<CompensationEvaluator<SharedEvaluator, CoordinateCompensationOptimizer>>,
         base: SharedEvaluator,
         callbacks: CallbackSet,
     },
@@ -561,7 +514,7 @@ impl SharedEvaluator {
                     activation.append(low.activate(context)?);
                     activation.append(high.activate(context)?);
                 }
-                Node::Compensation { base, .. } | Node::Coordinate { base, .. } => {
+                Node::Compensation { base, .. } => {
                     activation.append(base.activate(context)?);
                 }
                 _ => {}
@@ -570,51 +523,38 @@ impl SharedEvaluator {
         })
     }
 }
-impl WorkEvaluator for SharedEvaluator {
-    /// Forward the same work context. Only native leaf adapters charge actual rows.
-    fn evaluate_with_context(
+impl DesignEvaluator for SharedEvaluator {
+    /// Forward rows to the concrete native evaluator under the checked object borrow.
+    fn evaluate(
         &mut self,
         samples: ArrayView2<'_, f64>,
-        context: &mut ModelWorkContext,
-        channel: WorkChannel,
-    ) -> EvaluationResult<DesignEvaluation> {
+    ) -> designopt_core::Result<DesignEvaluation> {
         self.0
-            .with_mut::<NativeEvaluator, _>(|state| {
-                Ok(state.node.evaluate_with_context(samples, context, channel))
-            })
+            .with_mut::<NativeEvaluator, _>(|state| Ok(state.node.evaluate(samples)))
             .map_err(native_callback)?
     }
 }
-impl WorkEvaluator for Node {
-    /// Execute the concrete native evaluator with unchanged work admission and optional callbacks.
-    fn evaluate_with_context(
+impl DesignEvaluator for Node {
+    /// Execute the concrete native evaluator with its optional callbacks.
+    fn evaluate(
         &mut self,
         samples: ArrayView2<'_, f64>,
-        context: &mut ModelWorkContext,
-        channel: WorkChannel,
-    ) -> EvaluationResult<DesignEvaluation> {
+    ) -> designopt_core::Result<DesignEvaluation> {
         match self {
-            Self::Leaf(value) => value.evaluate_with_context(samples, context, channel),
-            Self::Prediction(value) => value.evaluate_with_context(samples, context, channel),
-            Self::Multi { evaluator, .. } => {
-                evaluator.evaluate_with_context(samples, context, channel)
-            }
+            Self::Leaf(value) => value.evaluate(samples),
+            Self::Prediction(value) => value.evaluate(samples),
+            Self::Multi { evaluator, .. } => evaluator.evaluate(samples),
             Self::Compensation {
                 evaluator,
                 callbacks,
                 ..
-            } => evaluator.evaluate_with_callbacks(samples, context, &mut callbacks.native()),
-            Self::Coordinate {
-                evaluator,
-                callbacks,
-                ..
-            } => evaluator.evaluate_with_callbacks(samples, context, &mut callbacks.native()),
+            } => evaluator.evaluate_with_callbacks(samples, &mut callbacks.native()),
         }
     }
 }
 /// Ordinary callback or shared native evaluator for optimization and batch callers.
 pub(super) enum Evaluator {
-    Leaf(LeafEvaluator<HostLeaf>),
+    Leaf(HostLeaf),
     Native {
         evaluator: SharedEvaluator,
         _activation: Activation,
@@ -633,44 +573,22 @@ impl Evaluator {
         } else {
             let slot = LatchSlot::default();
             slot.activate(context);
-            Ok(Self::Leaf(LeafEvaluator::new(HostLeaf {
+            Ok(Self::Leaf(HostLeaf {
                 callback: value.as_callback()?.clone(),
                 slot,
-            })))
-        }
-    }
-    /// Report contextual ownership so box optimization preserves its documented model-work behavior.
-    pub(super) fn contextual(&self) -> bool {
-        matches!(self, Self::Native { .. })
-    }
-}
-impl WorkEvaluator for Evaluator {
-    /// Forward native work admission. Composite dispatch adds no logical row charge.
-    fn evaluate_with_context(
-        &mut self,
-        samples: ArrayView2<'_, f64>,
-        context: &mut ModelWorkContext,
-        channel: WorkChannel,
-    ) -> EvaluationResult<DesignEvaluation> {
-        match self {
-            Self::Leaf(value) => value.evaluate_with_context(samples, context, channel),
-            Self::Native { evaluator, .. } => {
-                evaluator.evaluate_with_context(samples, context, channel)
-            }
+            }))
         }
     }
 }
 impl DesignEvaluator for Evaluator {
-    /// Evaluate plain callback rows directly; native composites keep their own nested work policies.
+    /// Evaluate plain callback rows or a shared native evaluator.
     fn evaluate(
         &mut self,
         samples: ArrayView2<'_, f64>,
     ) -> designopt_core::Result<DesignEvaluation> {
         match self {
-            Self::Leaf(value) => value.inner_mut().evaluate(samples),
-            Self::Native { evaluator, .. } => evaluator
-                .evaluate_with_context(samples, &mut ModelWorkContext::default(), WorkChannel::Base)
-                .map_err(EvaluationFailure::into_core_error),
+            Self::Leaf(value) => value.evaluate(samples),
+            Self::Native { evaluator, .. } => evaluator.evaluate(samples),
         }
     }
 }
@@ -688,15 +606,15 @@ fn shared(value: &Value, context: &CallContext) -> BridgeResult<SharedEvaluator>
     handle.0.with::<NativeEvaluator, _>(|_| Ok(()))?;
     Ok(handle)
 }
-/// Construct an actual-model native leaf around an owner-thread callback.
+/// Construct a native leaf around an owner-thread callback.
 fn leaf(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let slot = LatchSlot::default();
     slot.activate(context);
     Ok(evaluator_value(
-        Node::Leaf(LeafEvaluator::new(HostLeaf {
+        Node::Leaf(HostLeaf {
             callback: args.callback("callback")?.clone(),
             slot: slot.clone(),
-        })),
+        }),
         slot,
     ))
 }
@@ -705,13 +623,13 @@ fn prediction_range(value: Option<&Value>) -> BridgeResult<PredictionRange> {
     match value {
         None => Ok(PredictionRange::Unrestricted),
         Some(Value::Text(name)) if name == "unrestricted" => Ok(PredictionRange::Unrestricted),
-        Some(Value::Text(name)) if name == "reject_all" => Ok(PredictionRange::RejectAll),
+        Some(Value::Text(name)) if name == "reject-all" => Ok(PredictionRange::RejectAll),
         Some(Value::Object(object)) if object.class() == "DesignBox" => {
             Ok(PredictionRange::TrainingBox(design_box(value.unwrap())?))
         }
         Some(Value::Object(_)) => cloned(value.unwrap()),
         _ => Err(BridgeError::invalid(
-            "prediction range needs PredictionRange, DesignBox, unrestricted, or reject_all",
+            "prediction range needs PredictionRange, DesignBox, unrestricted, or reject-all",
         )),
     }
 }
@@ -786,10 +704,7 @@ fn prediction(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         prediction_group(args, "physical", context, &slot)?,
     );
     evaluator.set_diagnostics(default(args, "retain_diagnostics", false)?);
-    Ok(evaluator_value(
-        Node::Prediction(Box::new(LeafEvaluator::new(evaluator))),
-        slot,
-    ))
+    Ok(evaluator_value(Node::Prediction(Box::new(evaluator)), slot))
 }
 /// Combine native children using a Boolean selection callback and explicit physical-fidelity policy.
 fn multi_fidelity(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
@@ -810,18 +725,17 @@ fn multi_fidelity(args: &Args, context: &mut CallContext) -> BridgeResult<Value>
             .optional("physical_policy")
             .map(Value::as_text)
             .transpose()?
-            .unwrap_or("verify_all")
+            .unwrap_or("trust-low-fidelity")
         {
-            "verify_all" => PhysicalFidelityPolicy::VerifyAll,
-            "trust_low_fidelity" => PhysicalFidelityPolicy::TrustLowFidelity,
+            "verify-all" => PhysicalFidelityPolicy::VerifyAll,
+            "trust-low-fidelity" => PhysicalFidelityPolicy::TrustLowFidelity,
             _ => {
                 return Err(BridgeError::invalid(
-                    "physical_policy must be verify_all or trust_low_fidelity",
+                    "physical_policy must be verify-all or trust-low-fidelity",
                 ));
             }
         },
     );
-    evaluator.set_model_work(work_policy(args.optional("model_work"))?);
     evaluator.set_retain_evaluations(default(args, "retain_evaluations", false)?);
     Ok(evaluator_value(
         Node::Multi {
@@ -832,7 +746,7 @@ fn multi_fidelity(args: &Args, context: &mut CallContext) -> BridgeResult<Value>
         slot,
     ))
 }
-/// Search bounded B coordinates for each fixed A row using the selected native optimizer and callbacks.
+/// Search bounded B-space coordinates for each fixed A-space row with the native sequential optimizer and callbacks.
 fn compensation(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let base = shared(args.required("base")?, context)?;
     let space = CompensationSpace::new(
@@ -857,58 +771,17 @@ fn compensation(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .optional("precomputed_designs")
         .map(matrix)
         .transpose()?;
-    let node = match args
-        .optional("optimizer")
-        .map(Value::as_text)
-        .transpose()?
-        .unwrap_or("sequential")
-    {
-        "sequential" => {
-            let mut evaluator = CompensationEvaluator::new(base.clone(), space, options)?;
-            if let Some(samples) = precomputed {
-                evaluator.set_precomputed_designs(samples.view())?;
-            }
-            Node::Compensation {
-                evaluator: Box::new(evaluator),
-                base,
-                callbacks,
-            }
-        }
-        "coordinate" => {
-            let mut evaluator = CompensationEvaluator::with_optimizer(
-                base.clone(),
-                space,
-                options,
-                CoordinateCompensationOptimizer,
-            )?;
-            if let Some(samples) = precomputed {
-                evaluator.set_precomputed_designs(samples.view())?;
-            }
-            Node::Coordinate {
-                evaluator: Box::new(evaluator),
-                base,
-                callbacks,
-            }
-        }
-        _ => {
-            return Err(BridgeError::invalid(
-                "optimizer must be sequential or coordinate",
-            ));
-        }
-    };
-    Ok(evaluator_value(node, slot))
-}
-/// Copy partial actual-model evidence and use canonical evaluation objects for the rows that exist.
-pub(super) fn partial_value(frames: &[PartialEvaluation]) -> BridgeResult<Value> {
-    Ok(Value::List(
-        frames
-            .iter()
-            .map(|frame| {
-                let mut item = to_value(frame)?;
-                set(&mut item, "evaluation", evaluation_value(&frame.evaluation))?;
-                Ok(item)
-            })
-            .collect::<BridgeResult<_>>()?,
+    let mut evaluator = CompensationEvaluator::new(base.clone(), space, options)?;
+    if let Some(samples) = precomputed {
+        evaluator.set_precomputed_designs(samples.view())?;
+    }
+    Ok(evaluator_value(
+        Node::Compensation {
+            evaluator: Box::new(evaluator),
+            base,
+            callbacks,
+        },
+        slot,
     ))
 }
 /// Copy compensation diagnostics while retaining optional selected evaluations as canonical native state.
@@ -938,7 +811,6 @@ fn diagnostics_value(node: &Node) -> BridgeResult<Value> {
     match node {
         Node::Leaf(_) => Ok(Value::None),
         Node::Prediction(value) => value
-            .inner()
             .diagnostics()
             .map(to_value)
             .transpose()
@@ -974,70 +846,14 @@ fn diagnostics_value(node: &Node) -> BridgeResult<Value> {
             .map(compensation_diagnostics)
             .transpose()
             .map(|value| value.unwrap_or(Value::None)),
-        Node::Coordinate { evaluator, .. } => evaluator
-            .diagnostics()
-            .map(compensation_diagnostics)
-            .transpose()
-            .map(|value| value.unwrap_or(Value::None)),
     }
 }
-/// Evaluate with a fresh outer actual-model-row limit and return ordinary work-limit evidence.
+/// Evaluate finite rows with this evaluator. Read `diagnostics` for its row counts and optional retained evidence.
 fn evaluate(object: &ObjectRef, args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
-    let shared = SharedEvaluator(object.clone());
-    let _activation = shared.activate(context)?;
-    let samples = matrix(args.required("samples")?)?;
-    object.with_mut::<NativeEvaluator, _>(|state| {
-        let operation = evaluate_with_work(
-            &mut state.node,
-            samples.view(),
-            work_policy(args.optional("model_work"))?,
-        );
-        let mut record = Value::Record(vec![
-            ("model_work".into(), to_value(&operation.model_work)?),
-            ("diagnostics".into(), diagnostics_value(&state.node)?),
-        ]);
-        match operation.result {
-            Ok(evaluation) => {
-                set(&mut record, "evaluation", evaluation_value(&evaluation))?;
-                set(&mut record, "termination", Value::Text("complete".into()))?;
-                set(&mut record, "work_limit", Value::None)?;
-                set(&mut record, "partial_evaluation", Value::List(Vec::new()))?;
-            }
-            Err(failure) => {
-                if let Some(limit) = failure.work_limit() {
-                    set(&mut record, "evaluation", Value::None)?;
-                    set(&mut record, "termination", Value::Text("work_limit".into()))?;
-                    set(&mut record, "work_limit", to_value(limit)?)?;
-                    set(
-                        &mut record,
-                        "partial_evaluation",
-                        partial_value(&failure.partial_evidence)?,
-                    )?;
-                } else {
-                    return Err(failure.into_core_error().into());
-                }
-            }
-        }
-        Ok(record)
-    })
-}
-/// Return only checked deficits. Use evaluate to retain structured work-limit and partial evidence.
-fn call_evaluator(
-    object: &ObjectRef,
-    args: &Args,
-    context: &mut CallContext,
-) -> BridgeResult<Value> {
     let mut evaluator = SharedEvaluator(object.clone());
     let _activation = evaluator.activate(context)?;
     let samples = matrix(args.required("samples")?)?;
-    let operation = evaluate_with_work(&mut evaluator, samples.view(), ModelWorkPolicy::default());
-    match operation.result {
-        Ok(value) => Ok(evaluation_value(&value)),
-        Err(failure) => Err(super::error_details::evaluation_failure(
-            failure,
-            &operation.model_work,
-        )?),
-    }
+    Ok(evaluation_value(&evaluator.evaluate(samples.view())?))
 }
 /// Copy latest adapter diagnostics under the same checked owner-thread borrow.
 fn diagnostics(object: &ObjectRef, _context: &mut CallContext) -> BridgeResult<Value> {
@@ -1064,10 +880,10 @@ fn range_training(args: &Args, _context: &mut CallContext) -> BridgeResult<Value
         .unwrap_or("error")
     {
         "error" => EmptyPredictionRangePolicy::Error,
-        "reject_all" => EmptyPredictionRangePolicy::RejectAll,
+        "reject-all" => EmptyPredictionRangePolicy::RejectAll,
         _ => {
             return Err(BridgeError::invalid(
-                "empty_policy must be error or reject_all",
+                "empty_policy must be error or reject-all",
             ));
         }
     };
@@ -1096,10 +912,10 @@ fn range_property(object: &ObjectRef, name: &str) -> BridgeResult<Value> {
             "kind" => Ok(Value::Text(
                 match range {
                     PredictionRange::Unrestricted => "unrestricted",
-                    PredictionRange::TrainingBox(_) => "training_box",
-                    PredictionRange::TrustedBox { .. } => "trusted_box",
-                    PredictionRange::TrainingData { .. } => "training_data",
-                    PredictionRange::RejectAll => "reject_all",
+                    PredictionRange::TrainingBox(_) => "training-box",
+                    PredictionRange::TrustedBox { .. } => "trusted-box",
+                    PredictionRange::TrainingData { .. } => "training-data",
+                    PredictionRange::RejectAll => "reject-all",
                 }
                 .into(),
             )),
@@ -1158,7 +974,7 @@ fn threshold_decision(args: &Args, _context: &mut CallContext) -> BridgeResult<V
     to_value(&decision.select(samples.view(), &low)?)
 }
 
-/// Register concrete native evaluator factories and structured work-accounting operations.
+/// Register concrete native evaluator factories and prediction-range operations.
 pub(super) fn register(registry: &mut Registry) {
     use ParamKind::*;
     for operation in const {
@@ -1166,7 +982,7 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "NativeEvaluator.leaf",
                 family: "sso_regions",
-                doc: "Mark a callback as an actual-model leaf. Callback receives a sample matrix and returns DesignEvaluation.",
+                doc: "Mark a callback as a model leaf. Callback receives a sample matrix and returns DesignEvaluation.",
                 params: &[p("callback", Callback)],
                 run: leaf,
             },
@@ -1190,13 +1006,12 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "NativeEvaluator.multi_fidelity",
                 family: "sso_regions",
-                doc: "Combine native children with Boolean selection. verify_all preserves high-fidelity physical evidence. trust_low_fidelity can change labels.",
+                doc: "Combine native children with Boolean selection. trust-low-fidelity keeps low physical deficits on unselected rows. verify-all evaluates every row with high fidelity.",
                 params: &[
                     p("low", Object),
                     p("high", Object),
                     p("decision", Callback),
-                    k("physical_policy", Text, "verify_all"),
-                    k("model_work", Optional(&Record), "None"),
+                    k("physical_policy", Text, "trust-low-fidelity"),
                     k("retain_evaluations", Bool, "false"),
                 ],
                 run: multi_fidelity,
@@ -1204,14 +1019,13 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "NativeEvaluator.compensation",
                 family: "sso_regions",
-                doc: "Optimize native B coordinates for fixed A rows. Native sequential and coordinate solvers preserve separate result evidence and work limits.",
+                doc: "Optimize native B-space coordinates for fixed A-space rows with the sequential solver. A selected row is an evaluated start or a verified refinement.",
                 params: &[
                     p("base", Object),
                     p("a_mask", BoolArray),
                     p("lower", RealArray),
                     p("upper", RealArray),
                     k("options", Optional(&Record), "None"),
-                    k("optimizer", Text, "sequential"),
                     k("precomputed_designs", Optional(&RealArray), "None"),
                     k("distance", Optional(&Callback), "None"),
                     k("scorers", Optional(&Record), "None"),
@@ -1228,7 +1042,7 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "prediction_range_from_training",
                 family: "sso_regions",
-                doc: "Derive native prediction trust and response schema from satisfying training data. reject_all preserves None bounds and training widths.",
+                doc: "Derive native prediction trust and response schema from satisfying training data. reject-all preserves None bounds and training widths.",
                 params: &[
                     p("samples", RealArray),
                     p("measures", RealArray),
@@ -1260,11 +1074,10 @@ pub(super) fn register(registry: &mut Registry) {
     } {
         registry
             .register_operation(operation)
-            .expect("unique model-work operation");
+            .expect("unique native evaluator operation");
     }
-    registry.register_class(const { Class{name:"NativeEvaluator",doc:"Stateful native evaluator. Factories: NativeEvaluator.leaf, prediction, multi_fidelity, compensation. All callbacks remain on the owner thread. evaluate retains actual work and partial evidence.",constructor: Option::None,methods:&[
-        Method{name:"evaluate",doc:"Return evaluation or None, actual model_work, termination, work_limit, partial_evaluation, and diagnostics.",params:&[p("samples",RealArray),k("model_work",Optional(&Record),"None")],run:evaluate},
-        Method{name:"__call__",doc:"Return checked deficits. Use evaluate for structured work-limit evidence.",params:&[p("samples",RealArray)],run:call_evaluator},
+    registry.register_class(const { Class{name:"NativeEvaluator",doc:"Stateful native evaluator. Factories: NativeEvaluator.leaf, prediction, multi_fidelity, compensation. All callbacks remain on the owner thread. Row counts are in diagnostics.",constructor: Option::None,methods:&[
+        Method{name:"evaluate",doc:"Return the checked deficits of finite rows as one DesignEvaluation.",params:&[p("samples",RealArray)],run:evaluate},
     ],getters:&[Getter{name:"diagnostics",doc:"Latest native adapter evidence or None.",get:diagnostics}]} }).expect("unique NativeEvaluator class");
     registry.register_class(const { Class{name:"PredictionRange",doc:"Native prediction trust and retained training schema. Factory: PredictionRange.from_bounds or prediction_range_from_training.",constructor: Option::None,methods:&[],getters:&[
         Getter{name:"kind",doc:"Native trust-policy name.",get:range_kind},Getter{name:"bounds",doc:"Representable finite ordered bounds or None.",get:range_box},Getter{name:"lower",doc:"Retained lower endpoints or None.",get:range_lower},Getter{name:"upper",doc:"Retained upper endpoints or None.",get:range_upper},Getter{name:"design_dimension",doc:"Retained design width or None.",get:range_dimension},Getter{name:"response_width",doc:"Retained trained-response width or None.",get:range_width},

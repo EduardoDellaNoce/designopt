@@ -10,7 +10,7 @@ Record, field-node, and generated-primitive limits remain specific to their APIs
 ```python
 Color: TypeAlias = Sequence[int]
 
-CoordinateOrder: TypeAlias = Literal['as_provided', 'strictly_increasing', 'nondecreasing']
+CoordinateOrder: TypeAlias = Literal['as-provided', 'strictly-increasing', 'nondecreasing']
 
 class PlotOptions(TypedDict, total=False):
     title: str
@@ -31,7 +31,7 @@ class Series2d(TypedDict, total=False):
     points: Required[ArrayLike]
     label: str
     color: Color
-    style: Literal['line', 'scatter', 'line_and_markers']
+    style: Literal['line', 'scatter', 'line-and-markers']
     order: CoordinateOrder
 
 class Band2d(TypedDict, total=False):
@@ -157,7 +157,7 @@ def scatter_svg_colored(points: ArrayLike, colors: Sequence[Sequence[int]], *, o
 def history_svg(values: ArrayLike, *, options: PlotOptions | None=None) -> SvgPlot:
     ...
 
-def history_xy_svg(coordinates: ArrayLike, values: ArrayLike, *, order: Literal['strictly_increasing', 'nondecreasing']='strictly_increasing', options: PlotOptions | None=None) -> SvgPlot:
+def history_xy_svg(coordinates: ArrayLike, values: ArrayLike, *, order: Literal['strictly-increasing', 'nondecreasing']='strictly-increasing', options: PlotOptions | None=None) -> SvgPlot:
     ...
 
 def intervals_svg(lower: ArrayLike, upper: ArrayLike, *, options: PlotOptions | None=None) -> SvgPlot:

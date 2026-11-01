@@ -1,12 +1,5 @@
 # Native port development contract
 
-The user authorized the Rust port and parallel agents on 22 October 2026.
-After the first timed handoff, the user explicitly resumed work until completion.
-The earlier 22:30 Europe/Berlin stop no longer applies.
-Continue toward complete native functionality and relevant Python interfaces.
-The parent and delegated model is GPT-6.1-Sol with xhigh reasoning and Standard service.
-The user disabled Fast service. The parent verified the model settings before resuming work.
-Do not change the model, reasoning effort, or service tier independently.
 Complete and qualify the first workflow before expanding feature coverage.
 Do not claim feature parity until the implemented behavior supports that claim.
 
@@ -44,13 +37,6 @@ Use Rust-native algorithms. Do not call Python or another numerical runtime from
 Use mutable callbacks without universal thread-safety requirements.
 Retain optional diagnostics and distinguish ordinary termination from configuration errors.
 
-## Parallel ownership
-
-Each agent owns its assigned crate or source files, its component tests, and component documentation.
-Do not edit another agent's files. The parent owns the workspace manifest, root documentation,
-shared release notes, and final integration. Request interface additions through the final result.
-Do not add stubs that report unsupported methods as successful implementations.
-
 ## Local toolchain
 
 Rust executables are in `C:\Users\del\.cargo\bin`; prepend this folder to the process PATH.
@@ -59,9 +45,8 @@ Set `CARGO_TARGET_DIR` to the repository's `.artifacts/2026-10-22_rust-port/buil
 The installed stable compiler is Rust 1.99.1 for `x86_64-pc-windows-msvc`.
 Visual C++ Build Tools are installed. Do not install or modify system toolchains.
 Store test output in your own subfolder of `.artifacts/2026-10-22_rust-port`.
-Do not run workspace-wide formatting while other agents are editing files.
 Create complete new modules before exporting them from `lib.rs`.
 Prepare new crates outside the workspace glob before moving their complete source into `crates`.
-The workspace forbids unsafe code. The ndarray `s!` macro conflicts with that lint.
+The workspace forbids unsafe code outside the `ffi` module of `designopt-capi`. The ndarray `s!` macro conflicts with that lint.
 Use `slice_axis`, `slice_axis_mut`, `Axis`, and `Slice` for numerical slicing instead.
 Standalone staging checks must retain the workspace lint settings.

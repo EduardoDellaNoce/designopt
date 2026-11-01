@@ -75,8 +75,8 @@ pub(super) fn required<'py>(record: &Bound<'py, PyDict>, key: &str) -> PyResult<
 /// Parse an explicit curve ordering policy; no route sorts supplied coordinates.
 fn coordinate_order(value: &str) -> PyResult<CoordinateOrder> {
     match value {
-        "as_provided" => Ok(CoordinateOrder::AsProvided),
-        "strictly_increasing" => Ok(CoordinateOrder::StrictlyIncreasing),
+        "as-provided" => Ok(CoordinateOrder::AsProvided),
+        "strictly-increasing" => Ok(CoordinateOrder::StrictlyIncreasing),
         "nondecreasing" => Ok(CoordinateOrder::Nondecreasing),
         _ => Err(PyValueError::new_err(
             "order must be as_provided, strictly_increasing, or nondecreasing",
@@ -167,7 +167,7 @@ fn py_history(values: RealArray1, options: Option<&Bound<'_, PyDict>>) -> PyResu
     })
 }
 /// Draw aligned values against supplied increasing or nondecreasing physical coordinates without renumbering.
-#[pyfunction(name="history_xy_svg",signature=(coordinates,values,*,order="strictly_increasing",options=None))]
+#[pyfunction(name="history_xy_svg",signature=(coordinates,values,*,order="strictly-increasing",options=None))]
 fn py_history_xy(
     coordinates: RealArray1,
     values: RealArray1,
@@ -175,7 +175,7 @@ fn py_history_xy(
     options: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
     let order = match order {
-        "strictly_increasing" => HistoryOrder::StrictlyIncreasing,
+        "strictly-increasing" => HistoryOrder::StrictlyIncreasing,
         "nondecreasing" => HistoryOrder::Nondecreasing,
         _ => {
             return Err(PyValueError::new_err(
@@ -270,7 +270,7 @@ fn py_diagnostic(
                 .get_item("order")?
                 .map(|v| v.extract::<String>())
                 .transpose()?
-                .unwrap_or_else(|| "as_provided".into()),
+                .unwrap_or_else(|| "as-provided".into()),
         )?;
         let style = match record
             .get_item("style")?
@@ -281,7 +281,7 @@ fn py_diagnostic(
         {
             "line" => SeriesStyle::Line(order),
             "scatter" => SeriesStyle::Scatter,
-            "line_and_markers" => SeriesStyle::LineAndMarkers(order),
+            "line-and-markers" => SeriesStyle::LineAndMarkers(order),
             _ => {
                 return Err(PyValueError::new_err(
                     "style must be line, scatter, or line_and_markers",
@@ -313,7 +313,7 @@ fn py_diagnostic(
                     .get_item("order")?
                     .map(|v| v.extract::<String>())
                     .transpose()?
-                    .unwrap_or_else(|| "as_provided".into()),
+                    .unwrap_or_else(|| "as-provided".into()),
             )?,
             values: matrix_rows(required(&record, "values")?.extract()?)?,
         });

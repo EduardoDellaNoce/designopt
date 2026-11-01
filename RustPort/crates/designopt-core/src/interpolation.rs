@@ -10,6 +10,7 @@ use crate::{BottomUpMapping, DesignOptError, MappingResponse, Result};
 
 /// Rule for reconstructing a finite function from its support values.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum InterpolationMethod {
     /// Piecewise cubic Hermite interpolating polynomial, matching the Python functional-mapping default.
     /// Shape-preserving slope rules avoid new extrema on monotone support intervals.

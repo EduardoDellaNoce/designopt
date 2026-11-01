@@ -68,7 +68,7 @@ impl PyClassificationPredicate {
     fn response(&self) -> &'static str {
         match self.inner.response {
             LearningResponseChoice::Performance => "performance",
-            LearningResponseChoice::PhysicalFeasibility => "physical_feasibility",
+            LearningResponseChoice::PhysicalFeasibility => "physical-feasibility",
         }
     }
 

@@ -50,8 +50,8 @@ pub(super) fn predicted_region(dictionary: &Value) -> BridgeResult<PredictedRegi
 /// Apply the native stop_reason conversion without changing default budgets or status.
 pub(super) fn stop_reason(value: LearningStopReason) -> &'static str {
     match value {
-        LearningStopReason::IterationsCompleted => "iterations_completed",
-        LearningStopReason::EvaluationBudget => "evaluation_budget",
-        LearningStopReason::NoNovelDesigns => "no_novel_designs",
+        LearningStopReason::IterationsCompleted => "iterations-completed",
+        LearningStopReason::EvaluationBudget => "evaluation-budget",
+        LearningStopReason::NoNovelDesigns => "no-novel-designs",
     }
 }

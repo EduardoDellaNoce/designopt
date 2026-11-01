@@ -227,6 +227,7 @@ impl Default for AcquisitionOptimizerOptions {
 
 /// Numerical termination of one acquisition search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum AcquisitionTermination {
     StepTolerance,
     IterationLimit,

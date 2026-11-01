@@ -1,4 +1,3 @@
-# Native point behavior through the public Julia API. Root runs this after Wave 1 qualification.
 using Test
 using DesignOptRust
 

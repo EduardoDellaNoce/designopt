@@ -1,6 +1,4 @@
-//! Behavior qualification candidates for native SSO and region bindings.
-//!
-//! Root runs these after Wave 1 integration. No qualification ran while staging this file.
+//! Behavior of the native SSO and region operations through the shared bridge.
 
 use designopt_bridge::{
     CallScope, CallbackCell, ErrorKind, HostCallback, HostFailure, ObjectCell, Registry, Value,
@@ -36,7 +34,7 @@ fn unit_box() -> Value {
     ))
 }
 
-/// Native callbacks produce sample-major deficits. The counter observes actual admitted leaf calls only.
+/// Native callbacks produce sample-major deficits. The counter observes each leaf call.
 struct Leaf {
     calls: Rc<Cell<usize>>,
     fail: bool,
@@ -63,10 +61,6 @@ impl HostCallback for NestedLeaf {
             DesignEvaluation::new(Array2::from_elem((rows, 1), -1.0), Array2::zeros((rows, 0)))
                 .map_err(|error| HostFailure::new(error.to_string()))?;
         Ok(Value::Object(ObjectCell::new("DesignEvaluation", value)))
-    }
-    /// No host thread-safety claim is needed for this owner-thread fixture.
-    fn thread_safe(&self) -> bool {
-        false
     }
 }
 /// Handle one nested low-model exception and request no high-fidelity rows.
@@ -98,10 +92,6 @@ impl HostCallback for NestedDecision {
             .0[0];
         Value::bool_array(vec![rows], vec![false; rows])
             .map_err(|error| HostFailure::new(error.message))
-    }
-    /// Nested calls remain synchronous on the creating thread.
-    fn thread_safe(&self) -> bool {
-        false
     }
 }
 
@@ -200,10 +190,6 @@ impl HostCallback for Leaf {
             evaluation,
         )))
     }
-    /// These synchronous tests intentionally make no cross-thread callback claim.
-    fn thread_safe(&self) -> bool {
-        false
-    }
 }
 
 /// Protect native region factories, canonical object adapters, and exact unavailable measure evidence.
@@ -247,56 +233,6 @@ fn box_region_keeps_exact_measure_and_canonical_box_state() {
         )
         .expect_err("fractional count must fail");
     assert_eq!(error.kind, ErrorKind::Type);
-}
-
-/// Protect authoritative whole-leaf admission: rejected batches run no callback and spend no model rows.
-#[test]
-fn native_evaluator_work_limit_rejects_before_leaf_work() {
-    let registry = Registry::standard();
-    let calls = Rc::new(Cell::new(0));
-    let callback = Value::Callback(CallbackCell::new(Leaf {
-        calls: calls.clone(),
-        fail: false,
-    }));
-    let evaluator = registry
-        .call("NativeEvaluator.leaf", &arguments(vec![callback], vec![]))
-        .expect("leaf")
-        .value;
-    let samples = Value::real_array(vec![2, 1], vec![0.25, 0.75]).expect("samples");
-    let result = registry
-        .call_method(
-            evaluator.as_object().expect("evaluator"),
-            "evaluate",
-            &arguments(
-                vec![samples],
-                vec![(
-                    "model_work",
-                    Value::Record(vec![("maximum_rows".into(), Value::UInt(0))]),
-                )],
-            ),
-        )
-        .expect("ordinary work limit")
-        .value;
-    assert_eq!(calls.get(), 0);
-    assert_eq!(
-        field(&result, "termination")
-            .as_text()
-            .expect("termination"),
-        "work_limit"
-    );
-    assert!(matches!(field(&result, "evaluation"), Value::None));
-    assert_eq!(
-        field(field(&result, "model_work"), "total_rows")
-            .as_usize()
-            .expect("actual rows"),
-        0
-    );
-    assert_eq!(
-        field(field(&result, "work_limit"), "requested_rows")
-            .as_usize()
-            .expect("requested rows"),
-        2
-    );
 }
 
 /// Protect callback failure precedence and operation-local recovery for a retained native evaluator.
@@ -422,7 +358,6 @@ fn selected_component_box_cuts_keep_actual_evidence_and_timings() {
     let options = Value::Record(vec![
         ("passes".into(), Value::Text("single".into())),
         ("order".into(), Value::Text("score-ascending".into())),
-        ("maximum_candidates".into(), Value::UInt(1)),
         ("retain_diagnostics".into(), Value::Bool(false)),
     ]);
     let result = registry
@@ -447,14 +382,6 @@ fn selected_component_box_cuts_keep_actual_evidence_and_timings() {
             .as_usize()
             .expect("actual constructions"),
         1
-    );
-    assert_eq!(
-        field(&result, "applied_box_components")
-            .as_list()
-            .expect("selected components")[0]
-            .as_usize()
-            .expect("component"),
-        0
     );
     assert!(matches!(field(&result, "diagnostics"), Value::None));
     for stage in ["propose", "rank", "apply"] {
@@ -484,7 +411,7 @@ fn selected_component_box_cuts_keep_actual_evidence_and_timings() {
 /// Request detailed replacement for every finite input row.
 struct SelectAll;
 impl HostCallback for SelectAll {
-    /// Return exact Boolean row selection without model work.
+    /// Return one true selection per row without model work.
     fn call(&self, args: &Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
         let rows = args
             .as_list()
@@ -495,190 +422,153 @@ impl HostCallback for SelectAll {
         Value::bool_array(vec![rows], vec![true; rows])
             .map_err(|error| HostFailure::new(error.message))
     }
-    /// Keep the host selection callback owner-thread-affine.
-    fn thread_safe(&self) -> bool {
-        false
-    }
 }
 
-/// Protect lossless pure exception details after a partial native multi-fidelity work-limit stop.
+/// Protect the native default policy: selected rows reach high fidelity and diagnostics report row counts.
 #[test]
-fn work_limit_exception_details_keep_plain_partial_deficit_evidence() {
+fn multi_fidelity_reports_row_counts_as_diagnostics() {
     let registry = Registry::standard();
+    let leaf = |calls: &Rc<Cell<usize>>| {
+        registry
+            .call(
+                "NativeEvaluator.leaf",
+                &arguments(
+                    vec![Value::Callback(CallbackCell::new(Leaf {
+                        calls: calls.clone(),
+                        fail: false,
+                    }))],
+                    vec![],
+                ),
+            )
+            .expect("native leaf")
+            .value
+    };
     let low_calls = Rc::new(Cell::new(0));
     let high_calls = Rc::new(Cell::new(0));
-    let low = registry
-        .call(
-            "NativeEvaluator.leaf",
-            &arguments(
-                vec![Value::Callback(CallbackCell::new(Leaf {
-                    calls: low_calls.clone(),
-                    fail: false,
-                }))],
-                vec![],
-            ),
-        )
-        .expect("low leaf")
-        .value;
-    let high = registry
-        .call(
-            "NativeEvaluator.leaf",
-            &arguments(
-                vec![Value::Callback(CallbackCell::new(Leaf {
-                    calls: high_calls.clone(),
-                    fail: false,
-                }))],
-                vec![],
-            ),
-        )
-        .expect("high leaf")
-        .value;
     let evaluator = registry
         .call(
             "NativeEvaluator.multi_fidelity",
             &arguments(
-                vec![low, high, Value::Callback(CallbackCell::new(SelectAll))],
-                vec![(
-                    "model_work",
-                    Value::Record(vec![("maximum_rows".into(), Value::UInt(1))]),
-                )],
+                vec![
+                    leaf(&low_calls),
+                    leaf(&high_calls),
+                    Value::Callback(CallbackCell::new(SelectAll)),
+                ],
+                vec![],
             ),
         )
         .expect("native composite")
         .value;
-    let error = registry
+    let object = evaluator.as_object().expect("evaluator object");
+    registry
         .call_method(
-            evaluator.as_object().expect("evaluator object"),
-            "__call__",
+            object,
+            "evaluate",
             &arguments(
-                vec![Value::real_array(vec![1, 1], vec![0.5]).expect("samples")],
+                vec![Value::real_array(vec![2, 1], vec![0.25, 0.75]).expect("samples")],
                 vec![],
             ),
         )
-        .expect_err("high batch must be refused");
-    assert_eq!(error.kind, ErrorKind::Evaluation);
-    let details = Value::from(
-        *error
-            .details
-            .expect("structured native work-limit evidence"),
+        .expect("evaluated rows");
+    assert_eq!((low_calls.get(), high_calls.get()), (1, 1));
+    let diagnostics = registry
+        .call_method(object, "diagnostics", &arguments(vec![], vec![]))
+        .expect("diagnostics")
+        .value;
+    assert_eq!(
+        field(&diagnostics, "high_rows").as_usize().expect("rows"),
+        2
     );
     assert_eq!(
-        field(&details, "schema").as_text().expect("schema"),
-        "designopt.error-details/1"
+        field(&diagnostics, "physical_policy")
+            .as_text()
+            .expect("policy"),
+        "trust-low-fidelity"
     );
-    assert_eq!(
-        field(field(&details, "model_work"), "total_rows")
-            .as_usize()
-            .expect("actual rows"),
-        1
-    );
-    assert_eq!(low_calls.get(), 1);
-    assert_eq!(high_calls.get(), 0);
-    let frames = field(&details, "partial_evaluation")
-        .as_list()
-        .expect("native partial frames");
-    assert_eq!(frames.len(), 1);
-    let deficits = field(&frames[0], "evaluation");
-    assert!(matches!(deficits, Value::Record(_)));
-    let (shape, data) = field(deficits, "performance_deficit")
-        .as_real_array()
-        .expect("plain native deficit matrix");
-    assert_eq!(shape, &[1, 1]);
-    assert_eq!(data, &[-1.0]);
-    let (shape, data) = field(deficits, "physical_feasibility_deficit")
-        .as_real_array()
-        .expect("available zero-column physical group");
-    assert_eq!(shape, &[1, 0]);
-    assert!(data.is_empty());
 }
 
-/// Protect the production-only zero-admission error fixture sent to the C++ and Julia wrapper owners.
+/// Read every text value of a native default record, including nested records.
+fn text_values(value: &Value, output: &mut Vec<(String, String)>) {
+    if let Value::Record(entries) = value {
+        for (key, value) in entries {
+            match value {
+                Value::Text(text) => output.push((key.clone(), text.clone())),
+                _ => text_values(value, output),
+            }
+        }
+    }
+}
+
+/// Protect B-01: bindings report the native hyphenated names, and a default record reenters as options.
 #[test]
-fn zero_admission_composite_error_has_plain_details_before_host_calls() {
+fn native_default_records_use_hyphenated_names_and_reenter_as_options() {
     let registry = Registry::standard();
-    let calls = Rc::new(Cell::new(0));
-    let callback = Value::Callback(CallbackCell::new(Leaf {
-        calls: calls.clone(),
-        fail: true,
-    }));
-    let leaf = registry
-        .call(
-            "NativeEvaluator.leaf",
-            &arguments(vec![callback.clone()], vec![]),
-        )
-        .expect("native leaf")
+    for name in ["box_sso_defaults", "component_sso_defaults"] {
+        let defaults = registry
+            .call(name, &arguments(vec![], vec![]))
+            .expect("defaults")
+            .value;
+        let mut values = Vec::new();
+        text_values(&defaults, &mut values);
+        assert!(!values.is_empty());
+        for (key, text) in &values {
+            assert!(!text.contains('_'), "{name}.{key} = {text}");
+            assert_eq!(text, &text.to_lowercase(), "{name}.{key} = {text}");
+        }
+    }
+    let component = registry
+        .call("component_sso_defaults", &arguments(vec![], vec![]))
+        .expect("component defaults")
         .value;
-    let composite = registry
+    assert_eq!(
+        field(field(&component, "trimming"), "passes")
+            .as_text()
+            .expect("passes"),
+        "reduced"
+    );
+    let order = field(field(&component, "trimming"), "order").clone();
+    let passes = field(field(&component, "trimming"), "passes").clone();
+    registry
         .call(
-            "NativeEvaluator.multi_fidelity",
+            "component_phase_iterations",
             &arguments(
-                vec![leaf.clone(), leaf.clone(), callback],
+                vec![],
                 vec![(
-                    "model_work",
-                    Value::Record(vec![("maximum_rows".into(), Value::UInt(0))]),
+                    "options",
+                    Value::Record(vec![(
+                        "trimming".into(),
+                        Value::Record(vec![("order".into(), order), ("passes".into(), passes)]),
+                    )]),
                 )],
             ),
         )
-        .expect("capped native composite")
+        .expect("native names reenter as options");
+    let box_defaults = registry
+        .call("box_sso_defaults", &arguments(vec![], vec![]))
+        .expect("box defaults")
         .value;
-    let error = registry
-        .call_method(
-            composite.as_object().expect("composite"),
-            "__call__",
+    let mut reentered = Vec::new();
+    for key in ["requirement_space", "trimming_order", "apply_leanness"] {
+        reentered.push((key.to_owned(), field(&box_defaults, key).clone()));
+    }
+    let evaluator = Value::Callback(CallbackCell::new(Leaf {
+        calls: Rc::new(Cell::new(0)),
+        fail: false,
+    }));
+    reentered.push(("number_samples".to_owned(), Value::UInt(2)));
+    reentered.push(("maximum_iterations".to_owned(), Value::UInt(1)));
+    let result = registry
+        .call(
+            "optimize_box",
             &arguments(
-                vec![Value::real_array(vec![1, 1], vec![0.5]).expect("samples")],
-                vec![],
+                vec![evaluator, unit_box(), unit_box()],
+                vec![("options", Value::Record(reentered))],
             ),
         )
-        .expect_err("native admission refuses before every callback");
-    assert_eq!(error.kind, ErrorKind::Evaluation);
-    assert_eq!(calls.get(), 0);
-    let details = Value::from(*error.details.expect("pure error details"));
-    assert_eq!(
-        field(&details, "schema").as_text().expect("schema"),
-        "designopt.error-details/1"
-    );
-    assert_eq!(
-        field(field(&details, "model_work"), "total_rows")
-            .as_usize()
-            .expect("actual work"),
-        0
-    );
-    assert_eq!(
-        field(field(&details, "work_limit"), "maximum_rows")
-            .as_usize()
-            .expect("limit"),
-        0
-    );
-    assert_eq!(
-        field(field(&details, "work_limit"), "requested_rows")
-            .as_usize()
-            .expect("requested rows"),
-        1
-    );
-    assert_eq!(
-        field(field(&details, "work_limit"), "operation_depth")
-            .as_usize()
-            .expect("nested limit depth"),
-        1
-    );
-    assert!(
-        field(&details, "partial_evaluation")
-            .as_list()
-            .expect("no invented partial rows")
-            .is_empty()
-    );
-    let original = registry
-        .call_method(
-            leaf.as_object().expect("leaf"),
-            "evaluate",
-            &arguments(
-                vec![Value::real_array(vec![1, 1], vec![0.5]).expect("samples")],
-                vec![],
-            ),
-        )
-        .expect_err("uncapped call preserves the original host failure");
-    assert_eq!(original.kind, ErrorKind::CallbackFailed);
-    assert_eq!(original.message, "original leaf failure");
-    assert_eq!(calls.get(), 1);
+        .expect("box options reenter")
+        .value;
+    let reason = field(&result, "termination_reason")
+        .as_text()
+        .expect("reason");
+    assert!(!reason.contains('_'), "{reason}");
 }

@@ -21,7 +21,7 @@ fn solution(value: &Value) -> BridgeResult<GaussianCovarianceSolution> {
     )?;
     let status = match field(value, "status")?.as_text()? {
         "converged" => GaussianOptimizerStatus::Converged,
-        "line_search_stopped" => GaussianOptimizerStatus::LineSearchStopped,
+        "line-search-stopped" => GaussianOptimizerStatus::LineSearchStopped,
         "nonconverged" => GaussianOptimizerStatus::Nonconverged,
         _ => {
             return Err(BridgeError::invalid(

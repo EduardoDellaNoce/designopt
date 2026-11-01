@@ -131,7 +131,7 @@ def objective_base_terms(values: ArrayLike, options: ScalarizationOptions | None
 def select_objective_terms(values: ArrayLike, options: ScalarizationOptions | None=None) -> FloatArray:
     ...
 
-def scalarize(values: ArrayLike, *, options: ScalarizationOptions | None=None, aggregation: Literal['linear', 'quadratic', 'worst_case']='linear', retain_terms: bool=False) -> ScalarizationResult:
+def scalarize(values: ArrayLike, *, options: ScalarizationOptions | None=None, aggregation: Literal['linear', 'quadratic', 'worst-case']='linear', retain_terms: bool=False) -> ScalarizationResult:
     ...
 
 def scalarize_linear(values: ArrayLike, options: ScalarizationOptions | None=None) -> FloatArray:
@@ -351,7 +351,7 @@ class ConstrainedCommonOptions(TypedDict, total=False):
     gradient_step: float
     stationarity_tolerance: float
     complementarity_tolerance: float
-    inner_solver: Literal['limited_memory_bfgs', 'pattern_search']
+    inner_solver: Literal['differential-evolution', 'quasi-newton', 'limited-memory-bfgs', 'pattern-search'] | None
     inner_options: LimitedMemoryBfgsOptions | PatternSearchOptions
     retain_history: bool
     history_stride: int
@@ -410,7 +410,7 @@ class MovingAsymptotesOptions(TypedDict, total=False):
     subproblem_max_iterations: int
 
 class FeasibleStartOptions(TypedDict, total=False):
-    inner_solver: Literal['limited_memory_bfgs', 'pattern_search']
+    inner_solver: Literal['differential-evolution', 'quasi-newton', 'limited-memory-bfgs', 'pattern-search'] | None
     inner_options: LimitedMemoryBfgsOptions | PatternSearchOptions
     random_restarts: int
     random_seed: int
@@ -482,10 +482,14 @@ The perturbed optimality-system solver defaults to artificial costs 1,000/one, t
 Fixed coordinates are excluded from reciprocal sums. Diagnostics include `free_coordinates: list[int]`.
 Approximation callback counts remain inside `approximation_result`. Physical result counts contain original-model work.
 Optional nested subproblem settings preserve the native tighter approximation defaults when fields are omitted.
-Omitting `common.inner_solver` selects limited-memory BFGS; `inner_options` then uses `LimitedMemoryBfgsOptions`.
-Its constrained defaults use 300 iterations, gradient tolerance `1e-8`, gradient step `1e-6`, and disabled inner history.
-`inner_solver="pattern_search"` instead selects `PatternSearchOptions`. The option dictionary must match that discriminator.
-These choices also apply to feasible-start recovery. Custom inner optimizers use the explicit callback hook.
+Omitting `common.inner_solver` follows the Python package: penalty and barrier use differential evolution, and augmented Lagrangian uses quasi-Newton.
+Differential evolution needs finite bounds and draws from a seeded stream. Its `inner_options` hold `seed`, `population`, `mutation_factor`, `crossover_probability`, and `crossover`.
+Quasi-Newton uses 300 iterations and objective tolerance `1e-12`. Its `inner_options` use the local gradient controls.
+`inner_solver="limited-memory-bfgs"` uses 300 iterations, gradient tolerance `1e-8`, gradient step `1e-6`, and disabled inner history.
+`inner_solver="pattern-search"` selects `PatternSearchOptions`. `inner_options` needs a named solver and must match it.
+Feasible-start recovery defaults to limited-memory BFGS. Custom inner optimizers use the explicit callback hook.
+A caller that omits both tolerance families gets the absolute tolerance `1e-6` on every residual row. This calls the residual callback once at the start point to learn the row counts, outside the solver counts. A population method probes the midpoint of its finite bounds.
+Supplying one family keeps the other family empty.
 Inner results retain their own method and transformed-scalar counts. These counts do not add physical rows.
 An inner `max_evaluations` limits merit rows independently of the outer physical allowance.
 
@@ -523,7 +527,7 @@ class CovarianceMatrixAdaptationOptions(TypedDict, total=False):
     point_tolerance: float
     objective_tolerance: float
     boundary_repair: Literal['mirrored', 'clipped']
-    invalid_objective: Literal['error', 'positive_infinity', 'reject']
+    invalid_objective: Literal['error', 'positive-infinity', 'reject']
     retain_populations: bool
     history: PopulationHistoryOptions
     evaluation_budget: EvaluationBudget | None
@@ -532,8 +536,8 @@ class BruteForceOptions(TypedDict, total=False):
     max_evaluations: int
     batch_size: int | None
     objective_threshold: float | None
-    sampling: Literal['uniform', 'latin_hypercube']
-    invalid_objective: Literal['error', 'positive_infinity', 'reject']
+    sampling: Literal['uniform', 'latin-hypercube']
+    invalid_objective: Literal['error', 'positive-infinity', 'reject']
     retain_populations: bool
     history: PopulationHistoryOptions
     evaluation_budget: EvaluationBudget | None
@@ -549,8 +553,8 @@ class ParetoSearchOptions(TypedDict, total=False):
     max_stall_iterations: int
     front_tolerance: float
     archive_size_limit: int | None
-    sampling: Literal['uniform', 'latin_hypercube']
-    invalid_objective: Literal['error', 'positive_infinity', 'reject']
+    sampling: Literal['uniform', 'latin-hypercube']
+    invalid_objective: Literal['error', 'positive-infinity', 'reject']
     retain_populations: bool
     history: PopulationHistoryOptions
     evaluation_budget: EvaluationBudget | None
@@ -635,9 +639,9 @@ DomainPopulationOptions: TypeAlias = DifferentialEvolutionOptions | ParticleSwar
 
 class PopulationFeasibilityOptions(TypedDict, total=False):
     max_constraint_evaluations: int
-    integer_projection: Literal['ties_to_even', 'ties_away_from_zero']
-    violation_measure: Literal['maximum_excess', 'euclidean_excess', 'sum_excess']
-    infeasible_spread: Literal['continue_search', 'stop_with_evidence']
+    integer_projection: Literal['ties-to-even', 'ties-away-from-zero']
+    violation_measure: Literal['maximum-excess', 'euclidean-excess', 'sum-excess']
+    infeasible_spread: Literal['continue-search', 'stop-with-evidence']
 
 class DirectSamplingOptions(TypedDict, total=False):
     outside_points: Literal['reject', 'sweep']
@@ -711,8 +715,8 @@ class PopulationDomainEvidence(TypedDict):
     bounds: DesignBox
     integer_variables: list[int]
     constraint_tolerances: ConstraintToleranceEvidence | None
-    violation_measure: Literal['maximum_excess', 'euclidean_excess', 'sum_excess']
-    integer_projection: Literal['ties_to_even', 'ties_away_from_zero']
+    violation_measure: Literal['maximum-excess', 'euclidean-excess', 'sum-excess']
+    integer_projection: Literal['ties-to-even', 'ties-away-from-zero']
     elapsed_seconds: float
     qualification_available: bool
     planned_initial_population: FloatArray | None
@@ -1017,7 +1021,7 @@ class LeastSquaresOptions(TypedDict, total=False):
     gradient_tolerance: float
     step_tolerance: float
     jacobian_step: float
-    rank_tolerance: float
+    rank_tolerance: float | None
     retain_history: bool
     history_stride: int
     history_limit: int | None

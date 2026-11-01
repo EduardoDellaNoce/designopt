@@ -87,7 +87,7 @@ fn scoring_result<'py>(
 /// Name observed-error evidence without interpreting an error-free sample as a global guarantee.
 fn validation_status(value: UncertaintyValidationStatus) -> &'static str {
     match value {
-        UncertaintyValidationStatus::ObservedErrors => "observed_errors",
+        UncertaintyValidationStatus::ObservedErrors => "observed-errors",
         UncertaintyValidationStatus::NoErrorsObserved => "no_errors_observed",
     }
 }

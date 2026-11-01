@@ -102,7 +102,7 @@ pub(super) fn register(registry: &mut Registry) {
             let aggregation = match text_or(a, "aggregation", "linear")? {
                 "linear" => Aggregation::Linear,
                 "quadratic" => Aggregation::Quadratic,
-                "worst_case" => Aggregation::WorstCase,
+                "worst-case" => Aggregation::WorstCase,
                 _ => {
                     return Err(BridgeError::invalid(
                         "aggregation must be linear, quadratic, or worst_case",

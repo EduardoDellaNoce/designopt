@@ -29,8 +29,11 @@ Solution space optimization (SSO) combines box and component workflows.
 | Point | Local, population, constrained, linear/quadratic, least-squares, and multiobjective optimization. |
 | Regions and SSO | Region lifecycles, custom providers, box/component search, evaluators, families, and numerical batch studies. |
 | Surrogates | Regression, classification, uncertainty, validation, selection, acquisitions, sampling, and learning. |
+| Truss | Sparse analysis, prepared geometry, parametric batches, and truss definitions. A rejected design has the error detail `truss_rejection`. |
 
-Initial foreign interfaces exclude truss workflows, application models, scientific file/table IO, plotting, and X-Ray.
+C++ and Julia reach truss analysis through the generic call, in the `truss` family.
+Python alone exposes plotting, X-Ray, and scientific file/table IO, because the host languages own those.
+Foreign interfaces also exclude application models.
 The native Rust and Python products keep their existing interfaces.
 The excluded batch IO functions are `read_box_batch_cases`, `read_component_batch_cases`, and `write_batch_cases`.
 
@@ -84,7 +87,7 @@ Nested model calls restore the enclosing callback-failure session after return o
 The first host callback failure keeps its category and message.
 Language wrappers retain the original host exception for rethrow.
 Native errors can add plain evidence under schema `designopt.error-details/1`.
-This includes actual work limits, model work, partial deficit records, and case or region context.
+This includes case or region context and the `truss_rejection` signal.
 Error evidence contains no native object or callback handles.
 
 Malformed evidence becomes checked `details_validation_error` text.

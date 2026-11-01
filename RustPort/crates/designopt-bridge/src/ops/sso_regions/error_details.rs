@@ -3,12 +3,11 @@
 //! This module uses the checked BridgeError and FailureLatch helpers published in bridge API revision 3.
 //! Error details contain no object or callback handles. Numerical arrays never pass through JSON.
 
-use super::evidence::{enum_name, to_value};
 use super::shared::LatchSlot;
+use crate::ops::evidence::to_value;
 use crate::{BridgeError, BridgeResult, ErrorKind, HostFailure, PlainValue, Value};
 use designopt_regions::RegionError;
 use designopt_sso::batch::BatchFailure;
-use designopt_sso::model_work::{EvaluationFailure, ModelWorkSummary};
 
 /// Build the standard ordered detail record. Callers provide only actual native evidence fields.
 fn details(fields: Vec<(String, PlainValue)>) -> PlainValue {
@@ -36,7 +35,10 @@ pub(super) fn region_error(error: RegionError) -> BridgeError {
             BridgeError::new(ErrorKind::Numerical, message)
                 .with_details(details(vec![(
                     "geometry_status".into(),
-                    PlainValue::Text(enum_name(&format!("{status:?}"))),
+                    PlainValue::Text(match to_value(&status) {
+                        Ok(Value::Text(name)) => name,
+                        _ => format!("{status:?}"),
+                    }),
                 )]))
                 .unwrap_or_else(|error| error)
         }
@@ -51,31 +53,6 @@ pub(super) fn batch_error(failure: BatchFailure) -> BridgeError {
             PlainValue::Text(failure.case_id),
         )]))
         .unwrap_or_else(|error| error)
-}
-
-/// Preserve all actual work-limit evidence for NativeEvaluator.__call__ without retaining native objects.
-/// Partial evaluation frames contain deficit records with typed real matrices, not DesignEvaluation objects.
-pub(super) fn evaluation_failure(
-    failure: EvaluationFailure,
-    summary: &ModelWorkSummary,
-) -> BridgeResult<BridgeError> {
-    if let Some(limit) = failure.work_limit() {
-        let record = Value::Record(vec![
-            (
-                "schema".into(),
-                Value::Text("designopt.error-details/1".into()),
-            ),
-            ("work_limit".into(), to_value(limit)?),
-            ("model_work".into(), to_value(summary)?),
-            (
-                "partial_evaluation".into(),
-                to_value(&failure.partial_evidence)?,
-            ),
-        ]);
-        BridgeError::new(ErrorKind::Evaluation, limit.to_string()).with_details(record.to_plain()?)
-    } else {
-        Ok(failure.into_core_error().into())
-    }
 }
 
 /// Capture provider parsing or host failure before native code converts its RegionError to text.

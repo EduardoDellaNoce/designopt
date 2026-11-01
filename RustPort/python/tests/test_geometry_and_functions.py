@@ -26,7 +26,7 @@ class NativeGeometryAndFunctionsBehavior(unittest.TestCase):
         np.testing.assert_array_equal(inside, [True, True, False])
         np.testing.assert_allclose(radius_scores, [-1.0, 0.0, 3.0])
         self.assertAlmostEqual(ellipsoid.volume, 2.0 * np.pi)
-        np.testing.assert_allclose(pairwise_distances([[0.0, 0.0]], [[2.0, 3.0]], metric="standardized_euclidean", variance=[4.0, 9.0]), [[np.sqrt(2.0)]])
+        np.testing.assert_allclose(pairwise_distances([[0.0, 0.0]], [[2.0, 3.0]], metric="standardized-euclidean", variance=[4.0, 9.0]), [[np.sqrt(2.0)]])
         with self.assertRaises(ValueError):
             pairwise_distances([[0.0, 0.0]], [[1.0, 1.0]], metric="mahalanobis", inverse_covariance=[[1.0, 0.0], [0.0, 0.0]])
 

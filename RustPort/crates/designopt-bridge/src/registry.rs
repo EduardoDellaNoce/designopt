@@ -290,7 +290,7 @@ impl Registry {
     }
 
     /// Describe only implemented handlers as an ordered Value tree in schema version 1.
-    /// See bridge-api.json for the exact schema. Description data contains no objects or callbacks.
+    /// Description data contains no objects or callbacks.
     /// Factory-only classes have None for constructor and its derived family metadata.
     pub fn describe(&self) -> Value {
         let mut operations: Vec<_> = self.operations.iter().collect();

@@ -104,6 +104,7 @@ pub struct CallableMappingMetadata<S, F> {
 
 /// Preserve system metadata directly unless a separate feasibility callback creates a combined output record.
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum CallableMappingResponseMetadata<S, F> {
     /// System-provided feasibility or a default leaves the original system metadata untouched.
     System(S),

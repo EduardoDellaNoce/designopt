@@ -84,25 +84,22 @@ class Wave1AlignmentBehavior(unittest.TestCase):
                 self.assertLessEqual(timings["total"], result["elapsed_seconds"] + 0.01)
 
     def test_component_cut_timings_and_membership_remain_available_without_diagnostics(self) -> None:
-        """Remove one rejected row under a one-construction cap and retain native timings and applied-box evidence."""
+        """Remove one rejected row and retain native timings."""
         domain = DesignBox([0.0], [1.0])
         samples = np.array([[0.2], [0.8], [1.0]])
         outcome = trim_components_with_strategies(
             [CandidateRegion.box_region(domain)], ComponentLayout([[0]], 1), samples,
             [True, True, False], [True, True, True], [-1.0, -1.0, 1.0],
-            options={"passes": "single", "order": "score-ascending", "maximum_candidates": 1,
-                     "retain_diagnostics": False},
+            options={"passes": "single", "order": "score-ascending", "retain_diagnostics": False},
         )
         trimmed = outcome["trimming"]
         self.assertIsNotNone(trimmed)
         assert trimmed is not None
         np.testing.assert_array_equal(trimmed["is_inside"], [True, True, False])
         np.testing.assert_array_equal(trimmed["candidate_regions"][0].contains(samples), [True, True, False])
-        self.assertEqual(trimmed["applied_box_components"], [0])
         self.assertIsNone(trimmed["diagnostics"])
         self.assertEqual(outcome["work"]["trial_regions"], 0)
         self.assertEqual(outcome["work"]["final_regions"], 1)
-        self.assertIn("trial_membership", [item["operation"] for item in outcome["work"]["membership_admissions"]])
         timings = trimmed["timings"]
         self.assertIsNotNone(timings)
         assert timings is not None

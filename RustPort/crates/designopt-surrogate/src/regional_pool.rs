@@ -72,6 +72,7 @@ impl Default for RegionalPoolOptions {
 
 /// Source regional request mode. Exploration uses strict one-sided exterior membership; limit sampling uses an inclusive interval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum RegionalSamplingMode {
     Limit,
     Exploration,

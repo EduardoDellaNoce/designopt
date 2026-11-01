@@ -10,6 +10,7 @@ use crate::{DesignOptError, Result, score_deficits};
 
 /// Score policy for rows whose active deficits are all nonpositive.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum GoodScorePolicy {
     /// Negative geometric mean, with weights as normalized exponents.
     #[default]
@@ -20,6 +21,7 @@ pub enum GoodScorePolicy {
 
 /// Score policy for rows containing at least one positive deficit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum BadScorePolicy {
     /// Stable Euclidean norm of weighted positive deficits.
     #[default]

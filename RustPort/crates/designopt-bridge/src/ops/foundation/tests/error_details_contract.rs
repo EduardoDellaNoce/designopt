@@ -198,10 +198,6 @@ impl HostCallback for SwallowingHost {
         }
         host_result
     }
-    /// Keep this fixture on its owner thread.
-    fn thread_safe(&self) -> bool {
-        false
-    }
 }
 
 /// Poison an object after a swallowed inner native panic, while preserving any earlier host exception.

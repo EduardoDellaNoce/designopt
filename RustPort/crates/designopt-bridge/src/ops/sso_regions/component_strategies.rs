@@ -4,9 +4,9 @@
 //! A lazy unavailable observation returns `{value: None, status: native status}`.
 
 use super::components::{layout, layout_value, prepared_regions, trim_value, trimming_options};
-use super::evidence::to_value;
 use super::regions::{region_values, regions_value};
 use super::shared::*;
+use crate::ops::evidence::to_value;
 use crate::*;
 use designopt_regions::RegionCut;
 use designopt_sso::BoxOrdering;
@@ -15,26 +15,6 @@ use ndarray::{Array1, ArrayView1};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
-/// Parse operation-wide native query caps. None leaves each cap disabled.
-pub(super) fn strategy_limits(value: Option<&Value>) -> BridgeResult<ComponentStrategyLimits> {
-    let mut limits = ComponentStrategyLimits::default();
-    if let Some(value) = value {
-        for (key, value) in value.as_record()? {
-            match key.as_str() {
-                "maximum_geometry_queries" => limits.maximum_geometry_queries = read(value)?,
-                "maximum_membership_evaluations" => {
-                    limits.maximum_membership_evaluations = read(value)?
-                }
-                name => {
-                    return Err(BridgeError::invalid(format!(
-                        "unknown component strategy limit: {name}"
-                    )));
-                }
-            }
-        }
-    }
-    Ok(limits)
-}
 /// Keep optional whole-trimmer claims separate from native measured work and authoritative membership.
 fn external_work(value: &Value) -> BridgeResult<ComponentExternalWork> {
     let mut work = ComponentExternalWork::default();
@@ -269,7 +249,7 @@ impl HostWholeTrimmer {
     }
 }
 impl ComponentWholeTrimmer for HostWholeTrimmer {
-    /// Run optional built-in delegation through the same native ledger, then parse proposed geometry and external facts.
+    /// Run optional built-in delegation, then parse proposed geometry and external facts.
     fn trim(
         &mut self,
         request: &ComponentTrimmerRequest<'_>,
@@ -278,10 +258,8 @@ impl ComponentWholeTrimmer for HostWholeTrimmer {
     ) -> designopt_core::Result<ComponentTrimmerOutput> {
         let result: BridgeResult<ComponentTrimmerOutput> = (|| {
             let owned = request_value(request)?;
-            let owned_controls = Value::Record(vec![
-                ("options".into(), to_value(controls.options())?),
-                ("limits".into(), to_value(controls.limits())?),
-            ]);
+            let owned_controls =
+                Value::Record(vec![("options".into(), to_value(controls.options())?)]);
             let seed = rng.next_u64();
             let latch = self.slot.latch();
             let mut services = Services(|name: &str, args: &Value| {
@@ -387,7 +365,6 @@ fn trim(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                 .as_ref()
                 .map(|_| &mut pass_callback as &mut ComponentPassRanker<'_>),
         },
-        limits: strategy_limits(args.optional("limits"))?,
     };
     let input = ComponentTrimmingInput {
         regions: &regions,
@@ -442,6 +419,6 @@ fn description(object: &ObjectRef, _context: &mut CallContext) -> BridgeResult<V
 /// Register native lazy strategy callbacks and opaque frozen cut objects.
 pub(super) fn register(registry: &mut Registry) {
     use ParamKind::*;
-    registry.register_operation(const { Operation{name:"trim_components_with_strategies",family:"sso_regions",doc:"Trim finite prepared evidence through native strategies and mandatory containment/membership validation. Cut scopes accept viable_volume, component_measure, total_measure, weighted_measure with None. Pass scopes accept viable_volume and total_measure. Whole-trimmer scopes accept run_builtin with None. Lazy replies retain value=None and native status when geometry is unavailable.",params:&[p("regions",List),p("layout",Object),p("samples",RealArray),p("acceptable",BoolArray),p("useful",BoolArray),p("scores",RealArray),k("protected",Optional(&BoolArray),"None"),k("options",Optional(&Record),"None"),k("seed",UInt,"0"),k("ordering",Optional(&Callback),"None"),k("trimmer",Optional(&Callback),"None"),k("cut_ranker",Optional(&Callback),"None"),k("component_ranker",Optional(&Callback),"None"),k("pass_ranker",Optional(&Callback),"None"),k("limits",Optional(&Record),"None")],run:trim} }).expect("unique component strategy operation");
+    registry.register_operation(const { Operation{name:"trim_components_with_strategies",family:"sso_regions",doc:"Trim finite prepared evidence through native strategies and mandatory containment/membership validation. Cut scopes accept viable_volume, component_measure, total_measure, weighted_measure with None. Pass scopes accept viable_volume and total_measure. Whole-trimmer scopes accept run_builtin with None. Lazy replies retain value=None and native status when geometry is unavailable.",params:&[p("regions",List),p("layout",Object),p("samples",RealArray),p("acceptable",BoolArray),p("useful",BoolArray),p("scores",RealArray),k("protected",Optional(&BoolArray),"None"),k("options",Optional(&Record),"None"),k("seed",UInt,"0"),k("ordering",Optional(&Callback),"None"),k("trimmer",Optional(&Callback),"None"),k("cut_ranker",Optional(&Callback),"None"),k("component_ranker",Optional(&Callback),"None"),k("pass_ranker",Optional(&Callback),"None")],run:trim} }).expect("unique component strategy operation");
     registry.register_class(const { Class{name:"ComponentStrategyCut",doc:"Opaque frozen native cut from ranking diagnostics. No diagnostic, control, or lazy closure is retained. No public constructor.",constructor: Option::None,methods:&[],getters:&[Getter{name:"kind",doc:"Native cut variant.",get:kind},Getter{name:"description",doc:"Copied tagged data-only native cut description.",get:description}]} }).expect("unique component strategy cut class");
 }

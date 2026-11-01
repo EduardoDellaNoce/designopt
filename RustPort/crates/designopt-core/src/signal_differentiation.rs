@@ -16,6 +16,7 @@ use crate::{
 
 /// Either explicit uniform spacing or all physical signal coordinates.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum SignalSpacing {
     /// Positive finite spacing shared by adjacent samples.
     Step(f64),

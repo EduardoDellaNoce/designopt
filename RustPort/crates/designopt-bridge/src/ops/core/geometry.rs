@@ -231,7 +231,7 @@ pub(super) fn register(registry: &mut Registry) {
         |a, _| {
             let name = text_or(a, "metric", "euclidean")?;
             if (a.optional("power").is_some() && name != "minkowski")
-                || (a.optional("variance").is_some() && name != "standardized_euclidean")
+                || (a.optional("variance").is_some() && name != "standardized-euclidean")
                 || (a.optional("inverse_covariance").is_some() && name != "mahalanobis")
             {
                 return Err(BridgeError::invalid(

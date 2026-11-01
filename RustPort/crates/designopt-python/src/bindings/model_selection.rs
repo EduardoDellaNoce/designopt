@@ -6,7 +6,7 @@ use super::surrogate::PyPrediction;
 use super::{RealArray1, RealArray2, callback_failure, native_error};
 use designopt_surrogate::{
     CrossValidationOptions, ModelCandidate, ModelSelectionOptions, RegressionMetrics,
-    SurrogateModel, ValidationPlan, ValidationSplit,
+    SurrogateModel, ValidationPlan, ValidationSplit, ValidationTrainingWeights,
 };
 use numpy::IntoPyArray;
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -14,7 +14,23 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::{cell::RefCell, rc::Rc};
 
-/// Parse native fold, grouping, scoring-weight, and retention options without silently ignoring keys.
+/// Parse a fitting weight vector or a quadratic residual weight matrix. Native code checks the row count and values.
+fn training_weights(value: &Bound<'_, PyAny>) -> PyResult<Option<ValidationTrainingWeights>> {
+    if value.is_none() {
+        return Ok(None);
+    }
+    if let Ok(vector) = value.extract::<RealArray1>() {
+        return Ok(Some(ValidationTrainingWeights::Observation(vector.0)));
+    }
+    if let Ok(matrix) = value.extract::<RealArray2>() {
+        return Ok(Some(ValidationTrainingWeights::QuadraticMatrix(matrix.0)));
+    }
+    Err(PyTypeError::new_err(
+        "training_weights must be a real vector or a square real matrix",
+    ))
+}
+
+/// Parse native fold, grouping, weight, and retention options without silently ignoring keys.
 pub(super) fn validation_options(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<CrossValidationOptions> {
@@ -27,15 +43,13 @@ pub(super) fn validation_options(
                 "partition" => options.partition = checked_extract(&value)?,
                 "shuffle" => options.shuffle = checked_extract(&value)?,
                 "seed" => options.seed = checked_extract(&value)?,
-                "sample_weights" => {
-                    options.sample_weights = if value.is_none() {
+                "training_weights" => options.training_weights = training_weights(&value)?,
+                "diagnostic_weights" => {
+                    options.diagnostic_weights = if value.is_none() {
                         None
                     } else {
                         Some(value.extract::<RealArray1>()?.0)
                     }
-                }
-                "fit_with_sample_weights" => {
-                    options.fit_with_sample_weights = checked_extract(&value)?
                 }
                 "retain_folds" => options.retain_folds = checked_extract(&value)?,
                 _ => {
@@ -341,7 +355,7 @@ impl PyValidationPlan {
     }
 }
 
-/// Parse held-out validation, output weighting, and fit-budget controls without silently accepting unknown options.
+/// Parse held-out validation, output weighting, and the optional fold plan without silently accepting unknown options.
 pub(super) fn selection_options(
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<ModelSelectionOptions> {
@@ -360,7 +374,18 @@ pub(super) fn selection_options(
                         Some(value.extract::<RealArray1>()?.0)
                     }
                 }
-                "maximum_model_fits" => settings.maximum_model_fits = checked_extract(&value)?,
+                "plan" => {
+                    settings.plan = if value.is_none() {
+                        None
+                    } else {
+                        Some(
+                            value
+                                .extract::<PyRef<'_, PyValidationPlan>>()?
+                                .inner
+                                .clone(),
+                        )
+                    }
+                }
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "unknown model-selection option: {name}"
@@ -372,49 +397,18 @@ pub(super) fn selection_options(
     Ok(settings)
 }
 
-/// Select minimum held-out weighted mean squared error, then refit the chosen family on all accepted rows.
+/// Select the minimum held-out loss, then refit the chosen family on all accepted rows.
 /// Candidates are named native or explicit callback templates. Numerical failures remain score evidence; original Python callback errors propagate.
+/// `options["plan"]` holds a literal accepted-row validation plan. Plan training sets are never replaced by complements.
+/// The optional strict finite scalar loss receives copied complete original-unit truth/prediction matrices, owns its weighting, and is preflighted on truth/truth.
 #[pyfunction]
-#[pyo3(signature=(candidates, samples, measures, *, options=None))]
+#[pyo3(signature=(candidates, samples, measures, *, options=None, loss=None))]
 fn select_model<'py>(
     py: Python<'py>,
     candidates: Vec<(String, ModelTemplate)>,
     samples: RealArray2,
     measures: RealArray2,
     options: Option<&Bound<'py, PyDict>>,
-) -> PyResult<Bound<'py, PyDict>> {
-    selection_with_policy(py, candidates, samples, measures, options, None, None)
-}
-
-/// Select native or callback models with an explicit accepted-row validation plan and optional strict finite scalar loss.
-/// The loss receives copied complete original-unit truth/prediction matrices, owns its weighting, and is preflighted on truth/truth.
-/// Plan training sets remain literal; they are never replaced by complements. Original Python failures propagate unchanged.
-#[pyfunction]
-#[pyo3(signature=(candidates, samples, measures, *, options=None, plan=None, loss=None))]
-fn select_model_with_policy<'py>(
-    py: Python<'py>,
-    candidates: Vec<(String, ModelTemplate)>,
-    samples: RealArray2,
-    measures: RealArray2,
-    options: Option<&Bound<'py, PyDict>>,
-    plan: Option<&PyValidationPlan>,
-    loss: Option<Py<PyAny>>,
-) -> PyResult<Bound<'py, PyDict>> {
-    selection_with_policy(py, candidates, samples, measures, options, plan, loss)
-}
-
-/// Run one native policy selection and restore original candidate/loss errors before converting native result evidence.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Keep plan and independent custom-loss policy separate from numerical data and options."
-)]
-fn selection_with_policy<'py>(
-    py: Python<'py>,
-    candidates: Vec<(String, ModelTemplate)>,
-    samples: RealArray2,
-    measures: RealArray2,
-    options: Option<&Bound<'py, PyDict>>,
-    plan: Option<&PyValidationPlan>,
     loss: Option<Py<PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     if loss
@@ -459,12 +453,11 @@ fn selection_with_policy<'py>(
     } else {
         None
     };
-    let record = designopt_surrogate::select_model_with_policy(
+    let record = designopt_surrogate::select_model(
         &mut factories,
         samples.as_array(),
         measures.as_array(),
         &settings,
-        plan.map(|plan| &plan.inner),
         scorer,
     );
     if let Some(error) = loss_errors.borrow_mut().take() {
@@ -516,6 +509,5 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(cross_validate, module)?)?;
     module.add_function(wrap_pyfunction!(select_model, module)?)?;
     module.add_class::<PyValidationPlan>()?;
-    module.add_function(wrap_pyfunction!(select_model_with_policy, module)?)?;
     Ok(())
 }

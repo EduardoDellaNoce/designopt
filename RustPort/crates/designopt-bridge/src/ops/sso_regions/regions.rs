@@ -1,7 +1,7 @@
 //! Native regions options and operation handlers.
 
-use super::evidence::to_value;
 use super::shared::*;
+use crate::ops::evidence::to_value;
 use crate::*;
 use designopt_regions::*;
 use ndarray::Array1;
@@ -435,10 +435,10 @@ fn property(object: &ObjectRef, name: &str) -> BridgeResult<Value> {
     object.with::<Region, _>(|region| match name {
         "kind" => Ok(Value::Text(
             match region {
-                Region::BoundingBox(_) => "bounding_box",
-                Region::ConvexHull(_) => "convex_hull",
+                Region::BoundingBox(_) => "bounding-box",
+                Region::ConvexHull(_) => "convex-hull",
                 Region::Planar(_) => "planar",
-                Region::CornerRemoval(_) => "corner_removal",
+                Region::CornerRemoval(_) => "corner-removal",
                 Region::Dynamic(_) => "dynamic",
             }
             .into(),
@@ -644,20 +644,12 @@ fn updated(object: &ObjectRef, args: &Args, context: &mut CallContext) -> Bridge
         Ok(region_value(match region {
             Region::Planar(value) => Region::Planar(
                 value
-                    .updated(
-                        samples.view(),
-                        &planar_cuts(args.required("cuts")?)?,
-                        trial,
-                    )
+                    .updated(samples.view(), &planar_cuts(args.required("cuts")?)?, trial)
                     .map_err(region_error)?,
             ),
             Region::CornerRemoval(value) => Region::CornerRemoval(
                 value
-                    .updated(
-                        samples.view(),
-                        &corner_cuts(args.required("cuts")?)?,
-                        trial,
-                    )
+                    .updated(samples.view(), &corner_cuts(args.required("cuts")?)?, trial)
                     .map_err(region_error)?,
             ),
             _ => {
@@ -691,7 +683,7 @@ fn sample(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                 &mut rng,
                 &sampling_options(args.optional("options"))?,
             ),
-            "hit_and_run" => {
+            "hit-and-run" => {
                 let mut options = HitAndRunOptions::default();
                 if let Some(value) = args.optional("options") {
                     for (key, value) in value.as_record()? {
@@ -759,7 +751,7 @@ fn trimming_candidates(args: &Args, _context: &mut CallContext) -> BridgeResult<
             keep.view(),
             &super::components::planar_options(args.optional("options"))?,
         ),
-        "corner_removal" => corner_removal_candidates(
+        "corner-removal" => corner_removal_candidates(
             samples.view(),
             target,
             keep.view(),

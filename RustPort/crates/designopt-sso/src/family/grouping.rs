@@ -17,6 +17,7 @@ pub struct SubsetResult {
 
 /// Clique selection strategy. None of these methods certifies a globally minimum cover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum CliqueSelectionMethod {
     /// Select repeat search through eight variants, depth level through thirty, then backtracking.
     Auto,
@@ -199,7 +200,7 @@ impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
             let result = unavailable_common(
                 SearchOutcome::CertifiedInfeasible,
                 None,
-                "contains-certified-infeasible-subset",
+                CommonDesignReason::ContainsCertifiedInfeasibleSubset,
             );
             self.memo.store(members, &result);
             return Ok(Some(result));
@@ -564,12 +565,8 @@ pub fn clique_compatible_groups<R: Rng>(
             remaining.retain(|member| !members.contains(member));
         }
     }
-    search.diagnostics.requested_method = Some(clique_method_name(requested).into());
-    search.diagnostics.selected_method = Some(if regions.is_empty() {
-        "none".into()
-    } else {
-        clique_method_name(method).into()
-    });
+    search.diagnostics.requested_method = Some(requested);
+    search.diagnostics.selected_method = (!regions.is_empty()).then_some(method);
     search.diagnostics.number_product_variants = Some(regions.len());
     search.diagnostics.number_component_variants = Some(accepted.len());
     search.diagnostics.elapsed_seconds = started.elapsed().as_secs_f64();
@@ -794,8 +791,11 @@ pub fn random_compatible_groups<R: Rng>(
                         "region accepted a selected witness outside its membership box".into(),
                     ));
                 }
-                let mut result =
-                    unavailable_common(SearchOutcome::Feasible, Some(bounds), "sampled-witness");
+                let mut result = unavailable_common(
+                    SearchOutcome::Feasible,
+                    Some(bounds),
+                    CommonDesignReason::SampledWitness,
+                );
                 result.design = Some(point);
                 result.score = Some(score);
                 found = Some((members, result));
@@ -972,14 +972,4 @@ pub fn validate_component_commonality<R: Rng>(
     result.diagnostics = search.diagnostics;
     result.subset_results = search.memo.results();
     Ok(result)
-}
-
-/// Return the documented method name as data, without native enum-tag normalization.
-fn clique_method_name(method: CliqueSelectionMethod) -> &'static str {
-    match method {
-        CliqueSelectionMethod::Auto => "auto",
-        CliqueSelectionMethod::RepeatSearch => "repeat-search",
-        CliqueSelectionMethod::DepthLevel => "depth-level",
-        CliqueSelectionMethod::PureBacktracking => "pure-backtracking",
-    }
 }

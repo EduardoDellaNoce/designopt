@@ -273,7 +273,7 @@ fn bayesian_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Bayesian
                 "retain_diagnostics" => options.retain_diagnostics = checked_extract(&value)?,
                 "nonconvergence" => {
                     options.nonconvergence = match value.extract::<String>()?.as_str() {
-                        "use_candidate" => SamplingNonconvergence::UseCandidate,
+                        "use-candidate" => SamplingNonconvergence::UseCandidate,
                         "error" => SamplingNonconvergence::Error,
                         _ => {
                             return Err(PyValueError::new_err(
@@ -304,7 +304,7 @@ fn bayesian_options_result<'py>(
     result.set_item(
         "nonconvergence",
         match options.nonconvergence {
-            SamplingNonconvergence::UseCandidate => "use_candidate",
+            SamplingNonconvergence::UseCandidate => "use-candidate",
             SamplingNonconvergence::Error => "error",
         },
     )?;

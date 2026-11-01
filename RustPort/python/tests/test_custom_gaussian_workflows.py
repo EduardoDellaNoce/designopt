@@ -70,7 +70,7 @@ class CustomGaussianWorkflows(unittest.TestCase):
         np.testing.assert_allclose(model.predict([[0.5]]).mean, before)
         provenance = model.provenance
         assert provenance is not None
-        self.assertEqual(provenance["configured"]["covariance_optimizer"], {"NativeCallback": {"name": "fixture"}})
+        self.assertEqual(provenance["configured"]["covariance_optimizer"], {"native-callback": {"name": "fixture"}})
         restored = with_gaussian_covariance_optimizer(model)
         np.testing.assert_allclose(restored.predict([[0.5]]).mean, before)
 

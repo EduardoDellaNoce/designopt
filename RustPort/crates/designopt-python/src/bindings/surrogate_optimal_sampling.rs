@@ -222,7 +222,7 @@ pub(super) fn diagnostics_result<'py>(
     options.set_item(
         "nonconvergence",
         match record.effective_options.nonconvergence {
-            SamplingNonconvergence::UseCandidate => "use_candidate",
+            SamplingNonconvergence::UseCandidate => "use-candidate",
             SamplingNonconvergence::Error => "error",
         },
     )?;
@@ -336,7 +336,7 @@ fn sample_optimal<'py>(
                 "retain_candidates" => options.retain_candidates = checked_extract(&value)?,
                 "nonconvergence" => {
                     options.nonconvergence = match value.extract::<String>()?.as_str() {
-                        "use_candidate" => SamplingNonconvergence::UseCandidate,
+                        "use-candidate" => SamplingNonconvergence::UseCandidate,
                         "error" => SamplingNonconvergence::Error,
                         _ => {
                             return Err(PyValueError::new_err(

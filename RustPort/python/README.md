@@ -33,7 +33,7 @@ The following guides define inputs, result evidence, callback protocols, and num
 - [Core plans, filters, integration outputs, and distances](CORE_INTERFACES.md).
 - [Sample evaluation, grids, mappings, and sampling](CORE_MODEL_INTERFACES.md).
 - [Point, constrained, population, and programming workflows](OPTIMIZATION_INTERFACES.md).
-- [Regions, component SSO, model work, and product families](SSO_INTERFACES.md).
+- [Regions, component SSO, native evaluators, and product families](SSO_INTERFACES.md).
 - [Surrogates, custom estimators, model selection, and learning](SURROGATE_INTERFACES.md).
 - [Independent validation weights and generalized fitting providers](VALIDATION_WEIGHT_INTERFACES.md).
 - [Archives, workbooks, numerical tables, and staged output](IO_INTERFACES.md).
@@ -251,7 +251,7 @@ Mapped evaluator instances are thread-affine. Use each instance on its creating 
 
 `score_deficits` also accepts `good_policy` and `bad_policy` keyword controls.
 The defaults retain geometric-margin and Euclidean-violation rankings.
-`worst_case` multiplies positive deficits by their weights and divides nonpositive margins by their weights.
+`worst-case` multiplies positive deficits by their weights and divides nonpositive margins by their weights.
 Feasibility labels always come from deficit signs.
 Box options expose separate `performance_scoring`, `physical_scoring`, and corresponding ranking weights.
 
@@ -409,8 +409,9 @@ A log barrier penalizes approach to the strict inequality boundary and requires 
 The augmented Lagrangian updates physical multipliers and quadratic penalty strength.
 All methods use a real native bounded inner optimizer.
 Nested `options["common"]` controls budgets, physical verification, history, and the inner solver.
-The default inner limited-memory solver preserves the tighter native constrained defaults.
-`inner_solver="pattern_search"` selects derivative-free polling; `inner_options` overrides that solver's native controls.
+The default inner solver follows the Python package: differential evolution for penalty and barrier, and quasi-Newton for augmented Lagrangian.
+`inner_solver` also takes `"limited-memory-bfgs"` and `"pattern-search"`; `inner_options` overrides the controls of a named solver.
+Omitted tolerances use the absolute tolerance `1e-6` on every residual row.
 
 Results retain accepted original objective/residual witnesses, physical feasibility, stationarity, complementarity, multipliers, and actual model counts.
 With an unlimited budget, a fresh final residual query qualifies feasibility without replacing `final_constraints` or the objective.
@@ -438,7 +439,7 @@ tree, ensemble, neural network, nonlinear, hierarchical stepwise, random-feature
 Models remain on their creating Python thread.
 `fit` replaces paired observations; `update` appends and refits.
 Regression fitting filters nonfinite paired rows. Failed replacement preserves the prior successful model.
-Queries must be finite. `training_data` and fitted evidence remain `None` until available.
+Queries must be finite. `training-data` and fitted evidence remain `None` until available.
 
 Gaussian processes fit outputs independently.
 Defaults compare five kernels and four trends using five modulo folds, with a 256-fit cap per output.
@@ -512,7 +513,6 @@ Prepared geometry can be reused with exactly matching positions and connectivity
 Each analysis rebuilds stiffness and its factorization. Geometry preparation does not cache the material factorization.
 
 Results retain displacements, reactions, tensile-positive axial force, strain, stress, conditioning, and equilibrium backward error.
-`condition_estimate_kind` distinguishes an exact one-norm calculation from a deterministic lower bound.
 Accepted equilibrium can remain sensitive when `conditioning_warning=True`.
 Optional diagnostics retain sparse storage, rigidity, refinement, timing, and individual residuals.
 Structural rejection raises `TrussDesignRejected`. Invalid input raises `ValueError`; arithmetic failures raise `RuntimeError`.
@@ -596,8 +596,7 @@ Mapping metadata records use `CallableMappingMetadata` and `SurrogateMappingMeta
 Grid results retain opaque callback evidence in `function_metadata`.
 
 Region policies expose shape-evidence selection and cut-adding redundancy cadence.
-The native full-pass component policy and explicit model-work controls remain available.
-These deliberate native choices remain distinct from PythonPort defaults and ledger removal.
+Component trimming defaults to `"reduced"` passes, as in the Python package. Budgets of designs are the only caps.
 
 `XRaySampleData` supplies immutable stored observations to `XRayDomain.from_samples`.
 Stored projection and box trimming use those rows without evaluator calls.

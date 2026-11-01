@@ -36,7 +36,6 @@ mod scheduled_selectors;
 mod surrogate_optimal_sampling;
 mod surrogate_sampling;
 mod surrogate_validation;
-mod validation_weights;
 mod value_conversion;
 mod workflow_options;
 mod workflow_results;
@@ -52,7 +51,6 @@ pub(crate) fn register(registry: &mut Registry) {
     callback_surrogate::register(registry);
     acquisition::register(registry);
     model_selection::register(registry);
-    validation_weights::register(registry);
     gaussian_optimizer::register(registry);
     surrogate_sampling::register(registry);
     surrogate_optimal_sampling::register(registry);

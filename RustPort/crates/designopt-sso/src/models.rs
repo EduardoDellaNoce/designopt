@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 /// Combine performance satisfaction and physical feasibility into acceptable/useful labels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
 pub enum RequirementSpace {
     /// Accept good performance. Every design is useful.
     Omega0,
@@ -26,6 +27,7 @@ pub enum RequirementSpace {
 
 /// Select how many order/anchor groups greedy trimming examines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
 pub enum TrimmingPasses {
     /// Examine each order without a protected anchor.
     Single,
@@ -53,6 +55,7 @@ pub enum TrimmingOrderMode {
 
 /// Remove unsupported faces while preserving the selected useful sample set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
 pub enum LeannessPolicy {
     /// Apply after each successful trim and once at the end.
     #[default]
@@ -65,6 +68,7 @@ pub enum LeannessPolicy {
 
 /// Select the heuristic relating sampled purity to the next growth rate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
 pub enum GrowthAdaptation {
     /// Use the direct purity/target ratio.
     Linear,
@@ -191,6 +195,7 @@ impl GrowthAdaptation {
 
 /// Name the exploration or consolidation part of a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum OptimizationPhase {
     /// Grow, evaluate, and trim.
     Exploration,

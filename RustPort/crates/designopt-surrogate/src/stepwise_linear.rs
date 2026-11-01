@@ -14,6 +14,7 @@ use std::time::Instant;
 
 /// Largest candidate model. Interactions are products of two distinct input columns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum StepwiseUpper {
     Linear,
     Interactions,
@@ -42,6 +43,7 @@ impl Default for StepwiseLinearOptions {
 
 /// One accepted change to the ordered selected terms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum StepwiseAction {
     Add,
     Remove,

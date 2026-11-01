@@ -62,7 +62,7 @@ fn optimal_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<OptimalSa
                 "retain_candidates" => options.retain_candidates = checked_extract(&value)?,
                 "nonconvergence" => {
                     options.nonconvergence = match value.extract::<String>()?.as_str() {
-                        "use_candidate" => SamplingNonconvergence::UseCandidate,
+                        "use-candidate" => SamplingNonconvergence::UseCandidate,
                         "error" => SamplingNonconvergence::Error,
                         _ => {
                             return Err(PyValueError::new_err(
@@ -133,7 +133,7 @@ impl PyScheduledSelector {
                     options: pool_options(options)?,
                 }
             }
-            "line_search" => {
+            "line-search" => {
                 if candidate_count.is_some()
                     || sampler.is_some()
                     || acquisition.is_some()
@@ -183,7 +183,7 @@ impl PyScheduledSelector {
     fn method(&self) -> &'static str {
         match self.settings {
             SelectorSettings::Random { .. } => "random",
-            SelectorSettings::LineSearch { .. } => "line_search",
+            SelectorSettings::LineSearch { .. } => "line-search",
             SelectorSettings::Optimal { .. } => "optimal",
         }
     }

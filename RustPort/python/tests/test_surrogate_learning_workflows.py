@@ -113,8 +113,8 @@ class SurrogateLearningWorkflows(unittest.TestCase):
             return {"design": start.copy(), "objective": -float(gain[0])}
 
         cases: tuple[tuple[str, ScheduledSelector], ...] = (
-            ("regional_pool", ScheduledSelector("random", candidate_count=4, options={"retain_candidates": True})),
-            ("two_ray", ScheduledSelector("line_search", ray_count=2,
+            ("regional-pool", ScheduledSelector("random", candidate_count=4, options={"retain_candidates": True})),
+            ("two-ray", ScheduledSelector("line-search", ray_count=2,
                                           options={"maximum_line_search_iterations": 2, "retain_history": True})),
             ("optimal", ScheduledSelector("optimal", options={"trial_count": 2, "retain_candidates": True}, optimizer=optimizer)),
         )
@@ -132,7 +132,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
                                                   initialization="model", strategy="scheduled_top_down",
                                                   limits=ResponseLimits([-0.2], [0.2]),
                                                   options={"run": {"iterations": 1}, "retain_empty_rounds": True},
-                                                  strategy_options={"individual_limit_cadence": "combined_only", "exploration_cadence": 1},
+                                                  strategy_options={"individual_limit_cadence": "combined-only", "exploration_cadence": 1},
                                                   limit_selector=selector, exploration_selector=selector, seed=4)
                 history = result["history"]
                 assert history is not None
@@ -175,7 +175,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
         with self.assertRaises(ValueError):
             ScheduledSelector("optimal", candidate_count=3)
         with self.assertRaises(ValueError):
-            ScheduledSelector("line_search", ray_count=2, sampler=sampler)
+            ScheduledSelector("line-search", ray_count=2, sampler=sampler)
 
     def test_mapping_learning_keeps_complete_channels_metadata_and_copied_trace_arrays(self) -> None:
         """Native regression learns finite performance while retaining signed-infinite physical evidence and opaque metadata."""
@@ -302,8 +302,8 @@ class SurrogateLearningWorkflows(unittest.TestCase):
                                          strategy_options={"starts_per_output": 2}, sampler=sampler, optimizer=optimizer)
         self.assertEqual(result["evaluated_rows"], 1)
         self.assertEqual(result["model_fits"], 1)
-        self.assertEqual(result["effective_options"]["fit_policy"], "append_update")
-        self.assertEqual(result["effective_options"]["batch_policy"], "all_proposals")
+        self.assertEqual(result["effective_options"]["fit_policy"], "append-update")
+        self.assertEqual(result["effective_options"]["batch_policy"], "all-proposals")
         self.assertEqual(result["prediction_work"], {"calls": 4, "rows": 8})
         history = result["history"]
         assert history is not None
@@ -382,7 +382,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
 
         result = train_learning_workflow(model, evaluate, DesignBox([0.25], [0.75]), initialization="model",
                                         strategy="distance", options={"run": {"iterations": 1},
-                                        "fit_policy": "append_update", "snapshot": {"mode": "parameters"}},
+                                        "fit_policy": "append-update", "snapshot": {"mode": "parameters"}},
                                         strategy_options={"candidate_count": 6},
                                         callbacks={"parameter_snapshotter": parameters, "trace_sink": trace}, seed=8)
         self.assertEqual(result["evaluated_rows"], 1)
@@ -549,7 +549,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
         self.assertEqual(rows[0], 2)
         self.assertEqual(result["evaluated_rows"], 2)
         self.assertEqual(result["model_fits"], 3)
-        self.assertEqual(result["stop_reason"], "evaluation_budget")
+        self.assertEqual(result["stop_reason"], "evaluation-budget")
         self.assertEqual(result["evaluation_ledger"].shape, (4, 1))
         self.assertTrue(np.all((result["design_samples"] >= 0.0) & (result["design_samples"] <= 1.0)))
         self.assertIsNone(template.training_data)
@@ -613,7 +613,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
         self.assertEqual(result["evaluated_rows"], 1)
         self.assertEqual(result["model_fits"], 2)
         self.assertEqual(result["predictor_rows"], 7)
-        self.assertEqual(result["stop_reason"], "evaluation_budget")
+        self.assertEqual(result["stop_reason"], "evaluation-budget")
         np.testing.assert_array_equal(result["labels"][:2], [True, False])
         self.assertIsNotNone(result["model"])
 

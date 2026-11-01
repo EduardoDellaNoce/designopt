@@ -18,7 +18,7 @@ Workbook formatting, formulas, macros, and links are outside this value-table co
 ```python
 MetadataScalar: TypeAlias = None | bool | int | float | str
 StagedOutputT = TypeVar('StagedOutputT')
-WorkbookCellKind: TypeAlias = Literal['empty', 'number', 'text', 'bool', 'error', 'date_time']
+WorkbookCellKind: TypeAlias = Literal['empty', 'number', 'text', 'bool', 'error', 'date-time']
 SpreadsheetKind: TypeAlias = Literal['number', 'bool', 'text', 'matrix', 'cells']
 
 class ZipLimits(TypedDict, total=False):

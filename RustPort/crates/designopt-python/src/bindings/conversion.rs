@@ -19,6 +19,10 @@ pub(super) fn policy_from_python(
                 policy.normalize_with_measure = super::scalars::checked_extract(&value)?;
                 continue;
             }
+            if name == "reject_positive_infinity" {
+                policy.reject_positive_infinity = super::scalars::checked_extract(&value)?;
+                continue;
+            }
             let vector = if value.is_none() {
                 None
             } else {
@@ -49,8 +53,9 @@ pub(super) fn policy_from_python(
 /// upper=0. NaN limit entries disable that side. Positive finite normalization
 /// factors and weights are required; NaN factors request automatic normalization.
 /// Positive deficits violate a limit. Inactive requirements return -inf.
+/// With reject_positive_infinity, every measure of +inf gives a deficit of +inf, whatever the limits.
 /// Automatic observed scaling is optional and depends on the complete input batch.
-#[pyfunction(name = "measure_to_deficit", signature = (measure, *, lower_limit=None, upper_limit=None, normalization_factor=None, weight=None, weight_lower_limit=None, weight_upper_limit=None, normalize_with_measure=false))]
+#[pyfunction(name = "measure_to_deficit", signature = (measure, *, lower_limit=None, upper_limit=None, normalization_factor=None, weight=None, weight_lower_limit=None, weight_upper_limit=None, normalize_with_measure=false, reject_positive_infinity=false))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Separate Python keyword controls keep the conversion policy visible."
@@ -69,6 +74,7 @@ fn py_measure_to_deficit<'py>(
     weight_lower_limit: Option<RealArrayDyn>,
     weight_upper_limit: Option<RealArrayDyn>,
     #[pyo3(from_py_with = super::scalars::checked_extract)] normalize_with_measure: bool,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] reject_positive_infinity: bool,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray1<f64>>)> {
     let policy = DeficitConversionPolicy {
         lower_limit: scalar_or_vector(lower_limit, "lower_limit")?,
@@ -78,6 +84,7 @@ fn py_measure_to_deficit<'py>(
         weight_lower_limit: scalar_or_vector(weight_lower_limit, "weight_lower_limit")?,
         weight_upper_limit: scalar_or_vector(weight_upper_limit, "weight_upper_limit")?,
         normalize_with_measure,
+        reject_positive_infinity,
     };
     let (deficits, factors) =
         measure_to_deficit(measure.as_array(), &policy).map_err(native_error)?;

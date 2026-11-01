@@ -36,6 +36,7 @@ impl Default for RegionLineSearchOptions {
 
 /// Per-ray stopping evidence. A sampled transition does not establish the nearest physical boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum RegionLineSearchTermination {
     /// No predicate was supplied; only the finite box-boundary step was calculated.
     BoxBoundaryOnly,
@@ -53,6 +54,7 @@ pub enum RegionLineSearchTermination {
 
 /// Phase of an actual vectorized predicate evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum RegionLineSearchPhase {
     Initial,
     Probe,

@@ -48,7 +48,7 @@ fn distance_metric(dictionary: &Bound<'_, PyDict>) -> PyResult<DistanceMetric> {
         }
     }
     if (power.is_some() && name != "minkowski")
-        || (variance.is_some() && name != "standardized_euclidean")
+        || (variance.is_some() && name != "standardized-euclidean")
         || (inverse_covariance.is_some() && name != "mahalanobis")
     {
         return Err(PyValueError::new_err(
@@ -57,7 +57,7 @@ fn distance_metric(dictionary: &Bound<'_, PyDict>) -> PyResult<DistanceMetric> {
     }
     Ok(match name.as_str() {
         "euclidean" => DistanceMetric::Euclidean,
-        "squared_euclidean" => DistanceMetric::SquaredEuclidean,
+        "squared-euclidean" => DistanceMetric::SquaredEuclidean,
         "manhattan" => DistanceMetric::Manhattan,
         "chebyshev" => DistanceMetric::Chebyshev,
         "cosine" => DistanceMetric::Cosine,
@@ -65,7 +65,7 @@ fn distance_metric(dictionary: &Bound<'_, PyDict>) -> PyResult<DistanceMetric> {
         "minkowski" => DistanceMetric::Minkowski {
             power: power.ok_or_else(|| PyValueError::new_err("minkowski requires power"))?,
         },
-        "standardized_euclidean" => DistanceMetric::StandardizedEuclidean {
+        "standardized-euclidean" => DistanceMetric::StandardizedEuclidean {
             variance: variance
                 .ok_or_else(|| PyValueError::new_err("standardized_euclidean requires variance"))?,
         },
@@ -86,7 +86,7 @@ fn distance_result<'py>(py: Python<'py>, metric: &DistanceMetric) -> PyResult<Bo
     let result = PyDict::new(py);
     let name = match metric {
         DistanceMetric::Euclidean => "euclidean",
-        DistanceMetric::SquaredEuclidean => "squared_euclidean",
+        DistanceMetric::SquaredEuclidean => "squared-euclidean",
         DistanceMetric::Manhattan => "manhattan",
         DistanceMetric::Chebyshev => "chebyshev",
         DistanceMetric::Cosine => "cosine",
@@ -97,7 +97,7 @@ fn distance_result<'py>(py: Python<'py>, metric: &DistanceMetric) -> PyResult<Bo
         }
         DistanceMetric::StandardizedEuclidean { variance } => {
             result.set_item("variance", variance.to_owned().into_pyarray(py))?;
-            "standardized_euclidean"
+            "standardized-euclidean"
         }
         DistanceMetric::Mahalanobis { inverse_covariance } => {
             result.set_item(

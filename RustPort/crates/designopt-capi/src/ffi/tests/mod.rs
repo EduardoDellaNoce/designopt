@@ -372,6 +372,35 @@ fn callback(mode: u8) -> CallbackFixture {
     (ValueHandle(output), calls, releases, scope)
 }
 
+/// Protect the reserved flags field: a nonzero value fails, and ownership stays with the caller.
+#[test]
+fn nonzero_callback_flags_fail_without_taking_ownership() {
+    let _fixture = Fixture::new();
+    let releases = Arc::new(AtomicUsize::new(0));
+    let state = Box::new(CallbackState {
+        calls: Arc::new(AtomicUsize::new(0)),
+        releases: releases.clone(),
+        scope: Arc::new(AtomicUsize::new(0)),
+        mode: 0,
+    });
+    let descriptor = callbacks::DoptCallback {
+        struct_size: std::mem::size_of::<callbacks::DoptCallback>() as u32,
+        flags: 1,
+        user_data: Box::into_raw(state).cast(),
+        invoke: Some(invoke_host),
+        release: Some(release_host),
+    };
+    let mut output = ptr::null_mut();
+    // SAFETY: descriptor is readable for its full size and output is writable.
+    let code = unsafe { dopt_value_new_callback(&descriptor, &mut output, ptr::null_mut()) };
+    assert_ne!(code, status::OK);
+    assert!(output.is_null());
+    assert_eq!(releases.load(Ordering::SeqCst), 0);
+    // SAFETY: Ownership was not transferred on registration failure.
+    unsafe { release_host(descriptor.user_data) };
+    assert_eq!(releases.load(Ordering::SeqCst), 1);
+}
+
 /// Every valid owned item is consumed on insertion failure; release runs once.
 #[test]
 fn failed_container_insertion_consumes_the_owned_callback_once() {

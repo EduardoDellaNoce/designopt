@@ -9,7 +9,7 @@ Use the separate Rust, C++, and Julia qualification commands before distributing
 
 ## Values and result signals
 
-The 45 exports implement typed values, arrays, records, objects, callbacks, scopes, dispatch, and error evidence.
+The exports implement typed values, arrays, records, objects, callbacks, scopes, dispatch, and error evidence.
 `dopt_error_details` returns owned typed error evidence. The unreleased ABI version is 1.0.
 Real values retain NaN, infinity, and signed zero. None remains separate.
 Integer accessors keep signed and unsigned 64-bit types separate.

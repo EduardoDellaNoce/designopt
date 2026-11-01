@@ -44,8 +44,8 @@ fn lloyd(value: Option<&Value>) -> BridgeResult<LloydOptions> {
             "retain_geometry" => o.retain_geometry = v.as_bool()?,
             "voronoi_mode" => {
                 o.voronoi_mode = match v.as_text()? {
-                    "scipy_mean_site" => LloydVoronoiMode::ScipyMeanSite,
-                    "input_sites" => LloydVoronoiMode::InputSites,
+                    "scipy-mean-site" => LloydVoronoiMode::ScipyMeanSite,
+                    "input-sites" => LloydVoronoiMode::InputSites,
                     _ => {
                         return Err(BridgeError::invalid(
                             "voronoi_mode must be scipy_mean_site or input_sites",
@@ -245,7 +245,7 @@ fn hit(value: Option<&Value>) -> BridgeResult<HitAndRunOptions> {
             "thinning_criterion" => {
                 o.thinning_criterion = match v.as_text()? {
                     "last" => HitAndRunThinning::Last,
-                    "max_distance" => HitAndRunThinning::MaxDistance,
+                    "max-distance" => HitAndRunThinning::MaxDistance,
                     _ => {
                         return Err(BridgeError::invalid(
                             "thinning_criterion must be last or max_distance",
@@ -362,7 +362,7 @@ pub(super) fn register(registry: &mut Registry) {
                     }
                     BoxSamplingMethod::Uniform
                 }
-                "latin_hypercube" => {
+                "latin-hypercube" => {
                     BoxSamplingMethod::LatinHypercube(latin(a.optional("latin_options"))?)
                 }
                 _ => {

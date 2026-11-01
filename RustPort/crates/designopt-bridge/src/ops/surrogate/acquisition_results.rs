@@ -16,7 +16,7 @@ pub(in crate::ops::surrogate) fn optimization_result(
             .iter()
             .map(|value| match value {
                 AcquisitionTermination::StepTolerance => "step_tolerance",
-                AcquisitionTermination::IterationLimit => "iteration_limit",
+                AcquisitionTermination::IterationLimit => "iteration-limit",
                 AcquisitionTermination::FixedDomain => "fixed_domain",
             })
             .collect::<Vec<_>>(),

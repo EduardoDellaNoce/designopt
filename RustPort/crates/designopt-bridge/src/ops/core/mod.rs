@@ -9,7 +9,6 @@ mod core_evaluation;
 mod core_regions;
 mod core_sampling;
 mod distance;
-mod evidence;
 mod filters;
 mod functional_mapping;
 mod geometry;
@@ -22,13 +21,13 @@ mod sampling;
 mod scalarization;
 mod stencil;
 
+use crate::ops::evidence::to_value as evidence;
 use crate::registry::{GetterFn, MethodFn, OperationFn};
 use crate::{
     Args, BridgeError, BridgeResult, CallContext, CallbackRef, Class, Getter, HostFailure, Method,
     ObjectCell, Operation, Param, ParamKind, Registry, Value,
 };
 use designopt_core::{DesignBox, DesignEvaluation, DesignOptError};
-use evidence::evidence;
 use ndarray::{Array, Array1, Array2, ArrayBase, ArrayD, Data, Dimension, IxDyn};
 
 /// Register implemented core handlers. This function performs no numerical work.

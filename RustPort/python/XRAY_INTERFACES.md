@@ -644,7 +644,7 @@ The selected time allowance cannot exceed the domain resource limit.
 Seeds are strict unsigned 64-bit integers.
 
 Custom samplers require a custom policy ID.
-The reserved `uniform` and `latin_hypercube` IDs always describe native code.
+The reserved `uniform` and `latin-hypercube` IDs always describe native code.
 Native uniform accepts empty options.
 Native Latin-hypercube accepts the Boolean `scramble` option.
 Each sampler call receives an owned mixed projection box, exact count, per-call native-stream seed,
@@ -795,6 +795,9 @@ class XRaySampleData:
     def aligned(self, variable_names: Sequence[str], quantity_names: Sequence[str]) -> XRaySampleData: ...
 ```
 
+`XRayDomain.from_stored_data(sample_data)` needs no configuration. The design space is each observed range, extended by 2 percent of the range at each end.
+A constant column has the half-width `max(abs(value), 1) / 2`. Omitted quantity limits are infinite, and colors follow the Okabe-Ito palette.
+Keywords override the design space, the solution box, the limits, the colors, and the projection pairs.
 `XRayDomain.from_samples(sample_data, configuration)` takes the complete native JSON configuration.
 The configuration declares names, outer and solution bounds, raw measure limits, and physical requirement widths.
 The constructor aligns columns and selects the stored source. It clears the model identity.

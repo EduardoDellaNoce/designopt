@@ -5,7 +5,7 @@ import unittest
 import numpy as np
 
 from designopt_rust import ConstraintResiduals, DesignBox, PointBounds, find_feasible_start, optimize_constrained
-from designopt_rust.contracts import ConstrainedMethod, FloatArray
+from designopt_rust.contracts import ConstrainedMethod, ConstrainedOptions, FloatArray
 
 
 class NativeConstrainedBehavior(unittest.TestCase):
@@ -34,16 +34,46 @@ class NativeConstrainedBehavior(unittest.TestCase):
                 self.assertIsNone(result["feasible"])
                 self.assertFalse(result["success"] or result["final_checked"])
 
+    def test_omitted_tolerances_use_the_default_on_every_row(self) -> None:
+        """Protect the host default: omitted tolerances accept a residual up to 1e-6 and reject a larger one."""
+        def solve(excess: float) -> bool | None:
+            """Report physical feasibility of a fixed start with one constant inequality residual."""
+            result = find_feasible_start(lambda x: ConstraintResiduals([excess]), [0.5], DesignBox([0.0], [1.0]))
+            return result["feasible"]
+
+        self.assertIs(solve(5e-7), True)
+        self.assertIsNot(solve(5e-6), True)
+
+    def test_inner_differential_evolution_seed_repeats_the_trajectory(self) -> None:
+        """Protect the seeded inner solver: one seed repeats the result, and default penalty runs need finite bounds."""
+        def run(seed: int) -> FloatArray:
+            """Run a short penalty solve with the named inner solver and return the point."""
+            return optimize_constrained("penalty", lambda x: float(x[0] ** 2), lambda x: ConstraintResiduals([0.25 - x[0]]),
+                [0.5], DesignBox([0.0], [1.0]), inequality_tolerances=[1e-6],
+                options={"common": {"max_iterations": 1, "inner_solver": "differential-evolution",
+                                    "inner_options": {"seed": seed, "population": {"population_size": 6, "max_iterations": 3}}}})["point"]
+
+        np.testing.assert_array_equal(run(3), run(3))
+        with self.assertRaises(ValueError):
+            optimize_constrained("penalty", lambda x: float(x[0] ** 2), lambda x: ConstraintResiduals([0.25 - x[0]]),
+                [0.5], PointBounds.unbounded(1), inequality_tolerances=[1e-6])
+        with self.assertRaises(ValueError):
+            optimize_constrained("penalty", lambda x: float(x[0] ** 2), lambda x: ConstraintResiduals([0.25 - x[0]]),
+                [0.5], DesignBox([0.0], [1.0]), inequality_tolerances=[1e-6],
+                options={"common": {"inner_options": {"seed": 3}}})
+
     def test_outward_infinite_bounds_preserve_the_half_plane_optimum(self) -> None:
         """Finite relative moves and unbounded quadratic models reach the analytic projection."""
         methods: tuple[ConstrainedMethod, ...] = ("sequential_linear_programming",
             "sequential_quadratic_programming", "augmented_lagrangian", "penalty")
         for method in methods:
             with self.subTest(method=method):
+                # Differential evolution, the penalty default, needs finite bounds, so the penalty run names its solver.
+                options: ConstrainedOptions | None = {"common": {"inner_solver": "limited-memory-bfgs"}} if method == "penalty" else None
                 result = optimize_constrained(method,
                     lambda x: float((x[0] - 2.0) ** 2 + (x[1] + 1.0) ** 2),
                     lambda x: ConstraintResiduals([x[0] + x[1]]), [0.0, 0.0],
-                    PointBounds.unbounded(2), inequality_tolerances=[1e-6])
+                    PointBounds.unbounded(2), inequality_tolerances=[1e-6], options=options)
                 np.testing.assert_allclose(result["point"], [1.5, -1.5], atol=1e-4)
                 self.assertIs(result["feasible"], True)
 

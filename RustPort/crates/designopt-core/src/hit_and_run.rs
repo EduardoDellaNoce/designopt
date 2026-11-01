@@ -13,6 +13,7 @@ use crate::{DesignBox, DesignOptError, DistanceMetric, PreparedDistanceMetric, R
 
 /// Initial strategy for detecting a sampled state change along a bounded ray.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum RaySearchStrategy {
     /// Start near the origin and double the step toward the box boundary.
     #[default]
@@ -25,6 +26,7 @@ pub enum RaySearchStrategy {
 
 /// Selection among the chain transitions generated between returned sample rows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum HitAndRunThinning {
     /// Return the final transition state in each group.
     Last,
@@ -119,6 +121,7 @@ impl Default for HitAndRunOptions {
 
 /// Ordinary chain termination. Initialization failure is sampled evidence, not a proof of an empty region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum HitAndRunTermination {
     /// Every requested returned row was produced.
     SampleCountReached,
@@ -128,6 +131,7 @@ pub enum HitAndRunTermination {
 
 /// Proposal rule used for a recorded chain transition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum HitAndRunProposal {
     /// Draw a point along a sampled accepted interval through the current state.
     Directional,

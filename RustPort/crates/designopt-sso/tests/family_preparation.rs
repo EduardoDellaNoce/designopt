@@ -310,7 +310,7 @@ fn finder_answer(outcome: SearchOutcome, design: Option<Array1<f64>>) -> CommonD
         search: None,
         adapter_output: None,
         evidence: None,
-        reason: "fixture finder".into(),
+        reason: designopt_sso::family::CommonDesignReason::ConfiguredFinder,
     }
 }
 

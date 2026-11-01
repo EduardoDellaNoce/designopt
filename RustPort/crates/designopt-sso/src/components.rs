@@ -94,6 +94,7 @@ impl ComponentLayout {
 
 /// Concrete native candidate type used when initializing regions from local boxes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ComponentRegionKind {
     /// Inclusive axis-aligned region.
     BoundingBox,
@@ -535,6 +536,7 @@ pub fn sample_individual_feasible(
 
 /// Full-design completion policy for unevaluated component shape evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ComponentShapeType {
     /// Share rows within inside/outside evidence groups and fill missing local coordinates uniformly from envelopes.
     Simple,
@@ -1153,6 +1155,7 @@ pub fn make_components_lean_with_ordering(
 
 /// A finite count schedule indexed by zero-based phase iteration. The last entry repeats.
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ComponentCountSchedule {
     /// Use the same nonnegative count at every iteration.
     Fixed(usize),
@@ -1185,6 +1188,7 @@ impl ComponentCountSchedule {
 
 /// Availability of a bounded geometry-convergence comparison.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ComponentGeometryChangeStatus {
     /// The selected normalized set or corner-face comparison completed.
     Complete,

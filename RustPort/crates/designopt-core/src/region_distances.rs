@@ -13,6 +13,7 @@ use crate::{
 
 /// Source of the distance parameters used throughout one region operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum DistanceMetricSource {
     /// Authoritative supplied parameters. Invalid parameters never trigger an estimated-statistic fallback.
     Supplied(DistanceMetric),

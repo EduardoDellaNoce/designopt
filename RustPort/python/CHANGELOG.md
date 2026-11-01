@@ -11,6 +11,7 @@
 
 ## Unreleased
 
+- Follow the native audit remediation. Option values and native result names are hyphenated. `model_work`, the strategy limits, and `cross_validate_with_weights`, `select_model_with_weights`, and `select_model_with_policy` are gone. See the workspace changelog.
 - Expose row-wise `box_volumes` with checked real arrays and native scalar-kernel rounding.
   Validate factors before empty-batch broadcasting. Keep the native positive-dimension requirement.
 - Expose box order/leanness/measure clocks, optional component trimming times, and applied box-component metadata.

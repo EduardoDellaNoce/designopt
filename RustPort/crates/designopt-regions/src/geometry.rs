@@ -194,6 +194,7 @@ fn directed_vertex_distance(
 
 /// State which geometric comparison produced the scalar change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum GeometryMetric {
     /// Largest normalized displacement of corresponding box endpoints.
     BoxEndpoints,

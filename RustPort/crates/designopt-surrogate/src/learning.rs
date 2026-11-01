@@ -17,6 +17,7 @@ use std::time::Instant;
 
 /// Stable termination signals for sequential response learning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum LearningStopReason {
     IterationsCompleted,
     EvaluationBudget,

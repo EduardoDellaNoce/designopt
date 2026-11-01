@@ -2,6 +2,7 @@
 // Family tests own their mathematical operations. This executable uses only small native fixtures.
 #include <designopt/operations.hpp>
 #include <cassert>
+#include <limits>
 #include <cstring>
 
 #ifdef NDEBUG
@@ -284,7 +285,24 @@ void copied_error_data_outlives_native_handles() {
     expect_category<TypeError>([&] { (void)Value(box).to_plain(); });
 }
 
-/// Copy real work-limit error evidence, keep it after release, and clear only this thread's operation snapshot.
+/// Build a one-bar mechanism without a rigid solution. Analysis rejects it with truss_rejection evidence.
+Object rejected_truss_model() {
+    auto connectivity = Value::list();
+    auto bar = Value::list();
+    bar.push(std::uint64_t{0});
+    bar.push(std::uint64_t{1});
+    connectivity.push(bar);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    return new_object("TrussModel", Args{}
+        .pos(Value::real_array(std::vector<double>{0.0, 0.0, 1.0, 0.0}, {2, 2}))
+        .pos(connectivity)
+        .pos(1.0)
+        .pos(1.0)
+        .pos(Value::real_array(std::vector<double>{0.0, 0.0, 0.0, 1.0}, {2, 2}))
+        .pos(Value::real_array(std::vector<double>{0.0, 0.0, nan, nan}, {2, 2})));
+}
+
+/// Copy real native error evidence, keep it after release, and clear only this thread's operation snapshot.
 void native_error_details_are_copied_and_reset_by_the_next_outer_call() {
     std::size_t calls = 0;
     const auto original = std::make_exception_ptr(67);
@@ -293,15 +311,12 @@ void native_error_details_are_copied_and_reset_by_the_next_outer_call() {
         std::rethrow_exception(original);
     }));
     const auto leaf = call("NativeEvaluator.leaf", Args{}.pos(forbidden.value())).as_object();
-    auto work = Value::record();
-    work.set("maximum_rows", std::uint64_t{0});
     PlainValue copied;
     {
-        const auto capped = call("NativeEvaluator.multi_fidelity",
-            Args{}.pos(Value(leaf)).pos(Value(leaf)).pos(forbidden.value()).kw("model_work", work)).as_object();
+        const auto mechanism = rejected_truss_model();
         bool caught = false;
         try {
-            (void)capped.method("__call__", Args{}.pos(Value::real_array(std::vector<double>{0.5}, {1, 1})));
+            (void)call("analyze_truss", Args{}.pos(Value(mechanism)));
         } catch (const EvaluationError& error) {
             copied = error.details();
             caught = true;
@@ -310,19 +325,15 @@ void native_error_details_are_copied_and_reset_by_the_next_outer_call() {
         assert(caught && calls == 0);
     }
     assert(copied["schema"].as_text() == "designopt.error-details/1");
-    assert(copied["model_work"]["total_rows"].as_uint() == 0);
-    assert(copied["work_limit"]["maximum_rows"].as_uint() == 0);
-    assert(copied["work_limit"]["requested_rows"].as_uint() == 1);
-    assert(copied["work_limit"]["operation_depth"].as_uint() == 1);
-    assert(copied["partial_evaluation"].as_list().empty());
+    assert(copied["truss_rejection"].as_bool());
     bool other_thread_empty = false;
     std::thread observer([&] { other_thread_empty = last_error_details().is_none(); });
     observer.join();
     assert(other_thread_empty);
-    assert(last_error_details()["work_limit"]["requested_rows"].as_uint() == 1);
+    assert(last_error_details()["truss_rejection"].as_bool());
     (void)call("_bridge_version");
     assert(last_error_details().is_none());
-    assert(copied["work_limit"]["requested_rows"].as_uint() == 1);
+    assert(copied["truss_rejection"].as_bool());
     bool preserved = false;
     try {
         (void)leaf.method("evaluate", Args{}.pos(Value::real_array(std::vector<double>{0.5}, {1, 1})));

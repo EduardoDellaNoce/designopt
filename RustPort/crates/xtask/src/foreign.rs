@@ -43,6 +43,7 @@ pub(super) fn validate_dependencies(inventory: &[PackageInventory]) -> Result<()
         "designopt-sso",
         "designopt-regions",
         "designopt-surrogate",
+        "designopt-truss",
         "ndarray",
         "nalgebra",
         "rand",
@@ -96,7 +97,6 @@ pub(super) fn validate_dependencies(inventory: &[PackageInventory]) -> Result<()
         for dependency in &package.dependencies {
             let excluded = [
                 "designopt-python",
-                "designopt-truss",
                 "designopt-plotting",
                 "designopt-xray",
                 "designopt-applications",

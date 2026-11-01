@@ -22,6 +22,7 @@ pub use lloyd::{
 
 /// Coordinate stratification strength for a Latin hypercube.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum LatinHypercubeStrength {
     /// One point in every equal-width coordinate interval.
     #[default]
@@ -33,6 +34,7 @@ pub enum LatinHypercubeStrength {
 
 /// Quality rule for choosing among independently generated Latin designs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum LatinHypercubeCriterion {
     /// Retain the first candidate, independently of later candidate quality.
     #[default]
@@ -45,6 +47,7 @@ pub enum LatinHypercubeCriterion {
 
 /// Optional optimization after initial Latin stratification.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum LatinOptimization {
     /// Keep the initially generated Latin design.
     None,

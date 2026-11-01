@@ -104,7 +104,14 @@ pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearc
 
 /// Read local method controls without silently replacing the native line-search default.
 fn local_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LocalOptions> {
-    let mut options = LocalOptions::default();
+    local_options_onto(dictionary, LocalOptions::default())
+}
+
+/// Overlay local method controls onto the supplied defaults.
+pub(super) fn local_options_onto(
+    dictionary: Option<&Bound<'_, PyDict>>,
+    mut options: LocalOptions,
+) -> PyResult<LocalOptions> {
     if let Some(dictionary) = dictionary {
         for (key, value) in dictionary {
             let name: String = key.extract()?;
@@ -259,7 +266,7 @@ fn iteration_to_python<'py>(
 }
 
 /// Copy a bounded local endpoint and its independently verified stationarity signal.
-fn result_to_python<'py>(
+pub(super) fn result_to_python<'py>(
     py: Python<'py>,
     result: GradientOptimizationResult,
 ) -> PyResult<Bound<'py, PyDict>> {

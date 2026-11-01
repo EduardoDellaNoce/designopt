@@ -1,0 +1,580 @@
+//! Native sparse truss analysis and parametric truss batches.
+//!
+//! All numerical decisions remain in designopt-truss. Physical rejection stays distinct from input and
+//! arithmetic failures: it has category `Evaluation` and the error detail `truss_rejection = true`.
+//! The model assumes pin joints, small displacements, and axial linear elasticity.
+
+use super::evidence::to_value;
+use crate::{
+    Args, BridgeError, BridgeResult, CallContext, CallScope, CallbackRef, Class, ErrorKind,
+    FailureLatch, Getter, HostFailure, Method, ObjectCell, ObjectRef, Operation, Param, ParamKind,
+    PlainValue, Registry, Value,
+};
+use designopt_truss::{
+    ElementValues, MaterialFeasibilityEstimator, MovableNodeProperties, SampleElementValues,
+    TrussAnalysisOptions, TrussAnalysisResult, TrussApplicationDefinition, TrussError,
+    TrussEvaluationOptions, TrussGeometry, TrussMappingResult, TrussModel,
+    analyze_truss_with_options, evaluate_movable_node_truss_with_options,
+    evaluate_truss_bar_properties_fixed_material_with_options,
+    evaluate_truss_bar_properties_with_options, prepare_truss_geometry, two_bar_definition,
+};
+use ndarray::{Array1, Array2, ArrayView1};
+
+/// Keep physical rejection separate from input and arithmetic failures.
+fn truss_error(error: TrussError) -> BridgeError {
+    match error {
+        TrussError::InvalidInput(message) => BridgeError::invalid(message),
+        TrussError::Numerical(message) => BridgeError::new(ErrorKind::Numerical, message),
+        TrussError::DesignRejected(message) => {
+            let details = PlainValue::Record(vec![
+                (
+                    "schema".into(),
+                    PlainValue::Text("designopt.error-details/1".into()),
+                ),
+                ("truss_rejection".into(), PlainValue::Bool(true)),
+            ]);
+            BridgeError::new(ErrorKind::Evaluation, message)
+                .with_details(details)
+                .unwrap_or_else(|error| error)
+        }
+    }
+}
+
+/// Read a real matrix with shape (rows, columns).
+fn matrix(value: &Value) -> BridgeResult<Array2<f64>> {
+    let (shape, data) = value.as_real_array()?;
+    let [rows, columns] = shape else {
+        return Err(BridgeError::invalid("expected a real matrix"));
+    };
+    Array2::from_shape_vec((*rows, *columns), data.to_vec())
+        .map_err(|error| BridgeError::invalid(error.to_string()))
+}
+
+/// Read zero-based element endpoints from an index matrix with two columns or a list of pairs.
+fn connectivity(value: &Value) -> BridgeResult<Array2<usize>> {
+    if let Value::List(rows) = value {
+        let mut data = Vec::with_capacity(rows.len() * 2);
+        for row in rows {
+            let pair = row.as_list()?;
+            if pair.len() != 2 {
+                return Err(BridgeError::invalid("each element needs two endpoints"));
+            }
+            data.push(pair[0].as_usize()?);
+            data.push(pair[1].as_usize()?);
+        }
+        return Array2::from_shape_vec((rows.len(), 2), data)
+            .map_err(|error| BridgeError::invalid(error.to_string()));
+    }
+    let (shape, data) = value.as_index_array()?;
+    let [rows, columns] = shape else {
+        return Err(BridgeError::invalid("connectivity needs two axes"));
+    };
+    let data = data
+        .iter()
+        .map(|&entry| {
+            usize::try_from(entry).map_err(|_| BridgeError::invalid("node index is too large"))
+        })
+        .collect::<BridgeResult<Vec<_>>>()?;
+    Array2::from_shape_vec((*rows, *columns), data)
+        .map_err(|error| BridgeError::invalid(error.to_string()))
+}
+
+/// Read a scalar, one value per element, or a sample-by-element matrix.
+fn sample_elements(value: &Value, name: &str) -> BridgeResult<SampleElementValues> {
+    let Value::RealArray { shape, data } = value else {
+        return Ok(SampleElementValues::Scalar(value.as_real()?));
+    };
+    match shape.as_slice() {
+        [] => Ok(SampleElementValues::Scalar(data[0])),
+        [_] => Ok(SampleElementValues::PerElement(Array1::from_vec(
+            data.clone(),
+        ))),
+        [_, _] => Ok(SampleElementValues::PerDesign(matrix(value)?)),
+        _ => Err(BridgeError::invalid(format!(
+            "{name} needs a real scalar, element vector, or sample-by-element matrix"
+        ))),
+    }
+}
+
+/// Read a scalar or one value per element. A sample-by-element matrix is not valid here.
+fn element_values(value: &Value, name: &str) -> BridgeResult<ElementValues> {
+    match sample_elements(value, name)? {
+        SampleElementValues::Scalar(value) => Ok(ElementValues::Scalar(value)),
+        SampleElementValues::PerElement(value) => Ok(ElementValues::PerElement(value)),
+        SampleElementValues::PerDesign(_) => Err(BridgeError::invalid(format!(
+            "{name} needs a scalar or per-element vector"
+        ))),
+    }
+}
+
+/// Copy a checked native object of one exact type.
+fn object<T: Clone + 'static>(value: &Value) -> BridgeResult<T> {
+    value.as_object()?.with::<T, _>(|state| Ok(state.clone()))
+}
+
+/// Validate and own geometry, positive properties, finite loads, and numeric supports.
+fn model_new(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
+    Ok(Value::Object(ObjectCell::new(
+        "TrussModel",
+        TrussModel::new(
+            matrix(args.required("node_positions")?)?,
+            connectivity(args.required("connectivity")?)?,
+            element_values(args.required("cross_section_areas")?, "cross_section_areas")?,
+            element_values(args.required("young_moduli")?, "young_moduli")?,
+            matrix(args.required("node_forces")?)?,
+            matrix(args.required("prescribed_displacements")?)?,
+        )
+        .map_err(truss_error)?,
+    )))
+}
+
+/// Reuse geometry and supports with new positive properties and finite nodal forces.
+fn model_with_loads(object: &ObjectRef, args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
+    let areas = element_values(args.required("cross_section_areas")?, "cross_section_areas")?;
+    let moduli = element_values(args.required("young_moduli")?, "young_moduli")?;
+    let forces = matrix(args.required("node_forces")?)?;
+    object.with::<TrussModel, _>(|model| {
+        Ok(Value::Object(ObjectCell::new(
+            "TrussModel",
+            model
+                .with_properties_and_loads(areas, moduli, forces)
+                .map_err(truss_error)?,
+        )))
+    })
+}
+
+/// Return copied Cartesian node coordinates.
+fn model_positions(object: &ObjectRef, _: &mut CallContext) -> BridgeResult<Value> {
+    object.with::<TrussModel, _>(|model| to_value(model.node_positions()))
+}
+
+/// Return copied zero-based element endpoint pairs.
+fn model_connectivity(object: &ObjectRef, _: &mut CallContext) -> BridgeResult<Value> {
+    object.with::<TrussModel, _>(|model| to_value(model.connectivity()))
+}
+
+/// Prepare sparse geometric and support-rigidity evidence for one checked model.
+fn prepare(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
+    let model: TrussModel = object(args.required("model")?)?;
+    Ok(Value::Object(ObjectCell::new(
+        "TrussGeometry",
+        prepare_truss_geometry(&model).map_err(truss_error)?,
+    )))
+}
+
+/// Solve sparse supported linear equilibrium for a finite small-displacement truss.
+/// Return displacements, reactions, tensile-positive forces, strains, stresses, and conditioning evidence.
+fn analyze(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
+    let model: TrussModel = object(args.required("model")?)?;
+    let geometry = args
+        .optional("geometry")
+        .map(object::<TrussGeometry>)
+        .transpose()?;
+    let keep_diagnostics = args
+        .optional("keep_diagnostics")
+        .map(Value::as_bool)
+        .transpose()?
+        .unwrap_or(false);
+    to_value(
+        &analyze_truss_with_options(
+            &model,
+            geometry.as_ref(),
+            &TrussAnalysisOptions { keep_diagnostics },
+        )
+        .map_err(truss_error)?,
+    )
+}
+
+/// Validate matching nodal arrays, finite loads, support markers, and integer element endpoints.
+fn definition_new(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
+    Ok(Value::Object(ObjectCell::new(
+        "TrussApplicationDefinition",
+        TrussApplicationDefinition::new(
+            matrix(args.required("node_positions")?)?,
+            matrix(args.required("prescribed_displacements")?)?,
+            matrix(args.required("node_forces")?)?,
+            connectivity(args.required("connectivity")?)?,
+        )
+        .map_err(truss_error)?,
+    )))
+}
+
+/// Return the planar two-bar teaching definition under a finite vertical load. A negative load acts downward.
+fn two_bar(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
+    Ok(Value::Object(ObjectCell::new(
+        "TrussApplicationDefinition",
+        two_bar_definition(args.required("load")?.as_real()?).map_err(truss_error)?,
+    )))
+}
+
+/// Return the displacement, mass, element stress, and buckling column names without evaluating designs.
+fn performance_names(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
+    let definition: TrussApplicationDefinition = object(args.required("definition")?)?;
+    let normalized = args
+        .optional("normalized_stress")
+        .map(Value::as_bool)
+        .transpose()?
+        .unwrap_or(true);
+    to_value(&designopt_truss::truss_performance_names(
+        &definition,
+        normalized,
+    ))
+}
+
+/// Host material model. It receives copied modulus and density vectors and returns element-aligned deficits.
+struct HostMaterial<'a> {
+    callback: &'a CallbackRef,
+    latch: &'a FailureLatch,
+}
+impl MaterialFeasibilityEstimator for HostMaterial<'_> {
+    /// Return one material deficit per element. A host failure stays in the operation latch.
+    fn estimate(
+        &mut self,
+        modulus: ArrayView1<'_, f64>,
+        density: ArrayView1<'_, f64>,
+    ) -> TrussAnalysisResult<Array1<f64>> {
+        let result = to_value(&modulus.to_owned())
+            .and_then(|modulus| Ok(Value::List(vec![modulus, to_value(&density.to_owned())?])))
+            .and_then(|values| {
+                self.callback
+                    .call(&values, &mut CallScope::new(self.latch.clone(), None))
+            })
+            .and_then(|value| {
+                let (shape, data) = value.as_real_array()?;
+                if shape.len() != 1 {
+                    return Err(BridgeError::invalid("material deficits need one axis"));
+                }
+                Ok(Array1::from_vec(data.to_vec()))
+            });
+        result.map_err(|error| {
+            self.latch.capture(HostFailure::new(error.message.clone()));
+            TrussError::Numerical(error.message)
+        })
+    }
+}
+
+/// Copy measures, physical deficits, column names, and optional per-row evidence.
+/// A rejected row holds positive infinity. An arithmetic failure raises an error instead.
+fn mapping_value(result: TrussMappingResult) -> BridgeResult<Value> {
+    let diagnostics = match result.diagnostics {
+        Some(record) => {
+            let responses = record
+                .responses
+                .iter()
+                .map(to_value)
+                .collect::<BridgeResult<Vec<_>>>()?;
+            Value::Record(vec![
+                (
+                    "elapsed_seconds".into(),
+                    Value::Real(record.elapsed_seconds),
+                ),
+                ("responses".into(), Value::List(responses)),
+                (
+                    "rejection_reasons".into(),
+                    to_value(&record.rejection_reasons)?,
+                ),
+            ])
+        }
+        None => Value::None,
+    };
+    Ok(Value::Record(vec![
+        ("performance".into(), to_value(&result.performance)?),
+        (
+            "physical_feasibility".into(),
+            to_value(&result.physical_feasibility)?,
+        ),
+        (
+            "performance_names".into(),
+            to_value(&result.performance_names)?,
+        ),
+        ("diagnostics".into(), diagnostics),
+    ]))
+}
+
+/// Read the shared diagnostic retention option of the batch operations.
+fn evaluation_options(args: &Args) -> BridgeResult<TrussEvaluationOptions> {
+    Ok(TrussEvaluationOptions {
+        keep_diagnostics: args
+            .optional("keep_diagnostics")
+            .map(Value::as_bool)
+            .transpose()?
+            .unwrap_or(false),
+    })
+}
+
+/// Evaluate radius, thickness, modulus, density, and yield-strength blocks. Each element has five design columns.
+fn bar_properties(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    let designs = matrix(args.required("designs")?)?;
+    let definition: TrussApplicationDefinition = object(args.required("definition")?)?;
+    let callback = args
+        .optional("material_feasibility_estimator")
+        .map(Value::as_callback)
+        .transpose()?;
+    let latch = context.failure_latch.clone();
+    let mut estimator = callback.map(|callback| HostMaterial {
+        callback,
+        latch: &latch,
+    });
+    let result = evaluate_truss_bar_properties_with_options(
+        designs.view(),
+        &definition,
+        estimator
+            .as_mut()
+            .map(|value| value as &mut dyn MaterialFeasibilityEstimator),
+        &evaluation_options(args)?,
+    );
+    latch.check()?;
+    mapping_value(result.map_err(truss_error)?)
+}
+
+/// Evaluate radius, thickness, and modulus blocks with fixed density and yield strength.
+fn fixed_material(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    let designs = matrix(args.required("designs")?)?;
+    let definition: TrussApplicationDefinition = object(args.required("definition")?)?;
+    let density = sample_elements(args.required("density")?, "density")?;
+    let strength = sample_elements(args.required("yield_strength")?, "yield_strength")?;
+    let callback = args
+        .optional("material_feasibility_estimator")
+        .map(Value::as_callback)
+        .transpose()?;
+    let latch = context.failure_latch.clone();
+    let mut estimator = callback.map(|callback| HostMaterial {
+        callback,
+        latch: &latch,
+    });
+    let result = evaluate_truss_bar_properties_fixed_material_with_options(
+        designs.view(),
+        &definition,
+        density,
+        strength,
+        estimator
+            .as_mut()
+            .map(|value| value as &mut dyn MaterialFeasibilityEstimator),
+        &evaluation_options(args)?,
+    );
+    latch.check()?;
+    mapping_value(result.map_err(truss_error)?)
+}
+
+/// Replace NaN position coordinates in node-row order and evaluate each movable-node truss independently.
+fn movable(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
+    let designs = matrix(args.required("designs")?)?;
+    let definition: TrussApplicationDefinition = object(args.required("definition")?)?;
+    let mut properties = MovableNodeProperties::new(
+        element_values(args.required("cross_section_areas")?, "cross_section_areas")?,
+        element_values(args.required("young_moduli")?, "young_moduli")?,
+    );
+    properties.density = args
+        .optional("density")
+        .map(|value| element_values(value, "density"))
+        .transpose()?;
+    properties.moments_of_inertia = args
+        .optional("moments_of_inertia")
+        .map(|value| element_values(value, "moments_of_inertia"))
+        .transpose()?;
+    mapping_value(
+        evaluate_movable_node_truss_with_options(
+            designs.view(),
+            &definition,
+            &properties,
+            &evaluation_options(args)?,
+        )
+        .map_err(truss_error)?,
+    )
+}
+
+/// Build a required parameter.
+const fn required(name: &'static str, kind: ParamKind) -> Param {
+    Param {
+        name,
+        kind,
+        required: true,
+        keyword_only: false,
+        default_doc: None,
+    }
+}
+
+/// Build an optional keyword parameter with its documented default.
+const fn keyword(name: &'static str, kind: ParamKind, doc: &'static str) -> Param {
+    Param {
+        name,
+        kind,
+        required: false,
+        keyword_only: true,
+        default_doc: Some(doc),
+    }
+}
+
+/// Register truss models, prepared geometry, analysis, and parametric batches.
+pub(crate) fn register(registry: &mut Registry) {
+    use ParamKind::*;
+    registry
+        .register_class(const {
+            Class {
+                name: "TrussModel",
+                doc: "Finite pin-jointed small-displacement truss. Finite prescribed displacements fix coordinates; NaN marks free coordinates.",
+                constructor: Some(Operation {
+                    name: "TrussModel",
+                    family: "truss",
+                    doc: "Validate geometry, positive properties, finite loads, and numeric supports. Arrays have shape (nodes, dimension). Connectivity is zero-based.",
+                    params: &[
+                        required("node_positions", RealArray),
+                        required("connectivity", Any),
+                        required("cross_section_areas", Any),
+                        required("young_moduli", Any),
+                        required("node_forces", RealArray),
+                        required("prescribed_displacements", RealArray),
+                    ],
+                    run: model_new,
+                }),
+                methods: &[Method {
+                    name: "with_properties_and_loads",
+                    doc: "Reuse geometry and supports with new positive properties and finite nodal forces.",
+                    params: &[
+                        required("cross_section_areas", Any),
+                        required("young_moduli", Any),
+                        required("node_forces", RealArray),
+                    ],
+                    run: model_with_loads,
+                }],
+                getters: &[
+                    Getter {
+                        name: "node_positions",
+                        doc: "Copied Cartesian node coordinates.",
+                        get: model_positions,
+                    },
+                    Getter {
+                        name: "connectivity",
+                        doc: "Copied zero-based element endpoint pairs.",
+                        get: model_connectivity,
+                    },
+                ],
+            }
+        })
+        .expect("unique truss model class");
+    registry
+        .register_class(const {
+            Class {
+                name: "TrussGeometry",
+                doc: "Prepared geometry and support-rigidity evidence for matching models. Factory: prepare_truss_geometry.",
+                constructor: Option::None,
+                methods: &[],
+                getters: &[],
+            }
+        })
+        .expect("unique truss geometry class");
+    registry
+        .register_class(const {
+            Class {
+                name: "TrussApplicationDefinition",
+                doc: "Shared geometry, supports, loads, and connectivity for parametric truss batches. A NaN position marks a movable coordinate.",
+                constructor: Some(Operation {
+                    name: "TrussApplicationDefinition",
+                    family: "truss",
+                    doc: "Validate matching nodal arrays, finite loads, support markers, and integer element endpoints.",
+                    params: &[
+                        required("node_positions", RealArray),
+                        required("prescribed_displacements", RealArray),
+                        required("node_forces", RealArray),
+                        required("connectivity", Any),
+                    ],
+                    run: definition_new,
+                }),
+                methods: &[],
+                getters: &[],
+            }
+        })
+        .expect("unique truss definition class");
+    for operation in const {
+        [
+            Operation {
+                name: "prepare_truss_geometry",
+                family: "truss",
+                doc: "Prepare sparse geometric and support-rigidity evidence for one checked model. Each analysis still builds its own stiffness.",
+                params: &[required("model", Object)],
+                run: prepare,
+            },
+            Operation {
+                name: "analyze_truss",
+                family: "truss",
+                doc: "Solve sparse linear equilibrium. A rejected design raises an Evaluation error with details truss_rejection. Input and arithmetic failures have other categories.",
+                params: &[
+                    required("model", Object),
+                    keyword("geometry", Optional(&Object), "None"),
+                    keyword("keep_diagnostics", Bool, "false"),
+                ],
+                run: analyze,
+            },
+            Operation {
+                name: "two_bar_definition",
+                family: "truss",
+                doc: "Return the planar two-bar definition. Fixed nodes are (0,0) and (0,1). The free node is (1,0.5). A negative load acts downward.",
+                params: &[required("load", Real)],
+                run: two_bar,
+            },
+            Operation {
+                name: "truss_performance_names",
+                family: "truss",
+                doc: "Return displacement, mass, stress, and buckling column names without evaluating designs.",
+                params: &[
+                    required("definition", Object),
+                    keyword("normalized_stress", Bool, "true"),
+                ],
+                run: performance_names,
+            },
+            Operation {
+                name: "evaluate_truss_bar_properties",
+                family: "truss",
+                doc: "Evaluate positive radius, thickness, modulus, density, and yield-strength blocks with shape (samples, 5*elements). A rejected row holds positive infinity.",
+                params: &[
+                    required("designs", RealArray),
+                    required("definition", Object),
+                    keyword(
+                        "material_feasibility_estimator",
+                        Optional(&Callback),
+                        "None",
+                    ),
+                    keyword("keep_diagnostics", Bool, "false"),
+                ],
+                run: bar_properties,
+            },
+            Operation {
+                name: "evaluate_truss_bar_properties_fixed_material",
+                family: "truss",
+                doc: "Evaluate positive radius, thickness, and modulus blocks with shape (samples, 3*elements) and fixed density and yield strength.",
+                params: &[
+                    required("designs", RealArray),
+                    required("definition", Object),
+                    required("density", Any),
+                    required("yield_strength", Any),
+                    keyword(
+                        "material_feasibility_estimator",
+                        Optional(&Callback),
+                        "None",
+                    ),
+                    keyword("keep_diagnostics", Bool, "false"),
+                ],
+                run: fixed_material,
+            },
+            Operation {
+                name: "evaluate_movable_node_truss",
+                family: "truss",
+                doc: "Replace NaN positions by design columns in node-row order. Density adds mass. Second moments of area add Euler ratios for straight elastic pinned bars.",
+                params: &[
+                    required("designs", RealArray),
+                    required("definition", Object),
+                    required("cross_section_areas", Any),
+                    required("young_moduli", Any),
+                    keyword("density", Any, "None"),
+                    keyword("moments_of_inertia", Any, "None"),
+                    keyword("keep_diagnostics", Bool, "false"),
+                ],
+                run: movable,
+            },
+        ]
+    } {
+        registry
+            .register_operation(operation)
+            .expect("unique truss operation");
+    }
+}

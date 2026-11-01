@@ -41,30 +41,33 @@ class NonGaussianAlignment(unittest.TestCase):
         """Zero-weight rows do not change random-feature defaults or predictions; original retained rows remain visible."""
         x = np.arange(9.0)[:, None]
         y = (x / 8.0) ** 2
-        plain = Surrogate("random_feature_kernel", options={"n_components": 8})
+        plain = Surrogate("random-feature-kernel", options={"n_components": 8})
         plain.fit(x, y)
-        padded = Surrogate("random_feature_kernel", options={"n_components": 8})
+        padded = Surrogate("random-feature-kernel", options={"n_components": 8})
         padded.fit(np.vstack((x, [[20.0]])), np.vstack((y, [[100.0]])), weights=[1.0] * 9 + [0.0])
         np.testing.assert_array_equal(plain.predict([[0.5], [4.5]]).mean, padded.predict([[0.5], [4.5]]).mean)
         evidence = padded.diagnostics
-        assert evidence is not None and evidence["kind"] == "random_feature_kernel"
+        assert evidence is not None and evidence["kind"] == "random-feature-kernel"
         np.testing.assert_allclose(evidence["center"], [4.0])
         np.testing.assert_allclose(evidence["scale"], [np.sqrt(7.5)])
         training = padded.training_data
         assert training is not None
         self.assertEqual(training["samples"].shape[0], 10)
-        self.assertEqual(Surrogate("kernel_ridge").kind, "kernel_ridge")
+        self.assertEqual(Surrogate("kernel-ridge").kind, "kernel-ridge")
+        factory = Surrogate("regression_factory", options={"family": "svm", "search": "none"})
+        factory.fit([[0.0], [0.5], [1.0], [1.5]], [[0.0], [0.5], [1.0], [1.5]])
+        self.assertEqual(factory.predict([[0.5]]).mean.shape, (1, 1))
 
     def test_factory_one_fit_and_stepwise_term_interfaces(self) -> None:
         """Explicit no-search settings run once; hierarchical terms replace removed feature-count controls."""
-        factory = Surrogate("regression_factory", options={"family": "regression_tree", "search": "none"})
+        factory = Surrogate("regression_factory", options={"family": "regression-tree", "search": "none"})
         factory.fit([[0.0], [1.0], [2.0]], [[0.0], [1.0], [4.0]])
         evidence = factory.diagnostics
         assert evidence is not None and evidence["kind"] == "regression_factory"
         self.assertEqual(evidence["model_fits"], 1)
         self.assertIsNone(evidence["outputs"][0]["selected_mean_squared_error"])
         x = np.arange(10.0)[:, None]
-        stepwise = Surrogate("stepwise_linear", options={"upper": "linear", "retain_history": True})
+        stepwise = Surrogate("stepwise-linear", options={"upper": "linear", "retain_history": True})
         stepwise.fit(x, 1.0 + 2.0 * x)
         self.assertEqual(stepwise.selected_terms, [[[0]]])
         self.assertEqual(stepwise.term_names, [["x1"]])
@@ -72,7 +75,7 @@ class NonGaussianAlignment(unittest.TestCase):
         assert coefficients is not None
         np.testing.assert_allclose(coefficients[0], [1.0, 2.0], atol=1e-12)
         with self.assertRaisesRegex(ValueError, "unknown stepwise_linear option"):
-            Surrogate("stepwise_linear", options={"number_features": 1})  # type: ignore[arg-type]
+            Surrogate("stepwise-linear", options={"number_features": 1})  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":

@@ -46,7 +46,7 @@ impl PyClassifier {
                             "kernel" => {
                                 settings.kernel = match value.extract::<String>()?.as_str() {
                                     "linear" => RegressionKernel::Linear,
-                                    "radial_basis" => RegressionKernel::RadialBasis,
+                                    "radial-basis" => RegressionKernel::RadialBasis,
                                     "polynomial" => RegressionKernel::Polynomial,
                                     _ => {
                                         return Err(PyValueError::new_err(

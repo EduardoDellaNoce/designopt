@@ -237,6 +237,7 @@ impl SessionInputLimits {
 
 /// Choose the requirement color for a sample violating several performance quantities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum MarkerCriterion {
     /// Select the largest active deficit; the first tied requirement wins.
     #[default]

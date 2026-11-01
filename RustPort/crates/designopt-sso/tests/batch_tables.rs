@@ -44,7 +44,7 @@ fn native_batch_tables_preserve_literals_references_and_fixed_option_inheritance
     let csv = directory.0.join("cases.csv");
     std::fs::write(
         &csv,
-        "\u{feff}ID,ReferenceID,number_samples,growth_rate,exploration_samples,maximum_exploration_iterations,maximum_consolidation_iterations,trimming.slack,apply_leanness\n reference ,,4,,[2 4],0,1,0.25,Never\ncomparison,reference,,0.0,,,,,\n",
+        "\u{feff}ID,ReferenceID,number_samples,growth_rate,exploration_samples,maximum_exploration_iterations,maximum_consolidation_iterations,trimming.slack,apply_leanness\n reference ,,4,,[2 4],0,1,0.25,never\ncomparison,reference,,0.0,,,,,\n",
     )?;
     let limits = BatchTableOptions::default();
     let cases = read_batch_cases(&csv, &limits)?;

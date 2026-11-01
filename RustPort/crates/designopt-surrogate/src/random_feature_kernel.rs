@@ -45,6 +45,7 @@ impl Default for RandomFeatureKernelOptions {
 
 /// Numerical solver termination. An iteration limit retains the finite last iterate and reports nonconvergence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum RandomFeatureTermination {
     OptimalityTolerance,
     IterationLimit,

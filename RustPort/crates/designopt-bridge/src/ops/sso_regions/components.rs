@@ -1,12 +1,12 @@
 //! Native components options and operation handlers.
 
-use super::component_strategies::{HostWholeTrimmer, cut_rank, pass_rank, strategy_limits};
+use super::component_strategies::{HostWholeTrimmer, cut_rank, pass_rank};
 use super::dynamic_regions::scoped;
-use super::evidence::to_value;
-use super::model_work::Evaluator;
+use super::evaluators::Evaluator;
 use super::regions::{geometry_options, measure_options, sampling_options};
 use super::regions::{region_values, regions_value};
 use super::shared::*;
+use crate::ops::evidence::to_value;
 use crate::*;
 use designopt_regions::{
     CornerSearch, CornerTrimmingOptions, PlanarTrimmingOptions, ReferenceDesigns,
@@ -131,8 +131,8 @@ pub(super) fn trimming_options(
             match name.as_str() {
                 "ranking" => {
                     options.ranking = match value.as_text()? {
-                        "sample_counts" => ComponentCutRanking::SampleCounts,
-                        "viable_then_measure" => ComponentCutRanking::ViableThenMeasure,
+                        "sample-counts" => ComponentCutRanking::SampleCounts,
+                        "viable-then-measure" => ComponentCutRanking::ViableThenMeasure,
                         _ => {
                             return Err(BridgeError::invalid(format!(
                                 "invalid ranking: {}",
@@ -154,7 +154,6 @@ pub(super) fn trimming_options(
                     })?;
                 }
                 "maximum_passes" => options.maximum_passes = read(value)?,
-                "maximum_candidates" => options.maximum_candidates = read(value)?,
                 "planar" => options.planar = planar_options(Some(value))?,
                 "corner" => options.corner = corner_options(Some(value))?,
                 "geometry_work" => options.geometry_work = geometry_options(Some(value))?,
@@ -178,30 +177,6 @@ pub(super) fn sso_options(dictionary: Option<&Value>) -> BridgeResult<ComponentS
         for (key, value) in dictionary.as_record()? {
             let name = key.clone();
             match name.as_str() {
-                "phase_policy" => {
-                    options.phase_policy = match value.as_text()? {
-                        "source" => ComponentPhasePolicy::Source,
-                        "native" => ComponentPhasePolicy::Native,
-                        _ => {
-                            return Err(BridgeError::invalid(format!(
-                                "invalid phase_policy: {}",
-                                value.as_text()?
-                            )));
-                        }
-                    }
-                }
-                "growth_policy" => {
-                    options.growth_policy = match value.as_text()? {
-                        "source" => ComponentGrowthPolicy::Source,
-                        "purity_ratio" => ComponentGrowthPolicy::PurityRatio,
-                        _ => {
-                            return Err(BridgeError::invalid(format!(
-                                "invalid growth_policy: {}",
-                                value.as_text()?
-                            )));
-                        }
-                    }
-                }
                 "sample_schedule" => options.sample_schedule = count_schedule(value)?,
                 "exploration_samples" => options.exploration_samples = count_schedule(value)?,
                 "consolidation_samples" => options.consolidation_samples = count_schedule(value)?,
@@ -321,7 +296,26 @@ pub(super) fn sso_options(dictionary: Option<&Value>) -> BridgeResult<ComponentS
                 "maximum_growth_rate" => options.maximum_growth_rate = read(value)?,
                 "target_accepted_fraction" => options.target_accepted_fraction = read(value)?,
                 "minimum_purity_reset" => options.minimum_purity_reset = read(value)?,
-                "stop_on_pure_consolidation" => options.stop_on_pure_consolidation = read(value)?,
+                "performance_scoring" => {
+                    options.performance_scoring = super::sso::scoring_from_value(value)?
+                }
+                "physical_scoring" => {
+                    options.physical_scoring = super::sso::scoring_from_value(value)?
+                }
+                "performance_weights" => {
+                    options.performance_weights = if matches!(value, Value::None) {
+                        None
+                    } else {
+                        scalar_vector(value)?
+                    }
+                }
+                "physical_weights" => {
+                    options.physical_weights = if matches!(value, Value::None) {
+                        None
+                    } else {
+                        scalar_vector(value)?
+                    }
+                }
                 "sampling" => options.sampling = sampling_options(Some(value))?,
                 "trimming" => options.trimming = trimming_options(Some(value))?,
                 "retain_iterations" => options.retain_iterations = read(value)?,
@@ -498,27 +492,29 @@ fn defaults(_args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
 fn phase_iterations(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
     to_value(&sso_options(args.optional("options"))?.phase_iterations()?)
 }
-/// Initialize concrete native component geometry after numeric seed growth validation.
+/// Read one region kind per component. An omitted list selects bounding boxes for every component.
+fn region_kinds(value: Option<&Value>, count: usize) -> BridgeResult<Vec<ComponentRegionKind>> {
+    let names = value
+        .map(read::<Vec<String>>)
+        .transpose()?
+        .unwrap_or_else(|| vec!["bounding-box".into(); count]);
+    names
+        .iter()
+        .map(|name| match name.as_str() {
+            "bounding-box" => Ok(ComponentRegionKind::BoundingBox),
+            "convex-hull" => Ok(ComponentRegionKind::ConvexHull),
+            "planar" => Ok(ComponentRegionKind::Planar),
+            "corner-removal" => Ok(ComponentRegionKind::CornerRemoval),
+            _ => Err(BridgeError::invalid(format!("invalid region kind: {name}"))),
+        })
+        .collect()
+}
+/// Initialize concrete native component geometry from a contained seed box.
 fn initialize(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
     let initial = design_box(args.required("initial")?)?;
     let domain = design_box(args.required("domain")?)?;
     let layout = layout(args.required("layout")?)?;
-    sso_options(args.optional("options"))?.validate_numeric_seed(&initial)?;
-    let names = args
-        .optional("kinds")
-        .map(read::<Vec<String>>)
-        .transpose()?
-        .unwrap_or_else(|| vec!["bounding_box".into(); layout.n_components()]);
-    let kinds = names
-        .iter()
-        .map(|name| match name.as_str() {
-            "bounding_box" => Ok(ComponentRegionKind::BoundingBox),
-            "convex_hull" => Ok(ComponentRegionKind::ConvexHull),
-            "planar" => Ok(ComponentRegionKind::Planar),
-            "corner_removal" => Ok(ComponentRegionKind::CornerRemoval),
-            _ => Err(BridgeError::invalid(format!("invalid region kind: {name}"))),
-        })
-        .collect::<BridgeResult<Vec<_>>>()?;
+    let kinds = region_kinds(args.optional("kinds"), layout.n_components())?;
     Ok(regions_value(&initialize_component_regions(
         &initial,
         &domain,
@@ -629,9 +625,37 @@ fn lean(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         &trimming_options(args.optional("options"))?,
     )?)
 }
-/// Optimize a Cartesian product through native growth, sampling, evaluation, and qualified component strategies.
+/// The start of a component run: prepared regions, or a numeric seed box with one region kind per component.
+enum ComponentStart {
+    Regions(PreparedRegions),
+    SeedBox {
+        initial: designopt_core::DesignBox,
+        kinds: Vec<ComponentRegionKind>,
+    },
+}
+/// Optimize a Cartesian product from prepared regions.
 fn optimize(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
-    let regions = prepared_regions(args.required("initial_regions")?, context)?;
+    let start = ComponentStart::Regions(prepared_regions(
+        args.required("initial_regions")?,
+        context,
+    )?);
+    run_optimization(args, context, start)
+}
+/// Optimize a Cartesian product from a numeric seed box. The first accepted batch cannot converge.
+fn optimize_from_box(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    let count = layout(args.required("layout")?)?.n_components();
+    let start = ComponentStart::SeedBox {
+        initial: design_box(args.required("initial")?)?,
+        kinds: region_kinds(args.optional("kinds"), count)?,
+    };
+    run_optimization(args, context, start)
+}
+/// Run native growth, sampling, evaluation, and qualified component strategies from one start.
+fn run_optimization(
+    args: &Args,
+    context: &mut CallContext,
+    start: ComponentStart,
+) -> BridgeResult<Value> {
     let layout = layout(args.required("layout")?)?;
     let domain = design_box(args.required("domain")?)?;
     let options = sso_options(args.optional("options"))?;
@@ -659,6 +683,14 @@ fn optimize(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .transpose()?;
     let ordering = args
         .optional("ordering")
+        .map(|value| value.as_callback().cloned())
+        .transpose()?;
+    let leanness_ordering = args
+        .optional("leanness_ordering")
+        .map(|value| value.as_callback().cloned())
+        .transpose()?;
+    let geometry = args
+        .optional("geometry_change")
         .map(|value| value.as_callback().cloned())
         .transpose()?;
     let mut whole = args
@@ -714,6 +746,28 @@ fn optimize(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             .and_then(|value| read::<Vec<Vec<usize>>>(&value))
             .map_err(native_callback)
     };
+    let mut leanness_order = |scores: ArrayView1<'_, f64>| {
+        to_value(&scores.to_owned())
+            .and_then(|value| {
+                slot.invoke(
+                    leanness_ordering
+                        .as_ref()
+                        .expect("supplied leanness ordering callback"),
+                    vec![value],
+                )
+            })
+            .and_then(|value| read::<Vec<Vec<usize>>>(&value))
+            .map_err(native_callback)
+    };
+    let mut geometry_callback =
+        |previous: &[designopt_regions::Region], current: &[designopt_regions::Region]| {
+            slot.invoke(
+                geometry.as_ref().expect("supplied geometry callback"),
+                vec![regions_value(previous), regions_value(current)],
+            )
+            .and_then(|value| value.as_real())
+            .map_err(native_callback)
+        };
     let mut callbacks = ComponentSsoCallbacks {
         progress: progress
             .as_ref()
@@ -721,6 +775,12 @@ fn optimize(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         ordering: ordering
             .as_ref()
             .map(|_| &mut order as &mut dyn BoxOrdering),
+        leanness_ordering: leanness_ordering
+            .as_ref()
+            .map(|_| &mut leanness_order as &mut dyn BoxOrdering),
+        geometry_change: geometry
+            .as_ref()
+            .map(|_| &mut geometry_callback as &mut ComponentGeometryChange<'_>),
         trimming: ComponentTrimmingStrategies {
             trimmer: whole
                 .as_mut()
@@ -736,19 +796,30 @@ fn optimize(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                     .as_ref()
                     .map(|_| &mut pass_callback as &mut ComponentPassRanker<'_>),
             },
-            limits: strategy_limits(args.optional("strategy_limits"))?,
         },
         ..ComponentSsoCallbacks::default()
     };
-    let result = optimize_components_with_callbacks(
-        &mut evaluator,
-        &regions,
-        &domain,
-        &layout,
-        &options,
-        &mut rng,
-        &mut callbacks,
-    );
+    let result = match &start {
+        ComponentStart::Regions(regions) => optimize_components_with_callbacks(
+            &mut evaluator,
+            regions,
+            &domain,
+            &layout,
+            &options,
+            &mut rng,
+            &mut callbacks,
+        ),
+        ComponentStart::SeedBox { initial, kinds } => optimize_components_from_box(
+            &mut evaluator,
+            initial,
+            &domain,
+            &layout,
+            kinds,
+            &options,
+            &mut rng,
+            &mut callbacks,
+        ),
+    };
     latch.check()?;
     let mut result = result?;
     result.random_provenance = Some(RandomProvenance {
@@ -815,14 +886,13 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "initialize_component_regions",
                 family: "sso_regions",
-                doc: "Initialize native concrete geometry after numeric seed growth validation.",
+                doc: "Initialize native concrete geometry from a contained seed box.",
                 params: &[
                     p("initial", Object),
                     p("domain", Object),
                     p("layout", Object),
                     o("kinds", Optional(&List), "None"),
                     k("geometry_work", Optional(&Record), "None"),
-                    k("options", Optional(&Record), "None"),
                 ],
                 run: initialize,
             },
@@ -901,9 +971,33 @@ pub(super) fn register(registry: &mut Registry) {
                     k("component_ranker", Optional(&Callback), "None"),
                     k("pass_ranker", Optional(&Callback), "None"),
                     k("ordering", Optional(&Callback), "None"),
-                    k("strategy_limits", Optional(&Record), "None"),
+                    k("leanness_ordering", Optional(&Callback), "None"),
+                    k("geometry_change", Optional(&Callback), "None"),
                 ],
                 run: optimize,
+            },
+            Operation {
+                name: "optimize_components_from_box",
+                family: "sso_regions",
+                doc: "Run optimize_components from a numeric seed box and one region kind per component. The seed defines no earlier solution space, so the first accepted batch cannot converge.",
+                params: &[
+                    p("evaluator", Any),
+                    p("initial", Object),
+                    p("domain", Object),
+                    p("layout", Object),
+                    k("kinds", Optional(&List), "None"),
+                    k("options", Optional(&Record), "None"),
+                    k("seed", UInt, "0"),
+                    k("progress", Optional(&Callback), "None"),
+                    k("trimmer", Optional(&Callback), "None"),
+                    k("cut_ranker", Optional(&Callback), "None"),
+                    k("component_ranker", Optional(&Callback), "None"),
+                    k("pass_ranker", Optional(&Callback), "None"),
+                    k("ordering", Optional(&Callback), "None"),
+                    k("leanness_ordering", Optional(&Callback), "None"),
+                    k("geometry_change", Optional(&Callback), "None"),
+                ],
+                run: optimize_from_box,
             },
         ]
     } {

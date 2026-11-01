@@ -107,7 +107,7 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
             Ok(NativeFamily::Polynomial(PolynomialSurrogate::new(options)))
         }
         "gaussian_process" => super::gaussian_optimizer::construct_model(dictionary),
-        "radial_basis" => {
+        "radial-basis" => {
             let mut options = RadialBasisOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary.as_record()? {
@@ -116,11 +116,11 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                         "basis" => {
                             options.basis = match checked_extract::<String>(value)?.as_str() {
                                 "gaussian" => RadialBasis::Gaussian,
-                                "inverse_multiquadric" => RadialBasis::InverseMultiquadric,
+                                "inverse-multiquadric" => RadialBasis::InverseMultiquadric,
                                 "multiquadric" => RadialBasis::Multiquadric,
                                 "linear" => RadialBasis::Linear,
                                 "cubic" => RadialBasis::Cubic,
-                                "thin_plate_spline" => RadialBasis::ThinPlateSpline,
+                                "thin-plate-spline" => RadialBasis::ThinPlateSpline,
                                 _ => return Err(BridgeError::invalid("unknown radial basis")),
                             }
                         }
@@ -149,7 +149,7 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
             }
             Ok(NativeFamily::Radial(RadialBasisSurrogate::new(options)))
         }
-        "kernel_ridge" => {
+        "kernel-ridge" => {
             let mut settings = KernelRidgeOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary.as_record()? {
@@ -171,7 +171,7 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
             }
             Ok(NativeFamily::Kernel(KernelRidgeSurrogate::new(settings)))
         }
-        "support_vector_regression" => {
+        "support-vector-regression" => {
             let mut settings = SupportVectorRegressionOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary.as_record()? {
@@ -206,7 +206,7 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                 settings,
             )))
         }
-        "regression_tree" => {
+        "regression-tree" => {
             let mut settings = RegressionTreeOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary.as_record()? {
@@ -234,7 +234,7 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
             }
             Ok(NativeFamily::Tree(RegressionTreeSurrogate::new(settings)))
         }
-        "neural_network" => {
+        "neural-network" => {
             let mut settings = NeuralNetworkOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary.as_record()? {
@@ -262,9 +262,6 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                         }
                         "seed" => settings.seed = checked_extract(value)?,
                         "memory" => settings.memory = checked_extract(value)?,
-                        "maximum_parameters" => {
-                            settings.maximum_parameters = checked_extract(value)?
-                        }
                         "initialize_output_least_squares" => {
                             settings.initialize_output_least_squares = checked_extract(value)?
                         }
@@ -286,8 +283,8 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                         "connections" => {
                             settings.connections = match checked_extract::<String>(value)?.as_str()
                             {
-                                "feed_forward" => NeuralConnections::FeedForward,
-                                "cascade_forward" => NeuralConnections::CascadeForward,
+                                "feed-forward" => NeuralConnections::FeedForward,
+                                "cascade-forward" => NeuralConnections::CascadeForward,
                                 _ => {
                                     return Err(BridgeError::invalid("unknown neural connections"));
                                 }
@@ -345,7 +342,7 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
             }
             Ok(NativeFamily::Nonlinear(NonlinearSurrogate::new(settings)))
         }
-        "stepwise_linear" => {
+        "stepwise-linear" => {
             let mut settings = StepwiseLinearOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary.as_record()? {
@@ -385,11 +382,11 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                 settings,
             )))
         }
-        "random_feature_kernel" => Ok(NativeFamily::RandomFeature(Box::new(
+        "random-feature-kernel" => Ok(NativeFamily::RandomFeature(Box::new(
             RandomFeatureKernelSurrogate::new(random_feature_options(dictionary)?),
         ))),
         "regression_factory" => regression_factory(dictionary),
-        "ensemble_tree" => {
+        "ensemble-tree" => {
             let mut settings = EnsembleTreeOptions::default();
             if let Some(dictionary) = dictionary {
                 for (key, value) in dictionary.as_record()? {
@@ -401,7 +398,7 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                         "tree" => {
                             let dictionary = value;
                             let NativeFamily::Tree(tree) =
-                                construct("regression_tree", Some(dictionary))?
+                                construct("regression-tree", Some(dictionary))?
                             else {
                                 unreachable!()
                             };
@@ -451,13 +448,20 @@ fn random_feature_options(dictionary: Option<&Value>) -> BridgeResult<RandomFeat
 fn factory_family(kind: &str, dictionary: Option<&Value>) -> BridgeResult<RegressionFactoryFamily> {
     if !matches!(
         kind,
-        "regression_tree" | "ensemble_tree" | "random_feature_kernel" | "neural_network"
+        "regression-tree" | "ensemble-tree" | "random-feature-kernel" | "neural-network" | "svm"
     ) {
         return Err(BridgeError::invalid(
-            "factory family must be regression_tree, ensemble_tree, random_feature_kernel, or neural_network",
+            "factory family must be regression-tree, ensemble-tree, random-feature-kernel, neural-network, or svm",
         ));
     }
-    match construct(kind, dictionary)? {
+    // The `svm` family holds the options of support-vector regression.
+    let estimator = if kind == "svm" {
+        "support-vector-regression"
+    } else {
+        kind
+    };
+    match construct(estimator, dictionary)? {
+        NativeFamily::SupportVector(model) => Ok(RegressionFactoryFamily::Svm(model.options)),
         NativeFamily::Tree(model) => Ok(RegressionFactoryFamily::Tree(model.options)),
         NativeFamily::Ensemble(model) => Ok(RegressionFactoryFamily::Ensemble(model.options)),
         NativeFamily::RandomFeature(model) => Ok(RegressionFactoryFamily::Kernel(model.options)),
@@ -470,7 +474,7 @@ fn factory_family(kind: &str, dictionary: Option<&Value>) -> BridgeResult<Regres
 /// Candidate dictionaries contain complete native settings for the chosen family; they are not sklearn parameter aliases.
 fn regression_factory(dictionary: Option<&Value>) -> BridgeResult<NativeFamily> {
     let mut settings = RegressionFactoryOptions::default();
-    let mut family = "regression_tree".to_owned();
+    let mut family = "regression-tree".to_owned();
     let mut estimator_options = None;
     let mut candidate_options = None;
     if let Some(dictionary) = dictionary {
@@ -528,7 +532,7 @@ fn regression_factory(dictionary: Option<&Value>) -> BridgeResult<NativeFamily> 
 fn parse_regression_kernel(value: &Value) -> BridgeResult<RegressionKernel> {
     match checked_extract::<String>(value)?.as_str() {
         "linear" => Ok(RegressionKernel::Linear),
-        "radial_basis" => Ok(RegressionKernel::RadialBasis),
+        "radial-basis" => Ok(RegressionKernel::RadialBasis),
         "polynomial" => Ok(RegressionKernel::Polynomial),
         "sigmoid" => Ok(RegressionKernel::Sigmoid),
         _ => Err(BridgeError::invalid("unknown regression kernel")),

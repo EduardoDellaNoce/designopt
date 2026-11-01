@@ -27,27 +27,11 @@ pub(super) fn region_error(error: RegionError) -> PyErr {
             Python::attach(|py| {
                 let _ = error
                     .value(py)
-                    .setattr("geometry_status", enum_name(&format!("{status:?}")));
+                    .setattr("geometry_status", to_python(py, &status).ok());
             });
             error
         }
     }
-}
-
-/// Normalize native enum tags only; preserve arbitrary string data without changes.
-fn enum_name(value: &str) -> String {
-    let mut output = String::new();
-    for (index, character) in value.chars().enumerate() {
-        if character == '-' {
-            output.push('_');
-        } else {
-            if index > 0 && character.is_ascii_uppercase() {
-                output.push('_');
-            }
-            output.push(character.to_ascii_lowercase());
-        }
-    }
-    output
 }
 
 /// Parse optional geometry caps with strict integer controls. None disables each cap.
@@ -640,14 +624,14 @@ impl PyCandidateRegion {
         })
     }
 
-    /// Return the concrete native geometry name in snake_case.
+    /// Return the concrete native geometry name.
     #[getter]
     fn kind(&self) -> &'static str {
         match self.inner {
-            Region::BoundingBox(_) => "bounding_box",
-            Region::ConvexHull(_) => "convex_hull",
+            Region::BoundingBox(_) => "bounding-box",
+            Region::ConvexHull(_) => "convex-hull",
             Region::Planar(_) => "planar",
-            Region::CornerRemoval(_) => "corner_removal",
+            Region::CornerRemoval(_) => "corner-removal",
             Region::Dynamic(_) => "dynamic",
         }
     }
@@ -787,7 +771,7 @@ fn py_sample_region(
         "rejection" => {
             sample_rejection(&region.inner, count, &mut rng, &sampling_options(options)?)
         }
-        "hit_and_run" => {
+        "hit-and-run" => {
             let mut controls = HitAndRunOptions::default();
             if let Some(options) = options {
                 for (key, value) in options {
@@ -883,7 +867,7 @@ fn region_trimming_candidates(
             keep.0.view(),
             &super::components::planar_options(options)?,
         ),
-        "corner_removal" => corner_removal_candidates(
+        "corner-removal" => corner_removal_candidates(
             samples.as_array(),
             target,
             keep.0.view(),
@@ -994,14 +978,14 @@ mod evidence {
         fn serialize_unit_struct(self, _name: &'static str) -> Result<Self::Ok, Self::Error> {
             self.serialize_none()
         }
-        /// Normalize an enum tag, preserving arbitrary string fields elsewhere.
+        /// Copy the enum tag as the native type serializes it.
         fn serialize_unit_variant(
             self,
             _name: &'static str,
             _index: u32,
             variant: &'static str,
         ) -> Result<Self::Ok, Self::Error> {
-            self.serialize_str(&enum_name(variant))
+            self.serialize_str(variant)
         }
         /// Preserve the wrapped native value's numerical domain.
         fn serialize_newtype_struct<T: Serialize + ?Sized>(
@@ -1020,10 +1004,7 @@ mod evidence {
             value: &T,
         ) -> Result<Self::Ok, Self::Error> {
             let output = PyDict::new(self.py);
-            output.set_item(
-                enum_name(variant),
-                value.serialize(Serializer { py: self.py })?,
-            )?;
+            output.set_item(variant, value.serialize(Serializer { py: self.py })?)?;
             Ok(output.into_any().unbind())
         }
         /// Build a copied Python sequence from native elements.
@@ -1055,7 +1036,7 @@ mod evidence {
             len: usize,
         ) -> Result<Self::SerializeTupleVariant, Self::Error> {
             let mut sequence = self.serialize_seq(Some(len))?;
-            sequence.tag = Some(enum_name(variant));
+            sequence.tag = Some(variant.to_owned());
             Ok(sequence)
         }
         /// Build a copied mapping and retain the pending serialized key.
@@ -1086,7 +1067,7 @@ mod evidence {
             len: usize,
         ) -> Result<Self::SerializeStructVariant, Self::Error> {
             let mut mapping = self.serialize_struct(name, len)?;
-            mapping.tag = Some(enum_name(variant));
+            mapping.tag = Some(variant.to_owned());
             Ok(mapping)
         }
     }

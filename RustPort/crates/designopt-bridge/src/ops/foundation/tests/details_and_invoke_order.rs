@@ -1,4 +1,4 @@
-//! Unrun round 2 regressions pinned to the root's Q1 Option A decision.
+//! Behavior of error details and failure precedence inside a bridge call.
 
 use crate::{
     Args, BridgeError, BridgeResult, CallContext, CallScope, CallbackCell, ErrorKind, FailureLatch,
@@ -51,10 +51,6 @@ impl HostCallback for ScopeFailureHost {
                 message: error.message,
                 details: error.details,
             })
-    }
-    /// Keep this fixture on its owner thread.
-    fn thread_safe(&self) -> bool {
-        false
     }
 }
 

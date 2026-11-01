@@ -185,17 +185,17 @@ class CoreModelWorkflows(unittest.TestCase):
             row[:] = -99.0
             return result
 
-        result = evaluate_samples(per_row, samples, mode="per_row", output_shape=(2, 2))
+        result = evaluate_samples(per_row, samples, mode="per-row", output_shape=(2, 2))
         self.assertEqual(result.shape, (2, 2, 2))
         np.testing.assert_array_equal(samples, [[1.0, 2.0], [3.0, 4.0]])
         for row in retained:
             row[:] = 7.0
         np.testing.assert_array_equal(result[:, 0], samples)
-        empty = evaluate_samples(per_row, np.empty((0, 2)), mode="per_row", output_shape=())
+        empty = evaluate_samples(per_row, np.empty((0, 2)), mode="per-row", output_shape=())
         self.assertEqual(empty.shape, (0, 1))
         self.assertEqual(len(retained), 2)
         with self.assertRaises(ValueError):
-            evaluate_samples(per_row, np.empty((0, 2)), mode="per_row")
+            evaluate_samples(per_row, np.empty((0, 2)), mode="per-row")
 
         def scalar(_rows: FloatArray) -> float:
             """Return one strict real scalar for a single design."""

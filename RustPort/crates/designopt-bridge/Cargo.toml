@@ -12,6 +12,7 @@ designopt-point.workspace = true
 designopt-sso.workspace = true
 designopt-regions = { path = "../designopt-regions", version = "0.1.0" }
 designopt-surrogate = { path = "../designopt-surrogate", version = "0.1.0" }
+designopt-truss = { path = "../designopt-truss", version = "0.1.0" }
 ndarray.workspace = true
 nalgebra.workspace = true
 rand.workspace = true

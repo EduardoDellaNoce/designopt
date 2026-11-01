@@ -21,6 +21,7 @@ pub(super) use decisions::DecisionDistances;
 
 /// Distance settings for finite point rows.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum DistanceMetric {
     /// Euclidean distance, the stable norm of coordinate differences.
     Euclidean,

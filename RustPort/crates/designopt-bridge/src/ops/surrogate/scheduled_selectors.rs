@@ -282,7 +282,7 @@ fn new(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
                 options: super::sampling_options::pool_options(args.optional("options"))?,
             }
         }
-        "line_search" => {
+        "line-search" => {
             if candidate_count.is_some()
                 || sampler.is_some()
                 || acquisition.is_some()
@@ -336,7 +336,7 @@ fn method(object: &ObjectRef, _: &mut CallContext) -> BridgeResult<Value> {
     object.with::<SelectorState, _>(|state| {
         Ok(match state.settings {
             Settings::Random { .. } => "random",
-            Settings::Line { .. } => "line_search",
+            Settings::Line { .. } => "line-search",
             Settings::Optimal { .. } => "optimal",
         }
         .to_value())

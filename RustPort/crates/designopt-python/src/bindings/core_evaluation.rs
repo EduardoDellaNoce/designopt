@@ -65,7 +65,7 @@ fn evaluate_samples<'py>(
     }
     let mode = match mode {
         "vectorized" => SampleEvaluationMode::Vectorized,
-        "per_row" => SampleEvaluationMode::PerRow,
+        "per-row" => SampleEvaluationMode::PerRow,
         _ => return Err(PyValueError::new_err("mode must be vectorized or per_row")),
     };
     let errors = RefCell::new(None);

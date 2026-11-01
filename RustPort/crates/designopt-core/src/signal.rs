@@ -10,6 +10,7 @@ use crate::{DesignOptError, Result, finite_differences_coefficients};
 
 /// First-order signal operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum FilterKind {
     /// Solve `tau * output' + output = signal` to smooth rapid variation.
     LowPass,
@@ -19,6 +20,7 @@ pub enum FilterKind {
 
 /// Response when the requested time constant is smaller than a sample interval.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum FilterTimeConstantPolicy {
     /// Raise the time constant to the largest interval. This follows the Python default.
     #[default]

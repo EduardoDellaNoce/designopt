@@ -146,6 +146,7 @@ pub struct RaySamplingCallbacks<'a> {
 
 /// Why a single bounded ray stopped. A missing sampled crossing does not prove constant membership.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum SamplingRayTermination {
     NoSampledChange,
     RefinementLimit,
@@ -165,6 +166,7 @@ pub struct SamplingRayIteration {
 
 /// Query phase within the initial probing and bracket-refinement algorithm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum SamplingRayPhase {
     Initial,
     Probe,

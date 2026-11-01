@@ -8,9 +8,9 @@ use designopt_point::PatternSearchOptions;
 use designopt_point::constrained::{
     AugmentedLagrangianOptions, ConstrainedInnerResult, ConstrainedInnerSolver,
     ConstrainedIteration, ConstrainedOptimizationResult, ConstrainedOptions, ConstraintResiduals,
-    ConstraintTolerances, FeasibleStartOptions, MovingAsymptotesOptions, NonlinearConstraints,
-    PenaltyFunction, PenaltyMode, PenaltyOptions, SequentialOptions, SqpCurvaturePolicy,
-    StationarityOptions,
+    ConstraintTolerances, FeasibleStartOptions, InnerDifferentialEvolution,
+    MovingAsymptotesOptions, NonlinearConstraints, PenaltyFunction, PenaltyMode, PenaltyOptions,
+    SequentialOptions, SqpCurvaturePolicy, StationarityOptions,
 };
 use ndarray::{Array1, ArrayView1};
 use numpy::{IntoPyArray, PyArray1};
@@ -63,30 +63,98 @@ impl PyConstraintResiduals {
     }
 }
 
-/// Read common controls while preserving the tighter native constrained inner defaults.
-pub(super) fn common_options(
-    dictionary: Option<&Bound<'_, PyDict>>,
-    mut options: ConstrainedOptions,
-) -> PyResult<ConstrainedOptions> {
-    let Some(dictionary) = dictionary else {
-        return Ok(options);
-    };
-    if let Some(kind) = dictionary.get_item("inner_solver")? {
-        options.inner_solver = match kind.extract::<String>()?.as_str() {
-            "limited_memory_bfgs" => ConstrainedInnerSolver::default(),
-            "pattern_search" => {
+/// Copy one inner differential-evolution result. A subproblem draws from a stream of the base seed, and the result holds no seed.
+fn inner_population_to_python<'py>(
+    py: Python<'py>,
+    result: &designopt_point::population::PopulationResult,
+) -> PyResult<Bound<'py, PyDict>> {
+    let data = super::population::result_to_python(py, result, "differential_evolution", 0)?;
+    data.del_item("seed")?;
+    Ok(data)
+}
+
+/// Overlay differential-evolution controls and the base seed onto the inner defaults.
+fn differential_evolution_inner(
+    mut settings: InnerDifferentialEvolution,
+    dictionary: &Bound<'_, PyDict>,
+) -> PyResult<InnerDifferentialEvolution> {
+    for (key, value) in dictionary {
+        let name: String = key.extract()?;
+        match name.as_str() {
+            "seed" => settings.seed = super::scalars::checked_extract(&value)?,
+            "population" => super::population::population_options(
+                value.cast::<PyDict>()?,
+                &mut settings.options.population,
+            )?,
+            "mutation_factor" => {
+                settings.options.mutation_factor = super::scalars::checked_extract(&value)?
+            }
+            "crossover_probability" => {
+                settings.options.crossover_probability = super::scalars::checked_extract(&value)?
+            }
+            "crossover" => {
+                settings.options.crossover = match value.extract::<String>()?.as_str() {
+                    "whole-vector" => {
+                        designopt_point::population::DifferentialCrossover::WholeVector
+                    }
+                    "binomial" => designopt_point::population::DifferentialCrossover::Binomial,
+                    _ => {
+                        return Err(PyValueError::new_err(
+                            "differential crossover must be whole-vector or binomial",
+                        ));
+                    }
+                }
+            }
+            _ => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown inner differential evolution option: {name}"
+                )));
+            }
+        }
+    }
+    Ok(settings)
+}
+
+/// Read inner solver selection before its overrides, regardless of dictionary order.
+/// `current` is the method default. `None` lets the native method select its own solver.
+/// Differential evolution reads `seed` from `inner_options`. Other options need a named solver.
+fn inner_solver(
+    dictionary: &Bound<'_, PyDict>,
+    mut solver: Option<ConstrainedInnerSolver>,
+) -> PyResult<Option<ConstrainedInnerSolver>> {
+    if let Some(kind) = dictionary.get_item("inner_solver")?
+        && !kind.is_none()
+    {
+        solver = Some(match kind.extract::<String>()?.as_str() {
+            "differential-evolution" => ConstrainedInnerSolver::default(),
+            "quasi-newton" => ConstrainedInnerSolver::augmented_lagrangian_default(),
+            "limited-memory-bfgs" => FeasibleStartOptions::default().inner_solver,
+            "pattern-search" => {
                 ConstrainedInnerSolver::PatternSearch(PatternSearchOptions::default())
             }
             _ => {
                 return Err(PyValueError::new_err(
-                    "inner_solver must be limited_memory_bfgs or pattern_search",
+                    "inner_solver must be differential-evolution, quasi-newton, limited-memory-bfgs, or pattern-search",
                 ));
             }
-        };
+        });
     }
     if let Some(inner) = dictionary.get_item("inner_options")? {
         let inner = inner.cast::<PyDict>()?;
-        options.inner_solver = match options.inner_solver {
+        let Some(selected) = solver else {
+            return Err(PyValueError::new_err(
+                "inner_options needs a named inner_solver",
+            ));
+        };
+        solver = Some(match selected {
+            ConstrainedInnerSolver::DifferentialEvolution(settings) => {
+                ConstrainedInnerSolver::DifferentialEvolution(differential_evolution_inner(
+                    settings, inner,
+                )?)
+            }
+            ConstrainedInnerSolver::QuasiNewton(settings) => ConstrainedInnerSolver::QuasiNewton(
+                super::gradient::local_options_onto(Some(inner), settings)?,
+            ),
             ConstrainedInnerSolver::LimitedMemoryBfgs(settings) => {
                 ConstrainedInnerSolver::LimitedMemoryBfgs(super::point::options_from_python(
                     Some(inner),
@@ -99,8 +167,62 @@ pub(super) fn common_options(
                     settings,
                 )?)
             }
-        };
+        });
     }
+    Ok(solver)
+}
+
+/// Read physical tolerance vectors. A supplied family fixes both row counts: an omitted sibling family is empty.
+/// When a caller omits both families, every row takes `DEFAULT_CONSTRAINT_TOLERANCE`. Native tolerances need the
+/// row counts, so this case calls the residual callback once at `probe` before the solver starts.
+/// That one call is outside the solver's own callback counts.
+pub(super) fn tolerances_or_default(
+    inequality: Option<RealArray1>,
+    equality: Option<RealArray1>,
+    probe: ArrayView1<'_, f64>,
+    residual: &mut dyn FnMut(ArrayView1<'_, f64>) -> Result<ConstraintResiduals>,
+) -> Result<ConstraintTolerances> {
+    if inequality.is_none() && equality.is_none() {
+        let rows = residual(probe)?;
+        return Ok(ConstraintTolerances::default_for(
+            rows.inequality.len(),
+            rows.equality.len(),
+        ));
+    }
+    ConstraintTolerances::new(
+        inequality.map_or_else(|| Array1::zeros(0), |array| array.0),
+        equality.map_or_else(|| Array1::zeros(0), |array| array.0),
+    )
+}
+
+/// Return the midpoint of finite bounds, rounded on integer coordinates. A population method probes residual widths here.
+pub(super) fn width_probe(
+    domain: &designopt_core::DesignBox,
+    integers: &[usize],
+) -> PyResult<Array1<f64>> {
+    let mut point = (domain.lower() + domain.upper()) / 2.0;
+    if point.iter().any(|value| !value.is_finite()) {
+        return Err(PyValueError::new_err(
+            "omitted constraint tolerances need finite bounds",
+        ));
+    }
+    for &index in integers {
+        if let Some(value) = point.get_mut(index) {
+            *value = value.round();
+        }
+    }
+    Ok(point)
+}
+
+/// Read common controls while preserving the native default of each constrained method.
+pub(super) fn common_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+    mut options: ConstrainedOptions,
+) -> PyResult<ConstrainedOptions> {
+    let Some(dictionary) = dictionary else {
+        return Ok(options);
+    };
+    options.inner_solver = inner_solver(dictionary, options.inner_solver)?;
     for (key, value) in dictionary {
         let name: String = key.extract()?;
         match name.as_str() {
@@ -461,14 +583,22 @@ fn iteration_to_python<'py>(
         .as_ref()
         .map(|inner| -> PyResult<Bound<'py, PyDict>> {
             match inner {
+                ConstrainedInnerResult::DifferentialEvolution(result) => {
+                    inner_population_to_python(py, result)
+                }
+                ConstrainedInnerResult::QuasiNewton(result) => {
+                    let data = super::gradient::result_to_python(py, (**result).clone())?;
+                    data.set_item("method", "quasi-newton")?;
+                    Ok(data)
+                }
                 ConstrainedInnerResult::LimitedMemoryBfgs(result) => {
                     let data = super::point::result_to_python(py, result)?;
-                    data.set_item("method", "limited_memory_bfgs")?;
+                    data.set_item("method", "limited-memory-bfgs")?;
                     Ok(data)
                 }
                 ConstrainedInnerResult::PatternSearch(result) => {
                     let data = super::pattern::result_to_python(py, result)?;
-                    data.set_item("method", "pattern_search")?;
+                    data.set_item("method", "pattern-search")?;
                     Ok(data)
                 }
                 ConstrainedInnerResult::Custom(result) => {
@@ -934,14 +1064,8 @@ fn find_feasible_start<'py>(
                 inner.set_item(name, value)?;
             }
         }
-        settings.inner_solver = common_options(
-            Some(&inner),
-            ConstrainedOptions {
-                inner_solver: settings.inner_solver,
-                ..Default::default()
-            },
-        )?
-        .inner_solver;
+        settings.inner_solver = inner_solver(&inner, Some(settings.inner_solver))?
+            .expect("the feasible-start default names a solver");
         for (key, value) in dictionary {
             let name: String = key.extract()?;
             match name.as_str() {
@@ -967,15 +1091,6 @@ fn find_feasible_start<'py>(
             }
         }
     }
-    let tolerances = ConstraintTolerances::new(
-        inequality_tolerances
-            .map(|array| array.0)
-            .unwrap_or_else(|| Array1::zeros(0)),
-        equality_tolerances
-            .map(|array| array.0)
-            .unwrap_or_else(|| Array1::zeros(0)),
-    )
-    .map_err(native_error)?;
     let errors = RefCell::new(None);
     let mut residuals = |point: ArrayView1<'_, f64>| {
         let result = constraints
@@ -989,6 +1104,16 @@ fn find_feasible_start<'py>(
             Err(error) => callback_failure(&errors, error),
         }
     };
+    let tolerances = tolerances_or_default(
+        inequality_tolerances,
+        equality_tolerances,
+        initial_point.as_array(),
+        &mut residuals,
+    );
+    if let Some(error) = errors.borrow_mut().take() {
+        return Err(error);
+    }
+    let tolerances = tolerances.map_err(native_error)?;
     let mut nonlinear =
         NonlinearConstraints::new(&mut residuals, tolerances).map_err(native_error)?;
     let result = super::constrained_callbacks::with_callbacks(
@@ -1028,14 +1153,22 @@ fn find_feasible_start<'py>(
     let inner = PyList::empty(py);
     for result in result.inner_results {
         let data = match result {
+            ConstrainedInnerResult::DifferentialEvolution(result) => {
+                inner_population_to_python(py, &result)?
+            }
+            ConstrainedInnerResult::QuasiNewton(result) => {
+                let data = super::gradient::result_to_python(py, *result)?;
+                data.set_item("method", "quasi-newton")?;
+                data
+            }
             ConstrainedInnerResult::LimitedMemoryBfgs(result) => {
                 let data = super::point::result_to_python(py, &result)?;
-                data.set_item("method", "limited_memory_bfgs")?;
+                data.set_item("method", "limited-memory-bfgs")?;
                 data
             }
             ConstrainedInnerResult::PatternSearch(result) => {
                 let data = super::pattern::result_to_python(py, &result)?;
-                data.set_item("method", "pattern_search")?;
+                data.set_item("method", "pattern-search")?;
                 data
             }
             ConstrainedInnerResult::Custom(result) => {

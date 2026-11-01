@@ -1,4 +1,4 @@
-// Point behavior over the public C++ API. Root runs this after native qualification.
+// Point behavior over the public C++ API.
 #include <designopt/designopt.hpp>
 #include <cassert>
 #include <cstddef>

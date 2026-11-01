@@ -273,6 +273,47 @@ impl PyXRayDomain {
         })
     }
 
+    /// Create a stored-only domain from observations and defaults. No sampler or evaluator work is applicable.
+    /// The default design space is each observed range, extended by 2 percent of the range at each end.
+    /// A constant column has the half-width `max(abs(value), 1) / 2`. The default solution box is the design space.
+    /// Omitted quantity limits are infinite, which means no requirement. Colors default to the Okabe-Ito palette.
+    /// Inputs: observations and optional overrides. Output: a stored-only domain.
+    #[staticmethod]
+    #[pyo3(signature = (sample_data, *, design_space=None, solution_box=None, quantity_lower=None, quantity_upper=None, quantity_colors=None, desired_pairs=None))]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Each override is an independent optional input."
+    )]
+    fn from_stored_data(
+        sample_data: &PyXRaySampleData,
+        design_space: Option<&super::PyDesignBox>,
+        solution_box: Option<&super::PyDesignBox>,
+        #[pyo3(from_py_with = super::scalars::checked_extract)] quantity_lower: Option<Vec<f64>>,
+        #[pyo3(from_py_with = super::scalars::checked_extract)] quantity_upper: Option<Vec<f64>>,
+        #[pyo3(from_py_with = super::scalars::checked_extract)] quantity_colors: Option<
+            Vec<[u8; 3]>,
+        >,
+        #[pyo3(from_py_with = super::scalars::checked_extract)] desired_pairs: Option<
+            Vec<[usize; 2]>,
+        >,
+    ) -> PyResult<Self> {
+        let options = designopt_xray::StoredDataOptions {
+            design_space: design_space.map(|value| value.inner.clone()),
+            solution_box: solution_box.map(|value| value.inner.clone()),
+            quantity_lower,
+            quantity_upper,
+            quantity_colors,
+            desired_pairs,
+        };
+        Ok(Self {
+            inner: XRayDomain::from_stored_data(sample_data.inner.clone(), &options)
+                .map_err(xray_error)?,
+            errors: None,
+            evaluator_binder: None,
+            sampler_binder: None,
+        })
+    }
+
     /// Return model or stored, identifying whether any sampler or evaluator work is applicable.
     #[getter]
     fn source_mode(&self) -> &'static str {

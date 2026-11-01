@@ -7,7 +7,7 @@ pub(super) fn distance_result(metric: &DistanceMetric) -> BridgeResult<Record> {
     let mut result = Record::new();
     let name = match metric {
         DistanceMetric::Euclidean => "euclidean",
-        DistanceMetric::SquaredEuclidean => "squared_euclidean",
+        DistanceMetric::SquaredEuclidean => "squared-euclidean",
         DistanceMetric::Manhattan => "manhattan",
         DistanceMetric::Chebyshev => "chebyshev",
         DistanceMetric::Cosine => "cosine",
@@ -18,7 +18,7 @@ pub(super) fn distance_result(metric: &DistanceMetric) -> BridgeResult<Record> {
         }
         DistanceMetric::StandardizedEuclidean { variance } => {
             result.set_item("variance", variance.to_owned().to_value())?;
-            "standardized_euclidean"
+            "standardized-euclidean"
         }
         DistanceMetric::Mahalanobis { inverse_covariance } => {
             result.set_item(

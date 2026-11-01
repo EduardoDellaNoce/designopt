@@ -11,15 +11,15 @@ pub(super) fn options_result(options: &LearningWorkflowOptions) -> BridgeResult<
     result.set_item(
         "fit_policy",
         match options.fit_policy {
-            LearningFitPolicy::FreshFit => "fresh_fit",
-            LearningFitPolicy::AppendUpdate => "append_update",
+            LearningFitPolicy::FreshFit => "fresh-fit",
+            LearningFitPolicy::AppendUpdate => "append-update",
         },
     )?;
     result.set_item(
         "batch_policy",
         match options.batch_policy {
-            LearningBatchPolicy::ConfiguredBatch => "configured_batch",
-            LearningBatchPolicy::AllProposals => "all_proposals",
+            LearningBatchPolicy::ConfiguredBatch => "configured-batch",
+            LearningBatchPolicy::AllProposals => "all-proposals",
         },
     )?;
     result.set_item("retain_empty_rounds", options.retain_empty_rounds)?;
@@ -32,10 +32,10 @@ pub(super) fn options_result(options: &LearningWorkflowOptions) -> BridgeResult<
     snapshot.set_item(
         "mode",
         match options.snapshot.mode {
-            LearningSnapshotMode::MetricsOnly => "metrics_only",
+            LearningSnapshotMode::MetricsOnly => "metrics-only",
             LearningSnapshotMode::Parameters => "parameters",
             LearningSnapshotMode::Checkpoints => "checkpoints",
-            LearningSnapshotMode::FullModels => "full_models",
+            LearningSnapshotMode::FullModels => "full-models",
         },
     )?;
     snapshot.set_item("cadence", options.snapshot.cadence)?;
@@ -68,11 +68,11 @@ pub(super) fn workflow_selection(record: &LearningWorkflowSelection) -> BridgeRe
             let mut result = Record::new();
             let (kind, details) = match evidence {
                 LearningSamplingEvidence::TwoRay(value) => (
-                    "two_ray",
+                    "two-ray",
                     super::surrogate_sampling::line_diagnostics(value)?,
                 ),
                 LearningSamplingEvidence::RegionalPool(value) => (
-                    "regional_pool",
+                    "regional-pool",
                     super::surrogate_sampling::pool_diagnostics(value)?,
                 ),
                 LearningSamplingEvidence::Optimal(value) => (

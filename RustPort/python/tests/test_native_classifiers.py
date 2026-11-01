@@ -54,7 +54,7 @@ class NativeClassifierBehavior(unittest.TestCase):
         result = train_classifier_workflow(Classifier("svm", options={"standardize": False}), evaluate,
                                            DesignBox([-1.0], [1.0]), ResponseLimits([-np.inf], [0.0]),
                                            initialization="observations", initial_designs=[[-0.1], [0.0], [0.1]],
-                                           initial_evaluation=initial, options={"run": {"iterations": 1}, "snapshot": {"mode": "full_models"}},
+                                           initial_evaluation=initial, options={"run": {"iterations": 1}, "snapshot": {"mode": "full-models"}},
                                            strategy_options={"candidate_count": 3}, sampler=sampler,
                                            callbacks={"fitter": fitter, "model_snapshotter": snapshot})
         self.assertEqual(counts, [3, 30])

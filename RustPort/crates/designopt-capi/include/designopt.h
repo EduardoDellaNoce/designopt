@@ -1,8 +1,7 @@
 #ifndef DESIGNOPT_H_INCLUDED
 #define DESIGNOPT_H_INCLUDED
 
-/* DesignOpt C ABI v1.0, unreleased header revision 2 (45 symbols).
- * Revision 2 adds dopt_error_details. The preceding 44 signatures are unchanged.
+/* DesignOpt C ABI v1.0, unreleased.
  * This header needs only C99 standard headers.
  *
  * DOPT_OK means that a binding call completed. Algorithm status, success,
@@ -117,10 +116,9 @@ typedef struct dopt_error dopt_error;
 typedef struct dopt_object dopt_object;
 typedef struct dopt_scope dopt_scope;
 
-enum { DOPT_CALLBACK_THREAD_SAFE = 1 }; /* Reserved; owner affinity still applies. */
 typedef struct dopt_callback {
     uint32_t struct_size; /* Must equal sizeof(dopt_callback). */
-    uint32_t flags;       /* Zero or DOPT_CALLBACK_THREAD_SAFE. */
+    uint32_t flags;       /* Reserved. Must be zero. Every callback stays on its owner thread. */
     void *user_data;
     dopt_status (*invoke)(void *, const dopt_value *, dopt_scope *, dopt_value **);
     void (*release)(void *);

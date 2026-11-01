@@ -204,21 +204,21 @@ pub(super) fn register(registry: &mut Registry) {
             &[
                 req("deficits", ParamKind::RealArray),
                 opt("weights", ParamKind::Any, "None"),
-                kw("good_policy", ParamKind::Text, "geometric_mean"),
-                kw("bad_policy", ParamKind::Text, "euclidean_norm"),
+                kw("good_policy", ParamKind::Text, "geometric-mean"),
+                kw("bad_policy", ParamKind::Text, "euclidean-norm"),
             ]
         },
         |a, _| {
             let weights = scalar_vector(a.optional("weights"), "weights")?;
             let policy = designopt_core::DeficitScoringPolicy {
                 good: {
-                    let choice = text_or(a, "good_policy", "geometric_mean")?;
+                    let choice = text_or(a, "good_policy", "geometric-mean")?;
                     designopt_core::GoodScorePolicy::from_name(choice).ok_or_else(|| {
                         BridgeError::invalid("good_policy must be geometric_mean or worst_case")
                     })?
                 },
                 bad: {
-                    let choice = text_or(a, "bad_policy", "euclidean_norm")?;
+                    let choice = text_or(a, "bad_policy", "euclidean-norm")?;
                     designopt_core::BadScorePolicy::from_name(choice).ok_or_else(|| {
                         BridgeError::invalid("bad_policy must be euclidean_norm or worst_case")
                     })?
@@ -247,7 +247,7 @@ pub(super) fn register(registry: &mut Registry) {
         |a, c| {
             let mode = match text_or(a, "mode", "vectorized")? {
                 "vectorized" => SampleEvaluationMode::Vectorized,
-                "per_row" => SampleEvaluationMode::PerRow,
+                "per-row" => SampleEvaluationMode::PerRow,
                 _ => return Err(BridgeError::invalid("mode must be vectorized or per_row")),
             };
             let shape = a.optional("output_shape").map(indices).transpose()?;

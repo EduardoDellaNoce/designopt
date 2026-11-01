@@ -78,5 +78,5 @@ mod bridge_contract;
 mod error_details_contract;
 
 #[cfg(test)]
-#[path = "tests/review_r2.rs"]
-mod review_r2;
+#[path = "tests/details_and_invoke_order.rs"]
+mod details_and_invoke_order;

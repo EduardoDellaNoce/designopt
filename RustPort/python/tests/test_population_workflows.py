@@ -45,7 +45,7 @@ class NativePopulationBehavior(unittest.TestCase):
         assert result["best_objective"] is not None
         self.assertFalse(result["best_objective"]["physically_feasible"])
         np.testing.assert_array_equal(result["best_objective"]["point"], [0.0])
-        self.assertEqual(result["integer_projection"], "ties_to_even")
+        self.assertEqual(result["integer_projection"], "ties-to-even")
         self.assertEqual(result["integer_variables"], [0])
 
     def test_custom_sampling_and_genetic_operator_failures_keep_ownership_and_identity(self) -> None:

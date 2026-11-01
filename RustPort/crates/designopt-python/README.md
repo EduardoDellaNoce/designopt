@@ -18,7 +18,7 @@ Inputs are checked by the numerical crates. Python records own their arrays.
 Callback adapters copy numerical inputs and keep Python attached to the interpreter.
 Native errors become Python exceptions. Original Python callback exceptions are retained.
 
-The continuation binds component regions, composite model work, product families,
+The continuation binds component regions, composite evaluators, product families,
 counted derivative and line-search callbacks, constrained methods, and population workflows.
 Surrogate interfaces include native model families and explicit Python model factories.
 Core interfaces include custom derivative plans, grouped outputs, mapping setup, and retained sampling evidence.
@@ -45,8 +45,7 @@ Mapping metadata records use `CallableMappingMetadata` and `SurrogateMappingMeta
 Grid results retain opaque callback evidence in `function_metadata`.
 
 Region policies expose shape-evidence selection and cut-adding redundancy cadence.
-The native full-pass component policy and explicit model-work controls remain available.
-These deliberate native choices remain distinct from PythonPort defaults and ledger removal.
+Component trimming defaults to `"reduced"` passes, as in the Python package. Budgets of designs are the only caps.
 
 `XRaySampleData` supplies immutable stored observations to `XRayDomain.from_samples`.
 Stored projection and box trimming use those rows without evaluator calls.

@@ -1,21 +1,21 @@
 //! C status values describe transport completion, never solver quality.
-use designopt_bridge::PlainValue;
+use designopt_bridge::{ErrorKind, PlainValue};
 use std::any::Any;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub type Status = i32;
 pub const OK: Status = 0;
-pub const INVALID_INPUT: Status = 1;
-pub const TYPE_ERROR: Status = 2;
-pub const NUMERICAL_ERROR: Status = 3;
-pub const EVALUATION_ERROR: Status = 4;
-pub const IO_ERROR: Status = 5;
-pub const CALLBACK_FAILED: Status = 6;
-pub const UNSUPPORTED: Status = 7;
-pub const BUSY: Status = 8;
-pub const WRONG_THREAD: Status = 9;
-pub const ABI_MISUSE: Status = 10;
-pub const PANIC: Status = 11;
+pub const INVALID_INPUT: Status = ErrorKind::InvalidInput as Status;
+pub const TYPE_ERROR: Status = ErrorKind::Type as Status;
+pub const NUMERICAL_ERROR: Status = ErrorKind::Numerical as Status;
+pub const EVALUATION_ERROR: Status = ErrorKind::Evaluation as Status;
+pub const IO_ERROR: Status = ErrorKind::Io as Status;
+pub const CALLBACK_FAILED: Status = ErrorKind::CallbackFailed as Status;
+pub const UNSUPPORTED: Status = ErrorKind::Unsupported as Status;
+pub const BUSY: Status = ErrorKind::Busy as Status;
+pub const WRONG_THREAD: Status = ErrorKind::WrongThread as Status;
+pub const ABI_MISUSE: Status = ErrorKind::AbiMisuse as Status;
+pub const PANIC: Status = ErrorKind::Panic as Status;
 
 pub(crate) static LEAKED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static PANICS: AtomicU64 = AtomicU64::new(0);

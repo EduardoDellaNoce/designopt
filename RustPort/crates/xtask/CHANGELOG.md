@@ -1,5 +1,9 @@
 # Qualification runner changes
 
+## Unreleased
+
+- Run each behavior binary with its metadata-declared required features.
+
 ## 2026-10-25
 
 - Recognize prepared-output clauses in current C API export invocations.

@@ -37,8 +37,8 @@ pub(super) fn workflow_options_from(
                 }
                 "fit_policy" => {
                     options.fit_policy = match checked_extract::<String>(value)?.as_str() {
-                        "fresh_fit" => LearningFitPolicy::FreshFit,
-                        "append_update" => LearningFitPolicy::AppendUpdate,
+                        "fresh-fit" => LearningFitPolicy::FreshFit,
+                        "append-update" => LearningFitPolicy::AppendUpdate,
                         _ => {
                             return Err(BridgeError::invalid(
                                 "fit_policy must be fresh_fit or append_update",
@@ -48,8 +48,8 @@ pub(super) fn workflow_options_from(
                 }
                 "batch_policy" => {
                     options.batch_policy = match checked_extract::<String>(value)?.as_str() {
-                        "configured_batch" => LearningBatchPolicy::ConfiguredBatch,
-                        "all_proposals" => LearningBatchPolicy::AllProposals,
+                        "configured-batch" => LearningBatchPolicy::ConfiguredBatch,
+                        "all-proposals" => LearningBatchPolicy::AllProposals,
                         _ => {
                             return Err(BridgeError::invalid(
                                 "batch_policy must be configured_batch or all_proposals",
@@ -70,10 +70,10 @@ pub(super) fn workflow_options_from(
                                 options.snapshot.mode = match checked_extract::<String>(value)?
                                     .as_str()
                                 {
-                                    "metrics_only" => LearningSnapshotMode::MetricsOnly,
+                                    "metrics-only" => LearningSnapshotMode::MetricsOnly,
                                     "parameters" => LearningSnapshotMode::Parameters,
                                     "checkpoints" => LearningSnapshotMode::Checkpoints,
-                                    "full_models" => LearningSnapshotMode::FullModels,
+                                    "full-models" => LearningSnapshotMode::FullModels,
                                     _ => {
                                         return Err(BridgeError::invalid(
                                             "snapshot mode must be metrics_only, parameters, checkpoints, or full_models",
@@ -154,7 +154,7 @@ pub(super) fn strategy_options(
                     {
                         match name.as_str() {
                             "disabled" => IndividualLimitCadence::Disabled,
-                            "combined_only" => IndividualLimitCadence::CombinedOnly,
+                            "combined-only" => IndividualLimitCadence::CombinedOnly,
                             _ => {
                                 return Err(BridgeError::invalid(
                                     "individual_limit_cadence must be disabled, combined_only, or a positive integer",

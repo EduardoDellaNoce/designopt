@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Follow the native audit remediation: hyphenated names, no model-work evidence, and truss analysis through the generic call.
 - Keep C++17 as the public minimum and qualify the same wrapper in C++20 mode.
   Document separate builds with an explicitly required language standard and the same native library.
 - Add standard-library C++17 wrappers over the native C ABI, without Python.

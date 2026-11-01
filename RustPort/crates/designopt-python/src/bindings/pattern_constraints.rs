@@ -2,9 +2,9 @@
 
 use super::constrained::PyConstraintResiduals;
 use super::{PyDesignBox, RealArray1, callback_failure, counts_to_python, native_error};
-use designopt_point::constrained::{ConstraintTolerances, NonlinearConstraints};
+use designopt_point::constrained::NonlinearConstraints;
 use designopt_point::*;
-use ndarray::{Array1, ArrayView1};
+use ndarray::ArrayView1;
 use numpy::IntoPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -166,15 +166,6 @@ fn py_pattern_search_with_constraints<'py>(
             }
         }
     }
-    let tolerances = ConstraintTolerances::new(
-        inequality_tolerances
-            .map(|array| array.0)
-            .unwrap_or_else(|| Array1::zeros(0)),
-        equality_tolerances
-            .map(|array| array.0)
-            .unwrap_or_else(|| Array1::zeros(0)),
-    )
-    .map_err(native_error)?;
     let errors = RefCell::new(None);
     let mut scalar = |point: ArrayView1<'_, f64>| {
         if errors.borrow().is_some() {
@@ -202,6 +193,16 @@ fn py_pattern_search_with_constraints<'py>(
             Err(error) => callback_failure(&errors, error),
         }
     };
+    let tolerances = super::constrained::tolerances_or_default(
+        inequality_tolerances,
+        equality_tolerances,
+        initial_point.as_array(),
+        &mut residuals,
+    );
+    if let Some(error) = errors.borrow_mut().take() {
+        return Err(error);
+    }
+    let tolerances = tolerances.map_err(native_error)?;
     let mut nonlinear =
         NonlinearConstraints::new(&mut residuals, tolerances).map_err(native_error)?;
     let mut observer = |record: &ConstrainedPatternSearchIteration| {

@@ -294,12 +294,12 @@ fn status(value: &Bound<'_, PyAny>) -> PyResult<Option<GeometryStatus>> {
         return Ok(None);
     }
     Ok(Some(match value.extract::<String>()?.as_str() {
-        "work_limit" => GeometryStatus::WorkLimit,
+        "work-limit" => GeometryStatus::WorkLimit,
         "degenerate" => GeometryStatus::Degenerate,
-        "arithmetic_unavailable" => GeometryStatus::ArithmeticUnavailable,
-        "hull_consistency" => GeometryStatus::HullConsistency,
-        "capability_unavailable" => GeometryStatus::CapabilityUnavailable,
-        "membership_tolerance" => GeometryStatus::MembershipTolerance,
+        "arithmetic-unavailable" => GeometryStatus::ArithmeticUnavailable,
+        "hull-consistency" => GeometryStatus::HullConsistency,
+        "capability-unavailable" => GeometryStatus::CapabilityUnavailable,
+        "membership-tolerance" => GeometryStatus::MembershipTolerance,
         _ => return Err(PyValueError::new_err("unknown provider geometry status")),
     }))
 }
@@ -375,10 +375,10 @@ fn sampling_result(value: &Bound<'_, PyAny>) -> PyResult<RegionSamplingResult> {
             .as_str()
         {
             "complete" => RegionSamplingTermination::Complete,
-            "proposal_limit" => RegionSamplingTermination::ProposalLimit,
-            "batch_limit" => RegionSamplingTermination::BatchLimit,
-            "no_seed" => RegionSamplingTermination::NoSeed,
-            "direction_limit" => RegionSamplingTermination::DirectionLimit,
+            "proposal-limit" => RegionSamplingTermination::ProposalLimit,
+            "batch-limit" => RegionSamplingTermination::BatchLimit,
+            "no-seed" => RegionSamplingTermination::NoSeed,
+            "direction-limit" => RegionSamplingTermination::DirectionLimit,
             _ => {
                 return Err(PyValueError::new_err(
                     "unknown provider sampling termination",

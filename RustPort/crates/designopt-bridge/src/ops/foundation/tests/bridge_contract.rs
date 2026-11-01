@@ -118,10 +118,6 @@ impl HostCallback for FailingHost {
         self.calls.set(self.calls.get() + 1);
         Err(HostFailure::new("original host failure"))
     }
-    /// Keep this test callback on its owner thread.
-    fn thread_safe(&self) -> bool {
-        false
-    }
 }
 
 /// Suppress later host calls and restore the first failure even when a native handler swallows it.
@@ -390,10 +386,6 @@ impl HostCallback for ProbeHost {
         scope
             .request("echo", &Value::None)
             .map_err(|error| HostFailure::new(error.message))
-    }
-    /// Keep this test callback on its owner thread.
-    fn thread_safe(&self) -> bool {
-        false
     }
 }
 

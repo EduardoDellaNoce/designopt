@@ -73,6 +73,7 @@ impl Default for RegressionFactoryOptions {
 
 /// Tunable settings from one complete native candidate. Other configured estimator controls remain unchanged.
 #[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum RegressionFactoryParameters {
     Tree {
         minimum_samples_leaf: usize,

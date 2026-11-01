@@ -379,7 +379,7 @@ fn learning_workflow_defaults(args: &Args, _: &mut CallContext) -> BridgeResult<
         .unwrap_or("default")
     {
         "default" => LearningWorkflowOptions::default(),
-        "top_down" => LearningWorkflowOptions::top_down(),
+        "top-down" => LearningWorkflowOptions::top_down(),
         _ => return Err(BridgeError::invalid("profile must be default or top_down")),
     };
     Ok(super::workflow_results::options_result(&options)?.to_value())

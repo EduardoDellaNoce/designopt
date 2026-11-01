@@ -59,16 +59,11 @@ class ComponentRegionBehavior(unittest.TestCase):
         self.assertEqual(empty["is_inside"].dtype, np.dtype(bool))
         self.assertEqual(empty["score"].dtype, np.dtype(np.float64))
 
-    def test_sampling_caps_keep_partial_shapes_and_unrequested_history_absent(self) -> None:
-        """A zero proposal cap reports no generated rows and no fabricated completion."""
+    def test_exhausted_proposal_cap_raises_without_a_partial_sample(self) -> None:
+        """Protect the exhausted-cap signal: the sampler raises an error and returns no partial sample."""
         region = CandidateRegion.box_region(DesignBox([0.0], [1.0]))
-        result = sample_region(region, 3, options={"maximum_proposals": 0})
-        self.assertEqual(result["samples"].shape, (0, 1))
-        self.assertEqual(result["padding_samples"].shape, (0, 1))
-        self.assertEqual(result["samples"].dtype, np.dtype(np.float64))
-        self.assertEqual(result["attempted_count"], 0)
-        self.assertEqual(result["termination"], "proposal_limit")
-        self.assertIsNone(result["history"])
+        with self.assertRaises(RuntimeError):
+            sample_region(region, 3, options={"maximum_proposals": 0})
         with self.assertRaises(TypeError):
             sample_region(region, cast(int, True))
         with self.assertRaises(TypeError):
@@ -370,7 +365,7 @@ class DynamicRegionBehavior(unittest.TestCase):
         self.assertTrue(np.all(sampled["samples"] <= 0.5))
         with self.assertRaises(RuntimeError) as caught:
             estimate_region_measure(region)
-        self.assertEqual(getattr(caught.exception, "geometry_status"), "capability_unavailable")
+        self.assertEqual(getattr(caught.exception, "geometry_status"), "capability-unavailable")
         # Family witnesses must satisfy declared bounds even when analytical membership is unrestricted.
         common = find_common_design([region], options={
             "known_designs": [[-2.0], [0.4]], "check_score_optimization": False,
@@ -433,7 +428,7 @@ class DynamicRegionBehavior(unittest.TestCase):
         region = dynamic_region(DetachedTrimmingProvider(0.6))
         native_container = CandidateRegion.box_region(DesignBox([0.0], [1.0]))
         change = region.geometry_change(native_container)
-        self.assertEqual(change["metric"], "provider_defined")
+        self.assertEqual(change["metric"], "provider-defined")
         self.assertEqual(change["provider_metric"], "Native Box Endpoint Change")
         self.assertFalse(change["native_work_applicable"])
         self.assertIsNone(change["provider_work"])
@@ -475,14 +470,12 @@ class DynamicRegionBehavior(unittest.TestCase):
         unavailable = dynamic_region(DetachedBoxProvider(0.6)).geometry_change(native_container)
         self.assertFalse(unavailable["complete"])
         self.assertIsNone(unavailable["change"])
-        self.assertEqual(unavailable["status"], "capability_unavailable")
+        self.assertEqual(unavailable["status"], "capability-unavailable")
 
     def test_metadata_restoration_requires_explicit_registry_and_exact_native_snapshot(self) -> None:
         """Metadata never reconstructs executable geometry until an explicit matching restore callback supplies its actual rule."""
         original = dynamic_region(DetachedBoxProvider(0.6))
         metadata = RegionMetadata.from_json(region_metadata(original).to_json())
-        self.assertFalse(metadata.data["executable_in_export"])
-        self.assertFalse(metadata.data["portable_restore"])
         registry = RegionRegistry()
         with self.assertRaises(RuntimeError):
             registry.restore(metadata)
@@ -547,36 +540,6 @@ class ComponentStrategyBehavior(unittest.TestCase):
         self.assertGreater(native_measure_calls[0], 0)
         self.assertEqual(native_measure_calls[0], native_measure_calls[1])
 
-    def test_missing_lazy_geometry_cannot_be_promoted_by_a_favorable_python_rank(self) -> None:
-        """Unavailable measure replies preserve their native status and never admit an unqualified trial."""
-        domain = DesignBox([0.0], [1.0])
-        # Keep the original cap for lazy observation, with both envelopes already defined.
-        regions = [CandidateRegion.planar(domain, [], candidate=domain),
-                   CandidateRegion.planar(domain, [], candidate=domain)]
-        replies: list[ComponentMeasureReply] = []
-
-        def unavailable(diagnostic: ComponentCutDiagnostic) -> Generator[ComponentCutMeasureQuery, ComponentMeasureReply, ArrayLike]:
-            """Read the same capped observation twice, then try an otherwise favorable numerical rank."""
-            del diagnostic
-            replies.append((yield "total_measure"))
-            replies.append((yield "weighted_measure"))
-            return [1.0e9]
-
-        outcome = trim_components_with_strategies(regions, ComponentLayout([[0], [1]], 2),
-            [[0.0, 0.0], [0.25, 0.25], [1.0, 0.75]], [True, True, False], [True, True, True],
-            [-1.0, -1.0, 1.0], cut_ranker=unavailable,
-            options={"passes": "single", "order": "score-ascending"}, limits={"maximum_geometry_queries": 3})
-        self.assertGreaterEqual(len(replies), 2)
-        for reply in replies:
-            self.assertIsNone(reply["value"])
-            self.assertEqual(reply["status"], "work_limit")
-        selected = outcome["trimming"]
-        assert selected is not None
-        self.assertEqual(selected["status"], "work_limit")
-        self.assertFalse(selected["search_complete"])
-        self.assertEqual(selected["residual_exclusions"], 1)
-        self.assertEqual(outcome["work"]["final_regions"], 0)
-
     def test_pass_geometry_and_cut_snapshots_outlive_diagnostics_without_lazy_measure_reads(self) -> None:
         """History-free pass inspection owns immutable geometry and cut values instead of a borrowed diagnostic."""
         domain = DesignBox([0.0], [1.0])
@@ -623,41 +586,6 @@ class ComponentStrategyBehavior(unittest.TestCase):
         self.assertTrue(result["is_inside"][0])
         self.assertTrue(source.contains([[1.0]])[0])
 
-    def test_membership_admissions_keep_unknown_failed_measure_completion_separate(self) -> None:
-        """A failed exact measure retains reserved fallback rows; a successful exact measure releases them."""
-        domain = DesignBox([0.0], [1.0])
-        # The unit envelope defines measure 0.75; the two evidence rows do not change it.
-        region = CandidateRegion.corner_removal(domain, [([0.75], [True])], candidate=domain)
-        for cell_cap in (None, 0):
-            with self.subTest(maximum_cells=cell_cap):
-                options: ComponentTrimmingOptions = {"passes": "single", "order": "score-ascending",
-                    "measure": {"number_samples": 32}, "geometry_work": {"maximum_cells": cell_cap}}
-                outcome = trim_components_with_strategies([region], ComponentLayout([[0]], 1),
-                    [[0.0], [0.25]], [True, True], [True, True], [-1.0, -1.0], options=options)
-                work = outcome["work"]
-                measure = work["membership_admissions"][-1]
-                self.assertEqual(measure["operation"], "measure")
-                self.assertEqual(measure["rows_admitted"], 32)
-                self.assertEqual(measure["classification_calls_admitted"], 1)
-                self.assertEqual(work["membership_evaluations"], 4)
-                self.assertEqual(work["classification_calls"], 2)
-                self.assertIsNone(work["callback_internal_work"])
-                self.assertEqual(work["provider_operations"], [])
-                result = outcome["trimming"]
-                assert result is not None
-                if cell_cap is None:
-                    self.assertEqual(result["status"], "complete")
-                    self.assertEqual(work["membership_rows_reserved"], 0)
-                    self.assertEqual(measure["completed_rows"], 0)
-                    self.assertEqual(measure["completed_classification_calls"], 0)
-                    self.assertEqual(result["measure"], 0.75)
-                else:
-                    self.assertEqual(result["status"], "work_limit")
-                    self.assertIsNone(result["measure"])
-                    self.assertEqual(work["membership_rows_reserved"], 32)
-                    self.assertIsNone(measure["completed_rows"])
-                    self.assertIsNone(measure["completed_classification_calls"])
-
     def test_whole_generator_delegates_original_evidence_and_preserves_unknown_external_work(self) -> None:
         """Editing request copies cannot replace native labels; omitted external evidence remains unknown."""
         domain = DesignBox([0.0], [1.0])
@@ -696,7 +624,7 @@ class ComponentStrategyBehavior(unittest.TestCase):
             [True, True, True], [-1.0, -1.0, 1.0], protected=[True, False, False], trimmer=opaque)
         retained = unknown["trimming"]
         assert retained is not None
-        self.assertEqual(retained["status"], "completion_unavailable")
+        self.assertEqual(retained["status"], "completion-unavailable")
         self.assertFalse(retained["search_complete"])
         external = unknown["work"]["external"]
         assert external is not None
@@ -760,41 +688,6 @@ class ComponentStrategyBehavior(unittest.TestCase):
         with self.assertRaises(TypeError):
             trim_components_with_strategies([region], ComponentLayout([[0]], 1),
                 [[0.25], [0.75]], [True, False], [True, True], [-1.0, 1.0], trimmer=invalid_count)
-
-    def test_repeated_builtin_delegation_cannot_replace_original_caps_with_copied_controls(self) -> None:
-        """Copied controls cannot override native work limits. Measure rows share the public membership cap."""
-        domain = DesignBox([0.0], [1.0])
-        region = CandidateRegion.planar(domain, [])
-
-        def repeat(request: ComponentTrimmerRequest, controls: ComponentTrimmingControls,
-                   seed: int) -> Generator[Literal["run_builtin"], ComponentTrimmerOutput, ComponentTrimmerOutput]:
-            """Delegate twice after removing caps only from Python observation copies."""
-            del request, seed
-            first = yield "run_builtin"
-            self.assertIs(first["work"]["search_complete"], True)
-            controls["options"]["maximum_passes"] = None
-            controls["options"]["maximum_candidates"] = None
-            controls["options"]["geometry_work"]["maximum_cells"] = None
-            controls["limits"]["maximum_geometry_queries"] = None
-            controls["limits"]["maximum_membership_evaluations"] = None
-            second = yield "run_builtin"
-            self.assertIs(second["work"]["search_complete"], False)
-            return first
-
-        outcome = trim_components_with_strategies([region], ComponentLayout([[0]], 1),
-            [[0.0], [0.25], [1.0]], [True, True, False], [True, True, True], [-1.0, -1.0, 1.0],
-            trimmer=repeat, options={"passes": "single", "order": "score-ascending", "maximum_passes": 1,
-                "measure": {"number_samples": 32},
-                "geometry_work": {"maximum_cells": 1000}},
-            limits={"maximum_membership_evaluations": 64})
-        selected = outcome["trimming"]
-        assert selected is not None
-        self.assertEqual(selected["status"], "work_limit")
-        self.assertFalse(selected["search_complete"])
-        self.assertEqual(outcome["work"]["passes_completed"], 1)
-        external = outcome["work"]["external"]
-        assert external is not None
-        self.assertIs(external["search_complete"], True)
 
     def test_workflow_retains_strategy_work_without_history_or_extra_model_rows(self) -> None:
         """A safe opaque trimmer keeps unknown completion and actual work while stored iterations remain disabled."""

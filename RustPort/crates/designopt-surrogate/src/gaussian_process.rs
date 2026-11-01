@@ -75,6 +75,7 @@ where
 
 /// Descriptive component identity. Callback names identify user intent, not verified code or serialized state.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum GaussianComponentProvenance {
     BuiltinCovariance(GaussianKernel),
     BuiltinTrend(GaussianBasis),
@@ -147,6 +148,7 @@ impl GaussianCallbacks {
 
 /// Unit-variance stationary Gaussian-process covariance families.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum GaussianKernel {
     SquaredExponential,
     Exponential,
@@ -185,6 +187,7 @@ impl GaussianKernel {
 
 /// Mean basis functions. Covariance-weighted minimum-norm least squares fits their coefficients.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum GaussianBasis {
     Zero,
     Constant,
@@ -201,6 +204,7 @@ pub enum FitFailureAction {
 
 /// Continuous-fit completion. Convergence does not certify a global optimum or prediction accuracy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum HyperparameterTermination {
     Fixed,
     StepTolerance,
@@ -212,6 +216,7 @@ pub enum HyperparameterTermination {
 
 /// Recognized primary-fit failures. Input errors and optimizer callback errors never become recovery evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum GaussianFitFailureKind {
     Numerical,
     Convergence,

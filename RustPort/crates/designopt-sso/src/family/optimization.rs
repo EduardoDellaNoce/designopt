@@ -93,6 +93,7 @@ impl AssignmentGeneticOptions {
 
 /// Select exhaustive discrete traversal or an explicit genetic heuristic.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
 pub enum FamilyAssignmentSearch {
     #[default]
     Exhaustive,
@@ -250,7 +251,7 @@ pub struct FamilyOptimizationResult {
 fn unavailable_assignment(
     assignment: &AssignmentScheme,
     outcome: SearchOutcome,
-    reason: &str,
+    reason: SubproblemStopReason,
 ) -> FamilyOptimizationCandidate {
     FamilyOptimizationCandidate {
         assignment: assignment.clone(),
@@ -293,8 +294,11 @@ fn solve_assignment<R: Rng>(
         ));
     }
     let started = Instant::now();
-    let mut candidate =
-        unavailable_assignment(assignment, SearchOutcome::SearchMiss, "search-miss-group");
+    let mut candidate = unavailable_assignment(
+        assignment,
+        SearchOutcome::SearchMiss,
+        SubproblemStopReason::SearchMissGroup,
+    );
     let prepared = execution
         .prepared_assignments
         .get(assignment)
@@ -339,8 +343,9 @@ fn solve_assignment<R: Rng>(
             FamilyGeometry::Boxes { boxes, coordinates } => {
                 let Some(bounds) = box_assignment_bounds(boxes, coordinates, assignment)? else {
                     candidate.outcome = SearchOutcome::CertifiedInfeasible;
-                    candidate.evidence =
-                        SubproblemEvidence::unavailable("certified-infeasible-group");
+                    candidate.evidence = SubproblemEvidence::unavailable(
+                        SubproblemStopReason::CertifiedInfeasibleGroup,
+                    );
                     return Ok(candidate);
                 };
                 let start = midpoint(&bounds);
@@ -410,8 +415,9 @@ fn solve_assignment<R: Rng>(
                         || group_bounds.is_none()
                     {
                         candidate.outcome = SearchOutcome::CertifiedInfeasible;
-                        candidate.evidence =
-                            SubproblemEvidence::unavailable("certified-infeasible-group");
+                        candidate.evidence = SubproblemEvidence::unavailable(
+                            SubproblemStopReason::CertifiedInfeasibleGroup,
+                        );
                         return Ok(candidate);
                     }
                     let group_bounds = group_bounds.expect("nonempty group bounds");
@@ -423,7 +429,8 @@ fn solve_assignment<R: Rng>(
                     ) {
                         midpoint(&group_bounds)
                     } else {
-                        candidate.evidence = SubproblemEvidence::unavailable("search-miss-group");
+                        candidate.evidence =
+                            SubproblemEvidence::unavailable(SubproblemStopReason::SearchMissGroup);
                         return Ok(candidate);
                     };
                     lower.extend(group_bounds.lower().iter().copied());

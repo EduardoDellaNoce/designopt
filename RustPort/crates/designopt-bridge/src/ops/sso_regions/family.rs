@@ -1,9 +1,9 @@
 //! Native family options and operation handlers.
 
 use super::components::prepared_regions;
-use super::evidence::to_value;
 use super::family_execution::{HostOptimizer, prepared_assignments};
 use super::shared::*;
+use crate::ops::evidence::to_value;
 use crate::*;
 use designopt_core::DesignBox;
 use designopt_regions::CandidateRegion;
@@ -15,9 +15,11 @@ use rand_chacha::ChaCha8Rng;
 /// Read assignment_order inputs with strict typed values and unchanged native defaults.
 fn assignment_order(name: &str) -> BridgeResult<AssignmentOrder> {
     match name {
-        "by_groups" => Ok(AssignmentOrder::ByGroups),
-        "rgs" => Ok(AssignmentOrder::RestrictedGrowth),
-        _ => Err(BridgeError::invalid("order must be by_groups or rgs")),
+        "by-groups" => Ok(AssignmentOrder::ByGroups),
+        "restricted-growth" => Ok(AssignmentOrder::RestrictedGrowth),
+        _ => Err(BridgeError::invalid(
+            "order must be by-groups or restricted-growth",
+        )),
     }
 }
 
@@ -32,11 +34,11 @@ fn continuous_options(dictionary: Option<&Value>) -> BridgeResult<ContinuousSear
             match key.as_str() {
                 "method" => {
                     options.method = match value.as_text()? {
-                        "sequential_quadratic_programming" => {
+                        "sequential-quadratic-programming" => {
                             ContinuousSearchMethod::SequentialQuadraticProgramming
                         }
-                        "differential_evolution" => ContinuousSearchMethod::DifferentialEvolution,
-                        "coordinate_poll" => ContinuousSearchMethod::CoordinatePoll,
+                        "differential-evolution" => ContinuousSearchMethod::DifferentialEvolution,
+                        "coordinate-poll" => ContinuousSearchMethod::CoordinatePoll,
                         _ => return Err(BridgeError::invalid("invalid continuous search method")),
                     }
                 }
@@ -92,9 +94,6 @@ fn common_options(dictionary: Option<&Value>) -> BridgeResult<CommonDesignOption
                 "check_existing_samples" => options.check_existing_samples = read(value)?,
                 "use_variant_score" => options.use_variant_score = read(value)?,
                 "feasibility_tolerance" => options.feasibility_tolerance = read(value)?,
-                "maximum_classification_cells" => {
-                    options.maximum_classification_cells = read(value)?
-                }
                 "search" => options.search = continuous_options(Some(value))?,
                 name => {
                     return Err(BridgeError::invalid(format!(
@@ -119,9 +118,6 @@ fn grouping_options(dictionary: Option<&Value>) -> BridgeResult<GroupingOptions>
                 }
                 "auto_depth_level_maximum_variants" => {
                     options.auto_depth_level_maximum_variants = read(value)?
-                }
-                "maximum_classification_cells" => {
-                    options.maximum_classification_cells = read(value)?
                 }
                 "retain_history" => options.retain_history = read(value)?,
                 name => {
@@ -167,6 +163,9 @@ fn genetic_options(dictionary: Option<&Value>) -> BridgeResult<AssignmentGenetic
                 "maximum_generations" => options.maximum_generations = read(value)?,
                 "mutation_probability" => options.mutation_probability = read(value)?,
                 "tournament_size" => options.tournament_size = read(value)?,
+                "elite_count" => options.elite_count = read(value)?,
+                "stall_generations" => options.stall_generations = read(value)?,
+                "function_tolerance" => options.function_tolerance = read(value)?,
                 name => {
                     return Err(BridgeError::invalid(format!(
                         "unknown genetic_options option: {name}"
@@ -204,12 +203,6 @@ fn family_options(dictionary: Option<&Value>) -> BridgeResult<FamilyOptimization
                     }
                 }
                 "evaluation_budget" => options.evaluation_budget = read(value)?,
-                "maximum_objective_evaluations" => {
-                    options.maximum_objective_evaluations = read(value)?
-                }
-                "maximum_classification_cells" => {
-                    options.maximum_classification_cells = read(value)?
-                }
                 "continuous" => options.continuous = continuous_options(Some(value))?,
                 "common_design" => options.common_design = common_options(Some(value))?,
                 "feasibility_tolerance" => options.feasibility_tolerance = read(value)?,
@@ -282,7 +275,7 @@ fn iter_assignments(args: &Args, _context: &mut CallContext) -> BridgeResult<Val
         args.optional("order")
             .map(Value::as_text)
             .transpose()?
-            .unwrap_or("by_groups"),
+            .unwrap_or("by-groups"),
     )?;
     let iterator = if let Some(patterns) = args.optional("allowed_patterns") {
         AssignmentIter::restricted(count, &read::<Vec<Vec<bool>>>(patterns)?, order)?
@@ -325,7 +318,7 @@ fn assignments(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
                 args.optional("order")
                     .map(Value::as_text)
                     .transpose()?
-                    .unwrap_or("by_groups"),
+                    .unwrap_or("by-groups"),
             )?,
         )?
         .iter()
@@ -533,8 +526,8 @@ fn finder(
         )?;
         let outcome = match required(&value, "outcome")?.as_text()? {
             "feasible" => SearchOutcome::Feasible,
-            "certified_infeasible" => SearchOutcome::CertifiedInfeasible,
-            "search_miss" => SearchOutcome::SearchMiss,
+            "certified-infeasible" => SearchOutcome::CertifiedInfeasible,
+            "search-miss" => SearchOutcome::SearchMiss,
             _ => return Err(BridgeError::invalid("invalid finder outcome")),
         };
         let design = setting(Some(&value), "design")?.map(vector).transpose()?;
@@ -556,12 +549,7 @@ fn finder(
             search: None,
             adapter_output: None,
             evidence: None,
-            reason: "configured-finder".into(),
-            certificate: if outcome == SearchOutcome::CertifiedInfeasible {
-                Some("configured-finder-certificate".into())
-            } else {
-                None
-            },
+            reason: CommonDesignReason::ConfiguredFinder,
         })
     })();
     callback_result(result, latch)
@@ -766,7 +754,7 @@ fn common_workflow(
             .optional("method")
             .map(Value::as_text)
             .transpose()?
-            .unwrap_or("clique_auto")
+            .unwrap_or("clique-auto")
             == "random"
     {
         if options.is_some() || finder_callback.is_some() {
@@ -820,12 +808,12 @@ fn common_workflow(
                 .optional("method")
                 .map(Value::as_text)
                 .transpose()?
-                .unwrap_or("clique_auto")
+                .unwrap_or("clique-auto")
             {
-                "clique_auto" => CliqueSelectionMethod::Auto,
-                "clique_repeat_search" => CliqueSelectionMethod::RepeatSearch,
-                "clique_depth_level" => CliqueSelectionMethod::DepthLevel,
-                "clique_pure_backtracking" => CliqueSelectionMethod::PureBacktracking,
+                "clique-auto" => CliqueSelectionMethod::Auto,
+                "clique-repeat-search" => CliqueSelectionMethod::RepeatSearch,
+                "clique-depth-level" => CliqueSelectionMethod::DepthLevel,
+                "clique-pure-backtracking" => CliqueSelectionMethod::PureBacktracking,
                 _ => return Err(BridgeError::invalid("unsupported grouping method")),
             };
             let mut execution = GroupingExecution {
@@ -1167,7 +1155,7 @@ fn restricted(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
             args.optional("order")
                 .map(Value::as_text)
                 .transpose()?
-                .unwrap_or("by_groups"),
+                .unwrap_or("by-groups"),
         )?,
         args.optional("evaluation_budget").map(read).transpose()?,
     )?)
@@ -1193,7 +1181,7 @@ pub(super) fn register(registry: &mut Registry) {
                 doc: "Iterate every canonical native partition lazily with optional complete-group Boolean restrictions.",
                 params: &[
                     p("n_variants", UInt),
-                    k("order", Text, "by_groups"),
+                    k("order", Text, "by-groups"),
                     k("allowed_patterns", Any, "None"),
                 ],
                 run: iter_assignments,
@@ -1202,7 +1190,7 @@ pub(super) fn register(registry: &mut Registry) {
                 name: "assignment_schemes",
                 family: "sso_regions",
                 doc: "Collect every canonical native partition. Use iter_assignment_schemes for a prefix.",
-                params: &[p("n_variants", UInt), k("order", Text, "by_groups")],
+                params: &[p("n_variants", UInt), k("order", Text, "by-groups")],
                 run: assignments,
             },
             Operation {
@@ -1240,7 +1228,7 @@ pub(super) fn register(registry: &mut Registry) {
                 doc: "Group native regions by explicit clique search or random coverage. Random sampling can change grouping quality; native default clique search stays unchanged.",
                 params: &[
                     p("regions", List),
-                    k("method", Text, "clique_auto"),
+                    k("method", Text, "clique-auto"),
                     k("common_options", Optional(&Record), "None"),
                     k("options", Optional(&Record), "None"),
                     k("seed", UInt, "0"),
@@ -1301,7 +1289,7 @@ pub(super) fn register(registry: &mut Registry) {
                 params: &[
                     p("n_variants", Any),
                     p("patterns_by_component", List),
-                    k("order", Text, "by_groups"),
+                    k("order", Text, "by-groups"),
                     k("evaluation_budget", Optional(&UInt), "None"),
                 ],
                 run: restricted,

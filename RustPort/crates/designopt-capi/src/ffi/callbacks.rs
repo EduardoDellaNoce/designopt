@@ -179,8 +179,8 @@ pub(crate) unsafe fn register(
     }
     // SAFETY: The caller provides a full descriptor with the checked ABI size.
     let callback = unsafe { pointers::read_slice(callback, 1)? }[0];
-    if callback.flags & !1 != 0 {
-        return Err(Fault::input("unknown callback flag"));
+    if callback.flags != 0 {
+        return Err(Fault::input("callback flags are reserved and must be zero"));
     }
     if callback.invoke.is_none() {
         return Err(Fault::misuse("callback invoke must not be NULL"));
@@ -215,11 +215,6 @@ impl HostCallback for Host {
                 details: fault.details,
             }
         })
-    }
-
-    /// Return the advertised flag. It does not remove initial owner affinity.
-    fn thread_safe(&self) -> bool {
-        self.callback.flags & 1 != 0
     }
 }
 

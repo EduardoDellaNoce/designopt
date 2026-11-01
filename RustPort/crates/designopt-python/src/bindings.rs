@@ -34,6 +34,7 @@ mod core_sampling;
 mod distance;
 mod dynamic_regions;
 mod estimator_adapter;
+mod evaluators;
 mod family;
 mod family_execution;
 mod filters;
@@ -50,7 +51,6 @@ mod mapping_facades;
 mod mapping_learning;
 mod measure_helpers;
 mod model_selection;
-mod model_work;
 mod numerics;
 mod optimization_utilities;
 mod pattern;
@@ -79,7 +79,6 @@ mod surrogate_sampling;
 mod surrogate_validation;
 mod truss;
 mod truss_batches;
-mod validation_weights;
 mod xray;
 mod xray_jobs;
 mod xray_session;
@@ -391,7 +390,7 @@ fn py_sample_box<'py>(
 /// use their weighted Euclidean norm. Feasible scores use negative geometric
 /// margins. Empty or inactive groups are feasible and score -1. Optional weights
 /// contain one positive finite value per requirement. NaN deficits are invalid.
-#[pyfunction(name = "score_deficits", signature = (deficits, weights=None, *, good_policy="geometric_mean", bad_policy="euclidean_norm"))]
+#[pyfunction(name = "score_deficits", signature = (deficits, weights=None, *, good_policy="geometric-mean", bad_policy="euclidean-norm"))]
 #[allow(
     clippy::type_complexity,
     reason = "The explicit tuple documents the two NumPy outputs at the Python boundary."
@@ -448,7 +447,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     regions::register(module)?;
     components::register(module)?;
     component_strategies::register(module)?;
-    model_work::register(module)?;
+    evaluators::register(module)?;
     measure_helpers::register(module)?;
     family::register(module)?;
     batch::register(module)?;
@@ -462,7 +461,6 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     surrogate_validation::register(module)?;
     acquisition::register(module)?;
     model_selection::register(module)?;
-    validation_weights::register(module)?;
     learning::register(module)?;
     learning_workflow::register(module)?;
     scheduled_selectors::register(module)?;

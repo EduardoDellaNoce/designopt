@@ -9,6 +9,7 @@ use std::cell::RefCell;
 
 /// Finite product-domain intersection, with optional membership-box restrictions.
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum CertifiedCommonBounds {
     /// Product domains or certified membership boxes are disjoint.
     Empty,
@@ -285,15 +286,45 @@ pub struct CommonDesignResult {
     pub adapter_output: Option<ContinuousOptimizerOutput>,
     /// Independent start/proposal checks.
     pub evidence: Option<SubproblemEvidence>,
-    /// Explicit search/preparation explanation.
-    pub reason: String,
+    /// Explicit search or preparation explanation.
+    pub reason: CommonDesignReason,
+}
+
+/// Why a common-design search ended with its outcome. This explains the search and certifies nothing by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CommonDesignReason {
+    /// No region was supplied.
+    NoRegions,
+    /// The region bounds have an empty intersection.
+    EmptyBoundIntersection,
+    /// The caller disabled score optimization.
+    ScoreSearchDisabled,
+    /// The caller cancelled the search.
+    Cancelled,
+    /// A known or sampled design met the requirements of every region.
+    ExistingDesign,
+    /// The verified solver proposal met the requirements of every region.
+    ScoreSearchProposal,
+    /// The verified solver start met the requirements of every region.
+    ScoreSearchStart,
+    /// The search ended without a verified design. This does not prove infeasibility.
+    ScoreSearchMiss,
+    /// The evaluation budget ended the search.
+    EvaluationBudget,
+    /// The subset contains a subset already certified infeasible.
+    ContainsCertifiedInfeasibleSubset,
+    /// A sampled witness met the requirements of every region.
+    SampledWitness,
+    /// A caller-supplied finder returned this answer.
+    ConfiguredFinder,
 }
 
 /// Construct unavailable common-design evidence without a fabricated witness.
 pub(super) fn unavailable_common(
     outcome: SearchOutcome,
     bounds: Option<DesignBox>,
-    reason: &str,
+    reason: CommonDesignReason,
 ) -> CommonDesignResult {
     CommonDesignResult {
         outcome,
@@ -305,7 +336,7 @@ pub(super) fn unavailable_common(
         search: None,
         adapter_output: None,
         evidence: None,
-        reason: reason.into(),
+        reason,
     }
 }
 
@@ -394,7 +425,7 @@ pub fn find_common_design_with_execution<R: Rng>(
         return Ok(unavailable_common(
             SearchOutcome::SearchMiss,
             None,
-            "no-regions",
+            CommonDesignReason::NoRegions,
         ));
     }
     let dimension = validate_regions(regions)?;
@@ -402,7 +433,7 @@ pub fn find_common_design_with_execution<R: Rng>(
         return Ok(unavailable_common(
             SearchOutcome::CertifiedInfeasible,
             None,
-            "empty-bound-intersection",
+            CommonDesignReason::EmptyBoundIntersection,
         ));
     };
     let mut pool = options.known_designs.clone();
@@ -452,14 +483,14 @@ pub fn find_common_design_with_execution<R: Rng>(
     let mut result = unavailable_common(
         SearchOutcome::SearchMiss,
         Some(bounds.clone()),
-        "score-search-disabled",
+        CommonDesignReason::ScoreSearchDisabled,
     );
     let operation =
         (|| -> Result<()> {
             if !pool.is_empty() {
                 if cancellation.as_mut().is_some_and(|callback| callback()) {
                     result.termination = FamilyTermination::Cancelled;
-                    result.reason = "cancelled".into();
+                    result.reason = CommonDesignReason::Cancelled;
                     return Ok(());
                 }
                 let matrix = Array2::from_shape_vec(
@@ -503,7 +534,7 @@ pub fn find_common_design_with_execution<R: Rng>(
                 }
             }
             if retained.is_some() && options.stop_when_existing_feasible {
-                result.reason = "existing-design".into();
+                result.reason = CommonDesignReason::ExistingDesign;
                 return Ok(());
             }
             if let Some(initial) = &options.initial_design
@@ -603,11 +634,10 @@ pub fn find_common_design_with_execution<R: Rng>(
                     .0[0];
                 retained = Some((design, score));
                 result.reason = if refined.evidence.source == CheckSource::Candidate {
-                    "score-search-proposal"
+                    CommonDesignReason::ScoreSearchProposal
                 } else {
-                    "score-search-start"
-                }
-                .into();
+                    CommonDesignReason::ScoreSearchStart
+                };
             }
             if retained.is_none() {
                 if let Some(design) = refined
@@ -623,7 +653,7 @@ pub fn find_common_design_with_execution<R: Rng>(
                         .0[0];
                     diagnostic = Some((design, score));
                 }
-                result.reason = "score-search-miss".into();
+                result.reason = CommonDesignReason::ScoreSearchMiss;
             }
             result.evidence = Some(refined.evidence);
             Ok(())
@@ -632,16 +662,16 @@ pub fn find_common_design_with_execution<R: Rng>(
     context.execution.optimizer = optimizer;
     operation?;
     if result.termination == FamilyTermination::Cancelled {
-        result.reason = "cancelled".into();
+        result.reason = CommonDesignReason::Cancelled;
     } else if result.termination == FamilyTermination::EvaluationLimit {
-        result.reason = "evaluation-budget".into();
+        result.reason = CommonDesignReason::EvaluationBudget;
     }
     if let Some((design, score)) = retained {
         result.outcome = SearchOutcome::Feasible;
         result.design = Some(design);
         result.score = Some(score);
-        if result.reason == "score-search-disabled" {
-            result.reason = "existing-design".into();
+        if result.reason == CommonDesignReason::ScoreSearchDisabled {
+            result.reason = CommonDesignReason::ExistingDesign;
         }
     } else if let Some((design, score)) = diagnostic {
         result.design = Some(design);

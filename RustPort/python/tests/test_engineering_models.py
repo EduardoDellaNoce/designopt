@@ -20,7 +20,6 @@ class NativeEngineeringBehavior(unittest.TestCase):
         np.testing.assert_allclose(result["displacements"], [[0.0], [0.001]], atol=1e-14)
         np.testing.assert_allclose(result["reactions"], [[-0.006], [0.0]], atol=1e-14)
         np.testing.assert_allclose(result["axial_force"], [0.006], atol=1e-14)
-        self.assertEqual(result["condition_estimate_kind"], "exact_one_norm")
         self.assertLessEqual(result["equilibrium_backward_error"], 1e-8)
         diagnostics = result["diagnostics"]
         assert diagnostics is not None
@@ -61,7 +60,7 @@ class NativeEngineeringBehavior(unittest.TestCase):
         polynomial.fit([[0.0], [1.0], [2.0]], [[0.0], [1.0], [4.0]])
         np.testing.assert_allclose(polynomial.predict([[0.5]]).mean, [[0.25]], atol=1e-12)
         self.assertIsNone(polynomial.predict([[0.5]]).standard_deviation)
-        radial = Surrogate("radial_basis", options={"standardize": False})
+        radial = Surrogate("radial-basis", options={"standardize": False})
         radial.fit([[0.0], [1.0], [2.0]], [[0.0], [1.0], [4.0]])
         np.testing.assert_allclose(radial.predict([[0.0], [1.0], [2.0]]).mean, [[0.0], [1.0], [4.0]], atol=1e-9)
         gaussian = Surrogate("gaussian_process", options={

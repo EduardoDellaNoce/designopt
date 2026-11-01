@@ -17,6 +17,7 @@ use std::time::Instant;
 
 /// Policy for an optimizer that explicitly reports nonconvergence. Unknown convergence remains unknown and is accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum SamplingNonconvergence {
     UseCandidate,
     Error,

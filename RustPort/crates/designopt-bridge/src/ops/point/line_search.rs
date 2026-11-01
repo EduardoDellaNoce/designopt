@@ -8,7 +8,7 @@ use designopt_point::line_search::*;
 use designopt_point::{LineSearchIteration, LineSearchResult, Objective, PointBounds};
 use ndarray::{Array1, ArrayView1};
 
-option_record!(GoldenSectionOptions, "golden-section" { max_iterations, sectioning_relative_tolerance,
+option_record!(GoldenSectionOptions, "golden_section" { max_iterations, sectioning_relative_tolerance,
     initial_step, initial_step_relative_factor, bracketing_update_factor, retain_history });
 option_record!(BacktrackingOptions, "Armijo" { initial_step, max_iterations,
     sufficient_decrease_fraction, step_contraction_factor, retain_history });

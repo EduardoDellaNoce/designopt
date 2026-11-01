@@ -21,7 +21,7 @@ pub(super) fn construct_classifier(
                         "kernel" => {
                             settings.kernel = match checked_extract::<String>(value)?.as_str() {
                                 "linear" => RegressionKernel::Linear,
-                                "radial_basis" => RegressionKernel::RadialBasis,
+                                "radial-basis" => RegressionKernel::RadialBasis,
                                 "polynomial" => RegressionKernel::Polynomial,
                                 _ => {
                                     return Err(BridgeError::invalid(

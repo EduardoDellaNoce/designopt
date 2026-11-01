@@ -2,8 +2,8 @@
 
 use super::{RealArray2, RealArrayDyn};
 use designopt_truss::{
-    ElementValues, TrussAnalysisOptions, TrussError, TrussGeometry,
-    TrussModel, TrussResult, analyze_truss_with_options, prepare_truss_geometry,
+    ElementValues, TrussAnalysisOptions, TrussError, TrussGeometry, TrussModel, TrussResult,
+    analyze_truss_with_options, prepare_truss_geometry,
 };
 use ndarray::Array2;
 use numpy::{AllowTypeChange, IntoPyArray, PyArray2, PyArrayLike2};

@@ -275,18 +275,13 @@ fn simplex(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let domain = bounds(args.required("bounds")?)?;
     let initial = Array1::read(args.required("initial_point")?)?;
     let settings = options::<NelderMeadOptions>(args)?;
-    let tolerances = super::constrained::tolerances(args)?;
     let objective = args.callback("objective")?;
     let constraints = args
         .optional("constraints")
         .map(Value::as_callback)
         .transpose()?;
-    if constraints.is_none()
-        && (!tolerances.inequality.is_empty() || !tolerances.equality.is_empty())
-    {
-        return Err(BridgeError::invalid(
-            "nonlinear tolerances require a constraints callback",
-        ));
+    if constraints.is_none() {
+        super::constrained::reject_unused_tolerances(args)?;
     }
     let progress = args
         .optional("progress")
@@ -302,8 +297,11 @@ fn simplex(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             None,
         )
     };
-    let mut nonlinear = constraints
-        .map(|_| NonlinearConstraints::new(&mut residual, tolerances))
+    let tolerances = constraints
+        .map(|_| super::constrained::tolerances(args, initial.view(), &mut residual))
+        .transpose()?;
+    let mut nonlinear = tolerances
+        .map(|tolerances| NonlinearConstraints::new(&mut residual, tolerances))
         .transpose()?;
     let mut observer = |record: &NelderMeadIteration| {
         callbacks.observe(progress.expect("supplied progress"), record.value())

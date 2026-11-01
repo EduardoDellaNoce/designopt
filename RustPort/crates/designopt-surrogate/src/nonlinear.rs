@@ -56,6 +56,7 @@ impl Default for NonlinearOptions {
 
 /// Numerical termination of a nonlinear least-squares fit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum NonlinearTermination {
     GradientTolerance,
     StepTolerance,

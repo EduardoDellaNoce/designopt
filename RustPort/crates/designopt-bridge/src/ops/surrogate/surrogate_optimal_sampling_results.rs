@@ -71,7 +71,7 @@ pub(in crate::ops::surrogate) fn diagnostics_result(
     options.set_item(
         "nonconvergence",
         match record.effective_options.nonconvergence {
-            SamplingNonconvergence::UseCandidate => "use_candidate",
+            SamplingNonconvergence::UseCandidate => "use-candidate",
             SamplingNonconvergence::Error => "error",
         },
     )?;

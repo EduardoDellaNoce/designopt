@@ -27,7 +27,7 @@ fn options(value: Option<&Value>) -> BridgeResult<BayesianWorkflowOptions> {
                 "retain_diagnostics" => result.retain_diagnostics = checked_extract(value)?,
                 "nonconvergence" => {
                     result.nonconvergence = match value.as_text()? {
-                        "use_candidate" => SamplingNonconvergence::UseCandidate,
+                        "use-candidate" => SamplingNonconvergence::UseCandidate,
                         "error" => SamplingNonconvergence::Error,
                         _ => {
                             return Err(BridgeError::invalid(

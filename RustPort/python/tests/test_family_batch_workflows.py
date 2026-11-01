@@ -56,7 +56,7 @@ class FamilyBatchBehavior(unittest.TestCase):
         first = CandidateRegion.box_region(DesignBox([0.0], [1.0]))
         second = CandidateRegion.box_region(DesignBox([2.0], [3.0]))
         result = find_common_design([first, second])
-        self.assertEqual(result["outcome"], "certified_infeasible")
+        self.assertEqual(result["outcome"], "certified-infeasible")
         self.assertIsNone(result["design"])
         self.assertEqual(result["score"], np.inf)
         self.assertIsNone(result["bounds"])
@@ -73,9 +73,9 @@ class FamilyBatchBehavior(unittest.TestCase):
             return float(np.dot(design, design))
 
         result = optimize_product_family(cost, boxes=[DesignBox([0.0], [1.0]), DesignBox([0.5], [1.5])],
-            options={"evaluation_budget": 1, "continuous": {"method": "coordinate_poll", "maximum_iterations": 0}})
+            options={"evaluation_budget": 1, "continuous": {"method": "coordinate-poll", "maximum_iterations": 0}})
         self.assertFalse(result["traversal_complete"])
-        self.assertEqual(result["termination"], "assignment_limit")
+        self.assertEqual(result["termination"], "assignment-limit")
         best = result["best"]
         assert best is not None
         self.assertEqual(best["outcome"], "feasible")
@@ -297,8 +297,7 @@ class FamilyExecutionBehavior(unittest.TestCase):
 
         result = optimize_product_family(cost, regions=[region], assignments=[assignment],
             prepared_assignments=[{"assignment": assignment, "bounds": DesignBox([-1.0], [2.0]), "initial_design": [0.25]}],
-            optimizer=optimizer, options={"continuous": {"retain_history": True},
-                                           "common_design": {"maximum_classification_cells": 0}})
+            optimizer=optimizer, options={"continuous": {"retain_history": True}})
         best = result["best"]
         assert best is not None and best["design"] is not None
         np.testing.assert_array_equal(best["design"], [0.55])
@@ -334,7 +333,7 @@ class FamilyExecutionBehavior(unittest.TestCase):
         self.assertIsNone(result["best"])
         candidates = result["candidates"]
         assert candidates is not None
-        self.assertEqual(candidates[0]["termination"], "evaluation_limit")
+        self.assertEqual(candidates[0]["termination"], "evaluation-limit")
         self.assertEqual(closed, [True])
 
     def test_duplicate_assignment_answers_are_call_local_and_consume_requested_entry_budget(self) -> None:

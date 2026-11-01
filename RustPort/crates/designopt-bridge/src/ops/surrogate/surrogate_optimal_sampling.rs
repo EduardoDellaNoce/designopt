@@ -30,7 +30,7 @@ pub(super) fn optimal_options(value: Option<&Value>) -> BridgeResult<OptimalSamp
                 "retain_candidates" => options.retain_candidates = checked_extract(value)?,
                 "nonconvergence" => {
                     options.nonconvergence = match value.as_text()? {
-                        "use_candidate" => SamplingNonconvergence::UseCandidate,
+                        "use-candidate" => SamplingNonconvergence::UseCandidate,
                         "error" => SamplingNonconvergence::Error,
                         _ => {
                             return Err(BridgeError::invalid(

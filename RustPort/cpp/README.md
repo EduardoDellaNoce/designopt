@@ -237,13 +237,11 @@ Subclasses are `InvalidInput`, `TypeError`, `NumericalError`, `EvaluationError`,
 `Unsupported`, `Busy`, `WrongThread`, `AbiMisuse`, and `Panic`.
 Captured host exceptions take precedence when native code returns callback failure, under the same-module condition above.
 
-The C header revision 2 adds `dopt_error_details` as its 45th exported function.
-The C ABI version remains 1.0. This wrapper requires that revised native library and matching header.
-An older 44-symbol library cannot link this wrapper.
+The C ABI version is 1.0. This wrapper requires the native library that matches its header.
 
 Binding-created exceptions also expose `Error::details()` as a copied `PlainValue` tree.
 Absent evidence is pure None. Present evidence is a record with schema `designopt.error-details/1`.
-Fields can include `work_limit`, `model_work`, `partial_evaluation`, `case_id`, `geometry_status`, and `region_operation`.
+Fields can include `case_id`, `geometry_status`, `region_operation`, and `truss_rejection`.
 The wrapper preserves every supplied field and its exact data kind, array shape, None, and nonfinite real representation.
 It does not derive missing work, create partial results, or replace unavailable evidence with zero.
 
@@ -430,7 +428,7 @@ Run the checks against the exact library used by applications.
 row-major strides, ownership on error, copied children, moved values and objects, callback failure type and payload, counted scopes,
 native Rosenbrock status, and wrong-thread rejection without an intentional leak.
 It also covers pure evidence after native release, cross-thread copied exceptions, snapshot clearing and isolation,
-the real zero-admission native work-limit fixture, and captured callback failure payloads with native region annotations.
+the native truss rejection fixture, and captured callback failure payloads with native region annotations.
 Separate numerical behavior sources are `test_core.cpp`, `test_point.cpp`, `test_sso_regions.cpp`, and `test_surrogate.cpp`.
 CMake discovers existing test sources automatically.
 

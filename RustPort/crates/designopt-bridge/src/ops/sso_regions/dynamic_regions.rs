@@ -3,9 +3,9 @@
 //! Each detached provider must return a new record from clone_region_snapshot.
 //! The provider author must detach semantic captures. Native snapshots validate every returned rule.
 
-use super::evidence::to_value;
 use super::regions::{geometry_options, region, region_error, region_value};
 use super::shared::*;
+use crate::ops::evidence::to_value;
 use crate::*;
 use designopt_regions::*;
 use ndarray::{Array1, ArrayView1, ArrayView2};
@@ -195,12 +195,12 @@ pub(super) fn status(value: &Value) -> BridgeResult<Option<GeometryStatus>> {
         return Ok(None);
     }
     Ok(Some(match value.as_text()? {
-        "work_limit" => GeometryStatus::WorkLimit,
+        "work-limit" => GeometryStatus::WorkLimit,
         "degenerate" => GeometryStatus::Degenerate,
-        "arithmetic_unavailable" => GeometryStatus::ArithmeticUnavailable,
-        "hull_consistency" => GeometryStatus::HullConsistency,
-        "capability_unavailable" => GeometryStatus::CapabilityUnavailable,
-        "membership_tolerance" => GeometryStatus::MembershipTolerance,
+        "arithmetic-unavailable" => GeometryStatus::ArithmeticUnavailable,
+        "hull-consistency" => GeometryStatus::HullConsistency,
+        "capability-unavailable" => GeometryStatus::CapabilityUnavailable,
+        "membership-tolerance" => GeometryStatus::MembershipTolerance,
         _ => return Err(BridgeError::invalid("unknown provider geometry status")),
     }))
 }
@@ -270,10 +270,10 @@ fn sampling_result(value: &Value) -> BridgeResult<RegionSamplingResult> {
         direction_draws: read(required(value, "direction_draws")?)?,
         termination: match required(value, "termination")?.as_text()? {
             "complete" => RegionSamplingTermination::Complete,
-            "proposal_limit" => RegionSamplingTermination::ProposalLimit,
-            "batch_limit" => RegionSamplingTermination::BatchLimit,
-            "no_seed" => RegionSamplingTermination::NoSeed,
-            "direction_limit" => RegionSamplingTermination::DirectionLimit,
+            "proposal-limit" => RegionSamplingTermination::ProposalLimit,
+            "batch-limit" => RegionSamplingTermination::BatchLimit,
+            "no-seed" => RegionSamplingTermination::NoSeed,
+            "direction-limit" => RegionSamplingTermination::DirectionLimit,
             _ => {
                 return Err(BridgeError::invalid(
                     "unknown provider sampling termination",

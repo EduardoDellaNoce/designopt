@@ -20,6 +20,7 @@ mod planar;
 
 /// Choose the sites whose actual Voronoi vertices define the relaxation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum LloydVoronoiMode {
     /// Add the sample mean as a geometry-only site, matching the unjoggled limit of
     /// SciPy's default Qhull QJ+Qz construction. Do not return or move the added site.
@@ -103,6 +104,7 @@ impl LloydOptions {
 
 /// Distinguish the declared distance-change test from caps and incomplete numerical geometry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum LloydTermination {
     /// A complete iteration passed the strict minimum-L1-distance change test.
     ToleranceSatisfied,

@@ -58,7 +58,6 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let domain = design_box(args.required("bounds")?)?;
     let initial = Array1::read(args.required("initial_point")?)?;
     let settings = options::<ConstrainedPatternSearchOptions>(args)?;
-    let tolerances = super::constrained::tolerances(args)?;
     let objective = args.callback("objective")?;
     let constraints = args.callback("constraints")?;
     let progress = args
@@ -71,6 +70,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let mut residual = |point: ArrayView1<'_, f64>| {
         callbacks.call::<ConstraintResiduals>(constraints, vec![point.value()], None)
     };
+    let tolerances = super::constrained::tolerances(args, initial.view(), &mut residual)?;
     let mut nonlinear = NonlinearConstraints::new(&mut residual, tolerances)?;
     let mut observer = |record: &ConstrainedPatternSearchIteration| {
         callbacks.observe(progress.expect("supplied progress"), record.value())
