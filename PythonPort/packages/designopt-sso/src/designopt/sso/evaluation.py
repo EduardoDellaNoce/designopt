@@ -1251,20 +1251,18 @@ class CompensationBaseEvaluationRecord(ImmutableArrayRecord):
         Checked deficit matrices with one row. Nonpositive values satisfy requirements.
     evaluation_metadata : object or None
         Metadata returned by the base evaluator at this design.
-    status : str, default="executed"
-        Indicates that this refinement ran and its final design was checked.
 
     Notes
     -----
     The retained deficits come from the base evaluator. Solver-supplied deficits cannot
-    replace this evidence. A completed refinement does not certify a global minimum.
+    replace this evidence. Only an executed refinement has a record, and its final design
+    is checked before retention. A completed refinement does not certify a global minimum.
     """
 
     design: FloatArray
     performance_deficit: FloatArray
     physical_feasibility_deficit: FloatArray
     evaluation_metadata: object | None = field(metadata={"immutable": "opaque"})
-    status: str = "executed"
 
 
 @dataclass(frozen=True, slots=True, eq=False)

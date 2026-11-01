@@ -2175,7 +2175,6 @@ def test_compensation_orders_and_optimizes_b_space() -> None:
     for sample_index, refinements in enumerate(records):
         assert len(refinements) == 1
         evidence = refinements[0]
-        assert evidence.status == "executed"
         np.testing.assert_allclose(evidence.design, [0.5 * sample_index, 1.0])
         np.testing.assert_allclose(
             evidence.performance_deficit,

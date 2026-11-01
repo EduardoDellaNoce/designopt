@@ -1025,8 +1025,8 @@ def _enum_value(name: str, value: object) -> object:
     """Coerce spreadsheet-style option values to the typed values of the option records.
 
     An infinite evaluation or pass limit becomes ``None``, which means "no limit" in the
-    option records. Known text values become their enumeration members; hyphens are read as
-    underscores, and ``"score"`` selects both trimming orders.
+    option records. Known text values become their enumeration members. Hyphens are read as
+    names select the corresponding Python trimming-order members. Other hyphens become underscores.
 
     Parameters
     ----------
@@ -1065,15 +1065,14 @@ def _enum_value(name: str, value: object) -> object:
     if name == "trimming_passes" and isinstance(value, str):
         return TrimmingPasses(value.casefold().replace("-", "_"))
     if name == "trimming_order" and isinstance(value, str):
-        aliases = {
-            "score-low-to-high": TrimmingOrderMode.LOW_TO_HIGH,
-            "score-high-to-low": TrimmingOrderMode.HIGH_TO_LOW,
-            "score-both": TrimmingOrderMode.BOTH,
-            "score": TrimmingOrderMode.BOTH,
+        score_order_modes = {
+            "score-ascending": TrimmingOrderMode.LOW_TO_HIGH,
+            "score-descending": TrimmingOrderMode.HIGH_TO_LOW,
+            "score-ascending-then-descending": TrimmingOrderMode.BOTH,
         }
         normalized = value.casefold()
-        if normalized in aliases:
-            return aliases[normalized]
+        if normalized in score_order_modes:
+            return score_order_modes[normalized]
         return TrimmingOrderMode(normalized.replace("-", "_"))
     return value
 

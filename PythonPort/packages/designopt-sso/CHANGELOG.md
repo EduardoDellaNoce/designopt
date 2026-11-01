@@ -36,7 +36,7 @@ The [README](README.md) states the method, the options, the result signals, and 
 - Remove the shared model-work ledger, its public policy/summary/error classes, and `model_work` options and result fields.
   Evaluated-design budgets remain. `save_evaluation_metadata` retains per-design compensation costs and multifidelity decisions.
 - Name evaluation records `*EvaluationMetadata` and retained fields `evaluation_metadata`.
-  Compensation records now keep full designs, deficits, execution status, and the base evaluation metadata.
+  Compensation records now keep full designs, deficits, and the base evaluation metadata.
   Compensation options name valid initial designs, invalid closest starts, A-space order starts, and deficit weights directly.
 - Rename projection styles to `valid_options` and X-Ray styles to `plot_options_valid`.
   Projection legends say "Valid design" when physical feasibility requirements exist, and "Good design" otherwise.
@@ -60,3 +60,5 @@ The [README](README.md) states the method, the options, the result signals, and 
   Pool independent shape contexts for the uncapped built-in sampler; custom and capped samplers retain their per-component calls.
 - Add `geometry-incomplete` when an attempted final convergence comparison is unavailable.
   Stronger termination reasons retain priority, and `termination_reason` remains the first recorded reason.
+- Remove the constant compensation base-record `status` field. Retained records already describe checked evaluations.
+  Translate the current score-order names in batch settings; Python's typed order enum stays unchanged.
