@@ -26,7 +26,7 @@ pub use diagnostics::read_diagnostic_archive;
 pub use domain::*;
 pub use evaluator::*;
 #[cfg(feature = "gui")]
-pub(crate) use export::sample_color;
+pub(crate) use export::{INFEASIBLE_COLOR, REJECTED_COLOR, SampleLayer, VALID_COLOR};
 pub use inputs::{ConfigurationStatus, InputProvider, InputSnapshot};
 pub use jobs::*;
 pub use projection::*;

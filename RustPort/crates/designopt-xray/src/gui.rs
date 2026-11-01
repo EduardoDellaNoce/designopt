@@ -5,8 +5,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::{
-    EvaluatorRegistry, JobKind, JobResult, Result, XRayConfig, XRayError, XRaySession, XRayWorker,
-    sample_color,
+    EvaluatorRegistry, INFEASIBLE_COLOR, JobKind, JobResult, REJECTED_COLOR, Result, SampleLayer,
+    VALID_COLOR, XRayConfig, XRayError, XRaySession, XRayWorker,
 };
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use std::{
@@ -245,7 +245,7 @@ impl XRayApp {
                 let answer = self.refresh();
                 self.handle(answer);
             }
-            if ctx.input(|i| i.key_pressed(egui::Key::O)) {
+            if ctx.input(|i| i.key_pressed(egui::Key::O)) && !self.is_stored() {
                 let answer = self.optimize();
                 self.handle(answer);
             }
@@ -257,68 +257,248 @@ impl XRayApp {
                 self.handle(answer);
             }
         }
-        egui::TopBottomPanel::top("xray-toolbar").show(ctx,|ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.heading("DesignOpt · Box X-Ray");
-                ui.add_enabled_ui(!busy,|ui| {
-                    if ui.button("Update [U]").clicked() {let answer=self.refresh();self.handle(answer);}
-                    if ui.button("Optimize [O]").clicked() {let answer=self.optimize();self.handle(answer);}
-                    if ui.button("Edit [E]").clicked() {self.show_editor = !self.show_editor;}
-                    if ui.button("Discard optimization").clicked() {self.session.discard_optimization();}
-                });
-                if ui.add_enabled(busy,egui::Button::new("Cancel [Esc]")).clicked() {self.cancel();self.status="Cancellation requested; waiting for the next cooperative check".into();}
-                let freshness=if self.session.projections_current() {"Current samples"} else if self.session.projection_result().is_some() {"Historical samples — update required"} else {"No samples yet"};
-                ui.colored_label(if self.session.projections_current() {Color32::LIGHT_GREEN} else {Color32::YELLOW},freshness);
-            });
-            ui.label(&self.status);
-            if let Ok(status) = self.session.projections_configuration_status() && status.producing_inputs_available {
-                if status.provenance_verifiable { ui.small("Declared collaborator inputs can be compared."); }
-                else { ui.small("Some model or sampler inputs are unverifiable."); }
-            }
-            if let Some(status)=&self.monitor_status {ui.small(status);}
-            if let Some(error)=&self.last_error {ui.colored_label(Color32::LIGHT_RED,error);}
-            if let Ok(Some(progress))=self.worker.progress() {
-                let predictor=progress.sampling.prediction_work.map_or_else(||"unavailable".into(),|work|format!("{} rows / {} batches",work.rows,work.batches));
-                ui.label(format!("Evaluator {} rows · {} pairs · {} iterations · sampler {} calls / {} rows · predictor {} · {:.2} s. Deadline is cooperative.",progress.evaluated_rows,progress.completed_pairs,progress.completed_iterations,progress.sampling.calls,progress.sampling.returned_rows,predictor,progress.elapsed_seconds));
-            }
-        });
+        egui::TopBottomPanel::top("xray-toolbar").show(ctx, |ui| self.toolbar(ui, busy));
         let busy = self.worker.is_busy();
-        egui::SidePanel::left("xray-controls").default_width(290.0).resizable(true).show(ctx,|ui| {
-            egui::ScrollArea::vertical().show(ui,|ui| {
-                ui.heading("Selected solution box");
-                ui.label("Move bounds, then update the sampled evidence.");
-                ui.add_enabled_ui(!busy,|ui|self.box_controls(ui));
-                let retained_config=self.session.projection_result().map_or_else(||self.session.domain.config().clone(),|result|result.configuration.with_display_from(self.session.domain.config()));
-                ui.separator();ui.label("Requirement colors for retained evidence");
-                legend(ui,[65,205,155],"Good performance");legend(ui,[125,135,150],"Physically infeasible");legend(ui,[245,175,55],"Model rejected (+infinity)");
-                for q in &retained_config.quantities {legend(ui,q.violation_color,&format!("{}: {}{}",if q.display_name.is_empty(){&q.name}else{&q.display_name},q.violation_text,if q.active {""} else {" [inactive]"}));}
-                if let Some(result)=self.session.optimization_result() {ui.separator();ui.label(format!("SSO: {:?}; {} rows; {} iterations; {:.3} s",result.termination_reason,result.evaluated_rows,result.n_iterations,result.elapsed_seconds));ui.label(if self.session.optimization_current() {"Optimization inputs are current"} else {"Optimization evidence is historical"});}
-                if let Some(selected)=self.session.selected() {
-                    ui.separator();ui.heading("Selected cached design");
-                    if !self.session.projections_current() {ui.colored_label(Color32::YELLOW,"Selection belongs to historical inputs");}
-                    for (v,value) in retained_config.variables.iter().zip(&selected.values) {ui.label(format!("{} = {value:.10}",v.label()));}
-                    for (q,value) in retained_config.quantities.iter().zip(&selected.performance_deficit) {ui.label(format!("{} deficit = {value:.6}",q.name));}
-                    for (q,value) in retained_config.quantities.iter().zip(&selected.performance_measure) {ui.label(format!("{} measure = {value:.6} {}",q.name,q.unit));}
-                }
-                ui.separator();ui.heading("Files");
-                ui.label("New export folder");ui.text_edit_singleline(&mut self.export_path);
-                if ui.add_enabled(!busy && self.session.projections_current(),egui::Button::new("Save CSV + SVG + session [S]")).clicked() {let answer=self.save_bundle();self.handle(answer);}
-                ui.label("Workbook or session JSON path");ui.text_edit_singleline(&mut self.input_path);
-                ui.add_enabled_ui(!busy,|ui| {
-                    if ui.button("Open configuration / session").clicked() {let answer=self.open_input();self.handle(answer);}
-                    if ui.button("Save configuration workbook").clicked() {let answer=crate::workbook::write_xray_workbook(&self.input_path,self.session.domain.config(),&Default::default());self.handle(answer);}
-                });
-                ui.small("Rust models must be compiled and registered. A workbook supplies data, not executable model code.");
-                ui.separator();ui.label("New optimization diagnostic archive");ui.text_edit_singleline(&mut self.diagnostic_path);
-                let diagnostics_available=self.session.optimization_result().is_some_and(|r|r.diagnostics.is_some());
-                if ui.add_enabled(!busy && diagnostics_available,egui::Button::new("Save retained optimization diagnostics")).clicked() {match self.session.export_diagnostics(&self.diagnostic_path) {Ok(())=>self.status=format!("Saved retained native diagnostics to {}",self.diagnostic_path),Err(error)=>self.record_error(error)}}
-                ui.small("Exact arrays preserve unavailable fields. The archive contains no executable evaluator or continuation state.");
+        egui::SidePanel::left("xray-controls")
+            .default_width(290.0)
+            .resizable(true)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.side_panel(ui, busy));
             });
-        });
         egui::CentralPanel::default().show(ctx, |ui| self.projection_panels(ui));
         if self.show_editor {
             self.editor(ctx);
         }
+    }
+    /// Return whether the session shows stored observations instead of a model.
+    fn is_stored(&self) -> bool {
+        self.session.domain.config().sample_data.is_some()
+    }
+    /// Label of the rejected-response category: a stored row or a model result.
+    fn rejected_label(&self) -> &'static str {
+        if self.is_stored() {
+            "Rejected row"
+        } else {
+            "Model rejected (+infinity)"
+        }
+    }
+    /// Draw the commands, freshness, status, errors, and progress above the plots.
+    fn toolbar(&mut self, ui: &mut egui::Ui, busy: bool) {
+        let stored = self.is_stored();
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("DesignOpt · Box X-Ray");
+            ui.add_enabled_ui(!busy, |ui| {
+                if ui.button("Update Plot [U]").clicked() {
+                    let answer = self.refresh();
+                    self.handle(answer);
+                }
+                let optimize = ui.add_enabled(!stored, egui::Button::new("Optimize [O]"));
+                if optimize.clicked() {
+                    let answer = self.optimize();
+                    self.handle(answer);
+                }
+                optimize.on_disabled_hover_text(
+                    "Stored rows are trimmed with trim_stored_box in the headless API.",
+                );
+                if ui.button("Edit [E]").clicked() {
+                    self.show_editor = !self.show_editor;
+                }
+                if ui.button("Discard optimization").clicked() {
+                    self.session.discard_optimization();
+                }
+            });
+            if ui
+                .add_enabled(busy, egui::Button::new("Cancel [Esc]"))
+                .clicked()
+            {
+                self.cancel();
+                self.status =
+                    "Cancellation requested; waiting for the next cooperative check".into();
+            }
+            let current = self.session.projections_current();
+            let freshness = if current {
+                "Current samples"
+            } else if self.session.projection_result().is_some() {
+                "Historical samples — update required"
+            } else {
+                "No samples yet"
+            };
+            let color = if current {
+                Color32::LIGHT_GREEN
+            } else {
+                Color32::YELLOW
+            };
+            ui.colored_label(color, freshness);
+        });
+        ui.label(&self.status);
+        if let Ok(status) = self.session.projections_configuration_status()
+            && status.producing_inputs_available
+        {
+            if status.provenance_verifiable {
+                ui.small("Declared collaborator inputs can be compared.");
+            } else {
+                ui.small("Some model or sampler inputs are unverifiable.");
+            }
+        }
+        if let Some(status) = &self.monitor_status {
+            ui.small(status);
+        }
+        if let Some(error) = &self.last_error {
+            ui.colored_label(Color32::LIGHT_RED, error);
+        }
+        if let Ok(Some(progress)) = self.worker.progress() {
+            let predictor = progress.sampling.prediction_work.map_or_else(
+                || "unavailable".into(),
+                |work| format!("{} rows / {} batches", work.rows, work.batches),
+            );
+            ui.label(format!(
+                "Evaluator {} rows · {} pairs · {} iterations · sampler {} calls / {} rows · predictor {} · {:.2} s. Deadline is cooperative.",
+                progress.evaluated_rows,
+                progress.completed_pairs,
+                progress.completed_iterations,
+                progress.sampling.calls,
+                progress.sampling.returned_rows,
+                predictor,
+                progress.elapsed_seconds
+            ));
+        }
+    }
+    /// Draw the solution box controls, legend, selected design, and file commands.
+    fn side_panel(&mut self, ui: &mut egui::Ui, busy: bool) {
+        let stored = self.is_stored();
+        ui.heading("Selected solution box");
+        if let Some(data) = &self.session.domain.config().sample_data {
+            ui.label(format!("Data points: {}", data.number_rows()));
+        }
+        ui.label("Move bounds, then update the plot.");
+        ui.add_enabled_ui(!busy, |ui| self.box_controls(ui));
+        let retained_config = match self.session.projection_result() {
+            Some(result) => result
+                .configuration
+                .with_display_from(self.session.domain.config()),
+            None => self.session.domain.config().clone(),
+        };
+        ui.separator();
+        ui.label("Requirement colors for retained evidence");
+        let valid_label = if retained_config.physical_quantities.is_empty() {
+            "Good design"
+        } else {
+            "Valid design"
+        };
+        legend(ui, VALID_COLOR, valid_label);
+        legend(ui, INFEASIBLE_COLOR, "Physically infeasible");
+        legend(ui, REJECTED_COLOR, self.rejected_label());
+        for q in &retained_config.quantities {
+            let name = if q.display_name.is_empty() {
+                &q.name
+            } else {
+                &q.display_name
+            };
+            let inactive = if q.active { "" } else { " [inactive]" };
+            legend(
+                ui,
+                q.violation_color,
+                &format!("{name}: {}{inactive}", q.violation_text),
+            );
+        }
+        if let Some(result) = self.session.optimization_result() {
+            ui.separator();
+            ui.label(format!(
+                "SSO: {:?}; {} rows; {} iterations; {:.3} s",
+                result.termination_reason,
+                result.evaluated_rows,
+                result.n_iterations,
+                result.elapsed_seconds
+            ));
+            ui.label(if self.session.optimization_current() {
+                "Optimization inputs are current"
+            } else {
+                "Optimization evidence is historical"
+            });
+        }
+        if let Some(selected) = self.session.selected() {
+            ui.separator();
+            ui.heading("Selected cached design");
+            if !self.session.projections_current() {
+                ui.colored_label(Color32::YELLOW, "Selection belongs to historical inputs");
+            }
+            ui.label(selected.response_summary(stored));
+            for (v, value) in retained_config.variables.iter().zip(&selected.values) {
+                ui.label(format!("{} = {value:.10}", v.label()));
+            }
+            for (q, value) in retained_config
+                .quantities
+                .iter()
+                .zip(&selected.performance_deficit)
+            {
+                ui.label(format!("{} deficit = {value:.6}", q.name));
+            }
+            for (q, value) in retained_config
+                .quantities
+                .iter()
+                .zip(&selected.performance_measure)
+            {
+                ui.label(format!("{} measure = {value:.6} {}", q.name, q.unit));
+            }
+        }
+        self.file_controls(ui, busy);
+    }
+    /// Draw the export, open, and diagnostic archive controls.
+    fn file_controls(&mut self, ui: &mut egui::Ui, busy: bool) {
+        ui.separator();
+        ui.heading("Files");
+        ui.label("New export folder");
+        ui.text_edit_singleline(&mut self.export_path);
+        let can_save = !busy && self.session.projections_current();
+        if ui
+            .add_enabled(can_save, egui::Button::new("Save CSV + SVG + session [S]"))
+            .clicked()
+        {
+            let answer = self.save_bundle();
+            self.handle(answer);
+        }
+        ui.label("Workbook or session JSON path");
+        ui.text_edit_singleline(&mut self.input_path);
+        ui.add_enabled_ui(!busy, |ui| {
+            if ui.button("Open configuration / session").clicked() {
+                let answer = self.open_input();
+                self.handle(answer);
+            }
+            if ui.button("Save configuration workbook").clicked() {
+                let answer = crate::workbook::write_xray_workbook(
+                    &self.input_path,
+                    self.session.domain.config(),
+                    &Default::default(),
+                );
+                self.handle(answer);
+            }
+        });
+        ui.small("Rust models must be compiled and registered. A workbook supplies data, not executable model code.");
+        ui.separator();
+        ui.label("New optimization diagnostic archive");
+        ui.text_edit_singleline(&mut self.diagnostic_path);
+        let diagnostics_available = self
+            .session
+            .optimization_result()
+            .is_some_and(|r| r.diagnostics.is_some());
+        if ui
+            .add_enabled(
+                !busy && diagnostics_available,
+                egui::Button::new("Save retained optimization diagnostics"),
+            )
+            .clicked()
+        {
+            match self.session.export_diagnostics(&self.diagnostic_path) {
+                Ok(()) => {
+                    self.status = format!(
+                        "Saved retained native diagnostics to {}",
+                        self.diagnostic_path
+                    );
+                }
+                Err(error) => self.record_error(error),
+            }
+        }
+        ui.small("Exact arrays preserve unavailable fields. The archive contains no executable evaluator or continuation state.");
     }
     /// Render and tessellate one offscreen frame. No window, graphics context, or operating-system figure is created.
     pub fn render_headless(&mut self, width: f32, height: f32) -> Result<HeadlessRenderSummary> {
@@ -441,12 +621,17 @@ impl XRayApp {
         {
             XRaySession::read_session(&path, &config.limits, &Default::default())?
         } else {
-            let loaded = crate::workbook::read_xray_workbook(
-                &path,
-                &config.evaluator_id,
+            let data = designopt_io::workbook::read_xlsx(&path, &Default::default())?;
+            let evaluator_id = if crate::workbook::has_stored_samples(&data) {
+                ""
+            } else {
+                config.evaluator_id.as_str()
+            };
+            let loaded = crate::workbook::configuration_from_workbook(
+                &data,
+                evaluator_id,
                 &config.evaluator_version,
                 &config.limits,
-                &Default::default(),
             )?;
             XRaySession::new(crate::XRayDomain::new(loaded)?)
         };
@@ -518,7 +703,11 @@ impl XRayApp {
         }
         let Some(result) = self.session.projection_result() else {
             ui.heading("Two-variable projection evidence");
-            ui.label("Update evaluates the compiled Rust model on sampled full designs.");
+            if self.session.domain.config().sample_data.is_some() {
+                ui.label("Update Plot selects the stored rows and labels them. No model runs.");
+            } else {
+                ui.label("Update Plot evaluates the compiled Rust model on sampled full designs.");
+            }
             ui.label("The displayed coordinates span the outer design space. Other coordinates stay within the selected box.");
             return;
         };
@@ -540,6 +729,7 @@ impl XRayApp {
         let mut edit = None;
         let current = self.session.projections_current();
         let busy = self.worker.is_busy();
+        let stored = self.is_stored();
         let live = self.session.domain.config();
         let display = result.configuration.with_display_from(live);
         let panel_count = result
@@ -606,16 +796,21 @@ impl XRayApp {
                             );
                         }
                         let clipped = painter.with_clip_rect(plot);
-                        for r in 0..p.samples.nrows() {
-                            let color = sample_color(p, r, &display);
-                            clipped.circle_filled(
-                                Pos2::new(
-                                    map(a, p.samples[(r, a)], true),
-                                    map(b, p.samples[(r, b)], false),
-                                ),
-                                2.1,
-                                Color32::from_rgb(color[0], color[1], color[2]),
-                            );
+                        // Independent layers, as in Python: a row can show several, and later layers draw on top.
+                        for layer in SampleLayer::DRAWING_ORDER {
+                            for r in 0..p.samples.nrows() {
+                                let Some(color) = layer.color(p, r, &display) else {
+                                    continue;
+                                };
+                                clipped.circle_filled(
+                                    Pos2::new(
+                                        map(a, p.samples[(r, a)], true),
+                                        map(b, p.samples[(r, b)], false),
+                                    ),
+                                    2.1,
+                                    Color32::from_rgb(color[0], color[1], color[2]),
+                                );
+                            }
                         }
                         let geometry_matches = live.variables.len() == producing.variables.len()
                             && live
@@ -648,9 +843,14 @@ impl XRayApp {
                             Pos2::new(plot.center().x, rect.top() + 8.0),
                             egui::Align2::CENTER_TOP,
                             format!(
-                                "{} × {}{}",
+                                "{} × {}{}{}",
                                 display.variables[a].label(),
                                 display.variables[b].label(),
+                                if stored {
+                                    point_count_text(p.samples.nrows())
+                                } else {
+                                    String::new()
+                                },
                                 if current {
                                     ""
                                 } else {
@@ -771,45 +971,20 @@ impl XRayApp {
         }
     }
     /// Edit copied configuration records; validate every field before installing any change.
+    /// A stored source has no model, sampler, or sample count, so the editor hides these controls.
     fn editor(&mut self, ctx: &egui::Context) {
         let mut open = self.show_editor;
         let mut apply = false;
-        egui::Window::new("Configuration editor").open(&mut open).default_width(760.0).show(ctx,|ui| {
-            ui.add_enabled_ui(!self.worker.is_busy(),|ui| {
-                egui::ScrollArea::vertical().max_height(620.0).show(ui,|ui| {
-                    ui.label("Inputs stay unchanged until Apply. Invalid rows leave the complete live configuration unchanged.");
-                    ui.horizontal(|ui| {ui.label("Samples per pair");ui.add(egui::DragValue::new(&mut self.draft.samples_per_pair).range(1..=usize::MAX));ui.label("Batch size");ui.add(egui::DragValue::new(&mut self.draft.batch_size).range(1..=1_000_000));});
-                    ui.horizontal(|ui| {ui.label("One-based monitor");ui.add(egui::DragValue::new(&mut self.draft.monitor).range(1..=128));ui.label("Maximum plot columns");ui.add(egui::DragValue::new(&mut self.draft.maximum_number_of_plots_per_row).range(1..=16));});
-                    ui.horizontal(|ui| {
-                        ui.label("Projection sampling policy");
-                        egui::ComboBox::from_id_salt("projection-sampling").selected_text(&self.draft.projection_sampling.id).show_ui(ui, |ui| {
-                            for (id, version) in self.registry.samplers.policies() {
-                                if ui.selectable_label(self.draft.projection_sampling.id == id, format!("{id} v{version}")).clicked() {
-                                    self.draft.projection_sampling.id = id.into();
-                                    self.draft.projection_sampling.version = version.into();
-                                    self.sampling_options = "{}".into();
-                                }
-                            }
-                        });
-                    });
-                    ui.label("Sampler numerical options (JSON object)");
-                    ui.text_edit_multiline(&mut self.sampling_options);
-                    ui.horizontal(|ui| {ui.label("Registered Rust model");egui::ComboBox::from_id_salt("model").selected_text(&self.draft.evaluator_id).show_ui(ui,|ui| {for (id,version) in self.registry.models() {if ui.selectable_label(self.draft.evaluator_id==id,format!("{id} v{version}")).clicked() {self.draft.evaluator_id=id.into();self.draft.evaluator_version=version.into();}}});});
-                    ui.collapsing("Design intervals and exact solution bounds",|ui| {for (i,v) in self.draft.variables.iter_mut().enumerate() {ui.push_id(i,|ui| {ui.label(v.label());ui.horizontal_wrapped(|ui| {for (label,value) in [("outer lower",&mut v.lower),("outer upper",&mut v.upper),("box lower",&mut v.box_lower),("box upper",&mut v.box_upper)] {ui.label(label);ui.add(egui::DragValue::new(value).speed(0.01).max_decimals(17));}});});}});
-                    for (group,quantities) in [("Performance",&mut self.draft.quantities),("Physical feasibility",&mut self.draft.physical_quantities)] {
-                        ui.collapsing(format!("{group} quantities and inclusive limits"),|ui| {for (i,q) in quantities.iter_mut().enumerate() {ui.push_id((group,i),|ui| {ui.horizontal_wrapped(|ui| {if group == "Performance" { ui.checkbox(&mut q.active,&q.name); } else { ui.label(&q.name); }ui.label("lower");ui.add(egui::TextEdit::singleline(self.qoi_limits.entry(format!("{group}:{i}:lower")).or_default()).desired_width(110.0));ui.label("upper");ui.add(egui::TextEdit::singleline(self.qoi_limits.entry(format!("{group}:{i}:upper")).or_default()).desired_width(110.0));ui.color_edit_button_srgb(&mut q.violation_color);});});}});
-                    }
-                    ui.collapsing("Constant parameters",|ui| {for p in &mut self.draft.parameters {ui.horizontal(|ui| {ui.label(&p.name);ui.add(egui::DragValue::new(&mut p.value).speed(0.01).max_decimals(17));ui.label(&p.unit);});}});
-                    ui.collapsing("Projection pairs",|ui| {
-                        let mut remove=None;for (i,pair) in self.draft.desired_pairs.iter().enumerate() {ui.horizontal(|ui| {ui.label(format!("{} × {}",self.draft.variables[pair[0]].name,self.draft.variables[pair[1]].name));if ui.small_button("Remove").clicked() {remove=Some(i);}});}if let Some(i)=remove {self.draft.desired_pairs.remove(i);}
-                        ui.horizontal(|ui| {for c in 0..2 {egui::ComboBox::from_id_salt(("pair",c)).selected_text(&self.draft.variables[self.add_pair[c].min(self.draft.variables.len()-1)].name).show_ui(ui,|ui| {for (i,v) in self.draft.variables.iter().enumerate() {ui.selectable_value(&mut self.add_pair[c],i,&v.name);}});}if ui.button("Add pair").clicked() {self.draft.desired_pairs.push(self.add_pair);}});
-                    });
-                    ui.collapsing("SSO work and diagnostics",|ui| {ui.label("Default full trimming examines more candidate boxes. Smaller limits can reduce solution quality.");ui.horizontal(|ui| {ui.label("Samples per iteration");ui.add(egui::DragValue::new(&mut self.draft.optimization_options.number_samples).range(1..=1_000_000));});ui.checkbox(&mut self.draft.optimization_options.retain_history,"Retain iteration diagnostics");ui.checkbox(&mut self.draft.optimization_options.save_evaluated_samples,"Retain sampled designs in native diagnostics");ui.checkbox(&mut self.draft.optimization_options.save_evaluation,"Retain deficit matrices in native diagnostics");});
-                    ui.horizontal(|ui| {ui.label("Cooperative job deadline [s]");ui.add(egui::DragValue::new(&mut self.draft.limits.maximum_wall_time_seconds).range(0.001..=86400.0));});
-                    if ui.button("Apply changes").clicked() {apply=true;}
+        egui::Window::new("Configuration editor")
+            .open(&mut open)
+            .default_width(760.0)
+            .show(ctx, |ui| {
+                ui.add_enabled_ui(!self.worker.is_busy(), |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(620.0)
+                        .show(ui, |ui| apply = self.editor_contents(ui));
                 });
             });
-        });
         self.show_editor = open;
         if apply {
             let answer = self.session.domain.stamp().and_then(|previous| {
@@ -826,6 +1001,214 @@ impl XRayApp {
             });
             self.handle(answer);
         }
+    }
+    /// Draw all editor fields for the draft configuration. Return true when the user pressed Apply.
+    fn editor_contents(&mut self, ui: &mut egui::Ui) -> bool {
+        let stored = self.is_stored();
+        ui.label("Inputs stay unchanged until Apply. Invalid rows leave the complete live configuration unchanged.");
+        if !stored {
+            self.model_and_sampler_fields(ui);
+        }
+        ui.collapsing("Design intervals and exact solution bounds", |ui| {
+            for (i, v) in self.draft.variables.iter_mut().enumerate() {
+                ui.push_id(i, |ui| {
+                    ui.label(v.label());
+                    ui.horizontal_wrapped(|ui| {
+                        let bounds = [
+                            ("outer lower", &mut v.lower),
+                            ("outer upper", &mut v.upper),
+                            ("box lower", &mut v.box_lower),
+                            ("box upper", &mut v.box_upper),
+                        ];
+                        for (label, value) in bounds {
+                            ui.label(label);
+                            ui.add(egui::DragValue::new(value).speed(0.01).max_decimals(17));
+                        }
+                    });
+                });
+            }
+        });
+        self.quantity_fields(ui);
+        if !stored {
+            ui.collapsing("Constant parameters", |ui| {
+                for p in &mut self.draft.parameters {
+                    ui.horizontal(|ui| {
+                        ui.label(&p.name);
+                        ui.add(
+                            egui::DragValue::new(&mut p.value)
+                                .speed(0.01)
+                                .max_decimals(17),
+                        );
+                        ui.label(&p.unit);
+                    });
+                }
+            });
+        }
+        self.pair_fields(ui);
+        if !stored {
+            self.optimization_fields(ui);
+            ui.horizontal(|ui| {
+                ui.label("Cooperative job deadline [s]");
+                let seconds = &mut self.draft.limits.maximum_wall_time_seconds;
+                ui.add(egui::DragValue::new(seconds).range(0.001..=86400.0));
+            });
+        }
+        ui.button("Apply changes").clicked()
+    }
+    /// Draw the sample count, layout, sampler, and registered model fields of a model source.
+    fn model_and_sampler_fields(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Samples per pair");
+            let samples = &mut self.draft.samples_per_pair;
+            ui.add(egui::DragValue::new(samples).range(1..=usize::MAX));
+            ui.label("Batch size");
+            let batch = &mut self.draft.batch_size;
+            ui.add(egui::DragValue::new(batch).range(1..=1_000_000));
+        });
+        ui.horizontal(|ui| {
+            ui.label("One-based monitor");
+            ui.add(egui::DragValue::new(&mut self.draft.monitor).range(1..=128));
+            ui.label("Maximum plot columns");
+            let columns = &mut self.draft.maximum_number_of_plots_per_row;
+            ui.add(egui::DragValue::new(columns).range(1..=16));
+        });
+        ui.horizontal(|ui| {
+            ui.label("Projection sampling policy");
+            egui::ComboBox::from_id_salt("projection-sampling")
+                .selected_text(&self.draft.projection_sampling.id)
+                .show_ui(ui, |ui| {
+                    for (id, version) in self.registry.samplers.policies() {
+                        let selected = self.draft.projection_sampling.id == id;
+                        if ui
+                            .selectable_label(selected, format!("{id} v{version}"))
+                            .clicked()
+                        {
+                            self.draft.projection_sampling.id = id.into();
+                            self.draft.projection_sampling.version = version.into();
+                            self.sampling_options = "{}".into();
+                        }
+                    }
+                });
+        });
+        ui.label("Sampler numerical options (JSON object)");
+        ui.text_edit_multiline(&mut self.sampling_options);
+        ui.horizontal(|ui| {
+            ui.label("Registered Rust model");
+            egui::ComboBox::from_id_salt("model")
+                .selected_text(&self.draft.evaluator_id)
+                .show_ui(ui, |ui| {
+                    for (id, version) in self.registry.models() {
+                        let selected = self.draft.evaluator_id == id;
+                        if ui
+                            .selectable_label(selected, format!("{id} v{version}"))
+                            .clicked()
+                        {
+                            self.draft.evaluator_id = id.into();
+                            self.draft.evaluator_version = version.into();
+                        }
+                    }
+                });
+        });
+    }
+    /// Draw the limit and color fields of the performance and physical feasibility quantities.
+    fn quantity_fields(&mut self, ui: &mut egui::Ui) {
+        let groups = [
+            ("Performance", &mut self.draft.quantities),
+            ("Physical feasibility", &mut self.draft.physical_quantities),
+        ];
+        for (group, quantities) in groups {
+            ui.collapsing(format!("{group} quantities and inclusive limits"), |ui| {
+                for (i, q) in quantities.iter_mut().enumerate() {
+                    ui.push_id((group, i), |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if group == "Performance" {
+                                ui.checkbox(&mut q.active, &q.name);
+                            } else {
+                                ui.label(&q.name);
+                            }
+                            for side in ["lower", "upper"] {
+                                ui.label(side);
+                                let text = self
+                                    .qoi_limits
+                                    .entry(format!("{group}:{i}:{side}"))
+                                    .or_default();
+                                ui.add(egui::TextEdit::singleline(text).desired_width(110.0));
+                            }
+                            ui.color_edit_button_srgb(&mut q.violation_color);
+                        });
+                    });
+                }
+            });
+        }
+    }
+    /// Draw the list of projection pairs with remove buttons and an add-pair control.
+    fn pair_fields(&mut self, ui: &mut egui::Ui) {
+        ui.collapsing("Projection pairs", |ui| {
+            let mut remove = None;
+            for (i, pair) in self.draft.desired_pairs.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(format!(
+                        "{} × {}",
+                        self.draft.variables[pair[0]].name, self.draft.variables[pair[1]].name
+                    ));
+                    if ui.small_button("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                self.draft.desired_pairs.remove(i);
+            }
+            ui.horizontal(|ui| {
+                for c in 0..2 {
+                    let last = self.draft.variables.len() - 1;
+                    let shown = &self.draft.variables[self.add_pair[c].min(last)].name;
+                    egui::ComboBox::from_id_salt(("pair", c))
+                        .selected_text(shown)
+                        .show_ui(ui, |ui| {
+                            for (i, v) in self.draft.variables.iter().enumerate() {
+                                ui.selectable_value(&mut self.add_pair[c], i, &v.name);
+                            }
+                        });
+                }
+                if ui.button("Add pair").clicked() {
+                    self.draft.desired_pairs.push(self.add_pair);
+                }
+            });
+        });
+    }
+    /// Draw the optimization work and diagnostic fields. An edit stores explicit options in the draft.
+    fn optimization_fields(&mut self, ui: &mut egui::Ui) {
+        ui.collapsing("SSO work and diagnostics", |ui| {
+            ui.label("Default full trimming examines more candidate boxes. Smaller limits can reduce solution quality.");
+            let mut options = self.draft.effective_optimization_options();
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                ui.label("Samples per iteration");
+                let samples = &mut options.number_samples;
+                changed |= ui
+                    .add(egui::DragValue::new(samples).range(1..=1_000_000))
+                    .changed();
+            });
+            changed |= ui
+                .checkbox(&mut options.retain_history, "Retain iteration diagnostics")
+                .changed();
+            changed |= ui
+                .checkbox(
+                    &mut options.save_evaluated_samples,
+                    "Retain sampled designs in native diagnostics",
+                )
+                .changed();
+            changed |= ui
+                .checkbox(
+                    &mut options.save_evaluation,
+                    "Retain deficit matrices in native diagnostics",
+                )
+                .changed();
+            if changed {
+                self.draft.optimization_options = Some(options);
+            }
+        });
     }
     /// Parse all limit text and atomically install a complete validated edited configuration.
     fn apply_editor(&mut self) -> Result<()> {
@@ -876,9 +1259,6 @@ impl eframe::App for XRayApp {
 /// Open the native desktop application and start initial projection work when no current evidence is present.
 /// Call this only from an interactive main thread. Automated qualification uses `XRayApp::render_headless` instead.
 pub fn run_native(session: XRaySession, registry: EvaluatorRegistry, seed: u64) -> Result<()> {
-    if session.domain.config().sample_data.is_some() {
-        return Err(XRayError::InvalidInput("stored sources currently use the headless native API; the native GUI is a model workflow".into()));
-    }
     let mut app = XRayApp::new(session, registry, seed);
     app.native_window = true;
     let suffix = SystemTime::now()
@@ -914,6 +1294,11 @@ fn limit_fields(config: &XRayConfig) -> BTreeMap<String, String> {
     }
     fields
 }
+/// Return the text that counts the points of one stored plot, with a singular form for one point.
+fn point_count_text(count: usize) -> String {
+    format!(" · {count} {}", if count == 1 { "point" } else { "points" })
+}
+
 /// Draw one category's exact color and explanatory label in the native legend.
 fn legend(ui: &mut egui::Ui, color: [u8; 3], text: &str) {
     ui.horizontal_wrapped(|ui| {

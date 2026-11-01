@@ -56,8 +56,8 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             );
             if let Some(solver) = &repair.solver_result {
                 println!(
-                    "    native solver status: {:?}; iterations: {}",
-                    solver.status, solver.n_iterations
+                    "    native solver status: {:?}; iterations: {}; message: {}",
+                    solver.status, solver.n_iterations, solver.message
                 );
             }
         }

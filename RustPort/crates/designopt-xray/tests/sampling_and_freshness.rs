@@ -30,9 +30,12 @@ fn projection_domain() -> XRayDomain {
         XRayConfig::with_pairs(variables, quantities, "test.model", vec![[0, 1]]).unwrap();
     config.samples_per_pair = 8;
     config.batch_size = 3;
-    config.optimization_options.number_samples = 8;
-    config.optimization_options.maximum_exploration_iterations = Some(1);
-    config.optimization_options.maximum_consolidation_iterations = Some(1);
+    let options = config
+        .optimization_options
+        .get_or_insert_with(Default::default);
+    options.number_samples = 8;
+    options.maximum_exploration_iterations = Some(1);
+    options.maximum_consolidation_iterations = Some(1);
     XRayDomain::new(config).unwrap()
 }
 
@@ -234,7 +237,7 @@ fn configured_latin_sampling_uses_every_stratum_and_reports_no_predictor_calls()
     config.variables[2].box_lower = 3.0;
     config.variables[2].box_upper = 3.0;
     config.projection_sampling = ProjectionSampling {
-        id: "latin_hypercube".into(),
+        id: "latin-hypercube".into(),
         version: "1".into(),
         options: json!({"scramble":false}),
     };
@@ -357,8 +360,8 @@ fn display_only_edits_recolor_exports_without_any_new_model_work() {
     let mut limits = session.domain.config().clone();
     limits.limits.maximum_wall_time_seconds += 1.0;
     session.domain.replace_config(limits).unwrap();
-    assert!(!session.projections_current());
-    assert!(!session.optimization_current());
+    assert!(session.projections_current());
+    assert!(session.optimization_current());
 }
 
 /// Return a live observer that declares the response offset and excludes every runtime counter.
@@ -516,11 +519,11 @@ fn declared_factory_clones_coefficients_and_restoration_does_not_restore_a_live_
     );
     let mut changed_limits = restored.domain.config().limits.clone();
     changed_limits.maximum_wall_time_seconds += 1.0;
-    let historical =
+    // A different deadline changes no number, so the restored evidence stays current.
+    let relimited =
         XRaySession::from_session_json(&bytes, &changed_limits, &Default::default()).unwrap();
-    assert!(!historical.projections_current());
-    assert!(historical.projection_result().is_some());
-    assert!(historical.session_json().is_err());
+    assert!(relimited.projections_current());
+    assert!(relimited.session_json().is_ok());
     let mut unknown = XRaySession::new(projection_domain());
     let result = compute_projections(
         &unknown.domain,

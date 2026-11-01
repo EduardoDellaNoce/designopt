@@ -17,7 +17,7 @@ use ndarray::{Array1, ArrayView1, array};
 /// The dimensionless convex problem has exact solution `[0.5, 0.5]` and objective 0.5.
 /// Print actual termination and independently checked feasibility. A work limit does not establish an optimum.
 fn main() -> Result<()> {
-    let command = LessonOptions::from_env()?;
+    let command = LessonOptions::from_env_for(true, false)?;
     let bounds = PointBounds::new(array![0.0, 0.0], array![2.0, 2.0])?;
     let mut objective =
         |point: ArrayView1<'_, f64>| Ok((point[0] - 1.0).powi(2) + (point[1] - 1.0).powi(2));

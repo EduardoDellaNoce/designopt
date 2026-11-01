@@ -10,12 +10,15 @@ use crate::{
     Result, XRayConfig, XRayError, XRayResourceLimits,
 };
 use designopt_io::workbook::{
-    CellValue, Sheet, WorkbookData, WorkbookLimits, read_xlsx, write_xlsx,
+    CellValue, Sheet, WorkbookData, WorkbookLimits, read_xlsx, read_xlsx_without_sheets, write_xlsx,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
+
+/// Name of the sheet that holds stored observations.
+const STORED_SAMPLES_SHEET: &str = "Stored Samples";
 
 /// A workbook source with explicit compiled model identity and independent XLSX structural limits.
 pub struct WorkbookSource {
@@ -38,6 +41,13 @@ impl ConfigurationSource for WorkbookSource {
     }
 }
 
+/// Return whether the workbook has a Stored Samples sheet, so that it needs no registered model.
+pub fn has_stored_samples(data: &WorkbookData) -> bool {
+    data.sheets
+        .iter()
+        .any(|sheet| sheet.name == STORED_SAMPLES_SHEET)
+}
+
 /// Read a workbook and bind it to a registered Rust evaluator or its Stored Samples sheet.
 /// A blank evaluator ID selects stored rows. Supplying both a model ID and stored rows fails.
 /// Match headers after removing ASCII punctuation and case. Parse decimal commas and explicit infinity text.
@@ -53,6 +63,20 @@ pub fn read_xray_workbook(
     configuration_from_workbook(&data, evaluator_id, evaluator_version, limits)
 }
 
+/// Read a workbook and use `sample_data` as the stored observations, without reading its Stored Samples sheet.
+/// The sheet may be large or malformed, and the `Physical Feasibility Columns` option is not parsed.
+/// The configuration sheets must still be valid. The evaluator ID must be blank.
+/// The file-level structural preflight of the XLSX reader still counts every sheet.
+pub fn read_xray_workbook_with_samples(
+    path: impl AsRef<Path>,
+    limits: &XRayResourceLimits,
+    workbook_limits: &WorkbookLimits,
+    sample_data: crate::XRaySampleData,
+) -> Result<XRayConfig> {
+    let data = read_xlsx_without_sheets(path, workbook_limits, &[STORED_SAMPLES_SHEET])?;
+    configuration_from_workbook_with_samples(&data, "", "", limits, Some(sample_data))
+}
+
 /// Parse native workbook values into a validated domain, with explicit evaluator identity and independently bounded input parsing.
 /// Blank solution bounds use interval quartiles. Blank quantity limits disable their respective sides.
 pub fn configuration_from_workbook(
@@ -66,8 +90,8 @@ pub fn configuration_from_workbook(
 
 /// Parse a bounded workbook value tree with optional replacement observations.
 /// A blank evaluator ID selects an available stored source. A nonblank ID and stored source conflict.
-/// Replacement observations ignore the Stored Samples values and their physical-column option after workbook loading.
-/// The native file reader still applies its structural limits to every sheet before this function runs.
+/// Replacement observations ignore the Stored Samples values and their physical-column option.
+/// To avoid reading a large Stored Samples sheet from a file, use `read_xray_workbook_with_samples`.
 pub fn configuration_from_workbook_with_samples(
     data: &WorkbookData,
     evaluator_id: &str,
@@ -270,11 +294,11 @@ pub fn configuration_from_workbook_with_samples(
             "retainrawmeasures" => config.retain_raw_measures = parse_bool(value)?,
             "optimizationoptions" => {
                 config.optimization_options =
-                    serde_json::from_str(&cell_text(value)?).map_err(|e| {
+                    Some(serde_json::from_str(&cell_text(value)?).map_err(|e| {
                         invalid(format!(
                             "native optimization options require a JSON object: {e}"
                         ))
-                    })?
+                    })?)
             }
             _ => {
                 return Err(invalid(format!(
@@ -286,7 +310,7 @@ pub fn configuration_from_workbook_with_samples(
     let stored_sheet = data
         .sheets
         .iter()
-        .find(|sheet| sheet.name == "Stored Samples");
+        .find(|sheet| sheet.name == STORED_SAMPLES_SHEET);
     if let Some(samples) = sample_data {
         config.sample_data = Some(samples);
     } else if let Some(sheet) = stored_sheet {

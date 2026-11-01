@@ -33,7 +33,7 @@ fn disconnected_model(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> 
 /// Every trial passes through the owned compensation objective. Final verification is fresh because noisy repeats are explicitly enabled.
 /// Population size and search budgets change discovery cost and can change solution quality. They do not certify global completeness.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let command = LessonOptions::from_env()?;
+    let command = LessonOptions::from_env_for(true, false)?;
     let mut options = GlobalCompensationOptions {
         initial_population: Some(array![[0.15], [0.35], [0.6], [0.8]]),
         seed: 42,

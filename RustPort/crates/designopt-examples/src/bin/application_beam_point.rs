@@ -16,7 +16,7 @@ use ndarray::array;
 /// Deflection is at most 0.005 m and stress is at most 150 MPa. Print raw response channels and normalized residuals.
 /// The deterministic last-design cache shares physical evidence between objective and constraint callbacks; physical work remains separately counted.
 fn main() -> Result<()> {
-    let command = LessonOptions::from_env()?;
+    let command = LessonOptions::from_env_for(true, false)?;
     let study = BeamPointStudy {
         objective_column: 0,   // Explicitly select mass, not deflection or stress.
         objective_scale: 30.0, // Fixed kilograms; no observed-data normalization.

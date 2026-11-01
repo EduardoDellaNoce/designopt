@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Rust audit remediation: X-Ray
+
+- Conversion of measures rejects positive infinity in every column, also without an upper limit. A stored or model row that returns positive infinity is now rejected, never good or valid. Results can change for quantities without an upper limit.
+- Add `XRayDomain::from_stored_data`, `StoredDataOptions`, and `OKABE_ITO`. Defaults follow the Python stored-data domain.
+- Projection pairs follow variable names when a replacement reorders or removes variables.
+- Add `read_xray_workbook_with_samples`, `has_stored_samples`, and `designopt_io::workbook::read_xlsx_without_sheets`. The Stored Samples sheet stays unread when replacement rows exist.
+- `XRayConfig::optimization_options` is `Option<BoxSsoOptions>`. Stored trimming uses it when set. `XRayConfig::requirement_space` is the only requirement space: options with another value fail validation.
+  Add `XRayConfig::effective_optimization_options`.
+- `trim_stored_box` scores with the requirement space of its options, not a fixed `Omega2`.
+- The deadline and the evaluation batch size no longer change the numerical configuration, so editing them keeps evidence current.
+- The built-in sampler ID `latin_hypercube` is now `latin-hypercube`. Add `BuiltinSampler`.
+- Draw physical infeasibility, violation, rejection, and valid status as independent layers in the GUI and the SVG export.
+- The native GUI opens stored sources: `Data points: N`, a point count per plot, `Stored response`, `Rejected row`, and a manual Update Plot. Format `gui.rs`.
+- CSV cells that start like a spreadsheet formula carry an apostrophe prefix.
+- The command line opens a stored workbook without `--evaluator`, and opens stored sources in the GUI and `--render-check`.
+- Remove the model-work ledger entry from the diagnostic archive together with the `designopt-sso` field.
+
 - Add named, immutable stored observations and data-only two-variable projections.
   Retain original row indices, unequal or empty panels, and zero evaluator/sampler work.
   Store the full source in version 4 portable sessions and validate imported row provenance.

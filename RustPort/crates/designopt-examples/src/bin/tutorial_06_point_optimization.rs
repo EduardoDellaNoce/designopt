@@ -1,5 +1,5 @@
-//! Minimize a convex quadratic with projected limited-memory BFGS and inspect a budget-limited search.
-//! BFGS means Broyden-Fletcher-Goldfarb-Shanno. It estimates curvature from accepted design and gradient changes.
+//! Minimize a convex quadratic with steepest descent and a line search, and inspect a budget-limited search.
+//! Steepest descent moves along the negative gradient. A line search then selects how far to move.
 //! From `RustPort`: `cargo run -p designopt-examples --bin tutorial_06_point_optimization -- --diagnostics`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
@@ -8,34 +8,37 @@
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::LessonOptions;
 use designopt_plotting::{HistoryOrder, PlotOptions, history_xy_svg};
-use designopt_point::{
-    LimitedMemoryBfgsOptions, PatternSearchOptions, PointBounds, limited_memory_bfgs,
-    pattern_search,
-};
+use designopt_point::gradient_methods::{GradientCallbacks, LocalOptions, steepest_descent};
+use designopt_point::{PatternSearchOptions, PointBounds, pattern_search};
 use ndarray::{ArrayView1, array};
 
 /// Minimize squared distance to `[1, -2]` in finite dimensionless bounds.
 /// Print convergence, feasibility, stationarity evidence, and actual work separately.
+/// The search starts at `[4, 3]` in `[-5, 5]^2` and allows 40 iterations, as the Python lesson does.
 /// A one-call pattern-search result demonstrates that a feasible incumbent can lack optimality evidence.
 fn main() -> Result<()> {
     let command = LessonOptions::from_env()?;
-    let bounds = PointBounds::new(array![-3.0, -3.0], array![3.0, 3.0])?;
+    let bounds = PointBounds::new(array![-5.0, -5.0], array![5.0, 5.0])?;
     let mut objective =
         |point: ArrayView1<'_, f64>| Ok((point[0] - 1.0).powi(2) + (point[1] + 2.0).powi(2));
     let mut gradient =
         |point: ArrayView1<'_, f64>| Ok(array![2.0 * (point[0] - 1.0), 2.0 * (point[1] + 2.0)]);
-    let options = LimitedMemoryBfgsOptions {
+    let options = LocalOptions {
+        max_iterations: 40,
         retain_history: command.diagnostics || command.output_directory.is_some(),
         ..Default::default()
     };
-    // Projection keeps trial designs inside the box. Curvature pairs improve later search directions.
-    let result = limited_memory_bfgs(
+    let callbacks = GradientCallbacks {
+        gradient: Some(&mut gradient),
+        ..Default::default()
+    };
+    // Projection keeps trial designs inside the box. The line search chooses each accepted step length.
+    let result = steepest_descent(
         &mut objective,
-        array![-1.0, 1.0].view(),
+        array![4.0, 3.0].view(),
         &bounds,
         &options,
-        Some(&mut gradient),
-        None,
+        callbacks,
     )?;
     println!("Analytic minimum: [1, -2]; objective: 0");
     println!(
@@ -65,8 +68,8 @@ fn main() -> Result<()> {
     if command.diagnostics {
         for record in &result.history {
             println!(
-                "Step {}: objective {:.8}, step {:.6}, stored curvature pairs {}",
-                record.iteration, record.objective_value, record.step_size, record.next_memory_size
+                "Step {}: objective {:.8}, step {:.6}, accepted {}",
+                record.iteration, record.objective_value, record.step_size, record.step_accepted
             );
         }
     }

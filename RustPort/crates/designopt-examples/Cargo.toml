@@ -33,5 +33,10 @@ name = "application_uav_seed_search"
 path = "src/bin/application_uav_seed_search.rs"
 required-features = ["catalogue-io"]
 
+[[bin]]
+name = "application_uav_product_family"
+path = "src/bin/application_uav_product_family.rs"
+required-features = ["catalogue-io"]
+
 [lints]
 workspace = true

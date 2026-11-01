@@ -55,11 +55,17 @@ fn run() -> Result<()> {
         XRaySession::read_session(path, &Default::default(), &Default::default())?
     } else {
         let config = if let Some(path) = &args.workbook {
-            designopt_xray::workbook::read_xray_workbook(
-                path,
-                args.evaluator.as_deref().unwrap_or("demo.sphere"),
+            // A workbook with a Stored Samples sheet needs no model. Without that sheet, the default model is the demo.
+            let data = designopt_io::workbook::read_xlsx(path, &Default::default())?;
+            let default_model = if designopt_xray::workbook::has_stored_samples(&data) {
+                ""
+            } else {
+                "demo.sphere"
+            };
+            designopt_xray::workbook::configuration_from_workbook(
+                &data,
+                args.evaluator.as_deref().unwrap_or(default_model),
                 "1",
-                &Default::default(),
                 &Default::default(),
             )?
         } else {
@@ -96,12 +102,14 @@ fn run() -> Result<()> {
             config.evaluator_id = id;
         }
         if args.retain_diagnostics {
-            config.optimization_options.retain_history = true;
-            config.optimization_options.save_evaluated_samples = true;
-            config.optimization_options.save_evaluation = true;
-            config.optimization_options.save_labels = true;
-            config.optimization_options.save_candidate_box_before_trim = true;
-            config.optimization_options.save_candidate_box_after_trim = true;
+            let mut options = config.effective_optimization_options();
+            options.retain_history = true;
+            options.save_evaluated_samples = true;
+            options.save_evaluation = true;
+            options.save_labels = true;
+            options.save_candidate_box_before_trim = true;
+            options.save_candidate_box_after_trim = true;
+            config.optimization_options = Some(options);
         }
         session.domain.replace_config(config)?;
     }
@@ -114,12 +122,6 @@ fn run() -> Result<()> {
     }
     registry.bind_domain(&mut session.domain)?;
     if session.domain.config().sample_data.is_some() {
-        if !args.headless || args.render_check {
-            return Err(XRayError::InvalidInput(
-                "stored sources currently use the headless native API or --headless session mode"
-                    .into(),
-            ));
-        }
         if args.optimize {
             let selected = designopt_xray::trim_stored_box(&session.domain, None, args.seed)?;
             println!(
@@ -134,6 +136,9 @@ fn run() -> Result<()> {
         if args.diagnostic_archive.is_some() {
             return Err(XRayError::InvalidInput("stored trimming has no model-optimization diagnostic archive; export its row evidence instead".into()));
         }
+        if !args.headless && !args.render_check {
+            return open_window(session, registry, args.seed);
+        }
         let control = JobControl::new(session.domain.config().limits.maximum_wall_time_seconds)?;
         let result =
             designopt_xray::compute_stored_projections(&session.domain, args.seed, &control)?;
@@ -146,6 +151,9 @@ fn run() -> Result<()> {
         if let Some(path) = args.output {
             let files = session.export_bundle(&path)?;
             println!("Exported {} files to {}", files.len(), path.display());
+        }
+        if args.render_check {
+            return render_check(session, registry, args.seed);
         }
         return Ok(());
     }
@@ -195,32 +203,55 @@ fn run() -> Result<()> {
             println!("Exported {} files to {}", files.len(), path.display());
         }
         if args.render_check {
-            #[cfg(feature = "gui")]
-            {
-                let mut app = designopt_xray::gui::XRayApp::new(session, registry, args.seed);
-                let rendering = app.render_headless(1280.0, 900.0)?;
-                println!(
-                    "Headless egui: {} shapes; {} primitives; {} panels; {} samples; {} columns",
-                    rendering.shapes,
-                    rendering.primitives,
-                    rendering.displayed_panels,
-                    rendering.displayed_samples,
-                    rendering.displayed_columns
-                );
-            }
-            #[cfg(not(feature = "gui"))]
-            return Err(XRayError::InvalidInput(
-                "--render-check requires the optional gui feature".into(),
-            ));
+            return render_check(session, registry, args.seed);
         }
         return Ok(());
     }
+    open_window(session, registry, args.seed)
+}
+
+/// Render one offscreen frame of the native GUI and print the paint counts. Requires the `gui` feature.
+fn render_check(
+    session: XRaySession,
+    registry: designopt_xray::EvaluatorRegistry,
+    seed: u64,
+) -> Result<()> {
     #[cfg(feature = "gui")]
     {
-        designopt_xray::gui::run_native(session, registry, args.seed)
+        let mut app = designopt_xray::gui::XRayApp::new(session, registry, seed);
+        let rendering = app.render_headless(1280.0, 900.0)?;
+        println!(
+            "Headless egui: {} shapes; {} primitives; {} panels; {} samples; {} columns",
+            rendering.shapes,
+            rendering.primitives,
+            rendering.displayed_panels,
+            rendering.displayed_samples,
+            rendering.displayed_columns
+        );
+        Ok(())
     }
     #[cfg(not(feature = "gui"))]
     {
+        let _ = (session, registry, seed);
+        Err(XRayError::InvalidInput(
+            "--render-check requires the optional gui feature".into(),
+        ))
+    }
+}
+
+/// Open the native desktop window. Requires the `gui` feature.
+fn open_window(
+    session: XRaySession,
+    registry: designopt_xray::EvaluatorRegistry,
+    seed: u64,
+) -> Result<()> {
+    #[cfg(feature = "gui")]
+    {
+        designopt_xray::gui::run_native(session, registry, seed)
+    }
+    #[cfg(not(feature = "gui"))]
+    {
+        let _ = (session, registry, seed);
         Err(XRayError::InvalidInput(
             "this build has no desktop GUI; use --headless or rebuild with --features gui".into(),
         ))
@@ -240,13 +271,13 @@ fn parse_arguments() -> Result<Option<Arguments>> {
         match argument.as_str() {
             "--help" | "-h" => {
                 println!(
-                    "DesignOpt Box X-Ray — compiled Rust models\n\nUsage: designopt-xray --demo [--headless] [--optimize] [--seed N] [--samples N] [--output NEW_FOLDER]\n       designopt-xray --workbook FILE --evaluator REGISTERED_ID [--headless]\n       designopt-xray --session FILE [--headless]\n\nOptions:\n  --demo                 Use the compiled three-variable sphere/sum model (default)\n  --list-evaluators      List compiled evaluator IDs and versions\n  --headless             Compute without creating a native window\n  --render-check         Compute and tessellate egui without a window (requires gui feature)\n  --optimize             Run native box SSO before projections in headless mode\n  --seed N               Native ChaCha8 seed (default 0)\n  --samples N            Positive samples per pair\n  --max-seconds SECONDS  Cooperative per-calculation time limit\n  --output NEW_FOLDER    Export CSV, SVG panels, and session JSON\n  --write-workbook FILE  Save the selected configuration to a new workbook\n\nBuild GUI: cargo run -p designopt-xray --features gui -- --demo\nSamples are evidence. They do not certify unsampled designs."
+                    "DesignOpt Box X-Ray — compiled Rust models\n\nUsage: designopt-xray --demo [--headless] [--optimize] [--seed N] [--samples N] [--output NEW_FOLDER]\n       designopt-xray --workbook FILE [--evaluator REGISTERED_ID] [--headless]  (a Stored Samples sheet needs no evaluator)\n       designopt-xray --session FILE [--headless]\n\nOptions:\n  --demo                 Use the compiled three-variable sphere/sum model (default)\n  --list-evaluators      List compiled evaluator IDs and versions\n  --headless             Compute without creating a native window\n  --render-check         Compute and tessellate egui without a window (requires gui feature)\n  --optimize             Run native box SSO before projections in headless mode\n  --seed N               Native ChaCha8 seed (default 0)\n  --samples N            Positive samples per pair\n  --max-seconds SECONDS  Cooperative per-calculation time limit\n  --output NEW_FOLDER    Export CSV, SVG panels, and session JSON\n  --write-workbook FILE  Save the selected configuration to a new workbook\n\nBuild GUI: cargo run -p designopt-xray --features gui -- --demo\nSamples are evidence. They do not certify unsampled designs."
                 );
                 println!(
                     "Diagnostic options:\n  --retain-diagnostics       Retain actual SSO samples, deficits, labels, and box snapshots\n  --diagnostic-archive FILE  Write retained native SSO diagnostics to a new exact-array archive\nExample: --demo --headless --optimize --retain-diagnostics --diagnostic-archive optimization.xray.zip"
                 );
                 println!(
-                    "Sampling options:\n  --sampler ID           uniform (default) or latin_hypercube\n  --sampler-options JSON A numerical options object; Latin supports scramble (default true)"
+                    "Sampling options:\n  --sampler ID           uniform (default) or latin-hypercube\n  --sampler-options JSON A numerical options object; Latin supports scramble (default true)"
                 );
                 return Ok(None);
             }

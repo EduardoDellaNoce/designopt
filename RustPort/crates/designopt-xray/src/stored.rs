@@ -5,13 +5,14 @@
 
 use crate::evaluator::{convert, masked_evaluation};
 use crate::{
-    EvaluatorMetadata, JobControl, MarkerCriterion, Projection, ProjectionResult, Result,
-    SamplingDiagnostics, XRayConfig, XRayDomain, XRayError, XRayEvaluation,
+    DesignVariable, EvaluatorMetadata, JobControl, MarkerCriterion, Projection, ProjectionResult,
+    QuantityOfInterest, Result, SamplingDiagnostics, XRayConfig, XRayDomain, XRayError,
+    XRayEvaluation,
 };
 use designopt_core::{DesignBox, DesignEvaluation};
 use designopt_sso::{
-    BoxSsoOptions, RequirementSpace, TrimOptions, TrimmingPasses, box_measure_volume,
-    label_evaluation, label_evaluation_with_policy, trim_box, trimming_order,
+    BoxSsoOptions, box_measure_volume, label_evaluation, label_evaluation_with_policy, trim_box,
+    trimming_order,
 };
 use ndarray::{Array1, Array2, ArrayView2, Axis};
 use rand::{Rng, SeedableRng};
@@ -180,6 +181,158 @@ impl XRaySampleData {
             ));
         }
         Ok(())
+    }
+}
+
+/// Okabe-Ito colorblind-safe palette in eight-bit RGB, in the published order: black, orange, sky blue,
+/// The first entry is black. `XRayDomain::from_stored_data` assigns these colors to quantities in order, and repeats them.
+pub const OKABE_ITO: [[u8; 3]; 8] = [
+    [0, 0, 0],
+    [230, 159, 0],
+    [86, 180, 233],
+    [0, 158, 115],
+    [240, 228, 66],
+    [0, 114, 178],
+    [213, 94, 0],
+    [204, 121, 167],
+];
+
+/// Optional overrides for `XRayDomain::from_stored_data`. `Default` selects every default.
+///
+/// - `design_space`: finite outer box. Default: each observed range, extended by 2 percent of the range at each end.
+/// - `solution_box`: selected box. Default: the design space.
+/// - `quantity_lower`, `quantity_upper`: one inclusive measure limit per quantity.
+///   Default: negative and positive infinity, which means no requirement.
+/// - `quantity_colors`: one violation color per quantity. Default: `OKABE_ITO`, repeated.
+/// - `desired_pairs`: projection pairs. Default: all unordered pairs of variables.
+#[derive(Debug, Clone, Default)]
+pub struct StoredDataOptions {
+    pub design_space: Option<DesignBox>,
+    pub solution_box: Option<DesignBox>,
+    pub quantity_lower: Option<Vec<f64>>,
+    pub quantity_upper: Option<Vec<f64>>,
+    pub quantity_colors: Option<Vec<[u8; 3]>>,
+    pub desired_pairs: Option<Vec<[usize; 2]>>,
+}
+
+/// Return the default design space of stored design rows as lower and upper bounds.
+///
+/// Each end moves outward by 2 percent of the observed range. A constant column has no range,
+/// so it gets the half-width `max(|value|, 1) / 2`. A design space needs a nonzero width.
+/// The margin is `0.02 * upper - 0.02 * lower`, so a range wider than the largest float does not overflow.
+/// Each bound is clipped to the finite float range, also when the data lie next to it.
+/// Input: finite rows, one column per variable. Output: two vectors with one finite bound per column.
+fn default_design_space(samples: ArrayView2<'_, f64>) -> (Array1<f64>, Array1<f64>) {
+    let columns = samples.ncols();
+    let mut lower = Array1::zeros(columns);
+    let mut upper = Array1::zeros(columns);
+    for (column, values) in samples.columns().into_iter().enumerate() {
+        let low = values.iter().copied().fold(f64::INFINITY, f64::min);
+        let high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let margin = if high == low {
+            low.abs().max(1.0) / 2.0
+        } else {
+            0.02 * high - 0.02 * low
+        };
+        lower[column] = (low - margin).max(-f64::MAX);
+        upper[column] = (high + margin).min(f64::MAX);
+    }
+    (lower, upper)
+}
+
+impl XRayDomain {
+    /// Build a stored-data domain from observations, with defaults for everything that the data do not fix.
+    ///
+    /// Input: validated `XRaySampleData` and `StoredDataOptions`.
+    /// Output: a domain with no model. Missing column names become `x1`, `x2`, ... and `q1`, `q2`, ....
+    /// The design space, solution box, limits, colors, and pairs follow the defaults of `StoredDataOptions`.
+    /// Theory: the default bounds make the end points of the data visible. They do not establish
+    /// behavior between observed designs. A column whose width is not finite after clipping is rejected,
+    /// because X-Ray needs a finite design width.
+    pub fn from_stored_data(data: XRaySampleData, options: &StoredDataOptions) -> Result<Self> {
+        data.validate()?;
+        let variables = data.variable_names().to_vec();
+        let variable_names: Vec<String> = if variables.is_empty() {
+            (1..=data.design_samples().ncols())
+                .map(|index| format!("x{index}"))
+                .collect()
+        } else {
+            variables
+        };
+        let quantities = data.quantity_names().to_vec();
+        let quantity_names: Vec<String> = if quantities.is_empty() {
+            (1..=data.performance_measures().ncols())
+                .map(|index| format!("q{index}"))
+                .collect()
+        } else {
+            quantities
+        };
+        let (default_lower, default_upper) = default_design_space(data.design_samples());
+        let (space_lower, space_upper) = match &options.design_space {
+            Some(space) => (space.lower().to_owned(), space.upper().to_owned()),
+            None => (default_lower, default_upper),
+        };
+        let (box_lower, box_upper) = match &options.solution_box {
+            Some(selected) => (selected.lower().to_owned(), selected.upper().to_owned()),
+            None => (space_lower.clone(), space_upper.clone()),
+        };
+        if [&space_lower, &box_lower]
+            .iter()
+            .any(|bound| bound.len() != variable_names.len())
+        {
+            return Err(invalid(
+                "stored-data bounds need one coordinate per design variable",
+            ));
+        }
+        let per_quantity = |values: &Option<Vec<f64>>, default: f64| -> Result<Vec<f64>> {
+            match values {
+                None => Ok(vec![default; quantity_names.len()]),
+                Some(values) if values.len() == quantity_names.len() => Ok(values.clone()),
+                Some(_) => Err(invalid("quantity limits need one value per quantity")),
+            }
+        };
+        let lower_limits = per_quantity(&options.quantity_lower, f64::NEG_INFINITY)?;
+        let upper_limits = per_quantity(&options.quantity_upper, f64::INFINITY)?;
+        if options
+            .quantity_colors
+            .as_ref()
+            .is_some_and(|colors| colors.len() != quantity_names.len())
+        {
+            return Err(invalid("quantity colors need one color per quantity"));
+        }
+        let variable_records = variable_names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                DesignVariable::new(
+                    name,
+                    space_lower[index],
+                    space_upper[index],
+                    box_lower[index],
+                    box_upper[index],
+                )
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let quantity_records = quantity_names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let mut quantity =
+                    QuantityOfInterest::new(name, lower_limits[index], upper_limits[index])?;
+                quantity.violation_color = match &options.quantity_colors {
+                    Some(colors) => colors[index],
+                    None => OKABE_ITO[index % OKABE_ITO.len()],
+                };
+                Ok(quantity)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let config = match &options.desired_pairs {
+            Some(pairs) => {
+                XRayConfig::with_pairs(variable_records, quantity_records, "stored", pairs.clone())?
+            }
+            None => XRayConfig::new(variable_records, quantity_records, "stored")?,
+        };
+        Self::from_samples(config, data)
     }
 }
 
@@ -401,9 +554,12 @@ pub struct XRayStoredBoxResult {
 }
 
 /// Shrink the extent of valid observed rows with the existing native box trimmer.
-/// None uses reduced passes and a 200-pass cap. Options affect trimming only, not sampling or growth.
-/// Valid means good performance and physical feasibility, regardless of the intermediate requirement space.
-/// Return contained geometry, actual row counts, and search-completeness evidence; no model or sampler runs.
+/// `options` selects the trimming settings. `None` uses `XRayConfig::effective_optimization_options`:
+/// the configured options when they exist, otherwise reduced passes with a 200-pass cap.
+/// Options affect trimming only, not sampling or growth.
+/// Valid means good performance and physical feasibility with no rejected response, regardless of the intermediate
+/// requirement space. Return contained geometry, actual row counts, and search-completeness evidence.
+/// No model or sampler runs.
 pub fn trim_stored_box(
     domain: &XRayDomain,
     options: Option<&BoxSsoOptions>,
@@ -411,14 +567,9 @@ pub fn trim_stored_box(
 ) -> Result<XRayStoredBoxResult> {
     let config = domain.config();
     config.validate()?;
-    let options = options.cloned().unwrap_or_else(|| BoxSsoOptions {
-        trimming: TrimOptions {
-            passes: TrimmingPasses::Reduced,
-            maximum_passes: Some(200),
-            ..Default::default()
-        },
-        ..Default::default()
-    });
+    let options = options
+        .cloned()
+        .unwrap_or_else(|| config.effective_optimization_options());
     options.validate()?;
     let data = config
         .sample_data
@@ -428,7 +579,7 @@ pub fn trim_stored_box(
     let effective = masked_evaluation(&output.evaluation, config)?;
     let labels = label_evaluation_with_policy(
         &effective,
-        RequirementSpace::Omega2,
+        options.requirement_space,
         &options.performance_scoring,
         &options.physical_scoring,
         options
@@ -443,23 +594,11 @@ pub fn trim_stored_box(
     let inside_domain = config
         .design_space()?
         .contains(data.design_samples.view())?;
-    let valid: Array1<bool> = Array1::from_iter((0..data.number_rows()).map(|row| {
-        labels.is_good_performance[row]
-            && labels.is_physically_feasible[row]
-            && !output
-                .evaluation
-                .performance_deficit()
-                .row(row)
-                .iter()
-                .chain(
-                    output
-                        .evaluation
-                        .physical_feasibility_deficit()
-                        .row(row)
-                        .iter(),
-                )
-                .any(|value| *value == f64::INFINITY)
-    }));
+    // A rejected row has a deficit of positive infinity, so it is never good or physically feasible.
+    let valid: Array1<bool> = Array1::from_iter(
+        (0..data.number_rows())
+            .map(|row| labels.is_good_performance[row] && labels.is_physically_feasible[row]),
+    );
     let admitted: Vec<usize> = (0..data.number_rows())
         .filter(|row| valid[*row] && inside_domain[*row])
         .collect();

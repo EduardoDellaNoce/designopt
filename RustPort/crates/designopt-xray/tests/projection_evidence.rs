@@ -159,9 +159,12 @@ fn changing_optional_output_channels_is_an_evaluation_error() {
 #[test]
 fn native_optimization_commits_candidate_and_preserves_truthful_termination() {
     let mut config = demo::configuration().unwrap();
-    config.optimization_options.number_samples = 20;
-    config.optimization_options.maximum_exploration_iterations = Some(1);
-    config.optimization_options.maximum_consolidation_iterations = Some(1);
+    let options = config
+        .optimization_options
+        .get_or_insert_with(Default::default);
+    options.number_samples = 20;
+    options.maximum_exploration_iterations = Some(1);
+    options.maximum_consolidation_iterations = Some(1);
     config.samples_per_pair = 16;
     let domain = XRayDomain::new(config).unwrap();
     let before = domain.config().solution_box().unwrap();

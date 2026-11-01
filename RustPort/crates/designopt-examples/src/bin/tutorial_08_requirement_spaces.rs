@@ -13,7 +13,7 @@ use ndarray::array;
 /// The output preserves row order: good/feasible, good/infeasible, bad/feasible, bad/infeasible.
 /// Acceptance controls rejection. Usefulness determines which sampled designs support retained geometry.
 fn main() -> Result<()> {
-    let _command = LessonOptions::from_env()?;
+    LessonOptions::from_env_for(false, false)?;
     let evaluation = DesignEvaluation::new(
         array![[-1.0], [-1.0], [1.0], [1.0]],
         array![[-1.0], [1.0], [-1.0], [1.0]],

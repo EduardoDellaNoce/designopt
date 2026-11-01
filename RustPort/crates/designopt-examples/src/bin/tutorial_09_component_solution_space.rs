@@ -7,9 +7,7 @@
 use designopt_core::{DesignBox, DesignEvaluation, Result, score_deficits};
 use designopt_examples::LessonOptions;
 use designopt_plotting::{PlotOptions, scatter_svg};
-use designopt_regions::{
-    GeometryWorkPolicy, RegionSamplingOptions, RegionSamplingTermination, sample_rejection,
-};
+use designopt_regions::{GeometryWorkPolicy, RegionSamplingOptions, sample_rejection};
 use designopt_sso::components::{
     ComponentLayout, ComponentRegionKind, ComponentSsoOptions, initialize_component_regions,
     optimize_components_seeded,
@@ -95,19 +93,11 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     // Draw fresh rows in each actual geometry. Bounding boxes alone can include points removed by cuts.
     let mut rng = ChaCha8Rng::seed_from_u64(919);
     let mut validation = Array2::zeros((1000, 2));
-    let sampling = RegionSamplingOptions {
-        maximum_proposals: Some(100_000),
-        ..Default::default()
-    };
+    // Rejection sampling returns exactly 1000 rows or raises an error if the region is too small to fill them.
+    // The default limit is 1000 proposal batches. A partial sample is never returned.
+    let sampling = RegionSamplingOptions::default();
     for (component, region) in result.candidate_regions.iter().enumerate() {
         let sampled = sample_rejection(region, 1000, &mut rng, &sampling)?;
-        if sampled.termination != RegionSamplingTermination::Complete {
-            return Err(format!(
-                "independent component validation sampling stopped: {:?}",
-                sampled.termination
-            )
-            .into());
-        }
         validation
             .column_mut(component)
             .assign(&sampled.samples.column(0));

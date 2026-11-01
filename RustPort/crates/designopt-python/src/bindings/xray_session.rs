@@ -852,7 +852,7 @@ impl PyXRaySession {
     /// Install checked native box-SSO controls; these controls affect numerical work and retained optimization diagnostics.
     fn set_optimization_options(&mut self, options: &Bound<'_, PyDict>) -> PyResult<()> {
         let mut configuration = self.inner.domain.config().clone();
-        configuration.optimization_options = super::sso::sso_options(Some(options))?;
+        configuration.optimization_options = Some(super::sso::sso_options(Some(options))?);
         self.inner
             .domain
             .replace_config(configuration)

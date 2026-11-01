@@ -11,6 +11,13 @@
 
 ## Unreleased
 
+### Rust audit remediation: X-Ray and examples
+
+- Positive infinity always rejects a row in X-Ray, also without an upper limit. Add `XRayDomain::from_stored_data`, a stored-data GUI, layered display categories,
+  and the sampler ID `latin-hypercube`. `XRayConfig::optimization_options` is now optional. See `crates/designopt-xray/CHANGELOG.md`.
+- Add six examples, teach steepest descent in tutorial 06, and reject unused lesson options. See `crates/designopt-examples/CHANGELOG.md`.
+- Add `designopt_io::workbook::read_xlsx_without_sheets`.
+
 ### Rust audit remediation: SSO
 
 - Remove the model-work ledger and all work caps of `designopt-sso`. Budgets of designs are the only caps, and evaluators report row counts as metadata.

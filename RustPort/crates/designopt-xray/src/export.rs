@@ -38,19 +38,56 @@ struct SessionArchiveRef<'a> {
     optimization_freshness: ConfigurationStatus,
 }
 
-/// Return the exact category color used by both the native GUI and SVG export.
-/// Physical infeasibility has display priority, then model rejection, requirement violation, and good performance.
-pub(crate) fn sample_color(projection: &Projection, index: usize, config: &XRayConfig) -> [u8; 3] {
-    if !projection.is_physically_feasible[index] {
-        [125, 135, 150]
-    } else if projection.model_rejected[index] {
-        [245, 175, 55]
-    } else if let Some(q) = projection.violated_requirement[index] {
-        config.quantities[q].violation_color
-    } else if projection.is_good_performance[index] {
-        [65, 205, 155]
-    } else {
-        [235, 95, 75]
+/// Color of a physically infeasible row.
+pub(crate) const INFEASIBLE_COLOR: [u8; 3] = [125, 135, 150];
+/// Color of a row with a rejected model or stored response.
+pub(crate) const REJECTED_COLOR: [u8; 3] = [245, 175, 55];
+/// Color of a valid row: good performance, physically feasible, and not rejected.
+pub(crate) const VALID_COLOR: [u8; 3] = [65, 205, 155];
+
+/// One independent drawing layer of a projection row.
+/// The categories are separate diagnostics. A row can belong to several, for example infeasible and violated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SampleLayer {
+    /// The row violates a physical feasibility requirement.
+    Infeasible,
+    /// The row violates a performance requirement and carries that requirement's color.
+    Violated,
+    /// The response is rejected, with a deficit of positive infinity.
+    Rejected,
+    /// The row is good, physically feasible, and not rejected.
+    Valid,
+}
+
+impl SampleLayer {
+    /// Drawing order, as in Python `plot_projection`: infeasible, violated, rejected, valid.
+    /// Later layers are drawn on top, so a violated or rejected marker stays visible on an infeasible row.
+    pub(crate) const DRAWING_ORDER: [Self; 4] = [
+        Self::Infeasible,
+        Self::Violated,
+        Self::Rejected,
+        Self::Valid,
+    ];
+
+    /// Return the color if `index` belongs to this layer, otherwise `None`.
+    /// A rejected row has no violated marker, because rejection is not a finite requirement violation.
+    pub(crate) fn color(
+        self,
+        projection: &Projection,
+        index: usize,
+        config: &XRayConfig,
+    ) -> Option<[u8; 3]> {
+        let rejected = projection.model_rejected[index];
+        let infeasible = !projection.is_physically_feasible[index];
+        match self {
+            Self::Infeasible => infeasible.then_some(INFEASIBLE_COLOR),
+            Self::Violated => projection.violated_requirement[index]
+                .filter(|_| !rejected)
+                .map(|q| config.quantities[q].violation_color),
+            Self::Rejected => rejected.then_some(REJECTED_COLOR),
+            Self::Valid => (projection.is_good_performance[index] && !infeasible && !rejected)
+                .then_some(VALID_COLOR),
+        }
     }
 }
 
@@ -80,9 +117,19 @@ impl XRaySession {
         let points = Array2::from_shape_fn((projection.samples.nrows(), 2), |(r, c)| {
             projection.samples[(r, projection.pair[c])]
         });
-        let colors = (0..points.nrows())
-            .map(|i| sample_color(projection, i, config))
-            .collect::<Vec<_>>();
+        // One point per row and layer, layer by layer, so later layers draw on top of earlier ones.
+        let mut layered_points = Vec::new();
+        let mut colors = Vec::new();
+        for layer in SampleLayer::DRAWING_ORDER {
+            for row in 0..points.nrows() {
+                if let Some(color) = layer.color(projection, row, config) {
+                    layered_points.push([points[(row, 0)], points[(row, 1)]]);
+                    colors.push(color);
+                }
+            }
+        }
+        let points =
+            Array2::from_shape_fn((layered_points.len(), 2), |(r, c)| layered_points[r][c]);
         let boxes = [BoxOverlay {
             lower: [va.box_lower, vb.box_lower],
             upper: [va.box_upper, vb.box_upper],
@@ -188,8 +235,8 @@ impl XRaySession {
                 let mut row = vec![
                     i.to_string(),
                     r.to_string(),
-                    config.variables[p.pair[0]].name.clone(),
-                    config.variables[p.pair[1]].name.clone(),
+                    spreadsheet_safe(&config.variables[p.pair[0]].name),
+                    spreadsheet_safe(&config.variables[p.pair[1]].name),
                 ];
                 row.extend(p.samples.row(r).iter().map(f64::to_string));
                 row.extend(
@@ -203,10 +250,9 @@ impl XRaySession {
                     .iter()
                     .map(bool::to_string),
                 );
-                row.push(
-                    p.violated_requirement[r]
-                        .map_or_else(String::new, |q| config.quantities[q].name.clone()),
-                );
+                row.push(p.violated_requirement[r].map_or_else(String::new, |q| {
+                    spreadsheet_safe(&config.quantities[q].name)
+                }));
                 row.push(p.score[r].to_string());
                 for channel in [&p.performance_deficit, &p.physical_deficit] {
                     row.extend(channel.row(r).iter().map(f64::to_string));
@@ -460,6 +506,17 @@ pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
 /// Convert a file-system failure into the crate's typed input/output failure.
 fn io_error(error: std::io::Error) -> XRayError {
     XRayError::Io(error.to_string())
+}
+
+/// Return a name that a spreadsheet reads as text, not as a formula.
+/// A cell that starts with `=`, `+`, `-`, `@`, a tab, or a carriage return can run as a formula when opened.
+/// An apostrophe prefix marks such a cell as text. Other names stay unchanged.
+fn spreadsheet_safe(name: &str) -> String {
+    if name.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{name}")
+    } else {
+        name.to_owned()
+    }
 }
 
 /// Append one complete CSV row without a resource cap or an output-sized table of formatted strings.

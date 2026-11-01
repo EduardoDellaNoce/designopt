@@ -221,7 +221,7 @@ class NativeXRayJobBehavior(unittest.TestCase):
 
         registry.register_evaluator_factory("test.accepted", "1", model_factory)
         registry.register_sampler_factory("test.fraction", "1", sampler_factory, inputs=sampler_inputs)
-        self.assertIn(("latin_hypercube", "1"), registry.sampler_policies)
+        self.assertIn(("latin-hypercube", "1"), registry.sampler_policies)
         session = _session("test.accepted")
         session.set_sampling("test.fraction")
         worker: XRayWorker[None] = XRayWorker()

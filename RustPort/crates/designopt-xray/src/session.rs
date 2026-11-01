@@ -86,7 +86,7 @@ pub fn plan_optimization(config: &XRayConfig) -> Result<OptimizationWorkPlan> {
             "stored observations use trim_stored_box, not model optimization".into(),
         ));
     }
-    let options = &config.optimization_options;
+    let options = &config.effective_optimization_options();
     let (exploration, consolidation) = options.phase_iterations()?;
     let schedule_rows = |schedule: &[usize], count: usize| -> Result<(usize, usize)> {
         if count == 0 {
@@ -174,8 +174,7 @@ pub fn compute_optimization<E: XRayEvaluator + ?Sized>(
         ..Default::default()
     };
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let mut options = config.optimization_options.clone();
-    options.requirement_space = config.requirement_space;
+    let options = config.effective_optimization_options();
     let result = optimize_box_with(
         &mut adapter,
         &config.solution_box()?,
@@ -240,6 +239,36 @@ pub struct SelectedSample {
     pub performance_measure: Vec<f64>,
     #[serde(with = "crate::wire::vector")]
     pub physical_measure: Vec<f64>,
+}
+
+impl SelectedSample {
+    /// Describe the response and physical feasibility of the selected row in one line.
+    ///
+    /// The response is `rejected` when any deficit is positive infinity, otherwise `available`.
+    /// Physical feasibility is `unavailable` for a rejected response, `not required` without physical
+    /// requirements, and otherwise `feasible` when every physical deficit is nonpositive.
+    /// `stored` selects the word `Stored` instead of `Model` for the response, as Python does.
+    pub fn response_summary(&self, stored: bool) -> String {
+        let rejected = self
+            .performance_deficit
+            .iter()
+            .chain(&self.physical_deficit)
+            .any(|value| *value == f64::INFINITY);
+        let physical = if rejected {
+            "unavailable"
+        } else if self.physical_deficit.is_empty() {
+            "not required"
+        } else if self.physical_deficit.iter().all(|value| *value <= 0.0) {
+            "feasible"
+        } else {
+            "infeasible"
+        };
+        format!(
+            "{} response: {}; Physical feasibility: {physical}",
+            if stored { "Stored" } else { "Model" },
+            if rejected { "rejected" } else { "available" }
+        )
+    }
 }
 
 /// Retained evidence and selection for one mutable domain. Historical evidence stays inspectable after edits.

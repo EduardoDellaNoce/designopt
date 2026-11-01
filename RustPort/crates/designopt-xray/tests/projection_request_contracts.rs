@@ -134,11 +134,14 @@ fn raw_margins_physical_labels_and_batch_metadata_stay_aligned() {
 fn optimization_plan_keeps_iteration_limits_and_caps_only_planned_rows() {
     let mut config = demo::configuration().unwrap();
     config.samples_per_pair = 666_667;
-    config.optimization_options.maximum_exploration_iterations = Some(2);
-    config.optimization_options.maximum_consolidation_iterations = Some(1);
-    config.optimization_options.exploration_samples = vec![10, 20];
-    config.optimization_options.consolidation_samples = vec![30];
-    config.optimization_options.maximum_function_evaluations = Some(25);
+    let options = config
+        .optimization_options
+        .get_or_insert_with(Default::default);
+    options.maximum_exploration_iterations = Some(2);
+    options.maximum_consolidation_iterations = Some(1);
+    options.exploration_samples = vec![10, 20];
+    options.consolidation_samples = vec![30];
+    options.maximum_function_evaluations = Some(25);
     let plan = plan_optimization(&config).unwrap();
     assert_eq!(
         (plan.exploration_iterations, plan.consolidation_iterations),

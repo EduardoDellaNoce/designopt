@@ -24,7 +24,9 @@ impl Drop for TemporaryArchive {
 fn retained_session() -> XRaySession {
     let mut config = demo::configuration().unwrap();
     config.quantities[0].active = false;
-    let options = &mut config.optimization_options;
+    let options = config
+        .optimization_options
+        .get_or_insert_with(Default::default);
     options.number_samples = 12;
     options.maximum_exploration_iterations = Some(1);
     options.maximum_consolidation_iterations = Some(1);

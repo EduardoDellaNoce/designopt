@@ -306,3 +306,77 @@ fn stored_workbook_roundtrip_preserves_named_observations() {
     .unwrap();
     assert_eq!(config.sample_data, domain.config().sample_data);
 }
+
+/// A response of positive infinity rejects its row, also for a quantity that has only a lower limit.
+/// This protects against a rejected row that looks good and counts as valid when its upper side is inactive.
+#[test]
+fn positive_infinity_rejects_a_row_in_a_column_without_an_upper_limit() {
+    let variables = ["a", "b"]
+        .into_iter()
+        .map(|name| DesignVariable::new(name, 0.0, 1.0, 0.0, 1.0).unwrap())
+        .collect();
+    let quantities = vec![QuantityOfInterest::new("gain", 1.0, f64::INFINITY).unwrap()];
+    let config = XRayConfig::new(variables, quantities, "unused-model").unwrap();
+    let data = XRaySampleData::new(
+        array![[0.2, 0.2], [0.6, 0.6]].view(),
+        array![[2.0], [f64::INFINITY]].view(),
+        None,
+        vec![],
+        vec![],
+    )
+    .unwrap();
+    let domain = XRayDomain::from_samples(config, data).unwrap();
+    let deficit = stored_evaluation(&domain).unwrap().evaluation;
+    assert!(deficit.performance_deficit()[(0, 0)] <= 0.0);
+    assert_eq!(deficit.performance_deficit()[(1, 0)], f64::INFINITY);
+    let projections =
+        compute_stored_projections(&domain, 0, &JobControl::new(30.0).unwrap()).unwrap();
+    let panel = &projections.projections[0];
+    assert_eq!(panel.model_rejected, vec![false, true]);
+    assert_eq!(panel.is_good_performance, vec![true, false]);
+    let trimmed = trim_stored_box(&domain, None, 0).unwrap();
+    assert_eq!(trimmed.total_valid_rows, 1);
+}
+
+/// Trimming uses the options of the configuration when they exist, and the reduced defaults when they do not.
+/// This protects against a parsed pass cap that stored trimming ignores.
+#[test]
+fn stored_trimming_uses_the_configured_optimization_options() {
+    let points = array![[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]];
+    let performance = array![[0.0], [0.0]];
+    let physical = array![[-1.0], [-1.0]];
+    let mut domain = stored_domain(&points, &performance, &physical);
+    let default = trim_stored_box(&domain, None, 0).unwrap();
+    assert_eq!(default.options.trimming.maximum_passes, Some(200));
+    let mut config = domain.config().clone();
+    let mut options = config.effective_optimization_options();
+    options.trimming.maximum_passes = Some(3);
+    config.optimization_options = Some(options);
+    domain.replace_config(config).unwrap();
+    let configured = trim_stored_box(&domain, None, 0).unwrap();
+    assert_eq!(configured.options.trimming.maximum_passes, Some(3));
+}
+
+/// A row can belong to several display layers. An infeasible row that also violates a requirement draws both marks.
+/// A row with a physical response of positive infinity is infeasible and rejected, and it has no violation mark.
+/// This protects against one color per row hiding a violation or a rejection behind the infeasible color.
+#[test]
+fn infeasible_rows_keep_their_violation_and_rejection_layers_in_the_svg() {
+    let points = array![[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0]];
+    let performance = array![[2.0], [2.0], [0.0]];
+    let physical = array![[1.0], [-1.0], [f64::INFINITY]];
+    let domain = stored_domain(&points, &performance, &physical);
+    let result = compute_stored_projections(&domain, 0, &JobControl::new(30.0).unwrap()).unwrap();
+    let mut session = XRaySession::new(domain);
+    session.commit_projections(result).unwrap();
+    let svg = session.projection_svg(0, 500, 400).unwrap().svg;
+    let count = |color: &str| svg.matches(color).count();
+    // Row 0 is infeasible and violated, row 1 is violated only, row 2 is infeasible and rejected.
+    assert_eq!(count("#7d8796"), 2, "infeasible layer");
+    assert_eq!(
+        count("#e65a46"),
+        2,
+        "violated layer, default quantity color"
+    );
+    assert_eq!(count("#f5af37"), 1, "rejected layer");
+}

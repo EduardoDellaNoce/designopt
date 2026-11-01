@@ -330,6 +330,19 @@ fn decode_text(text: String, limits: &WorkbookLimits) -> Result<CellValue> {
 /// Read a bounded XLSX file into native typed cells, preserving leading blank positions.
 /// Formula cells return cached results. No formula, macro, or external link is executed.
 pub fn read_xlsx(path: impl AsRef<Path>, limits: &WorkbookLimits) -> Result<WorkbookData> {
+    read_xlsx_without_sheets(path, limits, &[])
+}
+
+/// Read a bounded XLSX file like `read_xlsx`, but leave the sheets named in `skip` unread.
+/// A skipped sheet is absent from the result and its cells are neither decoded nor counted against the
+/// per-sheet dimension, total cell, or retained-text limits. Names match exactly.
+/// The file-level ZIP preflight still inspects every worksheet entry, so the byte limits and the
+/// cell count of the preflight still apply to the whole file. That preflight is the security bound.
+pub fn read_xlsx_without_sheets(
+    path: impl AsRef<Path>,
+    limits: &WorkbookLimits,
+    skip: &[&str],
+) -> Result<WorkbookData> {
     limits.validate()?;
     let file = std::fs::File::open(path).map_err(|e| io_error("open XLSX workbook", e))?;
     let bytes = read_bounded(file, limits.zip.max_file_bytes)?;
@@ -344,6 +357,9 @@ pub fn read_xlsx(path: impl AsRef<Path>, limits: &WorkbookLimits) -> Result<Work
     let mut total = 0usize;
     let mut total_text = 0usize;
     for name in names {
+        if skip.contains(&name.as_str()) {
+            continue;
+        }
         let range = workbook
             .worksheet_range_ref(&name)
             .map_err(|e| io_error("read XLSX sheet", e))?;

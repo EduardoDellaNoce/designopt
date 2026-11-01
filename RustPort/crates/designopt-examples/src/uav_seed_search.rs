@@ -15,8 +15,9 @@ use designopt_core::{
 };
 use designopt_point::PointBounds;
 use designopt_point::constrained::{
-    ConstrainedOptimizationResult, ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
-    SequentialOptions, sequential_quadratic_programming,
+    ConstrainedOptimizationResult, ConstraintResiduals, ConstraintTolerances,
+    DEFAULT_CONSTRAINT_TOLERANCE, NonlinearConstraints, SequentialOptions,
+    sequential_quadratic_programming,
 };
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice, array};
 
@@ -261,13 +262,13 @@ pub struct SeedRepairOptions {
 }
 
 impl Default for SeedRepairOptions {
-    /// Return 60 native SQP iterations with a 1e-6 solver tolerance and retained native diagnostics.
+    /// Return 60 native SQP iterations with a `DEFAULT_CONSTRAINT_TOLERANCE` (1e-6) solver tolerance and retained native diagnostics.
     fn default() -> Self {
         let mut solver = SequentialOptions::default();
         solver.common.max_iterations = 60;
         Self {
             solver,
-            constraint_tolerance: 1e-6,
+            constraint_tolerance: DEFAULT_CONSTRAINT_TOLERANCE,
         }
     }
 }

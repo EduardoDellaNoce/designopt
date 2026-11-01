@@ -14,7 +14,7 @@ use rand_chacha::ChaCha8Rng;
 /// Each case receives a clone of the same generator state. Its first 50 draws therefore match.
 /// Print the exact mean 0.5 and standard error `sqrt(1/(12*n))`. One comparison has no significance claim.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let _command = LessonOptions::from_env()?;
+    LessonOptions::from_env_for(false, false)?;
     let cases = [
         BatchCase::new("50 samples", None, 50usize)?,
         BatchCase::new("200 samples", Some("50 samples".into()), 200usize)?,

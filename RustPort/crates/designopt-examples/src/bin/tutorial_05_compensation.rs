@@ -15,7 +15,7 @@ use ndarray::{Array2, ArrayView2, array};
 /// A-space contains fixed choices. B-space contains adjustable choices. Output deficits retain original A-row order.
 /// Satisfying candidates need only enter the tolerance band. A failed local search does not prove infeasibility.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let command = LessonOptions::from_env()?;
+    let command = LessonOptions::from_env_for(true, false)?;
     let a_samples = array![[-0.2], [0.1], [0.5], [0.9], [1.2]];
     let model = |samples: ArrayView2<'_, f64>| -> Result<DesignEvaluation> {
         let deficit = Array2::from_shape_fn((samples.nrows(), 1), |(row, _)| {

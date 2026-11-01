@@ -358,7 +358,7 @@ impl PyXRayEvaluatorRegistry {
     fn sampler_policies(&self) -> Vec<(String, String)> {
         let mut policies = vec![
             ("uniform".into(), "1".into()),
-            ("latin_hypercube".into(), "1".into()),
+            ("latin-hypercube".into(), "1".into()),
         ];
         policies.extend(
             self.samplers

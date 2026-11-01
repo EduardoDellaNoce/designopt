@@ -12,8 +12,7 @@ Native seeds reproduce native draws. They do not reproduce NumPy's random sequen
 
 Solution space optimization (SSO) searches for regions of acceptable designs.
 A surrogate approximates physical responses from observed input/output pairs.
-The point lesson uses limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS) curvature updates.
-These updates use accepted design and gradient differences to improve later search directions.
+The point lesson uses steepest descent. It moves along the negative gradient, and a line search chooses the step length.
 
 ## Run the first lesson
 
@@ -45,6 +44,7 @@ cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin tutori
 Ordinary SVG lesson files overwrite the same named plot in the chosen output directory.
 The X-Ray bundle requires a new `xray_crash` subdirectory and refuses existing destinations.
 Choose a fresh output directory when rerunning X-Ray exports.
+Each lesson accepts only the options that it uses. A lesson without a plot rejects `--output`, and a lesson without diagnostics rejects `--diagnostics`.
 Unknown command arguments return an error.
 The point tutorial, constrained recipe, and truss application also fail if their known analytic reference check fails.
 The point tutorial deliberately prints a budget-limited pattern-search result after its converged quadratic solve.
@@ -61,14 +61,13 @@ The defining algorithm calls and decisions remain visible in each file.
 | 03 | [tutorial_03_surrogate_model](src/bin/tutorial_03_surrogate_model.rs) | Fit polynomial and Gaussian-process response models. Compare independent midpoint prediction errors. | A cubic spring law lies exactly in the degree-three polynomial basis, up to floating-point error. |
 | 04 | [tutorial_04_multi_fidelity](src/bin/tutorial_04_multi_fidelity.rs) | Correct approximate responses selected near a requirement boundary. Count actual low and high model rows. | A known bias explains the chosen score band. Unselected rows retain approximate evidence. |
 | 05 | [tutorial_05_compensation](src/bin/tutorial_05_compensation.rs) | Hold A-space choices fixed and search B-space adjustments. Inspect selected evidence and search work. | For `(a+b-1)^2 <= 0.01` and `b` in `[0,1]`, compensation exists exactly for `a` in `[-0.1,1.1]`. A local search miss is inconclusive. |
-| 06 | [tutorial_06_point_optimization](src/bin/tutorial_06_point_optimization.rs) | Minimize a bounded quadratic using projected limited-memory BFGS. Inspect a one-call pattern search. | The exact minimum is `[1,-2]`. A feasible incumbent returned by a work limit does not establish an optimum. |
+| 06 | [tutorial_06_point_optimization](src/bin/tutorial_06_point_optimization.rs) | Minimize a bounded quadratic with steepest descent and a line search. Inspect a one-call pattern search. | The exact minimum is `[1,-2]`. A feasible incumbent returned by a work limit does not establish an optimum. |
 | 07 | [tutorial_07_batch_analysis](src/bin/tutorial_07_batch_analysis.rs) | Compare sample counts using the same initial generator state. | The uniform `[0,1)` mean is 0.5. Its sample-mean standard error is `sqrt(1/(12*n))`. One comparison gives no significance claim. |
 | 08 | [tutorial_08_requirement_spaces](src/bin/tutorial_08_requirement_spaces.rs) | Separate performance satisfaction, physical feasibility, acceptance, and usefulness. | Four input rows cover every performance/physical label combination. The selected rule changes labels, not physical evidence. |
 | 09 | [tutorial_09_component_solution_space](src/bin/tutorial_09_component_solution_space.rs) | Search the Cartesian product of separate planar and corner-removal components. Validate sampled combinations. | Exact acceptable component lengths are two and one. Planar measures can be estimates. Finite samples do not certify all combinations. |
 
 The sequence corresponds to the concepts in the PythonPort tutorials.
 These native lessons use current Rust interfaces and explicit native algorithm choices.
-Tutorial 06 uses projected limited-memory BFGS rather than steepest descent.
 Tutorial 07 uses uniform samples rather than normal samples, with its corresponding analytic standard error.
 These choices preserve the learning objective. They do not claim numerical or feature parity.
 
@@ -81,6 +80,16 @@ Noisy Monte Carlo measure rankings can select different geometry.
 Increase `options.trimming.measure.number_samples` to study that tradeoff.
 
 ## Continue with a bounded workflow
+
+These short lessons cover the same topics as the Python examples.
+
+| Binary and source | What the lesson teaches | Reference and limits |
+| --- | --- | --- |
+| [data_to_model_to_solution_space](src/bin/data_to_model_to_solution_space.rs) | Fit a cross-validated linear surrogate to noisy data, grow a box with the surrogate, and check the box on the noise-free system. | Purity is a Monte Carlo estimate with a Wilson interval, not a proof. |
+| [inspect_optimization_decisions](src/bin/inspect_optimization_decisions.rs) | Read retained records of limited-memory BFGS, Nelder-Mead, and box search. | The quadratic minimum `[0.25, -0.5]` is known. |
+| [population_search](src/bin/population_search.rs) | Compare a genetic algorithm, differential evolution, and particle swarm on the Himmelblau function. | A work limit is not convergence. The best design is evidence, not a global proof. |
+| [truss_movable_nodes](src/bin/truss_movable_nodes.rs) | Optimize the position of a free truss node for displacement, mass, and a combined score. | In this topology all three searches end on the lower coordinate bound. |
+| [application_xray_stored_data](src/bin/application_xray_stored_data.rs) | Evaluate the crash model once, bind the rows to X-Ray, and explore and trim them without a model. | Default 50000 rows, as in the Python example. Rows are tested designs only. |
 
 [starting_recipes](src/bin/starting_recipes.rs) minimizes a constrained quadratic using native sequential quadratic programming.
 It separately prints physical feasibility, final independent checks, stationarity, complementarity, and termination.
@@ -277,7 +286,9 @@ Failed starts can use a native sequential quadratic phase-I repair, defaulting t
 The slack coordinate uses truly unbounded point bounds.
 Solver success alone never qualifies a seed. Signed-infinite rejection is converted only for solver guidance.
 Native SQP differs from Python SLSQP, so equal iteration limits do not imply equal work or repair quality.
-This example implements seed qualification and repair; it is not a complete UAV product-family workflow.
+This example implements seed qualification and repair only.
+`application_uav_product_family` adds box search for each product and a search for shared designs. It needs the same catalogue arguments.
+With the catalogue in `designopt-applications/data/quadrotor_catalogues`, the native repair does not yet qualify a stored start. Its solver reports an SQP subproblem failure. The product-family example then leaves each product out and says so.
 See [engineering_applications.md](engineering_applications.md) for units, interfaces, and remaining data-dependent qualification.
 
 ## Read numerical result signals
@@ -324,6 +335,7 @@ cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin tutori
 cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin tutorial_06_point_optimization
 cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin application_truss
 cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin application_xray -- --output .artifacts/2026-10-22_rust-port/examples/my-xray
+cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin application_xray_stored_data -- --optimize
 ```
 
 Do not enable the optional X-Ray GUI feature during automated qualification.

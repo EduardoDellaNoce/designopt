@@ -17,9 +17,17 @@ Finite samples provide evidence. They do not certify an entire continuous box.
 
 `XRaySampleData::new` copies finite design coordinates and aligned direct response matrices.
 Performance needs at least one column. Physical measures can have zero columns.
-Measures may contain signed infinity, but never NaN. Positive infinity preserves rejected response evidence.
+Measures may contain signed infinity, but never NaN. Positive infinity marks a rejected response.
+The conversion gives every positive-infinite measure a deficit of positive infinity, also in a quantity without an upper limit.
+A rejected row is never good, never physically feasible, and never valid.
 Optional unique variable and quantity names bind columns to configuration records.
 `XRayDomain::from_samples(configuration, data)` aligns those names and clears the model identity.
+`XRayDomain::from_stored_data(data, &StoredDataOptions::default())` builds the whole domain from the data.
+The design space is each observed range plus 2 percent of the range at each end.
+A constant column gets the half-width `max(|value|, 1) / 2`. Each bound is clipped to the finite float range.
+The solution box equals the design space. Quantity limits are infinite, so no requirement applies until the caller sets one.
+Missing names become `x1`, `x2`, ... and `q1`, `q2`, .... Quantity colors come from the Okabe-Ito palette `OKABE_ITO`.
+`StoredDataOptions` overrides the bounds, limits, colors, and projection pairs.
 Reordering records later reorders columns by name. A stored domain cannot bind an evaluator or sampler.
 Its source mode cannot change after construction.
 Physical columns retain their declared record order. Changing their names or order requires a new domain.
@@ -38,7 +46,8 @@ Native worker projection jobs need no registered model or sampler in this mode.
 `trim_stored_box` starts at the extent of observed valid rows inside the design space.
 Valid means good performance and physical feasibility, regardless of an intermediate requirement-space setting.
 It uses the existing greedy box trimmer and returns actual retained valid and other row counts.
-Its stored-search default is reduced passes with a 200-pass cap.
+The options come from `XRayConfig::optimization_options` when they are `Some`.
+When they are `None`, the stored-search default is reduced passes with a 200-pass cap.
 This explicit policy limits work and can select a smaller box than a longer search.
 Supplied options control trimming only. Growth and sample schedules do not run.
 The result does not certify any unobserved design. It changes no live domain bounds.
@@ -47,16 +56,20 @@ Model `compute_optimization` rejects stored mode and names this distinct operati
 
 Portable sessions use schema version 4 and retain the observations and source indices.
 Native stored-session command-line execution requires `--headless`; `--optimize` performs observed-only trimming.
-The optional native GUI remains a model workflow. Python GUI additions are not claimed as native GUI parity.
+The optional native GUI also opens stored sources. It shows a read-only `Data points: N` line and a point count in each plot title.
+It names the response `Stored response` and the rejected category `Rejected row`.
+Update Plot selects and labels the stored rows. The GUI Optimize command needs a model, so it is disabled for stored data.
+Use `trim_stored_box` for stored trimming.
 
 The workbook reader accepts an optional `Stored Samples` sheet when the evaluator ID is blank.
 Its design and performance headers match record names exactly, including case and punctuation.
 `Physical Feasibility Columns` in `Other Options` is a JSON list of additional stored column names.
 A blank value means no physical columns. Missing measures fail instead of becoming satisfying evidence.
-`configuration_from_workbook_with_samples` accepts an explicit data replacement after bounded workbook loading.
-That replacement ignores the stored sheet's values and physical-column option.
-The native file reader still applies structural limits to every loaded sheet.
-It does not claim Python's selective worksheet preflight bypass.
+`read_xray_workbook_with_samples` reads a file and uses explicit replacement data. It leaves the Stored Samples sheet unread.
+A large or malformed stored sheet cannot block the replacement, and its physical-column option is not parsed.
+The file-level ZIP preflight still counts every worksheet entry, so the byte and total cell limits apply to the whole file.
+`configuration_from_workbook_with_samples` does the same for a workbook that the caller already read.
+`has_stored_samples` tells whether a workbook needs a model. The command line uses it, so a stored workbook runs without `--evaluator`.
 
 The Rust Python binding exposes `XRaySampleData` and
 `XRayDomain.from_samples(sample_data, configuration_json)`.
@@ -73,7 +86,7 @@ Run these commands from `RustPort`:
 ```powershell
 cargo run -p designopt-xray --features gui -- --demo --seed 4
 cargo run -p designopt-xray -- --demo --headless --samples 100 --seed 4
-cargo run -p designopt-xray -- --demo --headless --sampler latin_hypercube --samples 100 --seed 4
+cargo run -p designopt-xray -- --demo --headless --sampler latin-hypercube --samples 100 --seed 4
 cargo run -p designopt-xray -- --demo --headless --optimize --output xray-study
 cargo run -p designopt-xray --features gui -- --demo --render-check --samples 100
 cargo run -p designopt-xray -- --demo --headless --optimize --retain-diagnostics --diagnostic-archive optimization.xray.zip
@@ -183,6 +196,9 @@ The default marker selects the largest violated active performance deficit.
 Ties select the first declared quantity.
 `MarkerCriterion::Random` selects a violated quantity using the run's native random generator.
 GUI and SVG categories use gray for physical infeasibility and amber for model rejection.
+The categories are independent layers, drawn in the order infeasible, violated, rejected, valid, as in Python.
+A physically infeasible row that also violates a requirement shows both marks.
+A row with a physical response of positive infinity is both infeasible and rejected.
 Ordinary violations use the corresponding quantity's configured RGB color.
 Good performance uses green.
 Display categories do not replace the separately retained requirement-space labels.
@@ -191,7 +207,7 @@ Display categories do not replace the separately retained requirement-space labe
 
 `XRayConfig::projection_sampling` records a compiled policy ID, version, and JSON object of numerical options.
 The default is `uniform`, version `1`, with empty options.
-`latin_hypercube`, version `1`, stratifies each free coordinate into equal-width intervals.
+`latin-hypercube`, version `1`, stratifies each free coordinate into equal-width intervals.
 Its `scramble` option defaults to true. False uses each interval midpoint.
 Fixed hidden coordinates keep their exact solution value.
 These built-in policies do not call a model or predictor.
@@ -222,7 +238,7 @@ The command-line demo accepts `--sampler ID` and `--sampler-options JSON` for it
 Edit `domain.config().clone()`, then call `replace_config`.
 Every replacement validates before changing the domain.
 Only a numerical change increments the revision.
-Numerical inputs include variable names and bounds, quantities and activation, constants, pairs, sampling, solver options, and resource limits.
+Numerical inputs include variable names and bounds, quantities and activation, constants, pairs, sampling, and solver options. The deadline and the evaluation batch size are work settings and are not numerical inputs.
 Display names, descriptions, units, violation colors and text, monitor selection, and grid columns preserve numerical currentness.
 Evaluators must treat these display fields as presentation metadata.
 `set_solution_box` checks dimension and containment before installing new bounds.
@@ -356,7 +372,7 @@ The current portable session schema is version `3`. Earlier schemas are rejected
 It separates producing numerical declarations from current display metadata and includes explicit freshness status.
 Restoration retains input declarations as data and does not attach a live observer or evaluator.
 It therefore remains unverifiable until the corresponding live declaration is bound.
-Different caller-selected resource limits make restored evidence historical. The reader does not rewrite its producing inputs.
+A different caller-selected deadline changes no number, so restored evidence stays current. The reader does not rewrite its producing inputs.
 Signed infinite numerical signals use `"+Infinity"` and `"-Infinity"` strings in JSON.
 JSON never silently changes these signals into null.
 Portable optimization evidence includes actual counts, termination, options, timing, and optional iteration metrics.

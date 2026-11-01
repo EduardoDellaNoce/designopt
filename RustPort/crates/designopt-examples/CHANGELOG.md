@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Rust audit remediation: examples
+
+- Add `application_xray_stored_data` (default 50000 rows), `data_to_model_to_solution_space`, `inspect_optimization_decisions`,
+  `population_search`, `truss_movable_nodes`, and `application_uav_product_family` (needs `catalogue-io` and a caller-owned catalogue folder).
+  Left out as low relevance: the ellipsoid and hollow-sphere geometry examples, the benchmark visualization examples,
+  the two-variable car-crash score and point demos, and the truss bar-properties example.
+- Tutorial 06 teaches steepest descent with a line search, as the Python lesson does.
+- `LessonOptions::from_env_for` admits only the options that a lesson uses. Lessons without a plot reject `--output`.
+- Tutorial 09 no longer checks a termination value that rejection sampling cannot return. Exhausted sampling raises an error.
+- The UAV seed example takes its default constraint tolerance from `DEFAULT_CONSTRAINT_TOLERANCE`.
+
 - Rename the analytic crash helper and record to `car_crash_good_geometry` and `CrashGoodGeometry`.
   Their region satisfies performance requirements; the model has no physical feasibility requirement.
   Remove the derived center seed. Callers choose their initial design independently.

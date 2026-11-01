@@ -17,7 +17,7 @@ use rand_chacha::ChaCha8Rng;
 /// Limits are 30 kilograms, 0.005 metres deflection, and 150 megapascals stress.
 /// A positive deficit violates a limit. A nonpositive deficit satisfies it, including equality.
 fn main() -> Result<()> {
-    let options = LessonOptions::from_env()?;
+    let options = LessonOptions::from_env_for(true, false)?;
     let beam = BeamParameters::default();
     let known = array![[0.04, 0.04], [0.04, 0.08]];
     let response = beam.map(known.view())?;

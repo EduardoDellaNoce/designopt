@@ -13,7 +13,7 @@ use ndarray::{Array2, ArrayView2, array};
 /// The exact requirement is `x^2 <= 1`. Low fidelity adds a known positive bias of 0.1.
 /// The chosen score band is an illustrative rule. Its validity does not extend to other approximation errors.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let command = LessonOptions::from_env()?;
+    let command = LessonOptions::from_env_for(true, false)?;
     let samples = array![[0.0], [0.8], [0.96], [1.0], [1.02], [1.3]];
     let low = |samples: ArrayView2<'_, f64>| -> Result<DesignEvaluation> {
         DesignEvaluation::new(

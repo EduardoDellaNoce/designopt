@@ -15,6 +15,33 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc};
 
+/// A projection sampler that this crate provides. Any other sampler ID names a registered custom sampler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltinSampler {
+    /// Independent uniform draws in the box. The ID is `uniform`.
+    Uniform,
+    /// Latin hypercube draws that use every equal-width stratum once. The ID is `latin-hypercube`.
+    LatinHypercube,
+}
+
+impl BuiltinSampler {
+    /// Both built-in samplers, in the order that registries list them.
+    pub const ALL: [Self; 2] = [Self::Uniform, Self::LatinHypercube];
+
+    /// Return the sampler ID, spelled with hyphens as in the other DesignOpt interfaces.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Uniform => "uniform",
+            Self::LatinHypercube => "latin-hypercube",
+        }
+    }
+
+    /// Return the built-in sampler with this ID, or `None` for a custom sampler ID.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|sampler| sampler.id() == id)
+    }
+}
+
 /// Declared projection-sampling code and its result-affecting options. This record never loads executable code.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectionSampling {
@@ -27,7 +54,7 @@ impl Default for ProjectionSampling {
     /// Use native independent uniform box sampling with no additional options.
     fn default() -> Self {
         Self {
-            id: "uniform".into(),
+            id: BuiltinSampler::Uniform.id().into(),
             version: "1".into(),
             options: serde_json::json!({}),
         }
@@ -49,8 +76,8 @@ impl ProjectionSampling {
                     "unsupported native projection sampler version".into(),
                 ));
             }
-            match self.id.as_str() {
-                "uniform"
+            match self.builtin() {
+                Some(BuiltinSampler::Uniform)
                     if self
                         .options
                         .as_object()
@@ -60,7 +87,7 @@ impl ProjectionSampling {
                         "uniform projection sampling accepts an empty options object".into(),
                     ));
                 }
-                "latin_hypercube" => {
+                Some(BuiltinSampler::LatinHypercube) => {
                     let _: LatinProjectionOptions =
                         serde_json::from_value(self.options.clone()).map_err(option_error)?;
                 }
@@ -72,7 +99,12 @@ impl ProjectionSampling {
 
     /// Report whether the ID names code provided by this crate. Other IDs require an explicit native callback or registry entry.
     pub fn is_builtin(&self) -> bool {
-        matches!(self.id.as_str(), "uniform" | "latin_hypercube")
+        self.builtin().is_some()
+    }
+
+    /// Return the built-in sampler that the ID names, or `None` for a custom sampler.
+    pub fn builtin(&self) -> Option<BuiltinSampler> {
+        BuiltinSampler::from_id(&self.id)
     }
 }
 
@@ -212,9 +244,9 @@ impl ProjectionSampler for BuiltinProjectionSampler {
     ) -> Result<SamplingOutcome> {
         configuration.validate()?;
         control.check()?;
-        let samples = match configuration.id.as_str() {
-            "uniform" => sample_box(bounds, count, &mut rng)?,
-            "latin_hypercube" => {
+        let samples = match configuration.builtin() {
+            Some(BuiltinSampler::Uniform) => sample_box(bounds, count, &mut rng)?,
+            Some(BuiltinSampler::LatinHypercube) => {
                 let selected: LatinProjectionOptions =
                     serde_json::from_value(configuration.options.clone()).map_err(option_error)?;
                 let options = LatinHypercubeOptions {
@@ -224,7 +256,7 @@ impl ProjectionSampler for BuiltinProjectionSampler {
                 };
                 sample_latin_hypercube_with_options(bounds, count, &mut rng, &options)?.samples
             }
-            _ => {
+            None => {
                 return Err(XRayError::InvalidInput(
                     "custom projection sampler requires a compiled callback or registry entry"
                         .into(),
@@ -281,7 +313,7 @@ impl ProjectionSamplerRegistry {
         let version = version.into();
         if id.trim().is_empty()
             || version.trim().is_empty()
-            || matches!(id.as_str(), "uniform" | "latin_hypercube")
+            || BuiltinSampler::from_id(&id).is_some()
             || self.entries.contains_key(&id)
         {
             return Err(XRayError::InvalidInput(
@@ -309,7 +341,7 @@ impl ProjectionSamplerRegistry {
         let version = version.into();
         if id.trim().is_empty()
             || version.trim().is_empty()
-            || matches!(id.as_str(), "uniform" | "latin_hypercube")
+            || BuiltinSampler::from_id(&id).is_some()
             || self.entries.contains_key(&id)
         {
             return Err(XRayError::InvalidInput(
@@ -342,7 +374,10 @@ impl ProjectionSamplerRegistry {
     }
     /// Return compiled policy IDs and versions, including the two built-in policies, in name order.
     pub fn policies(&self) -> Vec<(&str, &str)> {
-        let mut policies = vec![("uniform", "1"), ("latin_hypercube", "1")];
+        let mut policies: Vec<(&str, &str)> = BuiltinSampler::ALL
+            .into_iter()
+            .map(|sampler| (sampler.id(), "1"))
+            .collect();
         policies.extend(
             self.entries
                 .iter()

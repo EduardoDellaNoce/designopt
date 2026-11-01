@@ -31,22 +31,35 @@ pub struct LessonOptions {
 }
 
 impl LessonOptions {
-    /// Read `--diagnostics` and `--output DIRECTORY` from process arguments.
+    /// Read `--diagnostics` and `--output DIRECTORY` from process arguments, for a lesson that uses both.
     /// Return an input error for unknown arguments or a missing output directory.
     pub fn from_env() -> Result<Self> {
+        Self::from_env_for(true, true)
+    }
+
+    /// Read the command options of a lesson that uses only some of them.
+    /// `uses_diagnostics` admits `--diagnostics`. `writes_output` admits `--output DIRECTORY`.
+    /// An option that the lesson does not use is an input error, so no parsed option is ignored.
+    pub fn from_env_for(uses_diagnostics: bool, writes_output: bool) -> Result<Self> {
         let mut options = Self::default();
         let mut arguments = std::env::args_os().skip(1);
         while let Some(argument) = arguments.next() {
-            if argument == "--diagnostics" {
+            if argument == "--diagnostics" && uses_diagnostics {
                 options.diagnostics = true;
-            } else if argument == "--output" {
+            } else if argument == "--output" && writes_output {
                 let directory = arguments.next().ok_or_else(|| {
                     DesignOptError::InvalidInput("--output requires a directory".into())
                 })?;
                 options.output_directory = Some(PathBuf::from(directory));
             } else {
+                let accepted = match (uses_diagnostics, writes_output) {
+                    (true, true) => "use --diagnostics or --output DIRECTORY",
+                    (true, false) => "this lesson accepts only --diagnostics",
+                    (false, true) => "this lesson accepts only --output DIRECTORY",
+                    (false, false) => "this lesson accepts no options",
+                };
                 return Err(DesignOptError::InvalidInput(format!(
-                    "unknown argument {argument:?}; use --diagnostics or --output DIRECTORY"
+                    "unknown argument {argument:?}; {accepted}"
                 )));
             }
         }

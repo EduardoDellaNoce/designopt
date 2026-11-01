@@ -8,7 +8,7 @@ use crate::{
     ConfigurationStatus, InputProvider, InputSnapshot, ProjectionSampling, Result, XRayError,
 };
 use designopt_core::DesignBox;
-use designopt_sso::{BoxSsoOptions, RequirementSpace};
+use designopt_sso::{BoxSsoOptions, RequirementSpace, TrimOptions, TrimmingPasses};
 use ndarray::Array1;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -270,14 +270,23 @@ pub struct XRayConfig {
     pub maximum_number_of_plots_per_row: usize,
     pub samples_per_pair: usize,
     pub batch_size: usize,
+    /// Boolean combination of performance and physical feasibility that labels samples.
+    /// This field is the only source of the requirement space, also for optimization.
     pub requirement_space: RequirementSpace,
     pub marker_criterion: MarkerCriterion,
     pub retain_raw_measures: bool,
-    pub optimization_options: BoxSsoOptions,
+    /// Box optimization options. `None` selects the defaults of the source: `BoxSsoOptions::default()` for a model,
+    /// and reduced trimming with a 200-pass cap for stored observations. `Some` is used as given in both modes.
+    /// Its `requirement_space` must equal the field `requirement_space` of this configuration.
+    #[serde(default)]
+    pub optimization_options: Option<BoxSsoOptions>,
     pub limits: XRayResourceLimits,
 }
 
 impl XRayConfig {
+    /// Default number of designs per evaluator call.
+    pub const DEFAULT_BATCH_SIZE: usize = 10_000;
+
     /// Construct defaults from named variables, performance quantities, and compiled evaluator identity.
     /// Select all unordered variable pairs. Require at least two variables. The projection request admits its work later.
     pub fn new(
@@ -312,11 +321,11 @@ impl XRayConfig {
             monitor: default_monitor(),
             maximum_number_of_plots_per_row: default_plot_columns(),
             samples_per_pair: 3000,
-            batch_size: 10_000,
+            batch_size: Self::DEFAULT_BATCH_SIZE,
             requirement_space: RequirementSpace::Omega2,
             marker_criterion: MarkerCriterion::Worst,
             retain_raw_measures: true,
-            optimization_options: BoxSsoOptions::default(),
+            optimization_options: None,
             limits: XRayResourceLimits::default(),
         };
         result.validate()?;
@@ -387,8 +396,36 @@ impl XRayConfig {
                 "select at least one pair, positive samples per pair, and a positive evaluation batch size".into(),
             ));
         }
-        self.optimization_options.validate()?;
+        if let Some(options) = &self.optimization_options {
+            options.validate()?;
+            if options.requirement_space != self.requirement_space {
+                return Err(XRayError::InvalidInput(
+                    "optimization_options.requirement_space must equal the configuration requirement_space".into(),
+                ));
+            }
+        }
         Ok(())
+    }
+
+    /// Return the box optimization options that a run of this configuration uses.
+    /// A stored configuration without options trims with reduced passes and a 200-pass cap.
+    /// A model configuration without options uses `BoxSsoOptions::default()`.
+    /// The requirement space of the result always equals `self.requirement_space`.
+    pub fn effective_optimization_options(&self) -> BoxSsoOptions {
+        let mut options = match &self.optimization_options {
+            Some(options) => options.clone(),
+            None if self.sample_data.is_some() => BoxSsoOptions {
+                trimming: TrimOptions {
+                    passes: TrimmingPasses::Reduced,
+                    maximum_passes: Some(200),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            None => BoxSsoOptions::default(),
+        };
+        options.requirement_space = self.requirement_space;
+        options
     }
 
     /// Count and admit one projection request before samples or evaluator arrays are allocated.
@@ -491,12 +528,16 @@ impl XRayConfig {
         )?)
     }
 
-    /// Serialize only result-affecting configuration, including work limits and sampler options.
+    /// Serialize only result-affecting configuration, including sampler and optimization options.
     /// Display names, descriptions, units, colors, violation text, monitor, and grid layout do not change numerical evidence.
+    /// The deadline and the evaluation batch size are work settings. Samples are drawn before batching and conversion
+    /// scales come from limits, so these two settings do not change a result and do not make evidence stale.
     pub fn numerical_configuration(&self) -> Result<String> {
         let mut numerical = self.clone();
         numerical.monitor = default_monitor();
         numerical.maximum_number_of_plots_per_row = default_plot_columns();
+        numerical.limits = XRayResourceLimits::default();
+        numerical.batch_size = XRayConfig::DEFAULT_BATCH_SIZE;
         for variable in &mut numerical.variables {
             variable.display_name.clear();
             variable.description.clear();
@@ -649,6 +690,9 @@ impl XRayDomain {
                     .map(|item| &item.name))
         {
             return Err(XRayError::InvalidInput("stored physical columns retain their declared order; construct a new domain to change their names or order".into()));
+        }
+        if config.desired_pairs == self.config.desired_pairs {
+            config.desired_pairs = pairs_following_names(&self.config, &config);
         }
         config.align_stored_columns()?;
         config.validate()?;
@@ -860,6 +904,27 @@ impl Eq for ConfigurationStamp {}
 pub trait ConfigurationSource {
     /// Read source data, apply the supplied resource limits, and return a validated complete configuration.
     fn read_configuration(&self, limits: &XRayResourceLimits) -> Result<XRayConfig>;
+}
+
+/// Return the projection pairs of `current` with each pair tied to its variable names, as indices into `replacement`.
+/// Use this when the replacement keeps the pair indices of `current`, so a reordered variable list cannot move a pair.
+/// If a named variable no longer exists, no pair survives and all unordered pairs of the replacement are chosen.
+fn pairs_following_names(current: &XRayConfig, replacement: &XRayConfig) -> Vec<[usize; 2]> {
+    let position = |index: usize| {
+        let name = &current.variables.get(index)?.name;
+        replacement.variables.iter().position(|v| &v.name == name)
+    };
+    let mapped: Option<Vec<[usize; 2]>> = current
+        .desired_pairs
+        .iter()
+        .map(|&[a, b]| Some([position(a)?, position(b)?]))
+        .collect();
+    mapped.unwrap_or_else(|| {
+        let count = replacement.variables.len();
+        (0..count)
+            .flat_map(|i| ((i + 1)..count).map(move |j| [i, j]))
+            .collect()
+    })
 }
 
 /// Reject a blank machine-readable name.
