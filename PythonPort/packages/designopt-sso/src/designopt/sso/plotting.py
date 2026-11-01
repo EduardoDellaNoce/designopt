@@ -26,6 +26,7 @@ from matplotlib.collections import PathCollection
 from matplotlib.colors import is_color_like, to_rgba
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+from numpy.typing import ArrayLike
 
 from designopt.core import BottomUpMapping, DeficitScoringPolicy, DesignEvaluator, RequirementSpace
 from designopt.core.arrays import (
@@ -1145,6 +1146,7 @@ def evaluate_selective_projection(
     rng: np.random.Generator | int | None = None,
     sampling_method: Callable[..., object] | None = None,
     sampling_options: Mapping[str, object] | None = None,
+    design_samples: ArrayLike | None = None,
     marker_colors_criterion: Literal["worst", "random"] = "worst",
     performance_active: object | None = None,
     performance_scoring: DeficitScoringPolicy | None = None,
@@ -1182,6 +1184,7 @@ def evaluate_selective_projection(
     maximum_total_samples : int | None, default=2_000_000
         Positive cap on the pair count times ``number_samples``. A larger request raises
         ``ValueError`` before any pair is formed or sampled. ``None`` removes the cap.
+        Supplied ``design_samples`` bypass this generated-sample cap.
     requirement_space : RequirementSpace
         Rule used for intermediate acceptance and usefulness labels. Projection
         records retain separate performance/feasibility masks and performance scores.
@@ -1197,6 +1200,12 @@ def evaluate_selective_projection(
         ``projection_box``. ``None`` selects uniform sampling.
     sampling_options : Mapping[str, object] | None
         Keyword options forwarded only to the configured sampler.
+    design_samples : array-like, shape (n_rows, n_variables), optional
+        Finite input designs to evaluate once instead of sampling each panel. Each panel
+        selects rows whose displayed coordinates lie inside the design space and whose other
+        coordinates lie inside the solution box. Panel sizes can differ and can be zero.
+        ``number_samples`` and the sampler do not select or generate rows in this mode.
+        Metadata ``source_row_indices`` identifies input rows, including in compact results.
     marker_colors_criterion : Literal['worst', 'random']
         Assign the worst active performance violation or a randomly selected
         active violation to each performance-bad row. Model-rejected rows receive
@@ -1259,7 +1268,13 @@ def evaluate_selective_projection(
     classification.
     """
 
-    from ._projection import evaluate_projection_pair
+    from ._projection import (
+        classify_projection_evaluation,
+        evaluate_projection_batches,
+        evaluate_projection_pair,
+        projection_row_indices,
+        select_projection_evidence,
+    )
 
     _projection_pair_count(
         solution_box,
@@ -1268,7 +1283,7 @@ def evaluate_selective_projection(
         number_samples,
         maximum_evaluation_batch_size,
         retain_full_evidence,
-        maximum_total_samples,
+        maximum_total_samples if design_samples is None else None,
     )
     for name, policy in (
         ("performance_scoring", performance_scoring),
@@ -1297,24 +1312,51 @@ def evaluate_selective_projection(
             physical_lower=physical_feasibility_lower_limit,
             physical_upper=physical_feasibility_upper_limit,
         )
-    output: list[ProjectionEvaluation] = []
-    for pair in pairs:
-        projection = evaluate_projection_pair(
-            effective_evaluator,
-            solution_box,
-            design_space,
-            pair,
-            number_samples,
+    source = None
+    source_indices: tuple[IntArray, ...] = ()
+    if design_samples is not None:
+        supplied = as_float_array(design_samples, name="design_samples", ndim=2)
+        if supplied.shape[1] != design_space.dimension or np.any(~np.isfinite(supplied)):
+            raise ValueError("design_samples must contain finite full-dimensional input rows")
+        source_indices = tuple(
+            projection_row_indices(supplied, solution_box, design_space, pair) for pair in pairs
+        )
+        if len(supplied) == 0:
+            raise ValueError("design_samples must contain at least one input row")
+        source_evaluation = evaluate_projection_batches(
+            effective_evaluator, supplied, batch_size=maximum_evaluation_batch_size
+        )
+        source = classify_projection_evaluation(
+            supplied,
+            source_evaluation,
             generator,
-            batch_size=maximum_evaluation_batch_size,
-            sampling_method=sampling_method,
-            sampling_options=sampling_options,
             requirement_space=requirement_space,
             performance_active=performance_active,
             performance_scoring=performance_scoring,
             physical_scoring=physical_scoring,
             marker_colors_criterion=marker_colors_criterion,
         )
+    output: list[ProjectionEvaluation] = []
+    for pair_index, pair in enumerate(pairs):
+        if source is None:
+            projection = evaluate_projection_pair(
+                effective_evaluator,
+                solution_box,
+                design_space,
+                pair,
+                number_samples,
+                generator,
+                batch_size=maximum_evaluation_batch_size,
+                sampling_method=sampling_method,
+                sampling_options=sampling_options,
+                requirement_space=requirement_space,
+                performance_active=performance_active,
+                performance_scoring=performance_scoring,
+                physical_scoring=physical_scoring,
+                marker_colors_criterion=marker_colors_criterion,
+            )
+        else:
+            projection = select_projection_evidence(source, source_indices[pair_index])
         evaluation = projection.evaluation
         metadata = evaluation.metadata
         measures = [
@@ -1335,7 +1377,11 @@ def evaluate_selective_projection(
                 measures[1] if retain_full_evidence else None,
                 evaluation.performance_deficit if retain_full_evidence else None,
                 evaluation.physical_feasibility_deficit if retain_full_evidence else None,
-                metadata if retain_full_evidence else None,
+                metadata
+                if retain_full_evidence
+                else {"source_row_indices": source_indices[pair_index]}
+                if source is not None
+                else None,
                 projection.performance_active,
                 not retain_full_evidence,
                 projection.model_rejected,

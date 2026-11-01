@@ -47,6 +47,7 @@ from designopt.core.plotting.colors import (
     convert_color_name_or_hexcode_to_rgb,
 )
 
+from ._xray_data import XRaySampleData
 from ._xray_domain import (
     _VALIDATED_OPTIONS,
     XRayDomain,
@@ -133,6 +134,7 @@ def parse_xray_workbook(
     gui_runtime_state: XRaySession | None = None,
     *,
     evaluator: Evaluator | None = None,
+    sample_data: XRaySampleData | None = None,
     input_limits: InputLimits | None = None,
 ) -> tuple[XRayDomain, XRaySession]:
     """Read a Box X-Ray five-sheet .xlsx workbook.
@@ -154,6 +156,10 @@ def parse_xray_workbook(
         parsing.
     evaluator : Evaluator | None
         Optional evaluator override that accepts one design per row.
+    sample_data : XRaySampleData | None
+        Optional stored-data override. It replaces the optional ``Stored Samples`` sheet
+        and ignores its ``Physical Feasibility Columns`` option, even when malformed.
+        A model and stored data together raise ``ValueError``.
     input_limits : designopt.core.InputLimits | None
         File, ZIP archive, worksheet, text, and literal limits of the reader. ``None`` uses
         the ``InputLimits()`` defaults, which every DesignOpt reader shares: a 50 MiB file,
@@ -204,6 +210,14 @@ def parse_xray_workbook(
           ``Text when violated``, and ``Color of points where violated``.
         * ``Desired Plots``: ``Design Variable x-axis`` and ``Design Variable y-axis``.
         * ``Other Options``: ``Description`` and ``Value``.
+
+        An optional ``Stored Samples`` sheet holds one numeric column per declared
+        variable and quantity, in any order. These column names match record names
+        exactly, including punctuation and case. The Other Options row ``Physical Feasibility
+        Columns`` names additional direct physical measures. A blank option means none.
+        Those names require the stored sheet. Other stored columns are ignored. Numeric
+        text ``Inf`` or ``+Inf`` explicitly marks rejection; missing measures raise the
+        same NaN error as direct stored arrays. Reading this sheet requires no model.
 
         Header matching ignores capitalization, spaces, and punctuation. It retains only
         lowercase ASCII letters and digits. Normalized headers must be unique.
@@ -260,12 +274,17 @@ def parse_xray_workbook(
         else domain_configuration.resource_limits
     )
     path = _xlsx_path(filename, limits, resource_limits)
-    sheets = _read_workbook(path, limits, resource_limits)
+    sheets = _read_workbook(path, limits, resource_limits, read_stored_samples=sample_data is None)
     variables = _variables_from_rows(sheets["Design Variables"])
     parameters = _parameters_from_rows(sheets["Constant Parameters"])
     quantities = _quantities_from_rows(sheets["Quantities of Interest"], limits)
     raw_pairs = _pairs_from_rows(sheets["Desired Plots"])
-    options = _options_from_rows(sheets["Other Options"], limits)
+    options = _options_from_rows(
+        sheets["Other Options"], limits, read_stored_samples=sample_data is None
+    )
+    physical_columns = cast(tuple[str, ...], options.pop("PhysicalFeasibilityColumns", ()))
+    if physical_columns and "Stored Samples" not in sheets:
+        raise ValueError("Physical Feasibility Columns requires the Stored Samples sheet")
 
     # Start from the supplied domain, apply the workbook, and validate a temporary domain.
     values = (
@@ -287,6 +306,12 @@ def parse_xray_workbook(
     )
     if evaluator is not None or domain_configuration is None:
         values["evaluator"] = evaluator
+    if sample_data is not None:
+        values["sample_data"] = sample_data
+    elif "Stored Samples" in sheets:
+        values["sample_data"] = _samples_from_rows(
+            sheets["Stored Samples"], variables, quantities, physical_columns
+        )
     parsed = XRayDomain(**values)
 
     # Only a complete, valid workbook reaches the supplied objects.
@@ -566,7 +591,11 @@ class _WorksheetData:
 
 
 def _read_workbook(
-    path: Path, limits: InputLimits, resource_limits: XRayResourceLimits
+    path: Path,
+    limits: InputLimits,
+    resource_limits: XRayResourceLimits,
+    *,
+    read_stored_samples: bool = True,
 ) -> dict[str, _WorksheetData]:
     """Read the five required worksheets and the theme colors of an admitted workbook.
 
@@ -615,7 +644,14 @@ def _read_workbook(
         )
         return {
             name: _worksheet_rows(workbook[name], theme_colors, limits, info=info.get(name))
-            for name in _SHEET_NAMES
+            for name in (
+                *_SHEET_NAMES,
+                *(
+                    ("Stored Samples",)
+                    if read_stored_samples and "Stored Samples" in workbook.sheetnames
+                    else ()
+                ),
+            )
         }
     finally:
         workbook.close()
@@ -643,7 +679,8 @@ def _worksheet_rows(
 ) -> _WorksheetData:
     """Return normalized worksheet headers, nonempty rows, and cell metadata.
 
-    Use bounded row iteration and require unique normalized nonempty headers. Reject
+    Use bounded row iteration and require unique nonempty headers. Stored-sample headers
+    keep their exact column names; configuration-sheet headers are normalized. Reject
     numeric formula cells without usable cached results.
 
     Parameters
@@ -665,7 +702,7 @@ def _worksheet_rows(
     Raises
     ------
     ValueError
-        If headers repeat after normalization, a numeric formula cell has no usable cached
+        If headers repeat under their matching rule, a numeric formula cell has no usable cached
         number, or a limit is exceeded.
 
     Notes
@@ -683,10 +720,16 @@ def _worksheet_rows(
 
     if not rows:
         return _WorksheetData(frozenset(), (), theme_colors)
-    headers = [_canonical_header(cell.value) for cell in rows[0]]
+    stored_sheet = info is not None and info.title == "Stored Samples"
+    headers = [
+        (cell.value if isinstance(cell.value, str) else "")
+        if stored_sheet
+        else _canonical_header(cell.value)
+        for cell in rows[0]
+    ]
     named_headers = [header for header in headers if header]
     if len(set(named_headers)) != len(named_headers):
-        raise ValueError("worksheet canonical headers must be unique")
+        raise ValueError("worksheet headers must be unique under their matching rule")
     output: list[_WorkbookRow] = []
     for cells in rows[1:]:
         if info is not None:
@@ -1013,6 +1056,8 @@ def _pairs_from_rows(
 def _options_from_rows(
     data: _WorksheetData,
     limits: InputLimits,
+    *,
+    read_stored_samples: bool = True,
 ) -> dict[str, object]:
     """Read workbook options with bounded literal parsing and domain defaults.
 
@@ -1048,7 +1093,11 @@ def _options_from_rows(
     required = ("description", "value")
     _require_headers(data, required, "Other Options")
     names = [
-        _option_name(_text(row.get("description")))
+        (
+            "PhysicalFeasibilityColumns"
+            if _canonical_header(row.get("description")) == "physicalfeasibilitycolumns"
+            else _option_name(_text(row.get("description")))
+        )
         for row, _ in data.rows
         if _text(row.get("description"))
     ]
@@ -1061,6 +1110,10 @@ def _options_from_rows(
         if not description:
             continue
         raw_value = row.get("value")
+        if _canonical_header(description) == "physicalfeasibilitycolumns":
+            if read_stored_samples:
+                output["PhysicalFeasibilityColumns"] = _stored_physical_columns(raw_value, limits)
+            continue
         value = None if _is_empty(raw_value) else parse_spreadsheet_value(raw_value, limits=limits)
         if _is_empty(value) or (isinstance(value, np.ndarray) and value.size == 0):
             item = defaults[_option_name(description)]
@@ -1072,6 +1125,73 @@ def _options_from_rows(
                 raise ValueError(f"optional workbook option {description!r} has no default")
         output[description] = value
     return output
+
+
+def _stored_physical_columns(value: object, limits: InputLimits) -> tuple[str, ...]:
+    """Read the optional stored-sheet physical column names from one workbook cell.
+
+    A blank cell means no physical measures. Return unique text names. Malformed
+    literals and nontext values raise ``ValueError`` with the workbook row's purpose.
+    """
+    message = "Physical Feasibility Columns must name columns of the Stored Samples sheet"
+    if _is_empty(value):
+        return ()
+    try:
+        parsed = parse_spreadsheet_value(value, limits=limits)
+    except (TypeError, ValueError) as error:
+        raise ValueError(message) from error
+    if isinstance(parsed, str):
+        names = (parsed,)
+    elif isinstance(parsed, (list, tuple)):
+        names = tuple(parsed)
+    elif isinstance(parsed, np.ndarray) and parsed.size == 0:
+        return ()
+    else:
+        raise ValueError(message)
+    if any(not isinstance(name, str) or not name.strip() for name in names) or len(
+        set(names)
+    ) != len(names):
+        raise ValueError(message)
+    return cast(tuple[str, ...], names)
+
+
+def _samples_from_rows(
+    data: _WorksheetData,
+    variables: tuple[DesignVariable, ...],
+    quantities: tuple[QuantityOfInterest, ...],
+    physical_columns: tuple[str, ...],
+) -> XRaySampleData:
+    """Read named numeric stored-design and response columns in record order.
+
+    The worksheet must hold every variable, quantity, and requested physical column.
+    Other columns are ignored. Return immutable aligned observations. Missing responses
+    become NaN and raise the stored-data error; ``+Inf`` text explicitly marks rejection.
+    """
+    variable_names = tuple(item.name for item in variables)
+    quantity_names = tuple(item.name for item in quantities)
+    names = (*variable_names, *quantity_names, *physical_columns)
+    headers = names
+    if len(set(headers)) != len(headers):
+        raise ValueError("Stored Samples design and measure column names must be distinct")
+    _require_headers(data, headers, "Stored Samples")
+    values = np.empty((len(data.rows), len(names)))
+    for row_index, (row, _) in enumerate(data.rows):
+        for column, (name, header) in enumerate(zip(names, headers, strict=True)):
+            try:
+                values[row_index, column] = _numeric_entry(row.get(header))
+            except ValueError as error:
+                raise ValueError(
+                    f"Stored Samples row {row_index + 2}, column {name!r}: {error}"
+                ) from error
+    n_variables = len(variables)
+    n_quantities = len(quantities)
+    return XRaySampleData(
+        values[:, :n_variables],
+        values[:, n_variables : n_variables + n_quantities],
+        values[:, n_variables + n_quantities :] if physical_columns else None,
+        variable_names,
+        quantity_names,
+    )
 
 
 def _numeric_entry(value: object) -> float:

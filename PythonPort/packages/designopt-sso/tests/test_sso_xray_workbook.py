@@ -18,7 +18,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Color, PatternFill
 
 from designopt.core import DesignEvaluation, InputLimits
@@ -26,9 +26,105 @@ from designopt.sso.xray import (
     DesignVariable,
     XRayDomain,
     XRayResourceLimits,
+    XRaySampleData,
     XRaySession,
     parse_xray_workbook,
 )
+
+
+def test_workbook_stored_rows_follow_names_and_direct_physical_columns(tmp_path: Path) -> None:
+    """Protect named stored columns, explicit infinity rejection, and physical measures.
+
+    ``tmp_path`` owns the workbook. No return value. Stored columns deliberately differ
+    from record order, so a positional importer would silently attach wrong responses.
+    """
+    path = tmp_path / "stored.xlsx"
+    _write_xray_workbook(path)
+    workbook = load_workbook(path)
+    try:
+        sheet = workbook.create_sheet("Stored Samples")
+        sheet.append(["q", "y", "physical", "x"])
+        sheet.append(["+Inf", 0.1, -1, 3])
+        sheet.append([0.5, 0.2, 1, 4])
+        workbook["Other Options"].append(["Physical Feasibility Columns", "'physical'"])
+        workbook.save(path)
+    finally:
+        workbook.close()
+    domain, _ = parse_xray_workbook(path)
+    assert domain.evaluator is None
+    assert domain.sample_data is not None
+    assert_allclose(domain.sample_data.design_samples, [[3, 0.1], [4, 0.2]])
+    assert_allclose(domain.sample_data.physical_measures, [[-1], [1]])
+    assert np.isposinf(domain.sample_data.performance_measures[0, 0])
+
+
+def test_stored_override_ignores_invalid_sheet_and_its_physical_option(tmp_path: Path) -> None:
+    """Protect explicit stored replacements from malformed workbook-only source settings.
+
+    ``tmp_path`` owns the workbook. No return value. Ignored rows cannot block replacement.
+    """
+    path = tmp_path / "replaced.xlsx"
+    _write_xray_workbook(path)
+    workbook = load_workbook(path)
+    try:
+        workbook.create_sheet("Stored Samples").append(["unusable"])
+        workbook["Other Options"].append(["Physical Feasibility Columns", "{broken"])
+        workbook.save(path)
+    finally:
+        workbook.close()
+    replacement = XRaySampleData(np.array([[3.0, 0.1]]), np.array([[0.5]]))
+    domain, _ = parse_xray_workbook(path, sample_data=replacement)
+    assert domain.sample_data is not None
+    assert_allclose(domain.sample_data.design_samples, replacement.design_samples)
+
+
+@pytest.mark.parametrize("value", [None, "{broken", "12"])
+def test_physical_stored_option_names_its_error_or_accepts_blank(
+    tmp_path: Path, value: str | None
+) -> None:
+    """Protect blank-default and malformed physical-column import decisions.
+
+    ``tmp_path`` owns the workbook; ``value`` is one option-cell fixture. No return value.
+    Blank means no physical columns; malformed or numeric values identify that option.
+    """
+    path = tmp_path / "physical.xlsx"
+    _write_xray_workbook(path)
+    workbook = load_workbook(path)
+    try:
+        workbook["Other Options"].append(["Physical Feasibility Columns", value])
+        workbook.save(path)
+    finally:
+        workbook.close()
+    if value is None:
+        domain, _ = parse_xray_workbook(path)
+        assert domain.sample_data is None
+    else:
+        with pytest.raises(ValueError, match="Physical Feasibility Columns"):
+            parse_xray_workbook(path)
+
+
+def test_workbook_model_and_stored_rows_reject_without_changing_domain(tmp_path: Path) -> None:
+    """Protect model/data source exclusivity before workbook import mutates live records.
+
+    ``tmp_path`` owns the workbook. No return value. The original domain and its revision
+    remain intact when the workbook attempts to add stored rows to a model configuration.
+    """
+    path = tmp_path / "mixed.xlsx"
+    _write_xray_workbook(path)
+    workbook = load_workbook(path)
+    try:
+        sheet = workbook.create_sheet("Stored Samples")
+        sheet.append(["x", "y", "q"])
+        sheet.append([3, 0.1, 0.5])
+        workbook.save(path)
+    finally:
+        workbook.close()
+    domain = XRayDomain(evaluator=_DeficitEvaluator(), variables=_variables())
+    revision = domain.revision
+    with pytest.raises(ValueError, match="model or stored"):
+        parse_xray_workbook(path, domain)
+    assert domain.revision == revision
+    assert domain.quantities_of_interest == ()
 
 
 class _DeficitEvaluator:

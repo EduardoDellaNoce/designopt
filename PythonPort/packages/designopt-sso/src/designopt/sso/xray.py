@@ -9,8 +9,14 @@ Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
+from ._xray_data import XRaySampleData
 from ._xray_domain import XRayDomain
-from ._xray_runtime import XRayOptimizationResult, XRayProjectionResult, XRaySession
+from ._xray_runtime import (
+    XRayOptimizationResult,
+    XRayProjectionResult,
+    XRaySession,
+)
+from ._xray_stored import XRayStoredBoxResult
 from ._xray_types import (
     DesignParameter,
     DesignVariable,
@@ -32,7 +38,9 @@ __all__ = [
     "XRayOptimizationWorkPlan",
     "XRayProjectionResult",
     "XRayResourceLimits",
+    "XRaySampleData",
     "XRaySession",
+    "XRayStoredBoxResult",
     "XRayWorkPlan",
     "parse_xray_workbook",
 ]

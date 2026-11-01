@@ -286,6 +286,10 @@ def test_gui_discard_recovers_combined_save_and_preserves_manual_geometry(tmp_pa
         canvas.callbacks.process(
             "key_press_event", KeyEvent("key_press_event", canvas, "ctrl+enter")
         )
+        assert not controller.ready
+        controller.figure.canvas.callbacks.process(
+            "key_press_event", KeyEvent("key_press_event", controller.figure.canvas, "u")
+        )
         _finish(controller)
         assert controller.ready
         assert controller.save_safely(tmp_path) is None

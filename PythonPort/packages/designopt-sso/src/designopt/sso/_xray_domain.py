@@ -10,7 +10,7 @@ Results stay bound to the inputs that produced them. The domain declares those i
 ``configuration_snapshot``: its identity, its revision counter, the records, the
 collaborators, and the computation options. A session compares two such declarations to
 decide whether a result is current. ``plan_workload`` checks the total projection sample
-count of a projection request, the one admission rule of projection work, before any array
+count of a model projection request, the admission rule of model work, before any array
 is allocated. The configuration itself accepts any size.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -36,6 +36,7 @@ from designopt.core.configuration import clone_configuration
 from designopt.core.geometry import Box
 from designopt.core.validation import validate_integer
 
+from ._xray_data import XRaySampleData
 from ._xray_types import (
     DesignParameter,
     DesignVariable,
@@ -54,6 +55,7 @@ from .models import BoxSsoOptions
 _COMPUTATION_FIELDS = frozenset(
     {
         "evaluator",
+        "sample_data",
         "variables",
         "quantities_of_interest",
         "parameters",
@@ -74,6 +76,7 @@ _COMPUTATION_FIELDS = frozenset(
 # are also the only names that ``configure`` accepts.
 _VALIDATED_OPTIONS = (
     "evaluator",
+    "sample_data",
     "monitor",
     "optimization_options",
     "maximum_number_of_plots_per_row",
@@ -133,6 +136,10 @@ class XRayDomain:
     evaluator : Evaluator | None
         Model with one design per row. A callable or a ``response`` method returns raw
         measures; an ``evaluate`` method returns normalized deficits.
+    sample_data : XRaySampleData | None
+        Stored design coordinates and direct measures instead of a model. A domain
+        accepts one source. Stored column names bind to variable and quantity records,
+        so reordering records preserves their numeric meaning.
     variables : tuple[DesignVariable, ...]
         Design variables in model column order.
     quantities_of_interest : tuple[QuantityOfInterest, ...]
@@ -155,7 +162,8 @@ class XRayDomain:
     sampling_options : Mapping[str, object]
         Keyword arguments of the sampler.
     number_samples_per_plot : int | None
-        Samples of each projection. ``None`` uses 3,000.
+        Samples of each model projection. ``None`` uses 3,000. Stored projections use every
+        eligible observation and ignore this configuration value.
     marker_colors_criterion : object | None
         Rule that selects the violated requirement whose color marks a bad projection
         sample. ``"worst"`` selects the largest active deficit. ``"random"`` draws one
@@ -185,8 +193,8 @@ class XRayDomain:
         Additional Matplotlib options of the selection patches.
     resource_limits : XRayResourceLimits
         Background-job deadline and workbook-structure limits. Projection work has one
-        fixed admission rule instead: a projection request admits at most 2,000,000 total
-        samples.
+        fixed admission rule instead: a model projection request admits at most 2,000,000
+        total samples. Stored observations bypass that sampling-work cap.
     performance_deficit_options, physical_deficit_options : MeasureDeficitOptions
         Conversion of raw measures into normalized deficits. An ``evaluate`` method owns
         its own conversion and ignores these options.
@@ -237,6 +245,7 @@ class XRayDomain:
     physical_deficit_options: MeasureDeficitOptions = field(default_factory=MeasureDeficitOptions)
     physical_lower: ArrayLike = -np.inf
     physical_upper: ArrayLike = 0.0
+    sample_data: XRaySampleData | None = None
 
     _revision: int = field(default=0, init=False, repr=False)
     _identity: str = field(default_factory=lambda: uuid.uuid4().hex, init=False, repr=False)
@@ -273,6 +282,8 @@ class XRayDomain:
             self.parameters, DesignParameter, _parameter_from_mapping, "design-parameter"
         )
         self.desired_pairs = _normalize_pairs(self.desired_pairs, self.variables)
+        if self.evaluator is not None and self.sample_data is not None:
+            raise ValueError("Box X-Ray accepts a model or stored sample_data, not both")
         for option in _VALIDATED_OPTIONS:
             setattr(self, option, getattr(self, option))
         _validate_physical_limits(self.physical_lower, self.physical_upper)
@@ -312,6 +323,10 @@ class XRayDomain:
         """
         if name in _VALIDATED_OPTIONS and hasattr(self, "_identity"):
             value = self._validated_option(name, value)
+            if name == "evaluator" and value is not None and self.sample_data is not None:
+                raise ValueError("Box X-Ray accepts a model or stored sample_data, not both")
+            if name == "sample_data" and value is not None and self.evaluator is not None:
+                raise ValueError("Box X-Ray accepts a model or stored sample_data, not both")
         semantic_change = True
         if name == "quantities_of_interest" and hasattr(self, name):
             semantic_change = _requirement_key(self.quantities_of_interest) != _requirement_key(
@@ -320,6 +335,103 @@ class XRayDomain:
         object.__setattr__(self, name, value)
         if name in _COMPUTATION_FIELDS and hasattr(self, "_revision") and semantic_change:
             object.__setattr__(self, "_revision", self._revision + 1)
+
+    @classmethod
+    def from_sample_data(
+        cls,
+        data: XRaySampleData,
+        *,
+        quantity_lower: ArrayLike = -np.inf,
+        quantity_upper: ArrayLike = np.inf,
+        quantity_colors: Sequence[ArrayLike] | None = None,
+        design_space: Box | ArrayLike | None = None,
+        solution_box: Box | ArrayLike | None = None,
+        desired_pairs: Sequence[tuple[int | str, int | str]] = (),
+        **options: object,
+    ) -> XRayDomain:
+        """Build a stored-data domain from observations and optional requirement limits.
+
+        ``data`` supplies direct numeric matrices. Missing names become ``x1``, ``x2``,
+        and ``q1``, ``q2``. Scalar or per-quantity lower and upper limits default to no
+        requirement. ``quantity_colors`` supplies one RGB triple per quantity.
+        ``design_space`` and ``solution_box`` accept finite ``Box`` values or two-row
+        bound matrices. Further keywords set ordinary domain options.
+
+        Return a validated ``XRayDomain`` with no model. The default design space extends
+        each observed range by 2 percent at each end. A constant column gets a nonzero
+        interval. The default solution box equals that space. These bounds make endpoint
+        markers visible; they do not establish behavior between observed designs.
+        """
+        if not isinstance(data, XRaySampleData):
+            raise TypeError("data must be XRaySampleData")
+        if any(
+            name in options
+            for name in ("evaluator", "sample_data", "variables", "quantities_of_interest")
+        ):
+            raise ValueError("from_sample_data defines the source, variables, and quantities")
+        variables = data.variable_names or tuple(
+            f"x{i + 1}" for i in range(data.design_samples.shape[1])
+        )
+        quantities = data.quantity_names or tuple(
+            f"q{i + 1}" for i in range(data.performance_measures.shape[1])
+        )
+        if design_space is None:
+            lower = np.min(data.design_samples, axis=0)
+            upper = np.max(data.design_samples, axis=0)
+            with np.errstate(over="ignore", invalid="ignore"):
+                span = upper - lower
+                margin = np.where(span > 0, 0.02 * span, 0.02 * np.maximum(np.abs(lower), 1.0))
+                domain_box = Box(lower - margin, upper + margin)
+        else:
+            domain_box = (
+                design_space if isinstance(design_space, Box) else _box_from_array(design_space)
+            )
+        box = (
+            domain_box
+            if solution_box is None
+            else (solution_box if isinstance(solution_box, Box) else _box_from_array(solution_box))
+        )
+        if domain_box.dimension != len(variables) or box.dimension != len(variables):
+            raise ValueError("stored-data bounds must have one coordinate per design variable")
+        lower_limits = np.broadcast_to(
+            as_float_array(quantity_lower, name="quantity_lower"), (len(quantities),)
+        )
+        upper_limits = np.broadcast_to(
+            as_float_array(quantity_upper, name="quantity_upper"), (len(quantities),)
+        )
+        if quantity_colors is None:
+            from designopt.core.plotting.colors import color_palette_okabe_ito
+
+            palette = color_palette_okabe_ito()
+            colors = tuple(palette[i % len(palette)] for i in range(len(quantities)))
+        else:
+            colors = tuple(quantity_colors)
+            if len(colors) != len(quantities):
+                raise ValueError("quantity_colors must have one RGB triple per quantity")
+        domain = cls(
+            sample_data=data,
+            desired_pairs=cast(tuple[tuple[int, int], ...], desired_pairs),
+            variables=tuple(
+                DesignVariable(
+                    name, domain_box.lower[i], domain_box.upper[i], box.lower[i], box.upper[i]
+                )
+                for i, name in enumerate(variables)
+            ),
+            quantities_of_interest=tuple(
+                QuantityOfInterest(
+                    name,
+                    lower_limits[i],
+                    upper_limits[i],
+                    violation_color=cast(
+                        tuple[float, float, float],
+                        tuple(float(value) for value in np.asarray(colors[i])),
+                    ),
+                )
+                for i, name in enumerate(quantities)
+            ),
+        )
+        domain.configure(options)
+        return domain
 
     @property
     def identity(self) -> str:
@@ -378,6 +490,7 @@ class XRayDomain:
             "parameters": tuple((item.name, item.value) for item in self.parameters),
             "desired_pairs": self.desired_pairs,
             "evaluator": self.evaluator,
+            "sample_data": self.sample_data,
             "sampling_method": self.sampling_method,
             "sampling_options": self.sampling_options,
             "number_samples_per_plot": self.number_samples_per_plot,
@@ -513,6 +626,15 @@ class XRayDomain:
             proposed.get("physical_lower", self.physical_lower),
             proposed.get("physical_upper", self.physical_upper),
         )
+        if (
+            proposed.get("evaluator", self.evaluator) is not None
+            and proposed.get("sample_data", self.sample_data) is not None
+        ):
+            raise ValueError("Box X-Ray accepts a model or stored sample_data, not both")
+        # Clear a source before its replacement is assigned. Every value is already valid.
+        for name in ("evaluator", "sample_data"):
+            if name in proposed and proposed[name] is None:
+                setattr(self, name, None)
         for name, value in proposed.items():
             setattr(self, name, value)
 
@@ -534,17 +656,33 @@ class XRayDomain:
 
         Notes
         -----
-        Pairs that stay valid are kept; otherwise every two-variable combination is
-        selected. The records and the pairs are validated before anything is stored. The
-        projection request checks the total-sample rule.
+        Pairs follow their variable names through reordering. If their variables disappear,
+        every two-variable combination is selected. The records and pairs validate before
+        storage. The projection request checks the total-sample rule.
         """
         normalized = _records(variables, DesignVariable, _variable_from_mapping, "design-variable")
         try:
-            pairs = _normalize_pairs(self.desired_pairs, normalized)
+            named_pairs = tuple(
+                (self.variables[left].name, self.variables[right].name)
+                for left, right in self.desired_pairs
+            )
+            pairs = _normalize_pairs(named_pairs, normalized)
         except ValueError:
             pairs = _normalize_pairs((), normalized)
+        aligned_data = None
+        if self.sample_data is not None:
+            aligned_data = self.sample_data.aligned(
+                tuple(item.name for item in normalized),
+                tuple(item.name for item in self.quantities_of_interest),
+            )
         self.variables = normalized
         self.desired_pairs = pairs
+        if (
+            aligned_data is not None
+            and self.sample_data is not None
+            and aligned_data.variable_names != self.sample_data.variable_names
+        ):
+            self.sample_data = aligned_data
 
     def set_quantities_of_interest(
         self,
@@ -565,7 +703,19 @@ class XRayDomain:
         normalized = _records(
             quantities, QuantityOfInterest, _quantity_from_mapping, "quantity-of-interest"
         )
+        aligned_data = None
+        if self.sample_data is not None:
+            aligned_data = self.sample_data.aligned(
+                tuple(item.name for item in self.variables),
+                tuple(item.name for item in normalized),
+            )
         self.quantities_of_interest = normalized
+        if (
+            aligned_data is not None
+            and self.sample_data is not None
+            and aligned_data.quantity_names != self.sample_data.quantity_names
+        ):
+            self.sample_data = aligned_data
 
     def set_system_parameters(
         self,
@@ -779,8 +929,8 @@ class XRayDomain:
         Parameters
         ----------
         number_samples : int | None
-            Samples per projection. ``None`` uses ``number_samples_per_plot`` and then the
-            automatic count 3,000.
+            Samples per model projection. ``None`` uses ``number_samples_per_plot`` and
+            then 3,000. Stored-data sessions require ``None`` and select every eligible row.
 
         Returns
         -------
@@ -802,8 +952,51 @@ class XRayDomain:
         separate limit. The rule belongs to the request, not to the configuration, so a
         configuration above it stays editable: for example, raise the samples first and
         select fewer pairs next. Python integers avoid overflow.
+
+        Stored projections count the rows inside the design space whose nondisplayed
+        coordinates lie in the solution box. Panel counts can differ or equal zero.
+        Their evaluator-row count is zero because stored responses need no model call.
+        Stored rows bypass the sampling-work cap and remain limited by available memory.
         """
         pairs = self.desired_pairs
+        if self.sample_data is not None:
+            if number_samples is not None:
+                raise ValueError(
+                    "stored-data projections use all eligible rows; number_samples does not apply"
+                )
+            data = self.sample_data.aligned(
+                tuple(item.name for item in self.variables),
+                tuple(item.name for item in self.quantities_of_interest),
+            )
+            inside_domain = np.all(
+                (data.design_samples >= self.design_space.lower)
+                & (data.design_samples <= self.design_space.upper),
+                axis=1,
+            )
+            inside_box = (data.design_samples >= self.solution_box.lower) & (
+                data.design_samples <= self.solution_box.upper
+            )
+            counts = tuple(
+                int(
+                    np.count_nonzero(
+                        inside_domain
+                        & np.all(
+                            inside_box[:, [i for i in range(len(self.variables)) if i not in pair]],
+                            axis=1,
+                        )
+                    )
+                )
+                for pair in pairs
+            )
+            return XRayWorkPlan(
+                pairs=pairs,
+                samples_per_pair=0,
+                sample_count=sum(counts),
+                evaluation_count=0,
+                figure_count=len(pairs),
+                source_mode="stored",
+                per_pair_counts=counts,
+            ).validate()
         count = self.number_samples_per_plot if number_samples is None else number_samples
         if count is None:
             count = _DEFAULT_SAMPLES_PER_PLOT
@@ -847,6 +1040,15 @@ class XRayDomain:
         """
         if name == "evaluator":
             return _validated_evaluator(value)
+        if name == "sample_data":
+            if value is None:
+                return None
+            if not isinstance(value, XRaySampleData):
+                raise TypeError("sample_data must be XRaySampleData or None")
+            return value.aligned(
+                tuple(item.name for item in self.variables),
+                tuple(item.name for item in self.quantities_of_interest),
+            )
         if name in {"performance_deficit_options", "physical_deficit_options"}:
             if not isinstance(value, MeasureDeficitOptions):
                 raise TypeError(f"{name} must be MeasureDeficitOptions")
@@ -924,6 +1126,8 @@ class XRayDomain:
         None
             No return value.
         """
+        object.__setattr__(self, "evaluator", None)
+        object.__setattr__(self, "sample_data", None)
         for item in fields(self):
             if item.init:
                 setattr(self, item.name, getattr(other, item.name))

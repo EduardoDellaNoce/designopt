@@ -434,6 +434,58 @@ def evaluate_projection_pair(
         admit_arrays=admit_arrays,
         cancel_requested=cancel_requested,
     )
+    return classify_projection_evaluation(
+        samples,
+        evaluation,
+        rng,
+        requirement_space=requirement_space,
+        performance_active=performance_active,
+        performance_scoring=performance_scoring,
+        physical_scoring=physical_scoring,
+        marker_colors_criterion=marker_colors_criterion,
+    )
+
+
+def classify_projection_evaluation(
+    samples: FloatArray,
+    evaluation: DesignEvaluation,
+    rng: np.random.Generator,
+    *,
+    requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
+    performance_active: object | None = None,
+    performance_scoring: DeficitScoringPolicy | None = None,
+    physical_scoring: DeficitScoringPolicy | None = None,
+    marker_colors_criterion: Literal["worst", "random"] = "worst",
+) -> ProjectionPairEvaluation:
+    """Label evaluated design rows without sampling or evaluating a model.
+
+    Parameters
+    ----------
+    samples : FloatArray, shape (n_samples, n_variables)
+        Finite designs aligned with ``evaluation``. Empty rows are supported.
+    evaluation : DesignEvaluation
+        Raw performance and physical feasibility deficits and optional metadata.
+    rng : numpy.random.Generator
+        Generator used only by the random marker criterion.
+    requirement_space : RequirementSpace
+        Rule combining performance and physical feasibility labels.
+    performance_active : array-like of bool or None
+        Enabled performance requirements. None enables every column.
+    performance_scoring, physical_scoring : DeficitScoringPolicy or None
+        Ranking policies. None uses the default policies.
+    marker_colors_criterion : {"worst", "random"}
+        Rule selecting a violated performance requirement for each ordinary bad row.
+
+    Returns
+    -------
+    ProjectionPairEvaluation
+        Original designs and deficits with aligned labels, scores, and marker indices.
+
+    Notes
+    -----
+    Inactive finite deficits become negative infinity only for labeling. Positive infinity
+    still rejects the row. Physical feasibility always uses every physical requirement.
+    """
 
     performance = np.asarray(evaluation.performance_deficit, dtype=np.float64)
     physical = np.asarray(evaluation.physical_feasibility_deficit, dtype=np.float64)
@@ -471,6 +523,84 @@ def evaluate_projection_pair(
         requirement_violated,
         model_rejected,
         performance_mask,
+    )
+
+
+def projection_row_indices(
+    samples: FloatArray, solution_box: Box, design_space: Box, pair: tuple[int, int]
+) -> IntArray:
+    """Return input row indices inside one selective projection's bounds.
+
+    Parameters
+    ----------
+    samples : FloatArray, shape (n_samples, n_variables)
+        Finite full-dimensional input rows.
+    solution_box, design_space : Box
+        Bounds for coordinates outside and inside ``pair``, respectively.
+    pair : tuple[int, int]
+        Two displayed coordinate indices.
+
+    Returns
+    -------
+    IntArray
+        Increasing zero-based input row indices. An empty panel returns an empty vector.
+    """
+    lower, upper = solution_box.lower.copy(), solution_box.upper.copy()
+    lower[list(pair)], upper[list(pair)] = (
+        design_space.lower[list(pair)],
+        design_space.upper[list(pair)],
+    )
+    return np.flatnonzero(np.all((samples >= lower) & (samples <= upper), axis=1))
+
+
+def select_projection_evidence(
+    source: ProjectionPairEvaluation, row_indices: IntArray
+) -> ProjectionPairEvaluation:
+    """Select aligned projection evidence and retain the input row identities.
+
+    Parameters
+    ----------
+    source : ProjectionPairEvaluation
+        Complete labeled input rows, before selecting a projection panel.
+    row_indices : IntArray
+        Zero-based input row indices selected for the panel.
+
+    Returns
+    -------
+    ProjectionPairEvaluation
+        Selected designs, labels, deficits, and known numeric metadata arrays. Metadata
+        ``source_row_indices`` identifies the original rows. ``source_evaluation_metadata``
+        retains opaque metadata whose per-row selection rule is unknown.
+    """
+    original = source.evaluation.metadata
+    metadata: dict[str, object] = {
+        "source_row_indices": read_only_array(row_indices),
+        "source_evaluation_metadata": original,
+    }
+    for name in KNOWN_NUMERIC_ARRAYS:
+        value = (
+            original.get(name) if isinstance(original, Mapping) else getattr(original, name, None)
+        )
+        if value is None:
+            continue
+        array = np.asarray(value)
+        if "normalization_factor" in name:
+            array = np.broadcast_to(array, (len(source.samples), array.shape[-1]))
+        metadata[name] = read_only_array(array[row_indices])
+    evaluation = DesignEvaluation(
+        source.evaluation.performance_deficit[row_indices],
+        source.evaluation.physical_feasibility_deficit[row_indices],
+        metadata,
+    )
+    return ProjectionPairEvaluation(
+        source.samples[row_indices],
+        evaluation,
+        source.score[row_indices],
+        source.is_good[row_indices],
+        source.is_feasible[row_indices],
+        source.requirement_violated[row_indices],
+        source.model_rejected[row_indices],
+        source.performance_active,
     )
 
 

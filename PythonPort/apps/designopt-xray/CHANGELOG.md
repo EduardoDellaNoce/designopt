@@ -6,6 +6,13 @@ First-release summary. No version of `designopt-xray` has been released yet.
 This application displays and edits Box X-Ray projections in an interactive Matplotlib window.
 The `designopt.sso.xray` engine of `designopt-sso` performs the calculations. Import the application through `designopt.xray`.
 
+- Stored-data sessions: show a read-only total row count, per-panel counts, stored-response labels,
+  and truthful trimming outcomes without sampling or model calls. The Output editor omits sample count.
+  Workbooks with stored rows need no `--evaluator` argument.
+- Input edits in the exact editor, requirement toggles, and bound drags now wait for **Update plot** in both source modes.
+  Display-only changes still reuse current evidence. Axis labels default to 12 points from the first draw.
+- A window rejects source-mode changes before applying any input edit. A new window can use the other source mode.
+
 - Entry points: `create_xray_gui(domain, rng=...)` returns an `XRayController`.
   The console command `designopt-xray WORKBOOK --evaluator MODULE:ATTRIBUTE` reads a Box X-Ray workbook and opens the window.
   `python -m designopt.xray` is equivalent. `--seed` makes projection sampling reproducible.

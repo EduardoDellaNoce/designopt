@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
-from .models import BoxSsoOptions, ProjectionEvaluation
+from .models import BoxOptimizationResult, BoxSsoOptions, ProjectionEvaluation
 
 if TYPE_CHECKING:
     from ._xray_runtime import XRaySession
@@ -82,6 +82,16 @@ def _session_record(session: XRaySession) -> dict[str, object]:
         "schema": "designopt.xray.session.v2",
         "domain_identity": domain.identity,
         "domain_revision": domain.revision,
+        "source_mode": "stored" if domain.sample_data is not None else "model",
+        "stored_sample_data": (
+            {"state": "unavailable"}
+            if domain.sample_data is None
+            else {
+                "number_rows": domain.sample_data.number_rows,
+                "variable_names": list(domain.sample_data.variable_names),
+                "quantity_names": list(domain.sample_data.quantity_names),
+            }
+        ),
         "variables": _portable_value([asdict(item) for item in domain.variables]),
         "quantities_of_interest": _portable_value(
             [asdict(item) for item in domain.quantities_of_interest]
@@ -103,7 +113,9 @@ def _session_record(session: XRaySession) -> dict[str, object]:
         ),
         "optimization_completion": _optimization_completion(session),
         "optimization_initial_rng_state": _portable_value(
-            None if session.optimization is None else session.optimization.initial_rng_state
+            session.optimization.initial_rng_state
+            if isinstance(session.optimization, BoxOptimizationResult)
+            else None
         ),
         "projection_initial_rng_state": _portable_value(
             None if projection is None else projection.initial_rng_state
@@ -332,6 +344,18 @@ def _export_npz(session: XRaySession, filename: str | Path) -> Path:
         "qoi_names": np.asarray(tuple(item.name for item in quantities)),
         "session_record_json": json.dumps(session.session_record(), allow_nan=False),
     }
+    if domain.sample_data is not None:
+        stored = domain.sample_data.aligned(
+            tuple(item.name for item in domain.variables),
+            tuple(item.name for item in quantities),
+        )
+        data["stored_design_samples"] = stored.design_samples
+        data["stored_performance_measures"] = stored.performance_measures
+        data["stored_physical_measures"] = (
+            np.empty((stored.number_rows, 0))
+            if stored.physical_measures is None
+            else stored.physical_measures
+        )
     for index, projection in enumerate(session.projections):
         data[f"projection_{index}_dimensions"] = np.asarray(projection.dimensions)
         data[f"projection_{index}_samples"] = projection.samples
@@ -347,6 +371,9 @@ def _export_npz(session: XRaySession, filename: str | Path) -> Path:
             value = _metadata_value(projection, array_name)
             if value is not None:
                 data[f"projection_{index}_{array_name}"] = np.asarray(value)
+        row_indices = _metadata_value(projection, "source_row_indices")
+        if row_indices is not None:
+            data[f"projection_{index}_source_row_indices"] = np.asarray(row_indices)
     if session.optimization is not None:
         data.update(_optimization_arrays(session))
     for name, value in data.items():
@@ -387,6 +414,13 @@ def _optimization_arrays(session: XRaySession) -> dict[str, object]:
     optimization = session.optimization
     if optimization is None:
         return {}
+    if not isinstance(optimization, BoxOptimizationResult):
+        return {
+            "optimization_candidate_box": optimization.candidate_box.as_array(),
+            "optimization_completion_json": json.dumps(
+                _optimization_completion(session), allow_nan=False
+            ),
+        }
     iterations = optimization.iterations
     work_plan = (
         None if session.optimization_result is None else session.optimization_result.work_plan

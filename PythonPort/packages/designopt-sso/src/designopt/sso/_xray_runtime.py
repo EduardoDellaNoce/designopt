@@ -5,6 +5,8 @@ A session separates computation from acceptance. ``compute_projections`` and
 ``commit_result`` accepts that record only when the domain inputs did not change in the
 meantime. ``evaluate_projections`` and ``optimize`` do both steps. The application uses
 the two steps separately, so that a background worker never changes the live session.
+Stored-data sessions filter and relabel their observations instead of sampling or calling a
+model. Their optimization trims only the stored evidence and never grows the box.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -28,7 +30,13 @@ from designopt.core.configuration import (
 )
 from designopt.core.geometry import Box
 
-from ._projection import _raise_if_cancelled, evaluate_projection_pair
+from ._projection import (
+    _raise_if_cancelled,
+    classify_projection_evaluation,
+    evaluate_projection_pair,
+    projection_row_indices,
+    select_projection_evidence,
+)
 from ._xray_domain import _DEFAULT_SAMPLES_PER_PLOT, XRayDomain, _positive_integer
 from ._xray_export import (
     _export_npz,
@@ -36,9 +44,16 @@ from ._xray_export import (
     _session_record,
     _validate_export_freshness,
 )
+from ._xray_stored import XRayStoredBoxResult, stored_evaluation, trim_stored_box
 from ._xray_types import XRayOptimizationWorkPlan, XRayWorkPlan
 from .box import optimize_box
-from .models import BoxOptimizationResult, BoxSsoOptions, OptimizationPhase, ProjectionEvaluation
+from .models import (
+    BoxOptimizationResult,
+    BoxSsoOptions,
+    OptimizationPhase,
+    ProjectionEvaluation,
+    TrimmingPasses,
+)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -59,11 +74,13 @@ class XRayProjectionResult(ImmutableArrayRecord):
         stored once.
     work_plan : XRayWorkPlan
         Counted work admitted before sampling, completed with the numeric array layout
-        of the first evaluator batch and the retained numeric bytes.
+        of the first evaluator batch and the retained numeric bytes. Stored sessions report
+        zero evaluator rows and the actual row count of each panel.
     domain_identity, domain_revision : str, int
         Identity and revision of the producing domain.
     initial_rng_state : Mapping[str, object]
-        State of the sampling generator before its first draw.
+        State of the generator before its first draw. Stored sessions use it only when
+        random marker selection is enabled.
     evaluation_options : Mapping[str, object]
         Resolved sample count, batch size, requirement space, and marker color criterion
         (``"worst"`` or ``"random"``) of this computation.
@@ -86,8 +103,8 @@ class XRayOptimizationResult(ImmutableArrayRecord):
 
     Attributes
     ----------
-    optimization : BoxOptimizationResult
-        Completed box solution space optimization.
+    optimization : BoxOptimizationResult | XRayStoredBoxResult
+        Completed model-based search or trimming of stored evidence without model work.
     solution_box : Box
         Proposed solution box; ``commit_result`` installs it in the domain.
     work_plan : XRayOptimizationWorkPlan
@@ -98,7 +115,7 @@ class XRayOptimizationResult(ImmutableArrayRecord):
         Declared domain and model inputs that the optimizer used.
     """
 
-    optimization: BoxOptimizationResult
+    optimization: BoxOptimizationResult | XRayStoredBoxResult
     solution_box: Box
     work_plan: XRayOptimizationWorkPlan
     domain_identity: str
@@ -151,6 +168,25 @@ class XRaySession:
     optimization_configuration: ConfigurationCapture | None = None
     selected_values: FloatArray | None = None
     selected_quantities: dict[str, object] = field(default_factory=dict)
+    _stored_source: bool = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        """Bind this session to its initial source mode.
+
+        No call-time inputs or return value. A model session and a stored-data session
+        have different computation contracts. A new domain reset can change that mode.
+        """
+        self._stored_source = self.domain.sample_data is not None
+
+    @property
+    def source_mode(self) -> Literal["model", "stored"]:
+        """Return the source mode to which this session is bound.
+
+        No call-time inputs. Return ``"model"`` or ``"stored"``. The value changes only
+        when the session explicitly resets for a new domain, so a new window can detect
+        a source change even after its previous domain object was edited.
+        """
+        return "stored" if self._stored_source else "model"
 
     @property
     def projections(self) -> tuple[ProjectionEvaluation, ...]:
@@ -167,14 +203,14 @@ class XRaySession:
         return () if self.projection_result is None else self.projection_result.projections
 
     @property
-    def optimization(self) -> BoxOptimizationResult | None:
+    def optimization(self) -> BoxOptimizationResult | XRayStoredBoxResult | None:
         """Return the accepted optimization, or ``None``.
 
         No call-time inputs.
 
         Returns
         -------
-        BoxOptimizationResult or None
+        BoxOptimizationResult, XRayStoredBoxResult, or None
             Accepted optimization result, or None when no optimization is retained.
             Presence does not itself imply convergence; inspect the result status.
         """
@@ -206,6 +242,7 @@ class XRaySession:
         if domain.identity != self.domain.identity:
             self.reset_for_new_domain(domain)
         else:
+            self._require_source_mode(domain)
             self.domain = domain
 
     def reset_for_new_domain(self, domain: XRayDomain | None = None) -> None:
@@ -226,10 +263,28 @@ class XRaySession:
         """
         if domain is not None:
             self.domain = domain
+        self._stored_source = self.domain.sample_data is not None
         self.projection_result = None
         self.discard_optimization()
         self.selected_values = None
         self.selected_quantities.clear()
+
+    def _require_source_mode(self, domain: XRayDomain) -> None:
+        """Reject a source-mode change before this session computes or binds inputs.
+
+        Parameters
+        ----------
+        domain : XRayDomain
+            Proposed domain of the existing session.
+
+        Returns
+        -------
+        None
+            No return value. A changed mode raises ValueError; a new/reset session can
+            use that mode.
+        """
+        if (domain.sample_data is not None) != self._stored_source:
+            raise ValueError("an X-Ray session keeps its source mode; open or reset the session")
 
     def discard_optimization(self) -> None:
         """Remove the accepted optimization; keep the solution box and the projections.
@@ -265,6 +320,7 @@ class XRaySession:
         ----------
         number_samples : int | None
             Samples per pair. ``None`` uses the domain setting and then 3,000.
+            Stored sessions require None and use every eligible stored row.
         maximum_evaluation_batch_size : int, default=10000
             Positive maximum number of rows of one evaluator call.
         requirement_space : RequirementSpace
@@ -319,6 +375,7 @@ class XRaySession:
         ----------
         number_samples : int | None
             Samples per pair. ``None`` uses the domain setting and then 3,000.
+            Stored sessions require None and use every eligible stored row.
         maximum_evaluation_batch_size : int, default=10000
             Maximum rows of one evaluator call.
         requirement_space : RequirementSpace
@@ -367,9 +424,26 @@ class XRaySession:
 
         The computation uses a copy of the domain. A declared input that changes during the
         computation makes the result stale, and this method rejects it.
+
+        A stored session converts its direct measures once with the current limits. Each
+        panel then selects rows inside the same coordinate bounds used by a sampled panel.
+        Panel sizes can differ and can be zero. Metadata ``source_row_indices`` gives the
+        zero-based observation indices. No model or sampler runs in this mode.
         """
+        self._require_source_mode(self.domain)
         domain = self.domain.snapshot()
         producing_configuration = capture_configuration(domain)
+        if domain.sample_data is not None:
+            return self._compute_stored_projections(
+                domain,
+                producing_configuration,
+                number_samples=number_samples,
+                maximum_evaluation_batch_size=maximum_evaluation_batch_size,
+                requirement_space=requirement_space,
+                rng=rng,
+                cancel_requested=cancel_requested,
+                progress_callback=progress_callback,
+            )
         count = domain.number_samples_per_plot if number_samples is None else number_samples
         count = _positive_integer(
             _DEFAULT_SAMPLES_PER_PLOT if count is None else count, "number_samples"
@@ -493,12 +567,137 @@ class XRaySession:
             producing_configuration,
         )
 
+    def _compute_stored_projections(
+        self,
+        domain: XRayDomain,
+        producing_configuration: ConfigurationCapture,
+        *,
+        number_samples: int | None,
+        maximum_evaluation_batch_size: int,
+        requirement_space: RequirementSpace,
+        rng: np.random.Generator | int | None,
+        cancel_requested: Callable[[], bool] | None,
+        progress_callback: Callable[[int, int], None] | None,
+    ) -> XRayProjectionResult:
+        """Classify stored rows once and select the rows of each projection.
+
+        Parameters
+        ----------
+        domain : XRayDomain
+            Independent domain snapshot with stored observations.
+        producing_configuration : ConfigurationCapture
+            Declared inputs before classification.
+        number_samples : None
+            Stored rows determine panel sizes. A supplied count raises ValueError.
+        maximum_evaluation_batch_size : int
+            Validated for the shared interface; no evaluator batch runs.
+        requirement_space : RequirementSpace
+            Rule combining requirement labels.
+        rng : numpy.random.Generator, int, or None
+            Generator used only by a random marker criterion.
+        cancel_requested, progress_callback : callable or None
+            Cooperative cancellation and completed-pair notifications.
+
+        Returns
+        -------
+        XRayProjectionResult
+            Panel-specific row evidence, original source indices, and zero evaluator work.
+            Panel sizes can differ and can be zero. No model or sampler runs.
+        """
+        plan = domain.plan_workload(number_samples)
+        _positive_integer(maximum_evaluation_batch_size, "maximum_evaluation_batch_size")
+        generator = np.random.default_rng(rng)
+        initial_rng_state = cast(
+            Mapping[str, object], snapshot_value(generator.bit_generator.state)
+        )
+        _raise_if_cancelled(cancel_requested)
+        assert domain.sample_data is not None
+        data = domain.sample_data.aligned(
+            tuple(item.name for item in domain.variables),
+            tuple(item.name for item in domain.quantities_of_interest),
+        )
+        criterion = cast(Literal["worst", "random"], domain.marker_colors_criterion or "worst")
+        evaluation = stored_evaluation(domain)
+        source = classify_projection_evaluation(
+            data.design_samples,
+            evaluation,
+            generator,
+            requirement_space=RequirementSpace.parse(requirement_space),
+            performance_active=domain._active_mask(),
+            marker_colors_criterion=criterion,
+        )
+        projections: list[ProjectionEvaluation] = []
+        for pair_index, pair in enumerate(domain.desired_pairs):
+            _raise_if_cancelled(cancel_requested)
+            indices = projection_row_indices(
+                data.design_samples, domain.solution_box, domain.design_space, pair
+            )
+            selected = select_projection_evidence(source, indices)
+            projections.append(
+                ProjectionEvaluation(
+                    pair,
+                    selected.samples,
+                    selected.score,
+                    selected.is_good,
+                    selected.is_feasible,
+                    selected.requirement_violated,
+                    domain.design_space,
+                    domain.solution_box,
+                    performance_deficit=selected.evaluation.performance_deficit,
+                    physical_feasibility_deficit=selected.evaluation.physical_feasibility_deficit,
+                    evaluation_metadata=selected.evaluation.metadata,
+                    performance_active=selected.performance_active,
+                    model_rejected=selected.model_rejected,
+                    physical_feasibility_required=evaluation.physical_feasibility_deficit.shape[1]
+                    > 0,
+                )
+            )
+            if progress_callback is not None:
+                progress_callback(pair_index + 1, len(domain.desired_pairs))
+        _raise_if_cancelled(cancel_requested)
+        if configuration_status(capture_configuration(domain), producing_configuration)[
+            "inputs_changed"
+        ]:
+            raise ValueError("stale XRay result: declared inputs changed during evaluation")
+        widths = (
+            ("performance_deficit", evaluation.performance_deficit.shape[1], 8),
+            ("physical_feasibility_deficit", evaluation.physical_feasibility_deficit.shape[1], 8),
+            ("performance_measure", data.performance_measures.shape[1], 8),
+            ("physical_feasibility_measure", evaluation.physical_feasibility_deficit.shape[1], 8),
+            ("performance_normalization_factor", evaluation.performance_deficit.shape[1], 8),
+            (
+                "physical_feasibility_normalization_factor",
+                evaluation.physical_feasibility_deficit.shape[1],
+                8,
+            ),
+            ("source_row_indices", 1, 8),
+        )
+        plan = replace(
+            plan,
+            numeric_array_layout=widths,
+            retained_numeric_bytes=sum(width * size for _, width, size in widths)
+            * plan.sample_count,
+        )
+        return XRayProjectionResult(
+            tuple(projections),
+            plan,
+            domain.identity,
+            domain.revision,
+            initial_rng_state,
+            {
+                "source_mode": "stored",
+                "requirement_space": str(requirement_space),
+                "marker_colors_criterion": criterion,
+            },
+            producing_configuration,
+        )
+
     def optimize(
         self,
         *,
         options: BoxSsoOptions | None = None,
         rng: np.random.Generator | int | None = None,
-    ) -> BoxOptimizationResult:
+    ) -> BoxOptimizationResult | XRayStoredBoxResult:
         """Optimize the solution box, commit the proposed box, and return the optimization.
 
         Parameters
@@ -511,13 +710,17 @@ class XRaySession:
 
         Returns
         -------
-        BoxOptimizationResult
-            Candidate box, iteration evidence, effective options, and stopping reason.
+        BoxOptimizationResult or XRayStoredBoxResult
+            Model-based candidate and trace, or stored-row candidate with actual row counts
+            and trimming diagnostics.
 
         Notes
         -----
         The optimizer grows and trims a box from sampled requirement evidence. Its box is
         neither a best design nor a proof that every design in the box is acceptable.
+        A stored session instead shrinks the valid-row extent without model calls. Its
+        default reduced search uses at most 200 passes. An explicit BoxSsoOptions overrides
+        those defaults. Unsampled gaps remain untested.
         """
         result = self.compute_optimization(options=options, rng=rng)
         self.commit_result(result)
@@ -535,6 +738,7 @@ class XRaySession:
         requirements of :meth:`XRayDomain.effective_evaluator`, and check that the proposed
         box lies inside the design space. A declared input that changes during the
         optimization rejects the result.
+        Stored sessions instead trim the extent of valid observations with no model work.
 
         Parameters
         ----------
@@ -557,19 +761,25 @@ class XRaySession:
             If ``options`` is neither ``BoxSsoOptions`` nor ``None``.
         ValueError
             If the proposed box leaves the design space, or a declared input changed during
-            the optimization.
+            the optimization. Stored sessions also reject a request with no valid observation
+            inside the design space, before changing the session or box.
         """
+        self._require_source_mode(self.domain)
         domain = self.domain.snapshot()
         producing_configuration = capture_configuration(domain)
         selected_options = self._selected_optimization_options(options)
         work_plan = self.plan_optimization(selected_options)
-        optimization = optimize_box(
-            domain.effective_evaluator(),
-            domain.solution_box,
-            domain.design_space,
-            options=selected_options,
-            rng=rng,
-        )
+        optimization: BoxOptimizationResult | XRayStoredBoxResult
+        if domain.sample_data is not None:
+            optimization = trim_stored_box(domain, selected_options, np.random.default_rng(rng))
+        else:
+            optimization = optimize_box(
+                domain.effective_evaluator(),
+                domain.solution_box,
+                domain.design_space,
+                options=selected_options,
+                rng=rng,
+            )
         domain._solution_variables(optimization.candidate_box)
         if configuration_status(capture_configuration(domain), producing_configuration)[
             "inputs_changed"
@@ -711,7 +921,8 @@ class XRaySession:
         Returns
         -------
         XRayOptimizationWorkPlan
-            Iteration limits, evaluator rows, and largest batch of both phases.
+            Iteration limits, evaluator rows, and largest batch of both phases. Stored-data
+            trimming has no stochastic phases or evaluator batches and reports zero counts.
 
         Raises
         ------
@@ -732,6 +943,8 @@ class XRaySession:
         evaluator code.
         """
         selected = self._selected_optimization_options(options)
+        if self.domain.sample_data is not None:
+            return XRayOptimizationWorkPlan(0, 0, 0, 0)
         exploration, consolidation = selected.phase_iterations()
 
         def phase_estimate(phase: OptimizationPhase, iterations: int) -> tuple[int, int]:
@@ -807,7 +1020,8 @@ class XRaySession:
         BoxSsoOptions
             ``options`` when given. Otherwise the domain ``BoxSsoOptions``, the domain
             mapping translated by :func:`designopt.sso.batch.sso_stochastic_options`, or the
-            defaults.
+            defaults. Stored searches use reduced passes and a 200-pass cap when no explicit
+            typed options set another policy. Mapping values replace these stored defaults.
 
         Raises
         ------
@@ -822,9 +1036,18 @@ class XRaySession:
         if isinstance(configured, BoxSsoOptions):
             return configured
         if isinstance(configured, Mapping):
-            from .batch import sso_stochastic_options
+            from .batch import _build_options
 
-            return cast(BoxSsoOptions, sso_stochastic_options("box", configured))
+            defaults: Mapping[str, object] = (
+                {"trimming_passes": TrimmingPasses.REDUCED, "maximum_trimming_passes": 200}
+                if self.domain.sample_data is not None
+                else {}
+            )
+            return _build_options(BoxSsoOptions, defaults, configured)
+        if self.domain.sample_data is not None:
+            return BoxSsoOptions(
+                trimming_passes=TrimmingPasses.REDUCED, maximum_trimming_passes=200
+            )
         return BoxSsoOptions()
 
     def validate_export(self, *, include_optimization: bool = True) -> None:

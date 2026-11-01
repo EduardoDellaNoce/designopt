@@ -1045,11 +1045,51 @@ The per-run views of `plot_batch_box_metrics` and `plot_batch_component_metrics`
 
 ## Box X-Ray engine
 
-Box X-Ray evaluates two-variable projections against quantity-of-interest (QOI) limits.
-A quantity of interest is a model output that has acceptance limits.
+Box X-Ray displays two-variable projections against quantity-of-interest (QOI) limits.
+A quantity of interest is a direct measured or computed response with acceptance limits.
 `designopt.sso.xray` holds the engine. It runs without a display.
 The [designopt-xray application](../../apps/designopt-xray/README.md) adds the interactive window.
 Projections use the `evaluate_selective_projection` sampling and classification above, with 3,000 samples per plot by default.
+
+### Stored observations
+
+`XRaySampleData` replaces the model with aligned design rows and their direct responses:
+
+```python
+from designopt.sso.xray import XRayDomain, XRaySampleData, XRaySession
+
+data = XRaySampleData(
+    design_samples=[[0.0, 0.0, 0.2], [1.0, 0.5, 0.8]],
+    performance_measures=[[1.0], [3.0]],
+    variable_names=("width", "height", "depth"),
+    quantity_names=("mass",),
+)
+domain = XRayDomain.from_sample_data(data, quantity_upper=2.0)
+session = XRaySession(domain)
+projections = session.evaluate_projections()
+```
+
+The default design space spans the data range with 2% padding at each end.
+The initial solution box equals that space, every pair is selected, and quantity limits default to no restriction.
+`design_space`, `solution_box`, `desired_pairs`, `quantity_lower`, `quantity_upper`, and `quantity_colors` override these defaults.
+For existing records or a workbook, `configure(sample_data=data)` binds the named columns to those records.
+Reordering variable or quantity records preserves each column's identity. Plot pairs continue to refer to the same variables.
+
+Each panel retains rows whose plotted coordinates lie in the design space and whose other coordinates lie in the solution box.
+Panels can contain different row counts, including zero. The session neither samples nor evaluates a model.
+The current quantity limits, active flags, and deficit options classify the stored responses.
+Optional `physical_measures` use the domain's physical limits. NaN raises a data error; +Inf explicitly marks rejection.
+The domain accepts one source: an evaluator or stored observations. A window keeps its original source mode.
+
+`optimize()` starts from the smallest box that holds the valid stored rows in the design space.
+It trims against the other stored rows, without growth or new model evaluations.
+Its default search uses reduced passes and a 200-pass limit. Explicit optimization options can change that search.
+No valid row raises an error before the session changes. Remaining invalid rows and incomplete trimming stay visible in the result.
+`XRayStoredBoxResult` records the box, retained row counts, and trimming completion; it creates no SSO iteration trace.
+The box states sampled evidence only. Gaps between observations remain untested.
+
+The application keeps Update Plot manual in both modes. Stored mode displays the total data count and each panel's row count.
+The source example [xray_stored_data.py](../../examples/application_examples/xray_stored_data.py) evaluates the car-crash model once and then explores its stored responses.
 
 ### Domain configuration
 
@@ -1090,7 +1130,7 @@ X-Ray uses these declarations to detect stale results. It does not inspect other
 
 ### Workbook schema
 
-`parse_xray_workbook(path, evaluator=..., input_limits=...)` reads a five-sheet Excel workbook and returns `(XRayDomain, XRaySession)`.
+`parse_xray_workbook(path, evaluator=..., input_limits=...)` reads a configuration workbook and returns `(XRayDomain, XRaySession)`.
 It needs the `io` extra and no Excel installation. Put column headers in the first row of each sheet.
 `input_limits` is the `designopt.core.InputLimits` object that every DesignOpt reader uses; `None` selects its defaults.
 
@@ -1101,6 +1141,7 @@ It needs the `io` extra and no Excel installation. Put column headers in the fir
 | Quantities of Interest | Variable Name; Display Name; Description; Unit; Critical Lower Value; Critical Upper Value; Text when violated; Color of points where violated |
 | Desired Plots | Design Variable x-axis; Design Variable y-axis |
 | Other Options | Description; Value |
+| Stored Samples (optional) | Named design-variable and quantity columns; optional physical measure columns |
 
 Header matching ignores capitalization, spaces, and punctuation. Fully blank rows are skipped.
 At least one variable is required. The other sheets can contain only headers.
@@ -1110,6 +1151,9 @@ A blank solution lower or upper bound selects the one-quarter or three-quarter p
 A blank quantity limit removes that side of the inclusive requirement.
 Each desired plot row names the horizontal and then the vertical variable. Without rows, every pair is plotted.
 Option descriptions accept `XRayDomain` field names or public CamelCase option names. Values use bounded literal parsing, which executes nothing.
+The optional Stored Samples sheet opens a stored-data session. A `Physical Feasibility Columns` row in Other Options names its physical columns.
+A blank physical-column row means none; a malformed row raises a clear error.
+Passing `sample_data=` replaces the sheet and ignores the sheet's physical-column declaration. Supplying a model together with stored rows raises an error.
 
 Quantity colors use this precedence:
 
@@ -1126,7 +1170,7 @@ Installable package archives exclude it.
 `XRaySession` holds the runtime state of one domain. Sessions compare by identity.
 `evaluate_projections(rng=...)` computes the configured projections.
 It assigns each bad row the violated requirement that the domain's `marker_colors_criterion` selects, and the result records that criterion in `evaluation_options`.
-`optimize(rng=...)` runs box SSO on the active quantities and updates the solution box.
+`optimize(rng=...)` runs box SSO for a model source, or trims stored evidence for a stored source, and updates the solution box.
 `compute_projections` and `compute_optimization` return isolated results; `commit_result` validates their domain identity, revision, and declared inputs before it applies them.
 The session keeps the accepted records as `projection_result` and `optimization_result`; `projections` and `optimization` read them.
 Each `ProjectionEvaluation` carries its samples, labels, raw deficits, the quantity activation in `performance_active`, and the evaluator metadata in `evaluation_metadata`.
@@ -1143,13 +1187,15 @@ A changed model coefficient makes a result stale even if the revision did not ch
 `export_results_table` writes a CSV table and requires current projections.
 `export_npz` writes a compressed NumPy archive and rejects stale optimization evidence.
 Both preserve `model_rejected` flags. No row or byte limit applies to an export.
+Stored-data NPZ archives also retain the complete input observations and each panel's zero-based source row indices.
 An export never replaces an existing file: an existing destination raises `FileExistsError` before anything is written.
 They write a temporary file and then rename it to the destination.
 CSV headings that start with formula characters receive an apostrophe prefix, so spreadsheet programs do not run them.
 
 ### Resource limits and trust
 
-Projection work has one admission rule: a request admits at most 2,000,000 total samples, the pairs times the samples per pair.
+Model projection work admits at most 2,000,000 samples per request, the pairs times the samples per pair.
+Stored sessions sum the actual panel row counts and report zero evaluator rows. They have no projection-row cap.
 The projection request checks the rule before any sample is drawn or any evaluator row runs. Select fewer pairs or fewer samples per pair for a larger study.
 The configuration itself accepts any size, so its settings can change in any order: for example, raise the samples per plot first and select fewer pairs next.
 A configuration above the rule fails only when a projection request, such as `evaluate_projections` or an application job, plans its work.
@@ -1159,7 +1205,7 @@ These workbook and input limits are input-security validation of an untrusted fi
 
 | Scope | Owner | Default limits |
 | --- | --- | --- |
-| Projection work | fixed | 2,000,000 total samples per request |
+| Model projection work | fixed | 2,000,000 total samples per request |
 | Background job | `XRayResourceLimits` | 3,600 s deadline |
 | Workbook structure | `XRayResourceLimits` | 16 sheets, 1 MiB theme |
 | Workbook file and archive | `InputLimits` | 50 MiB file, 2,048 archive members, 200 MiB expanded, compression ratio 200 |
@@ -1167,7 +1213,8 @@ These workbook and input limits are input-security validation of an untrusted fi
 
 Every `XRayResourceLimits` value is a positive finite number. Pass a larger value directly, for example `XRayResourceLimits(maximum_wall_time_seconds=7_200.0)`.
 `None` and environment variables cannot disable a limit.
-`XRayDomain.plan_workload()` returns an `XRayWorkPlan` with the pairs, samples, evaluator rows, and figures of a request, and it rejects a request above the total-sample rule.
+`XRayDomain.plan_workload()` returns an `XRayWorkPlan` with the pairs, samples, evaluator rows, and figures of a request.
+It rejects a model request above the total-sample rule. Stored plans record each panel's actual count.
 The plan of a computed result also records the numeric array layout of the evaluator output and the retained numeric bytes.
 `XRaySession.plan_optimization()` returns an `XRayOptimizationWorkPlan` with the phase iteration limits, evaluator rows, and the largest batch.
 The plans are diagnostic records of exact counts; they hold no memory or output estimates, and the optimizer's own evaluation caps stop its work.

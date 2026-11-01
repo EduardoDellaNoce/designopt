@@ -217,6 +217,8 @@ def test_controller_drag_events_update_only_the_selected_box_bound(tmp_path: Pat
             MouseEvent("button_release_event", canvas, move_x, move_y, button=1),
         )
         assert domain.variables[pair[0]].box_lower == pytest.approx(lower + 0.25)
+        assert controller.active_job is None
+        assert not runtime.is_current("projection")
     finally:
         controller.close()
 
@@ -451,9 +453,13 @@ def test_duplicate_qoi_labels_toggle_the_clicked_requirement() -> None:
     )
     controller = create_xray_gui(domain, show=False)
     try:
+        retained = controller.runtime.projection_result
         assert controller.qoi_checkboxes is not None
         controller.qoi_checkboxes.set_active(1)
         assert [item.active for item in domain.quantities_of_interest] == [True, False]
+        assert controller.active_job is None
+        assert controller.runtime.projection_result is retained
+        assert not controller.runtime.is_current("projection")
     finally:
         controller.close()
 

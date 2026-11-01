@@ -22,6 +22,7 @@ Set a debugger breakpoint in a run function to inspect each algorithm step.
 | [continuous_area_stiffness.py](continuous_area_stiffness.py) | Calculate the axial stiffness of two parallel bars whose cross-sectional area varies along each bar. | Searches box, planar-trimming, and corner-removal solution spaces for a stiffness within 10 percent of the initial design, checks each region with 64 independent validation draws, and prints the normalized measure and the validation purity of each region. |
 | [engineering_applications.py](engineering_applications.py) | Calculate gravity-driven bead motion and crash-energy absorption by two deforming structures. | Solves the bead's fastest-descent curve and prints analytical and numerical travel times. Import `car_crash_2d` or `car_crash_5d` to evaluate crash energy, peak acceleration, and deformation order. Import `car_crash_good_geometry` for the analytic region of good designs and its largest box. |
 | [xray_session.py](xray_session.py) | Classify crash designs by forces, vehicle mass, and deformation distances. | Evaluates two-variable projections of the five-variable design space. Direct execution saves images and data using the adjacent workbook. |
+| [xray_stored_data.py](xray_stored_data.py) | Explore crash designs from an existing campaign of model results. | Evaluates the crash model once, then filters and relabels its stored rows without further model calls. |
 | [quadrotor_uav.py](quadrotor_uav.py) | Calculate payload-carrying drone performance and catalogue compatibility. | Prints performance and physical feasibility responses for a reference design using adjacent catalogue snapshots. |
 | [uav_seed_search.py](uav_seed_search.py) | Find a starting design (seed) that meets every requirement of a drone product. | Checks the stored starting design of five drone products, repairs the ones that fail, and prints whether each one qualifies. |
 
@@ -32,6 +33,7 @@ uv run python examples/application_examples/truss_analysis.py
 uv run python examples/application_examples/continuous_area_stiffness.py
 uv run python examples/application_examples/engineering_applications.py
 uv run python examples/application_examples/xray_session.py
+uv run python examples/application_examples/xray_stored_data.py
 uv run python examples/application_examples/quadrotor_uav.py
 uv run python examples/application_examples/uav_seed_search.py
 ```
@@ -90,6 +92,25 @@ result = run()  # Evaluate without writing files or opening a window.
 Pass `save_directory="my-results"` to save the exported files.
 Pass `show=True` to open the interactive interface.
 The [X-Ray application README](../../apps/designopt-xray/README.md) explains the controller, readiness, and exports.
+
+The stored-data example draws 50,000 designs and evaluates the crash model in one batch.
+Its X-Ray session has no model. Each projection shows the stored rows whose other coordinates lie inside the solution box.
+Different projections can hold different counts, including zero.
+Requirement edits relabel the same direct responses. Optimize trims the box using stored evidence and evaluates no new designs.
+Untested designs between the rows have no result, so an empty plot area does not establish that its designs are good.
+
+```python
+from examples.application_examples.xray_stored_data import run
+
+stored = run(number_rows=2_000, rng=5)  # No display or files.
+print(stored.sample_data.design_samples.shape)
+stored.session.optimize(rng=5)
+stored.session.evaluate_projections(rng=5)
+```
+
+Pass `results_folder="RESULTS"` to retain all source designs and responses in `stored_samples.npz` beside the copied workbook and console log.
+The run folder also receives the figure and projection exports unless `save_directory` selects another parent.
+
 Blank initial solution bounds select the central half of each design range.
 Unavailable lower limits for energy and deformation order remove only those lower bounds.
 Both requirements remain active with upper limits of zero.

@@ -30,7 +30,88 @@ from designopt.sso.xray import (
     QuantityOfInterest,
     XRayDomain,
     XRayResourceLimits,
+    XRaySampleData,
 )
+
+
+def test_stored_rows_keep_named_columns_when_records_reorder() -> None:
+    """Protect numeric column bindings and plot-variable identity during record reorder.
+
+    No inputs or return value. Unequal coordinates and response columns expose a swap.
+    """
+    source = np.array([[0.2, 0.8], [0.4, 0.6]])
+    data = XRaySampleData(source, np.array([[10.0, 20.0], [30.0, 40.0]]))
+    domain = XRayDomain.from_sample_data(data)
+    source[:] = 99
+    domain.set_design_variables(domain.variables[::-1])
+    domain.set_quantities_of_interest(domain.quantities_of_interest[::-1])
+    assert domain.desired_pairs == ((1, 0),)
+    assert domain.sample_data is not None
+    aligned = domain.sample_data.aligned(("x2", "x1"), ("q2", "q1"))
+    assert_allclose(aligned.design_samples, [[0.8, 0.2], [0.6, 0.4]])
+    assert_allclose(aligned.performance_measures, [[20, 10], [40, 30]])
+    assert not aligned.design_samples.flags.writeable
+
+
+def test_stored_source_rejects_mixed_model_transactionally() -> None:
+    """Protect source exclusivity before any other option in an update changes.
+
+    No inputs or return value. A failed update retains the sample source and monitor.
+    """
+    domain = XRayDomain.from_sample_data(XRaySampleData(np.array([[1.0, 2.0]]), np.array([[3.0]])))
+    revision = domain.revision
+    with pytest.raises(ValueError, match="model or stored"):
+        domain.configure(monitor=3, evaluator=lambda samples: samples)
+    assert domain.monitor == 1
+    assert domain.revision == revision
+    with pytest.raises(ValueError, match="column names"):
+        domain.set_design_variables(
+            (replace(domain.variables[0], name="other"), domain.variables[1])
+        )
+    assert domain.variables[0].name == "x1"
+
+
+def test_stored_data_work_counts_zero_evaluations_and_empty_panels() -> None:
+    """Protect truthful variable panel counts without invoking a model or sampler.
+
+    No inputs or return value. Three design coordinates produce one empty conditional panel.
+    """
+    data = XRaySampleData(np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]]), np.array([[0.0], [np.inf]]))
+    domain = XRayDomain.from_sample_data(
+        data,
+        design_space=Box(np.zeros(3), np.ones(3)),
+        solution_box=Box(np.zeros(3), np.array([0.2, 0.2, 0.2])),
+    )
+    domain.set_solution_box(Box(np.array([0.4, 0.0, 0.0]), np.array([0.6, 0.2, 0.2])))
+    plan = domain.plan_workload()
+    assert plan.source_mode == "stored"
+    assert plan.per_pair_counts == (1, 1, 0)
+    assert plan.sample_count == 2
+    assert plan.evaluation_count == 0
+    stored_plan = facade.XRayWorkPlan(
+        ((0, 1),),
+        0,
+        2_000_001,
+        0,
+        1,
+        source_mode="stored",
+        per_pair_counts=(2_000_001,),
+    )
+    assert stored_plan.validate() is stored_plan
+    with pytest.raises(ValueError, match="all eligible rows"):
+        domain.plan_workload(10)
+
+
+def test_stored_measure_nan_is_explicit_and_infinities_are_retained() -> None:
+    """Protect explicit missing-response errors and intentional infinity result signals.
+
+    No inputs or return value. NaN raises; positive and negative infinity remain observations.
+    """
+    with pytest.raises(ValueError, match="first row index 0"):
+        XRaySampleData(np.array([[0.0]]), np.array([[np.nan]]))
+    data = XRaySampleData(np.array([[0.0], [1.0]]), np.array([[np.inf], [-np.inf]]))
+    assert np.isposinf(data.performance_measures[0, 0])
+    assert np.isneginf(data.performance_measures[1, 0])
 
 
 def _variables() -> tuple[DesignVariable, ...]:

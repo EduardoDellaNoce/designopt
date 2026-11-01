@@ -1,7 +1,7 @@
 """Check the exact-value editor: complete-row application, rejection, and model work.
 
 Applying a row validates every field before it changes the domain. A rejected row restores the
-retained valid text. Model-input edits start a projection job on a worker thread; display-only
+retained valid text. Input edits leave projections historical until Update plot; display-only
 edits, such as a color or a save destination, keep the current numeric evidence. The tests
 apply the focused row with the Ctrl+Enter shortcut that the editor documents.
 
@@ -113,10 +113,8 @@ def test_exact_editor_accepts_disjoint_bounds_atomically_and_restores_rejection(
         np.testing.assert_allclose(
             controller.domain.solution_box.as_array()[:, 0], [12.00000001, 18], atol=1e-12
         )
-        handle = controller.active_job
-        assert handle is not None
-        assert controller.job_service.wait(handle, 5)
-        controller.poll_jobs()
+        assert controller.active_job is None
+        assert not controller.runtime.is_current("projection")
         controller.editors["Design:0:box_upper"].set_val("nan")
         _apply_focused_editor_row(controller)
         np.testing.assert_allclose(
@@ -191,9 +189,8 @@ def test_normalized_quantity_editor_applies_color_and_rejects_measure_limit_chan
         controller.close()
 
 
-def test_editor_apply_uses_worker_with_available_cancellation() -> None:
-    """The actual Apply configured function commits inputs then executes a blocked model on a
-    worker thread.
+def test_editor_apply_waits_for_update_before_worker_evaluation() -> None:
+    """Apply changes inputs without evaluation; Update plot starts cancellable worker work.
 
     No inputs.
 
@@ -204,10 +201,9 @@ def test_editor_apply_uses_worker_with_available_cancellation() -> None:
 
     Notes
     -----
-    The blocking callback identifies the worker thread while the input sample count is
-    already committed.
+    The blocking callback identifies the worker thread only after Update plot.
 
-    Regression: editor Apply running model work on the owner thread or disabling cancellation.
+    Regression: editor Apply evaluating before Update plot or that update disabling cancellation.
     """
     started, release, block = Event(), Event(), Event()
     threads = []
@@ -246,6 +242,12 @@ def test_editor_apply_uses_worker_with_available_cancellation() -> None:
         controller.open_editor("Output")
         controller.editors["Output:0:samples"].set_val("3")
         _apply_focused_editor_row(controller)
+        assert not started.is_set()
+        assert controller.active_job is None
+        assert not controller.runtime.is_current("projection")
+        assert domain.number_samples_per_plot == 3
+        canvas = controller.figure.canvas
+        canvas.callbacks.process("key_press_event", KeyEvent("key_press_event", canvas, "u"))
         assert started.wait(5)
         assert threads and all(identifier != get_ident() for identifier in threads)
         assert controller.active_job is not None

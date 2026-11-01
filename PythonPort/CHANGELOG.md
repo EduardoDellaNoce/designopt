@@ -31,6 +31,8 @@ Each component distribution and the X-Ray application has its own changelog:
   Quadrotor evaluation reads component columns, catalogue values, demand factors, and costs from one table.
   Recorded application runs copy no source files. The X-Ray example copies only its input workbook
   and routes exports into the run folder unless an explicit export directory is given.
+- Add `application_examples.xray_stored_data.run`: evaluate a seeded car-crash campaign once, then explore the stored responses.
+  The example supports headless use, the interactive window, exports, and a full-observation run archive.
 - Static checks: `run_local_quality_checks.py` runs Ruff, the repository policy check, mypy, the import source check, and import-linter.
 - Behavior tests: `run_all_tests.py` runs pytest in its own process tree with a deadline and records the duration of each test file.
 - Security checks: `run_security_checks.py` runs Bandit, a credential-name check, and pip-audit.

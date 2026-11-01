@@ -21,12 +21,12 @@ SSO searches for regions of acceptable designs instead of one optimum. Import it
   for a common design. A bounded search miss does not certify that no shared design exists.
 - Projections and plots: `evaluate_selective_projection` evaluates two-variable projections.
   `designopt.sso.plotting` and `designopt.sso.batch_plotting` draw them.
-- Box X-Ray engine (`designopt.sso.xray`): domain configuration, a five-sheet workbook reader, sessions with
+- Box X-Ray engine (`designopt.sso.xray`): domain configuration, a workbook reader with optional stored observations, sessions with
   result-freshness checks, and CSV and NPZ exports. It runs without a display.
 - Optional extras: `io` (workbook reading through `designopt-core[io]`) and `all`.
 - Requirements: Python 3.12 to 3.14, `designopt-core`, NumPy, SciPy 1.12 or later, and Matplotlib 3.11 or later.
 - Limits: sampled evidence does not prove that every unsampled design is acceptable.
-  An X-Ray projection request admits at most 2,000,000 total samples.
+  A model-based X-Ray projection request admits at most 2,000,000 total samples.
   The supported numeric domain is ordinary engineering magnitudes in double precision.
 
 The [README](README.md) states the method, the options, the result signals, and the resource limits.
@@ -47,6 +47,14 @@ The [README](README.md) states the method, the options, the result signals, and 
 
 ### Runtime and stored-data follow-up
 
+- Add `XRaySampleData` and `XRayDomain.from_sample_data` for named stored observations.
+  Panels filter the supplied rows without sampling or model evaluation. Quantity and variable reorders preserve column identity.
+  A domain accepts one source, and an existing session keeps its source mode.
+- Read an optional Stored Samples workbook sheet. An explicit `sample_data` replaces that sheet and its physical-column declaration.
+  Blank physical-column declarations mean none; malformed declarations raise an error.
+- Stored-data optimization trims the valid-row extent without growth. `XRayStoredBoxResult` retains actual row counts and search completion.
+  NPZ archives retain all source rows and panel source indices. Unsampled designs remain untested.
+- Add `design_samples` to `evaluate_selective_projection` to evaluate supplied designs once and filter them per pair.
 - Add planar and corner `shape_definition` choices. Planar defaults to `none`; corner keeps `extremes-and-anchors`.
   Change planar detailed-check cadence from 1 to 5. Both choices can change seeded searches and region quality.
   Set the earlier options explicitly for the earlier policy.
