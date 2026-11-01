@@ -1,13 +1,13 @@
 """Analyze pin-jointed trusses with the direct-stiffness method.
 
-Return nodal displacements, support reactions, tension-positive axial forces, strain, and
-stress. Use connectivity starting at node index zero in any positive spatial dimension. Use
-consistent engineering units for coordinates, forces, areas, and Young's moduli. The model
-assumes small displacements and linear axial elasticity. The solver assembles bar stiffness,
-checks supported rigidity, and solves equilibrium. A truss joins axial bars at joints that allow
-rotation. Direct stiffness assembles element force/displacement relations into a
-whole-structure matrix. Sparse storage retains nonzero matrix entries instead of the complete
-dense matrix.
+The solver returns nodal displacements, support reactions, tension-positive axial forces,
+strain, and stress. Connectivity starts at node index zero, and any positive spatial
+dimension is allowed. Coordinates, forces, areas, and Young's moduli must use consistent
+engineering units. The model assumes small displacements and linear axial elasticity. The
+solver assembles bar stiffness, checks supported rigidity, and solves equilibrium. A truss
+joins axial bars at joints that allow rotation. Direct stiffness assembles element
+force/displacement relations into a whole-structure matrix. Sparse storage retains nonzero
+matrix entries instead of the complete dense matrix.
 
 Supported input domain: ordinary engineering magnitudes in double precision. Formulas are written
 in their plain form. A response that is not finite raises ValueError that names the quantity.
@@ -65,8 +65,8 @@ class TrussModel(ImmutableArrayRecord):
     node_forces : array-like, shape (n_node, dimension)
         Applied nodal loads.
     prescribed_displacements : array-like, shape (n_node, dimension)
-        Boolean ``True`` fixes a degree of freedom (DOF) at zero; numeric finite values
-        prescribe a displacement and ``NaN`` marks a free degree of freedom.
+        Boolean ``True`` fixes a degree of freedom (DOF) at zero. Numeric finite values
+        prescribe a displacement, and ``NaN`` marks a free degree of freedom.
 
     Raises
     ------
@@ -95,9 +95,9 @@ class TrussModel(ImmutableArrayRecord):
 
         The inputs are the fields listed in the class Parameters, with the domains stated
         there. Scalar areas and moduli repeat for every element. A Boolean support mask becomes
-        ``0.0`` (fixed) and ``NaN`` (free), so the solver reads one numeric form. Return None.
-        Raise ValueError if a shape or domain is invalid, including an infinite prescribed
-        displacement.
+        ``0.0`` (fixed) and ``NaN`` (free), so the solver reads one numeric form. The method
+        returns None. It raises ValueError if a shape or domain is invalid, including an
+        infinite prescribed displacement.
 
         Returns
         -------
@@ -163,7 +163,8 @@ class TrussResult(ImmutableArrayRecord):
     -----
     The force mismatch in an equilibrium equation is its residual. Dividing its magnitude by the
     sum of the magnitudes of the terms that form the equation gives a componentwise backward
-    error: the smallest relative change of those terms that makes the equation exact. For the
+    error. This error is the smallest relative change of those terms that makes the equation
+    exact. For the
     stiffness equations ``K u = f``, the terms are ``|K| |u|`` and ``|f|``. For the recovered
     forces, the terms are the bar forces before cancellation, ``k |C| |u|`` per bar (see
     :func:`analyze_truss`), and ``|f|``. A high condition number describes ill-conditioning;
@@ -219,12 +220,13 @@ class TrussGeometry(ImmutableArrayRecord):
 
         No call-time inputs.
 
-        Read node positions, connectivity, and optional fixed-coordinate mask. Positions
-        are a nonempty finite matrix; connectivity has two distinct valid node indices
-        per bar. Compute finite lengths above the coordinate-resolution tolerance, unit
-        directions, and stiffness assembly indices. A supplied Boolean mask has one
-        entry per coordinate and triggers a free-motion rank check. Read-only geometry
-        can be reused across material changes because these quantities depend on coordinates.
+        The method reads node positions, connectivity, and the optional fixed-coordinate
+        mask. Positions are a nonempty finite matrix, and connectivity has two distinct valid
+        node indices per bar. The method computes finite lengths above the
+        coordinate-resolution tolerance, unit directions, and stiffness assembly indices. A
+        supplied Boolean mask has one entry per coordinate and triggers a free-motion rank
+        check. Read-only geometry can be reused across material changes, because these
+        quantities depend on coordinates.
 
         Returns
         -------
@@ -330,11 +332,12 @@ def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -
     Notes
     -----
     Each element contributes ``k = E * A / L`` along its unit direction ``d``. The element
-    matrix is ``k * [d, -d]^T [d, -d]`` over the displacement coordinates of its two nodes;
-    summing these matrices assembles the global stiffness ``K``. Partition the coordinates into
-    free and prescribed sets and solve ``K_ff u_f = f_f - K_fp u_p`` for the free displacements.
-    Reactions follow from ``K_pf u_f + K_pp u_p - f_p``. The axial force of a bar from node
-    ``i`` to node ``j`` is ``t = k * d . (u_j - u_i)``; positive ``t`` is tension.
+    matrix is ``k * [d, -d]^T [d, -d]`` over the displacement coordinates of its two nodes.
+    Summing these matrices assembles the global stiffness ``K``. The solver partitions the
+    coordinates into free and prescribed sets and solves ``K_ff u_f = f_f - K_fp u_p`` for
+    the free displacements. Reactions follow from ``K_pf u_f + K_pp u_p - f_p``. The axial
+    force of a bar from node ``i`` to node ``j`` is ``t = k * d . (u_j - u_i)``; positive
+    ``t`` is tension.
 
     This is a small-displacement linear model. ``TrussResult.strain`` is the constitutive strain
     related to stress by the material law; geometric length-change strain can differ for large
@@ -344,26 +347,29 @@ def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -
 
     The solve has four steps:
 
-    1. Scale the free equations by the square roots of their diagonal stiffness values. This
-       equilibration reduces disparities between equations.
-    2. Factor the scaled matrix and solve. Up to 100 free coordinates (250 in three
-       dimensions), use dense Cholesky factorization. Larger systems use sparse LU
+    1. The solver scales the free equations by the square roots of their diagonal stiffness
+       values. This equilibration reduces disparities between equations.
+    2. It factors the scaled matrix and solves. Up to 100 free coordinates (250 in three
+       dimensions), it uses dense Cholesky factorization. Larger systems use sparse LU
        (lower-upper) factorization with symmetric ordering and no pivot exchanges. Positive
        pivots certify positive definiteness. Sparse global assembly bounds memory even when
        many prescribed coordinates surround a small free system.
-    3. Apply one step of iterative refinement with the same factor: compute the residual
-       ``r = b - A x`` and add the correction ``A^-1 r``. A single equation can keep a
-       relative error well above rounding level after a normwise stable solve. One refinement
-       step in working precision improves componentwise backward stability when the matrix
-       is not too ill-conditioned (Skeel, 1980). It costs one matrix-vector product and one
-       extra solve with the existing factors per design.
-    4. Check two componentwise backward errors against ``1e-8``: the solved stiffness
-       equations, scaled by ``|A| |x| + |b|``, and the equilibrium of the recovered axial
-       forces, ``C_f^T t = f_f``. The second check scales each equation by
-       ``|C_f|^T (k * (|C| |u|)) + |f_f|``. These are the magnitudes of the terms summed when
-       ``t`` and ``C_f^T t`` are formed, so they bound the rounding error. The scale ``|t|``
-       alone is not sufficient: in a zero-force bar the terms of ``t`` cancel, ``|t|`` is about
-       zero, and the rounding error of a correct solve would look like a large error.
+    3. It applies one step of iterative refinement with the same factor. It computes the
+       residual ``r = b - A x`` and adds the correction ``A^-1 r``. A single equation can keep
+       a relative error well above rounding level after a normwise stable solve. One
+       refinement step in working precision improves componentwise backward stability when the
+       matrix is not too ill-conditioned (Skeel, 1980). It costs one matrix-vector product and
+       one extra solve with the existing factors per design.
+    4. It checks two componentwise backward errors against ``1e-8``.
+
+       - The first is the solved stiffness equations, scaled by ``|A| |x| + |b|``.
+       - The second is the equilibrium of the recovered axial forces, ``C_f^T t = f_f``. It
+         scales each equation by ``|C_f|^T (k * (|C| |u|)) + |f_f|``.
+       - These scales are the magnitudes of the terms summed when ``t`` and ``C_f^T t`` are
+         formed, so they bound the rounding error.
+       - The scale ``|t|`` alone is not sufficient. In a zero-force bar the terms of ``t``
+         cancel and ``|t|`` is about zero. The rounding error of a correct solve would then
+         look like a large error.
 
     Both storage paths compute exact one-norm condition numbers, up to rounding, by solving
     blocks of at most 64 unit columns. This needs no random numbers and bounds inverse storage
@@ -424,7 +430,8 @@ def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -
                         """Solve scaled vector or matrix right-hand sides with the dense factor.
 
                         ``value`` has one finite entry per free coordinate in each column.
-                        Return the solution with the same shape, using the stored factor.
+                        The function returns the solution with the same shape, using the
+                        stored factor.
                         """
                         return np.asarray(cho_solve(dense_factor, value, check_finite=False))
 
@@ -449,7 +456,8 @@ def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -
                         """Solve scaled vector or matrix right-hand sides with the sparse factor.
 
                         ``value`` has one finite entry per free coordinate in each column.
-                        Return the solution with the same shape, using the stored factor.
+                        The function returns the solution with the same shape, using the
+                        stored factor.
                         """
                         return np.asarray(sparse_factor.solve(value))
 
@@ -689,7 +697,7 @@ def _require_rigidity(compatibility: csr_matrix) -> None:
     chain of such bars. A connected truss usually forms one large block, but bars with
     axis-aligned directions can split it. Each block's columns are divided by their lengths
     (column equilibration) and factored by QR with column pivoting. QR writes a matrix as an
-    orthogonal factor ``Q`` times an upper triangular factor ``R``; column pivoting moves the
+    orthogonal factor ``Q`` times an upper triangular factor ``R``. Column pivoting moves the
     most independent remaining column forward at each step, so the diagonal of ``R`` reveals
     the numerical rank. A diagonal entry of R at or below ``eps * max(block.shape)`` reveals a
     dependent column. Here ``eps`` is the double-precision machine epsilon, the gap between
@@ -752,7 +760,7 @@ def _condition_numbers(
     The one-norm is the largest absolute column sum. Solving every unit column gives
     that norm for the inverse, rather than a lower-bound estimate from selected probes.
     Blocks of at most 64 columns bound storage without changing the answer. For the
-    unscaled diagnostic, divide ``K`` by its largest entry magnitude first. Uniform
+    unscaled diagnostic, the function divides ``K`` by its largest entry magnitude first. Uniform
     scaling preserves condition number and prevents uniform engineering-unit changes
     from overflowing an inverse that is otherwise well conditioned. The inverse is
     ``D^-1 A^-1 D^-1``, where ``D = S / sqrt(max(abs(K)))``. No random draws occur.
@@ -833,8 +841,9 @@ def _backward_error(matrix: csr_matrix, solution: FloatArray, right_hand_side: F
 
     Notes
     -----
-    The scale of each equation is its own participating force magnitude, so the measure does
-    not change with engineering units or with diagonal equilibration of the equations.
+    The scale of each equation is its own participating force magnitude. The measure
+    therefore does not change with engineering units or with diagonal equilibration of the
+    equations.
     """
     return _relative_residual(
         matrix @ solution - right_hand_side,
@@ -899,14 +908,14 @@ def _validate_connectivity(
     Raises
     ------
     ValueError
-        If the array is not ``n_elements``-by-2, holds a value that is not a finite whole
-        number, holds an index outside the node range, or connects a node to itself when
-        distinct nodes are required.
+        If the array is not ``n_elements``-by-2, or holds a value that is not a finite whole
+        number. Also if it holds an index outside the node range, or connects a node to
+        itself when distinct nodes are required.
 
     Notes
     -----
-    Check finiteness, integer values, and node-index bounds before integer conversion, so a
-    fractional index is rejected instead of truncated.
+    The function checks finiteness, integer values, and node-index bounds before integer
+    conversion, so a fractional index is rejected instead of truncated.
     """
     raw = as_float_array(connectivity, name="connectivity")
     if (

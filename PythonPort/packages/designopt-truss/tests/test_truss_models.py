@@ -307,10 +307,11 @@ def test_hollow_tubes_give_the_readme_stress_and_buckling_ratios() -> None:
     Notes
     -----
     Both bars have length L = sqrt(1.25) m. Equilibrium of the loaded node gives axial forces of
-    magnitude 60 kN * L: the lower bar is in compression and the upper bar in tension. A tube with
-    outer radius r = 0.03 m and wall t = 0.003 m has inner radius ri = r - t, area pi (r**2 -
-    ri**2), and second moment of area pi (r**4 - ri**4) / 4. The inner-radius terms check the hollow
-    section. Yield strength is 250 MPa and Young's modulus is 210 GPa.
+    magnitude 60 kN * L: the lower bar is in compression and the upper bar in tension. A tube
+    has outer radius r = 0.03 m and wall t = 0.003 m. Its inner radius is ri = r - t. Its area
+    is pi (r**2 - ri**2), and its second moment of area is pi (r**4 - ri**4) / 4. The
+    inner-radius terms check the hollow section. Yield strength is 250 MPa and Young's
+    modulus is 210 GPa.
 
     Regression: Prevent hollow tubes from being treated as solid sections in stress and Euler
     buckling ratios.
@@ -722,8 +723,9 @@ def test_fixed_material_definition_is_validated_before_empty_expansion(
 
     Notes
     -----
-    The cases cover a scalar and a per-element vector, both property names, the positivity boundary
-    zero, a negative value, and the nonfinite values not a number (NaN) and infinity.
+    The cases cover a scalar and a per-element vector. They also cover both property names, the
+    positivity boundary zero, a negative value, and the nonfinite values not a number (NaN) and
+    infinity.
 
     Regression: Prevent empty batches from hiding invalid fixed-material properties.
     """

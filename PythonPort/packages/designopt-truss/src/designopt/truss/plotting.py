@@ -1,9 +1,9 @@
 """Plot truss geometry, deformation, and element responses with Matplotlib.
 
-Create element line collections and optional endpoint markers on supplied axes. Map areas to
-line widths and scalar responses to colors. Each function validates its inputs and builds its
-line collections before it adds anything to the axes. An invalid input therefore leaves the
-caller's axes unchanged.
+The functions create element line collections and optional endpoint markers on supplied
+axes. They map areas to line widths and scalar responses to colors. Each function validates
+its inputs and builds its line collections before it adds anything to the axes. An invalid
+input therefore leaves the caller's axes unchanged.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -283,7 +283,7 @@ def _validate_axes_dimension(axes: Axes, dimension: int) -> None:
     """Require ordinary axes for 2-D coordinates and ``Axes3D`` for 3-D coordinates.
 
     ``axes`` is the destination and ``dimension`` is the number of coordinate columns, two or
-    three. Raise ValueError when the axes type does not match the dimension.
+    three. The function raises ValueError when the axes type does not match the dimension.
 
     Returns
     -------
@@ -325,9 +325,9 @@ def _line_widths(
     Raises
     ------
     ValueError
-        If an area or ``maximum_linewidth`` is not finite or is negative, a supplied
-        ``minimum_linewidth`` is infinite or negative, or the area count is neither one nor
-        ``number_elements``.
+        If an area or ``maximum_linewidth`` is not finite or is negative. Also if a supplied
+        ``minimum_linewidth`` is infinite or negative. Also if the area count is neither one
+        nor ``number_elements``.
 
     Notes
     -----
@@ -362,8 +362,8 @@ def _line_widths(
 def _merge_options(*option_groups: ArtistOptions | None) -> dict[str, object]:
     """Merge option mappings in increasing precedence and replace aliases by canonical names.
 
-    Later mappings override earlier ones; None entries are skipped. Return a new dictionary
-    keyed by canonical option names, such as ``linewidths`` for ``lw``.
+    Later mappings override earlier ones; None entries are skipped. The function returns a new
+    dictionary keyed by canonical option names, such as ``linewidths`` for ``lw``.
 
     Parameters
     ----------

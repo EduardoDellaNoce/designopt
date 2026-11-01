@@ -1,11 +1,11 @@
 # designopt-truss
 
 This package provides truss analysis, plotting, and parametric design models.
-Install and version it independently. Import its functions through `designopt.truss`.
+This package has its own installation and version. Import its functions through `designopt.truss`.
 
-After publication, install with `python -m pip install designopt-truss`.
-In the source workspace, use `uv sync --package designopt-truss`.
-To install all DesignOpt components, including X-Ray and optional workbook and palette support, use `designopt`.
+- After publication, install with `python -m pip install designopt-truss`.
+- In the source workspace, run `uv sync --package designopt-truss`.
+- To install all DesignOpt components, including X-Ray and optional workbook and palette support, install `designopt`.
 See the [workspace documentation](../../README.md) for development and release procedures.
 
 ## Analyze one supported bar
@@ -63,7 +63,7 @@ A mechanism is a free displacement pattern that produces no first-order axial ex
 The compatibility matrix maps nodal displacement to first-order bar extension.
 Its rank checks whether the supported geometry prevents such motion.
 
-The solver solves equilibrium in four steps:
+The solver finds equilibrium in four steps:
 
 1. It scales the stiffness equations by the square roots of their diagonal entries.
    This scaling is equilibration; it reduces differences in equation magnitudes.
@@ -86,19 +86,24 @@ In a bar that carries almost no force, those terms cancel, so the rounding error
 
 Positive definite stiffness permits stable factorization without pivot exchanges.
 One equation can still keep a relative error well above rounding level, even for a well-conditioned rigid truss.
-One step of iterative refinement in working precision makes the solve componentwise backward stable when the matrix is not too ill-conditioned (Skeel, 1980).
-It costs one sparse matrix-vector product and one extra solve with the existing factors for each design.
+One step of iterative refinement in working precision makes the solve componentwise backward stable.
+This holds when the matrix is not too ill-conditioned (Skeel, 1980).
+The step costs one sparse matrix-vector product and one extra solve with the existing factors for each design.
 This cost is small next to the factorization.
+
+### Ill-conditioning
 
 Strong sensitivity to small input changes is ill-conditioning.
 Stable systems with verified equilibrium can remain usable despite ill-conditioning.
-Condition numbers above `1e12` produce a warning and indicate sensitivity to perturbed input data.
-A scaled condition number above `1 / eps` raises `TrussDesignRejectedError`.
-Here, `eps` is the gap between one and the next larger double-precision number.
-Beyond this limit, rounding can decide the displacements even when force balance has a small residual.
-The test uses scaled stiffness, so a contrast between orthogonal bar moduli can still pass after equilibration.
-Results include `conditioning_estimate` and `equilibrium_backward_error`.
-Unresolved rigidity at floating-point precision raises `TrussDesignRejectedError`.
+
+- A condition number above `1e12` produces a warning.
+  It indicates sensitivity to perturbed input data.
+- A scaled condition number above `1 / eps` raises `TrussDesignRejectedError`.
+  Here, `eps` is the gap between one and the next larger double-precision number.
+  Beyond this limit, rounding can decide the displacements even when force balance has a small residual.
+- The test uses scaled stiffness, so a contrast between orthogonal bar moduli can still pass after equilibration.
+- Unresolved rigidity at floating-point precision raises `TrussDesignRejectedError`.
+- Results include `conditioning_estimate` and `equilibrium_backward_error`.
 
 ## Application models as mappings
 
@@ -230,27 +235,32 @@ Two free coordinates share a block when one bar extension depends on both, direc
 A connected truss usually forms one large block, but bars with axis-aligned directions can split it.
 The factorization of a block with `m` bars and `n` free coordinates costs `O(m n**2)` operations and `O(m n)` memory.
 This cost dominates the analysis of trusses with many hundreds of nodes.
-For example, on one development computer a braced lattice with 800 nodes needs about 0.4 seconds for the check.
+As one measured example on one development computer, the check of a braced lattice with 800 nodes took about 0.4 seconds.
 
-Reuse prepared geometry with `analyze_truss(model, geometry=geometry)` when materials or loads change.
-Coordinates and connectivity must still match.
-If supports change, the solver repeats their rigidity check.
-Every solve rebuilds material stiffness and factorization.
-The tube evaluators prepare their fixed geometry once per call and reuse it for every design of the batch.
+### Reuse
 
-Free systems with at most 100 coordinates use dense Cholesky factorization.
-The limit is 250 in three dimensions.
-Larger systems use sparse LU with symmetric ordering and no pivot exchanges.
-Positive pivots certify positive definiteness.
-Global stiffness assembly remains sparse, even with many prescribed coordinates.
-These choices change arithmetic at rounding level and keep the same equilibrium checks.
+- Reuse prepared geometry with `analyze_truss(model, geometry=geometry)` when materials or loads change.
+  Coordinates and connectivity must still match.
+- If supports change, the solver repeats their rigidity check.
+- Every solve rebuilds material stiffness and factorization.
+- The tube evaluators prepare their fixed geometry once per call and reuse it for every design of the batch.
 
-The solver computes exact one-norm condition numbers, up to rounding, before and after equilibration.
-It solves every unit column in blocks of at most 64 columns, using the existing factorization.
-This bounds inverse storage by `64 * n_free` entries and uses no random numbers.
-The calculation costs more than selected probes, but it cannot miss a locally singular joint.
-`conditioning_estimate` reports the unscaled condition number; the field name reflects finite-precision arithmetic.
-The separate equilibrium backward error checks force balance at the returned displacement.
+### Factorization choice
+
+- Free systems with at most 100 coordinates use dense Cholesky factorization. The limit is 250 in three dimensions.
+- Larger systems use sparse LU with symmetric ordering and no pivot exchanges.
+  Positive pivots certify positive definiteness.
+- Global stiffness assembly remains sparse, even with many prescribed coordinates.
+- These choices change arithmetic at rounding level and keep the same equilibrium checks.
+
+### Condition number computation
+
+- The solver computes exact one-norm condition numbers, up to rounding, before and after equilibration.
+- It solves every unit column in blocks of at most 64 columns, using the existing factorization.
+  This bounds inverse storage by `64 * n_free` entries and uses no random numbers.
+- The calculation costs more than selected probes, but it cannot miss a locally singular joint.
+- `conditioning_estimate` reports the unscaled condition number. The field name reflects finite-precision arithmetic.
+- The separate equilibrium backward error checks force balance at the returned displacement.
 
 Definitions accept array-like source values.
 At construction, they validate force and support dimensions and exact integer connectivity within node bounds.
@@ -269,8 +279,10 @@ Otherwise the evaluator raises `ValueError` that names the quantity.
 The section check also applies in a row that another value rejects.
 For example, radius `1e155` and thickness `1e-155` overflow the second moment of area.
 An infinite value would give a compressed bar zero buckling demand, which is a false "safe" signal.
+
 The load-direction displacement divides the forces by their largest magnitude before it normalizes them.
-This scaling keeps the load norm inside the double range, so extreme load scales such as `1e-200` or `1e200` give the correct projection instead of zero.
+This scaling keeps the load norm inside the double range.
+Extreme load scales such as `1e-200` or `1e200` then give the correct projection instead of zero.
 
 ## Plotting on caller axes
 
