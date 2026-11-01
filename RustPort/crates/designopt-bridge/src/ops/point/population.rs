@@ -130,55 +130,55 @@ pub(super) fn scalar_options(
                 (_, "population") => population_options(
                     value,
                     match method {
-                        "differential_evolution" => &mut differential.population,
-                        "particle_swarm" => &mut swarm.population,
+                        "differential-evolution" => &mut differential.population,
+                        "particle-swarm" => &mut swarm.population,
                         _ => &mut genetic.population,
                     },
                 )?,
-                ("differential_evolution", "mutation_factor") => {
+                ("differential-evolution", "mutation_factor") => {
                     differential.mutation_factor = f64::read(value)?
                 }
-                ("differential_evolution", "crossover_probability") => {
+                ("differential-evolution", "crossover_probability") => {
                     differential.crossover_probability = f64::read(value)?
                 }
-                ("differential_evolution", "crossover") => {
+                ("differential-evolution", "crossover") => {
                     differential.crossover = DifferentialCrossover::read(value)?
                 }
-                ("particle_swarm", "inertia") => swarm.inertia = f64::read(value)?,
-                ("particle_swarm", "cognitive") => swarm.cognitive = f64::read(value)?,
-                ("particle_swarm", "social") => swarm.social = f64::read(value)?,
-                ("particle_swarm", "coefficients") => {
+                ("particle-swarm", "inertia") => swarm.inertia = f64::read(value)?,
+                ("particle-swarm", "cognitive") => swarm.cognitive = f64::read(value)?,
+                ("particle-swarm", "social") => swarm.social = f64::read(value)?,
+                ("particle-swarm", "coefficients") => {
                     swarm.coefficients = SwarmCoefficients::read(value)?
                 }
-                ("particle_swarm", "velocity_bounds") => {
+                ("particle-swarm", "velocity_bounds") => {
                     swarm.velocity_bounds = VelocityBounds::read(value)?
                 }
-                ("genetic_algorithm", "crossover_rate") => {
+                ("genetic-algorithm", "crossover_rate") => {
                     genetic.crossover_rate = f64::read(value)?
                 }
-                ("genetic_algorithm", "mutation_rate") => genetic.mutation_rate = f64::read(value)?,
-                ("genetic_algorithm", "maximum_population_age") => {
+                ("genetic-algorithm", "mutation_rate") => genetic.mutation_rate = f64::read(value)?,
+                ("genetic-algorithm", "maximum_population_age") => {
                     genetic.maximum_population_age = usize::read(value)?
                 }
-                ("genetic_algorithm", "fitness_exponent") => {
+                ("genetic-algorithm", "fitness_exponent") => {
                     genetic.fitness = GeneticFitness::Normalized {
                         exponent: f64::read(value)?,
                     }
                 }
-                ("genetic_algorithm", "rank_fitness") => {
+                ("genetic-algorithm", "rank_fitness") => {
                     if bool::read(value)? {
                         genetic.fitness = GeneticFitness::Rank;
                     }
                 }
-                ("genetic_algorithm", "tournament_size") => {
+                ("genetic-algorithm", "tournament_size") => {
                     genetic.selection = GeneticSelection::Tournament {
                         size: usize::read(value)?,
                     }
                 }
-                ("genetic_algorithm", "crossover") => {
+                ("genetic-algorithm", "crossover") => {
                     genetic.crossover = GeneticCrossover::read(value)?
                 }
-                ("genetic_algorithm", "gaussian_mutation_scale") => {
+                ("genetic-algorithm", "gaussian_mutation_scale") => {
                     genetic.mutation = GeneticMutation::Gaussian {
                         relative_scale: f64::read(value)?,
                     }
@@ -222,10 +222,10 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let method = args.text("method")?;
     if !matches!(
         method,
-        "differential_evolution" | "particle_swarm" | "genetic_algorithm"
+        "differential-evolution" | "particle-swarm" | "genetic-algorithm"
     ) {
         return Err(BridgeError::invalid(
-            "method must be differential_evolution, particle_swarm, or genetic_algorithm",
+            "method must be differential-evolution, particle-swarm, or genetic-algorithm",
         ));
     }
     let (mut differential, mut swarm, mut genetic) =
@@ -240,9 +240,9 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .optional("velocity_sampling")
         .map(Value::as_callback)
         .transpose()?;
-    if velocity.is_some() && method != "particle_swarm" {
+    if velocity.is_some() && method != "particle-swarm" {
         return Err(BridgeError::invalid(
-            "velocity_sampling requires particle_swarm",
+            "velocity_sampling requires particle-swarm",
         ));
     }
     let payload = args
@@ -280,7 +280,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let progress = progress.map(|_| &mut observer as &mut PopulationProgressCallback<'_>);
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let native = match method {
-        "differential_evolution" => differential_evolution(
+        "differential-evolution" => differential_evolution(
             &mut scalar,
             &domain,
             initial.as_ref().map(|array| array.view()),
@@ -288,7 +288,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             &differential,
             progress,
         ),
-        "particle_swarm" => particle_swarm_with_velocity_sampling(
+        "particle-swarm" => particle_swarm_with_velocity_sampling(
             &mut scalar,
             &domain,
             initial.as_ref().map(|array| array.view()),
@@ -328,7 +328,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("progress", K::Any, "None"),
             ]
         },
-        "Run native differential_evolution, particle_swarm, or genetic_algorithm with preserved method defaults. Return actual counts, seed provenance, optional populations and variation diagnostics. Velocity sampling receives lower, upper, count, child_seed, payload.",
+        "Run native differential-evolution, particle-swarm, or genetic-algorithm with preserved method defaults. Return actual counts, seed provenance, optional populations and variation diagnostics. Velocity sampling receives lower, upper, count, child_seed, payload.",
         solve,
     );
 }

@@ -14,7 +14,7 @@ class NativeResidualAndModelBehavior(unittest.TestCase):
 
     def test_residual_methods_count_owned_callbacks_and_verify_residual_gradient(self) -> None:
         """Both native residual models solve a linear residual system with exact work counts."""
-        methods: tuple[Literal["gauss_newton", "levenberg_marquardt"], ...] = ("gauss_newton", "levenberg_marquardt")
+        methods: tuple[Literal["gauss-newton", "levenberg-marquardt"], ...] = ("gauss-newton", "levenberg-marquardt")
         for method in methods:
             calls = 0
 
@@ -36,7 +36,7 @@ class NativeResidualAndModelBehavior(unittest.TestCase):
             self.assertEqual(result["counts"]["objective"], calls)
             self.assertEqual(result["history"][0]["jacobian_rank"], 1)
             self.assertIsNotNone(result["gradient_norm"])
-        empty = optimize_least_squares("gauss_newton", lambda point: np.array([point[0]]), [1.0],
+        empty = optimize_least_squares("gauss-newton", lambda point: np.array([point[0]]), [1.0],
             options={"common": {"max_evaluations": 0}})
         self.assertIsNone(empty["objective_value"])
         self.assertIsNone(empty["final_residuals"])
@@ -113,7 +113,7 @@ class NativeResidualAndModelBehavior(unittest.TestCase):
     def test_residual_models_fit_optional_extended_bounds(self) -> None:
         """Both residual solvers use bound stationarity without querying beyond their finite face."""
         bounds = PointBounds([-np.inf], [1.0])
-        methods: tuple[Literal["gauss_newton", "levenberg_marquardt"], ...] = ("gauss_newton", "levenberg_marquardt")
+        methods: tuple[Literal["gauss-newton", "levenberg-marquardt"], ...] = ("gauss-newton", "levenberg-marquardt")
 
         def residuals(point: FloatArray) -> FloatArray:
             """Return a linear residual whose unconstrained optimum lies beyond the upper face."""
@@ -135,10 +135,10 @@ class NativeResidualAndModelBehavior(unittest.TestCase):
             raise sentinel
 
         with self.assertRaises(LookupError) as context:
-            optimize_least_squares("levenberg_marquardt", failed, [1.0])
+            optimize_least_squares("levenberg-marquardt", failed, [1.0])
         self.assertIs(context.exception, sentinel)
         with self.assertRaises(ValueError):
-            optimize_least_squares("levenberg_marquardt", failed, [1.0], options={"acceptance_threshold": 0.25})
+            optimize_least_squares("levenberg-marquardt", failed, [1.0], options={"acceptance_threshold": 0.25})
         with self.assertRaises(TypeError):
             trust_region(lambda point: True, [0.5], DesignBox([0.0], [1.0]))
 

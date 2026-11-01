@@ -53,7 +53,7 @@ fn covariance(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     );
     Ok(super::population::result(
         callbacks.finish(result)?.value(),
-        "covariance_matrix_adaptation",
+        "covariance-matrix-adaptation",
         seed,
     ))
 }
@@ -86,7 +86,7 @@ fn brute(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     );
     Ok(super::population::result(
         callbacks.finish(result)?.value(),
-        "brute_force_sampling",
+        "sampling",
         seed,
     ))
 }
@@ -120,7 +120,7 @@ fn pareto(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     );
     Ok(super::population::result(
         callbacks.finish(result)?.value(),
-        "pareto_search",
+        "pareto-search",
         seed,
     ))
 }

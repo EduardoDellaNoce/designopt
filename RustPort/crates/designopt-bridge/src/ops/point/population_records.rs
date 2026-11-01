@@ -192,7 +192,7 @@ impl ToValue for PopulationDetails {
                 forced_coordinates,
                 accepted,
             } => {
-                details!("differential_evolution"; starting_population, donor_indices, donors, trials, donor_coordinates, forced_coordinates, accepted)
+                details!("differential-evolution"; starting_population, donor_indices, donors, trials, donor_coordinates, forced_coordinates, accepted)
             }
             Self::ParticleSwarm {
                 starting_population,
@@ -202,7 +202,7 @@ impl ToValue for PopulationDetails {
                 personal_best,
                 improved,
             } => {
-                details!("particle_swarm"; starting_population, velocities, starting_personal_best, starting_global_best, personal_best, improved)
+                details!("particle-swarm"; starting_population, velocities, starting_personal_best, starting_global_best, personal_best, improved)
             }
             Self::Genetic {
                 starting_population,
@@ -216,7 +216,7 @@ impl ToValue for PopulationDetails {
                 accepted,
                 ages,
             } => {
-                details!("genetic_algorithm"; starting_population, fitness, parent_indices, offspring, candidates, crossed, mutated, evaluation_is_reused, accepted, ages)
+                details!("genetic-algorithm"; starting_population, fitness, parent_indices, offspring, candidates, crossed, mutated, evaluation_is_reused, accepted, ages)
             }
             Self::CovarianceMatrixAdaptation {
                 free_indices,
@@ -231,7 +231,7 @@ impl ToValue for PopulationDetails {
                 selected_indices,
                 recombination_weights,
             } => {
-                details!("covariance_matrix_adaptation"; free_indices, starting_mean, mean, starting_covariance, covariance,
+                details!("covariance-matrix-adaptation"; free_indices, starting_mean, mean, starting_covariance, covariance,
                     starting_step_size, step_size, covariance_path, step_size_path, selected_indices, recombination_weights)
             }
         }

@@ -332,7 +332,7 @@ Accuracy and stability depend on suitable time spacing.
 ## Local gradient methods and coefficient programs
 
 `optimize_gradient(method, objective, initial_point, bounds, ...)` selects one native local gradient method explicitly.
-Choices are `steepest_descent`, `conjugate_gradient`, `quasi_newton`, and `modified_newton`.
+Choices are `steepest-descent`, `conjugate-gradient`, `quasi-newton`, and `modified-newton`.
 The native direction formulas remain distinct. Shared controls use the `LocalOptions` dictionary.
 The default line search is golden-section refinement. It assumes a locally unimodal line objective.
 `line_search={"kind": "armijo"}` selects sufficient-decrease backtracking with its native defaults.
@@ -370,7 +370,7 @@ A candidate alone does not establish feasibility or optimality.
 ## Scalar population search
 
 `optimize_population(method, objective, bounds, initial=None, seed=0, options=...)` selects a native bounded scalar search.
-Choose `differential_evolution`, `particle_swarm`, or `genetic_algorithm` explicitly.
+Choose `differential-evolution`, `particle-swarm`, or `genetic-algorithm` explicitly.
 Each method preserves its native defaults. Optional initial rows must be finite and box feasible.
 Missing rows use uniform sampling by default. Nested `population` controls permit randomized Latin hypercube sampling instead.
 Native ChaCha8 seeds replay native runs. They do not reproduce NumPy draws or change NumPy's global random state.
@@ -398,7 +398,7 @@ Each progress callback receives copied retained evidence and can stop by returni
 ## Nonlinear constrained optimization
 
 `optimize_constrained(method, objective, constraints, initial_point, bounds, ...)` keeps original-model evidence separate from transformed search.
-Choose `penalty`, `log_barrier`, or `augmented_lagrangian` explicitly.
+Choose `penalty`, `log-barrier`, or `augmented-lagrangian` explicitly.
 The constraint callback returns `ConstraintResiduals(inequality=..., equality=...)`.
 Inequalities satisfy `c <= tolerance`. Equalities satisfy `abs(h) <= tolerance`.
 Supply finite nonnegative tolerance vectors. Their lengths define the exact callback dimensions.

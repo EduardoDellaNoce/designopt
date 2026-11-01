@@ -88,11 +88,11 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let method = args.text("method")?;
     if !matches!(
         method,
-        "differential_evolution"
-            | "particle_swarm"
-            | "genetic_algorithm"
-            | "covariance_matrix_adaptation"
-            | "brute_force_sampling"
+        "differential-evolution"
+            | "particle-swarm"
+            | "genetic-algorithm"
+            | "covariance-matrix-adaptation"
+            | "sampling"
     ) {
         return Err(BridgeError::invalid(
             "unknown native domain population method",
@@ -100,24 +100,24 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     }
     let initial = optional::<Array2<f64>>(args, "initial")?;
     let mean = optional::<Array1<f64>>(args, "initial_mean")?;
-    if (method == "covariance_matrix_adaptation") != mean.is_some() {
+    if (method == "covariance-matrix-adaptation") != mean.is_some() {
         return Err(BridgeError::invalid(
-            "initial_mean is required only for covariance_matrix_adaptation",
+            "initial_mean is required only for covariance-matrix-adaptation",
         ));
     }
-    if method == "covariance_matrix_adaptation" && initial.is_some() {
+    if method == "covariance-matrix-adaptation" && initial.is_some() {
         return Err(BridgeError::invalid(
             "CMA uses initial_mean rather than initial rows",
         ));
     }
-    if method != "genetic_algorithm" && args.optional("operators").is_some() {
+    if method != "genetic-algorithm" && args.optional("operators").is_some() {
         return Err(BridgeError::invalid(
-            "operators require method=genetic_algorithm",
+            "operators require method=genetic-algorithm",
         ));
     }
-    if method != "brute_force_sampling" && args.optional("direct").is_some() {
+    if method != "sampling" && args.optional("direct").is_some() {
         return Err(BridgeError::invalid(
-            "direct controls require method=brute_force_sampling",
+            "direct controls require method=sampling",
         ));
     }
     let objective = args.callback("objective")?;
@@ -145,14 +145,14 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     if let Some(value) = convergence_options {
         value.as_record()?;
     }
-    if convergence_options.is_some() && method == "brute_force_sampling" {
+    if convergence_options.is_some() && method == "sampling" {
         return Err(BridgeError::invalid(
             "direct sampling uses threshold or exhaustion, not convergence_options",
         ));
     }
     if convergence_options.is_some()
         && convergence.is_none()
-        && method == "covariance_matrix_adaptation"
+        && method == "covariance-matrix-adaptation"
     {
         return Err(BridgeError::invalid(
             "CMA default convergence uses point_tolerance and objective_tolerance",
@@ -162,9 +162,9 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .optional("velocity_sampling")
         .map(Value::as_callback)
         .transpose()?;
-    if velocity.is_some() && method != "particle_swarm" {
+    if velocity.is_some() && method != "particle-swarm" {
         return Err(BridgeError::invalid(
-            "velocity_sampling requires particle_swarm",
+            "velocity_sampling requires particle-swarm",
         ));
     }
     let velocity_payload = args
@@ -190,7 +190,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let extension = optional::<DirectSamplingOptions>(args, "direct")?.unwrap_or_default();
     let scalar_method = matches!(
         method,
-        "differential_evolution" | "particle_swarm" | "genetic_algorithm"
+        "differential-evolution" | "particle-swarm" | "genetic-algorithm"
     );
     let (mut differential, mut swarm, mut genetic) = super::population::scalar_options(
         method,
@@ -206,12 +206,12 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         swarm.population.convergence_tolerance = tolerance;
         genetic.population.convergence_tolerance = tolerance;
     }
-    let covariance = if method == "covariance_matrix_adaptation" {
+    let covariance = if method == "covariance-matrix-adaptation" {
         options::<CovarianceMatrixAdaptationOptions>(args)?
     } else {
         CovarianceMatrixAdaptationOptions::default()
     };
-    let brute = if method == "brute_force_sampling" {
+    let brute = if method == "sampling" {
         options::<BruteForceOptions>(args)?
     } else {
         BruteForceOptions::default()
@@ -356,7 +356,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let seed = optional(args, "seed")?.unwrap_or(0);
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let result = match method {
-        "differential_evolution" => differential_evolution_with_callbacks(
+        "differential-evolution" => differential_evolution_with_callbacks(
             &mut problem,
             initial.as_ref().map(|array| array.view()),
             &mut rng,
@@ -365,7 +365,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             &mut hooks,
             progress,
         ),
-        "particle_swarm" => particle_swarm_with_callbacks(
+        "particle-swarm" => particle_swarm_with_callbacks(
             &mut problem,
             initial.as_ref().map(|array| array.view()),
             &mut rng,
@@ -374,7 +374,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             &mut hooks,
             progress,
         ),
-        "genetic_algorithm" => genetic_algorithm_with_callbacks(
+        "genetic-algorithm" => genetic_algorithm_with_callbacks(
             &mut problem,
             initial.as_ref().map(|array| array.view()),
             &mut rng,
@@ -384,7 +384,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             &mut genetic_operators,
             progress,
         ),
-        "covariance_matrix_adaptation" => covariance_matrix_adaptation_with_callbacks(
+        "covariance-matrix-adaptation" => covariance_matrix_adaptation_with_callbacks(
             &mut problem,
             mean.as_ref().expect("validated mean").view(),
             &mut rng,
@@ -503,7 +503,7 @@ fn pareto(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     );
     Ok(super::population::result(
         callbacks.finish(result)?.value(),
-        "pareto_search",
+        "pareto-search",
         seed,
     ))
 }

@@ -49,16 +49,16 @@ fn named_counts_preserve_measured_work_and_unavailable_analytic_providers() {
 #[test]
 fn constrained_controls_follow_the_selected_native_method() {
     for (method, control, supported) in [
-        ("sequential_linear_programming", "linear_solver", true),
-        ("sequential_linear_programming", "hessian", false),
-        ("sequential_quadratic_programming", "line_search", true),
-        ("sequential_quadratic_programming", "move_limits", false),
+        ("slp", "linear_solver", true),
+        ("slp", "hessian", false),
+        ("sqp", "line_search", true),
+        ("sqp", "move_limits", false),
         ("penalty", "penalty_update", true),
-        ("augmented_lagrangian", "penalty_update", false),
-        ("feasible_start", "inner_optimizer", true),
-        ("feasible_start", "gradient", false),
-        ("moving_asymptotes", "mma_solver", true),
-        ("moving_asymptotes", "jacobian", true),
+        ("augmented-lagrangian", "penalty_update", false),
+        ("feasible-start", "inner_optimizer", true),
+        ("feasible-start", "gradient", false),
+        ("mma", "mma_solver", true),
+        ("mma", "jacobian", true),
         ("penalty", "hessian_model", false),
     ] {
         assert_eq!(

@@ -446,29 +446,27 @@ pub struct ConstrainedCallbacks<'a> {
 
 impl ConstrainedCallbacks<'_> {
     /// Report whether a named control is used by a constrained method, or None for an unknown control.
-    /// Method names are `penalty`, `log_barrier`, `inverse_barrier`, `augmented_lagrangian`,
-    /// `feasible_start`, `sequential_linear_programming`, `sequential_quadratic_programming`, and `moving_asymptotes`.
+    /// Method names are `penalty`, `log-barrier`, `inverse-barrier`, `augmented-lagrangian`,
+    /// `feasible-start`, `slp`, `sqp`, and `mma`.
     /// Callers select the method separately and ignore absent controls before querying this rule.
     /// This query performs no model work and leaves host type checks and error types to each adapter.
     pub fn supports_control(method: &str, control: &str) -> Option<bool> {
         Some(match control {
             "gradient" | "jacobian" | "convergence" | "convergence_tolerance" => {
-                method != "feasible_start"
+                method != "feasible-start"
             }
-            "hessian" | "hessian_model" | "quadratic_solver" | "line_search" => {
-                method == "sequential_quadratic_programming"
-            }
-            "linear_solver" | "move_limits" => method == "sequential_linear_programming",
+            "hessian" | "hessian_model" | "quadratic_solver" | "line_search" => method == "sqp",
+            "linear_solver" | "move_limits" => method == "slp",
             "inner_optimizer" => matches!(
                 method,
                 "penalty"
-                    | "log_barrier"
-                    | "inverse_barrier"
-                    | "augmented_lagrangian"
-                    | "feasible_start"
+                    | "log-barrier"
+                    | "inverse-barrier"
+                    | "augmented-lagrangian"
+                    | "feasible-start"
             ),
-            "penalty_update" => matches!(method, "penalty" | "log_barrier" | "inverse_barrier"),
-            "mma_solver" => method == "moving_asymptotes",
+            "penalty_update" => matches!(method, "penalty" | "log-barrier" | "inverse-barrier"),
+            "mma_solver" => method == "mma",
             _ => return None,
         })
     }

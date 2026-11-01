@@ -30,7 +30,7 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
             self.assertTrue(np.isposinf(bounds.upper[-1]))
             return start, False
 
-        result = optimize_constrained("moving_asymptotes", lambda x: float((x[0] - 0.3) ** 2),
+        result = optimize_constrained("mma", lambda x: float((x[0] - 0.3) ** 2),
             lambda x: ConstraintResiduals([x[0] - 0.9]), [0.8], DesignBox([0.0], [1.0]),
             inequality_tolerances=[1e-6], callbacks={"mma_solver": fail})
         self.assertEqual(result["status"], "numerical_error")
@@ -43,7 +43,7 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
 
     def test_frozen_barrier_waits_for_the_gap_and_uses_the_selected_transform(self) -> None:
         """An unchanged endpoint needs 21 halved barrier factors, with actual transformed values."""
-        barrier_cases: tuple[tuple[ConstrainedMethod, float], ...] = (("log_barrier", 0.4), ("inverse_barrier", 1.4))
+        barrier_cases: tuple[tuple[ConstrainedMethod, float], ...] = (("log-barrier", 0.4), ("inverse-barrier", 1.4))
         for method, first in barrier_cases:
             merits: list[float] = []
 
@@ -105,7 +105,7 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
             self.assertAlmostEqual(value, float((point[0] - 1.0) ** 2))
             return np.array([[2.0]])
 
-        result = optimize_constrained("sequential_quadratic_programming", scalar, residuals,
+        result = optimize_constrained("sqp", scalar, residuals,
             [0.0], DesignBox([-2.0], [2.0]), inequality_tolerances=[1e-6],
             callbacks={"gradient": gradient, "jacobian": jacobian,
                 "hessian": hessian, "hessian_model": "objective"})
@@ -135,14 +135,14 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
             return solve_quadratic_program(program, point, options=options)
 
         methods: tuple[tuple[ConstrainedMethod, ConstrainedCallbacks], ...] = (
-            ("sequential_linear_programming", {"linear_solver": linear}),
-            ("sequential_quadratic_programming", {"quadratic_solver": quadratic}),
+            ("slp", {"linear_solver": linear}),
+            ("sqp", {"quadratic_solver": quadratic}),
         )
         for method, callbacks in methods:
             result = optimize_constrained(method, lambda point: float((point[0] - 1.0) ** 2),
                 lambda point: ConstraintResiduals([point[0] - 0.5]), [0.0],
                 DesignBox([-2.0], [2.0]), inequality_tolerances=[1e-6],
-                options={"simplex_options": {"retain_history": True}} if method == "sequential_linear_programming" else {"quadratic_program_options": {"retain_history": True}}, callbacks=callbacks)
+                options={"simplex_options": {"retain_history": True}} if method == "slp" else {"quadratic_program_options": {"retain_history": True}}, callbacks=callbacks)
             self.assertTrue(result["success"], result["message"])
             np.testing.assert_allclose(result["point"], [0.5], atol=2e-6)
         self.assertGreater(linear_calls, 0)
@@ -194,7 +194,7 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
             raise sentinel
 
         with self.assertRaises(LookupError) as context:
-            optimize_constrained("sequential_linear_programming", lambda point: float(point[0] ** 2),
+            optimize_constrained("slp", lambda point: float(point[0] ** 2),
                 lambda point: ConstraintResiduals([point[0] - 0.5]), [0.25],
                 DesignBox([0.0], [1.0]), inequality_tolerances=[0.0], callbacks={"gradient": failed})
         self.assertIs(context.exception, sentinel)
@@ -285,7 +285,7 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
             self.assertEqual(tolerance, 3e-4)
             return True
 
-        result = optimize_constrained("sequential_linear_programming", lambda point: float((point[0] - 1.0) ** 2),
+        result = optimize_constrained("slp", lambda point: float((point[0] - 1.0) ** 2),
             lambda point: ConstraintResiduals([point[0] - 0.5]), [0.0], DesignBox([-2.0], [2.0]),
             inequality_tolerances=[0.0], callbacks={"move_limits": moves,
                 "convergence": convergence, "convergence_tolerance": 3e-4})

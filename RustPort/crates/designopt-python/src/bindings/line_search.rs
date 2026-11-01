@@ -57,7 +57,7 @@ fn golden_section_search<'py>(
     bounds: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let LineSearchOptions::GoldenSection(settings) =
-        standalone_options(py, options, "golden_section")?
+        standalone_options(py, options, "golden-section")?
     else {
         unreachable!("selected golden-section policy")
     };

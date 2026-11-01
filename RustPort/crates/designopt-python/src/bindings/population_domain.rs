@@ -370,8 +370,8 @@ fn result_to_python<'py>(
 
 /// Run a native population method with explicit physical constraints and integer-domain policies.
 ///
-/// Method selects differential_evolution, particle_swarm, genetic_algorithm,
-/// covariance_matrix_adaptation, or brute_force_sampling. Initial contains owned
+/// Method selects differential-evolution, particle-swarm, genetic-algorithm,
+/// covariance-matrix-adaptation, or sampling. Initial contains owned
 /// rows; CMA instead requires initial_mean. Constraints returns ConstraintResiduals
 /// and requires matching tolerance vectors. Integer indices are zero-based.
 /// Native code projects proposals before objective and residual callbacks.
@@ -412,32 +412,32 @@ fn optimize_population_domain<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     if !matches!(
         method,
-        "differential_evolution"
-            | "particle_swarm"
-            | "genetic_algorithm"
-            | "covariance_matrix_adaptation"
-            | "brute_force_sampling"
+        "differential-evolution"
+            | "particle-swarm"
+            | "genetic-algorithm"
+            | "covariance-matrix-adaptation"
+            | "sampling"
     ) {
         return Err(PyValueError::new_err(
             "unknown native domain population method",
         ));
     }
-    if (method == "covariance_matrix_adaptation") != initial_mean.is_some() {
+    if (method == "covariance-matrix-adaptation") != initial_mean.is_some() {
         return Err(PyValueError::new_err(
-            "initial_mean is required only for covariance_matrix_adaptation",
+            "initial_mean is required only for covariance-matrix-adaptation",
         ));
     }
-    if method == "covariance_matrix_adaptation" && initial.is_some() {
+    if method == "covariance-matrix-adaptation" && initial.is_some() {
         return Err(PyValueError::new_err(
             "CMA uses initial_mean rather than initial rows",
         ));
     }
-    if method != "genetic_algorithm" && operators.is_some() {
+    if method != "genetic-algorithm" && operators.is_some() {
         return Err(PyValueError::new_err(
-            "operators require method=genetic_algorithm",
+            "operators require method=genetic-algorithm",
         ));
     }
-    if method != "brute_force_sampling" && direct.is_some() {
+    if method != "sampling" && direct.is_some() {
         return Err(PyValueError::new_err(
             "direct controls require method=brute-force-sampling",
         ));
@@ -452,14 +452,14 @@ fn optimize_population_domain<'py>(
         velocity_sampling.as_ref(),
         velocity_sampling_options,
     )?;
-    if convergence_options.is_some() && method == "brute_force_sampling" {
+    if convergence_options.is_some() && method == "sampling" {
         return Err(PyValueError::new_err(
             "direct sampling uses threshold or exhaustion, not convergence_options",
         ));
     }
     if convergence_options.is_some()
         && convergence.is_none()
-        && method == "covariance_matrix_adaptation"
+        && method == "covariance-matrix-adaptation"
     {
         return Err(PyValueError::new_err(
             "CMA default convergence uses point_tolerance and objective_tolerance",
@@ -510,7 +510,7 @@ fn optimize_population_domain<'py>(
         method,
         if matches!(
             method,
-            "differential_evolution" | "particle_swarm" | "genetic_algorithm"
+            "differential-evolution" | "particle-swarm" | "genetic-algorithm"
         ) {
             options
         } else {
@@ -524,7 +524,7 @@ fn optimize_population_domain<'py>(
     }
     let covariance = super::population_extra::covariance_options(
         py,
-        if method == "covariance_matrix_adaptation" {
+        if method == "covariance-matrix-adaptation" {
             options
         } else {
             None
@@ -532,11 +532,7 @@ fn optimize_population_domain<'py>(
     )?;
     let brute = super::population_extra::brute_options(
         py,
-        if method == "brute_force_sampling" {
-            options
-        } else {
-            None
-        },
+        if method == "sampling" { options } else { None },
     )?;
     let errors = RefCell::new(None);
     let mut scalar = |point: ArrayView1<'_, f64>| {
@@ -792,7 +788,7 @@ fn optimize_population_domain<'py>(
     let initial = initial.as_ref().map(|array| array.as_array());
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let result = match method {
-        "differential_evolution" => differential_evolution_with_callbacks(
+        "differential-evolution" => differential_evolution_with_callbacks(
             &mut problem,
             initial,
             &mut rng,
@@ -801,7 +797,7 @@ fn optimize_population_domain<'py>(
             &mut callbacks,
             progress,
         ),
-        "particle_swarm" => particle_swarm_with_callbacks(
+        "particle-swarm" => particle_swarm_with_callbacks(
             &mut problem,
             initial,
             &mut rng,
@@ -810,7 +806,7 @@ fn optimize_population_domain<'py>(
             &mut callbacks,
             progress,
         ),
-        "genetic_algorithm" => genetic_algorithm_with_callbacks(
+        "genetic-algorithm" => genetic_algorithm_with_callbacks(
             &mut problem,
             initial,
             &mut rng,
@@ -820,7 +816,7 @@ fn optimize_population_domain<'py>(
             &mut genetic_operators,
             progress,
         ),
-        "covariance_matrix_adaptation" => covariance_matrix_adaptation_with_callbacks(
+        "covariance-matrix-adaptation" => covariance_matrix_adaptation_with_callbacks(
             &mut problem,
             initial_mean
                 .as_ref()
@@ -1117,7 +1113,7 @@ fn pareto_search_domain<'py>(
     }
     let result = result.map_err(native_error)?;
     let item = PyDict::new(py);
-    item.set_item("method", "pareto_search")?;
+    item.set_item("method", "pareto-search")?;
     item.set_item("seed", seed)?;
     item.set_item("random_algorithm", "ChaCha8Rng (rand_chacha 0.9)")?;
     item.set_item("archive", pareto_candidates_to_python(py, &result.archive)?)?;

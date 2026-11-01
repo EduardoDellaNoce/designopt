@@ -74,7 +74,7 @@ class NativeLineSearchBehavior(unittest.TestCase):
             finally:
                 closed.append(True)
 
-        result = optimize_gradient("steepest_descent", scalar, [0.9], DesignBox([0.0], [1.0]),
+        result = optimize_gradient("steepest-descent", scalar, [0.9], DesignBox([0.0], [1.0]),
             gradient=gradient, line_search=search, options={"max_iterations": 1, "normalize_direction": False})
         self.assertEqual(result["counts"]["objective"], calls)
         self.assertEqual(closed, [True])
@@ -97,7 +97,7 @@ class NativeLineSearchBehavior(unittest.TestCase):
             raise sentinel
 
         with self.assertRaises(LookupError) as context:
-            optimize_gradient("steepest_descent", lambda point: float(point[0] ** 2), [0.5],
+            optimize_gradient("steepest-descent", lambda point: float(point[0] ** 2), [0.5],
                 DesignBox([0.0], [1.0]), line_search=failed)
         self.assertIs(context.exception, sentinel)
 
@@ -107,7 +107,7 @@ class NativeLineSearchBehavior(unittest.TestCase):
             return {"step_size": 0.0, "converged": False}
 
         with self.assertRaisesRegex(ValueError, "box-feasible"):
-            optimize_gradient("steepest_descent", lambda point: float(point[0] ** 2), [0.5],
+            optimize_gradient("steepest-descent", lambda point: float(point[0] ** 2), [0.5],
                 DesignBox([0.0], [1.0]), line_search=outside)
         with self.assertRaises(TypeError):
             golden_section_search(lambda point: True, [0.0], [1.0], 1.0)
@@ -126,7 +126,7 @@ class NativeLineSearchBehavior(unittest.TestCase):
                 "point": endpoint, "objective_value": None, "working_interval": (0.0, maximum_step),
             }]}
 
-        result = optimize_gradient("steepest_descent", lambda point: float((point[0] - 0.25) ** 2),
+        result = optimize_gradient("steepest-descent", lambda point: float((point[0] - 0.25) ** 2),
             [0.9], DesignBox([0.0], [1.0]), gradient=lambda point: np.array([2.0 * (point[0] - 0.25)]),
             line_search=search, options={"max_iterations": 1, "normalize_direction": False})
         line = result["history"][0]["line_search"]
@@ -146,7 +146,7 @@ class NativeLineSearchBehavior(unittest.TestCase):
             return {"step_size": 0.25, "converged": False, "n_trials": 1}
 
         with self.assertRaisesRegex(ValueError, "n_trials.*actual"):
-            optimize_gradient("steepest_descent", lambda point: float(point[0] ** 2), [0.5],
+            optimize_gradient("steepest-descent", lambda point: float(point[0] ** 2), [0.5],
                 DesignBox([0.0], [1.0]), line_search=incorrect_count)
 
 

@@ -239,7 +239,7 @@ This is a typing correction for existing native behavior. It changes no numerica
 
 ```python
 class LocalGoldenSectionOptions(GoldenSectionOptions, total=False):
-    kind: Literal['golden_section']
+    kind: Literal['golden-section']
 
 class LocalBacktrackingOptions(BacktrackingOptions):
     kind: Literal['armijo']
@@ -337,7 +337,7 @@ Preserve selected-term evidence, missing interpolation values, custom phases, wo
 
 ## Constrained methods and feasible-start recovery
 
-Existing `optimize_constrained` adds method literals `sequential_linear_programming`, `sequential_quadratic_programming`, and `moving_asymptotes`.
+Existing `optimize_constrained` adds method literals `slp`, `sqp`, and `mma`.
 Current signatures use point bounds and optional qualified feasibility.
 Sequential methods default to 100 outer iterations. Moving asymptotes defaults to 1,000.
 Penalty, barrier, and augmented-Lagrangian methods retain their explicit transformation controls.
@@ -577,7 +577,7 @@ class ParetoIteration(TypedDict):
     elapsed_seconds: float
 
 class ParetoResult(TypedDict):
-    method: Literal['pareto_search']
+    method: Literal['pareto-search']
     seed: int
     random_algorithm: str
     pareto_designs: FloatArray
@@ -616,8 +616,8 @@ Only free coordinates enter its normalized covariance model. Fixed coordinates r
 Mirroring preserves the default repair policy. Clipping can accumulate offspring at a face.
 Small sampling scale and offspring spread certify distribution contraction only.
 CMA diagnostics already use the existing `CovarianceMatrixAdaptationDetails` contract.
-Its result method literal is `covariance_matrix_adaptation`.
-Direct sampling reports `brute_force_sampling`. Explicit rows stay subject to the hard evaluation cap.
+Its result method literal is `covariance-matrix-adaptation`.
+Direct sampling reports `sampling`. Explicit rows stay subject to the hard evaluation cap.
 Sample exhaustion is unsuccessful completion. A finite threshold hit can report success without an optimality claim.
 Pareto callbacks return at least two minimized objective values with fixed width.
 Native nondominance ranks and crowding distances select survivors.
@@ -633,7 +633,7 @@ These APIs retain physical residual evidence and integer projection choices.
 They preserve all five native scalar methods and native constrained Pareto search.
 
 ```python
-ScalarDomainMethod: TypeAlias = Literal['differential_evolution', 'particle_swarm', 'genetic_algorithm', 'covariance_matrix_adaptation', 'brute_force_sampling']
+ScalarDomainMethod: TypeAlias = Literal['differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling']
 
 DomainPopulationOptions: TypeAlias = DifferentialEvolutionOptions | ParticleSwarmOptions | GeneticAlgorithmOptions | CovarianceMatrixAdaptationOptions | BruteForceOptions
 
@@ -1102,7 +1102,7 @@ class LeastSquaresIteration(TypedDict):
     descent_fallback: bool
 
 class LeastSquaresResult(TypedDict):
-    method: Literal['gauss_newton', 'levenberg_marquardt']
+    method: Literal['gauss-newton', 'levenberg-marquardt']
     point: FloatArray
     final_residuals: FloatArray | None
     objective_value: float | None
@@ -1199,7 +1199,7 @@ class NelderMeadResult(TypedDict):
     solver_status: OptimizationStatus
     final_constraints: ConstraintResiduals | None
 
-def optimize_least_squares(method: Literal['gauss_newton', 'levenberg_marquardt'], residuals: Callable[[FloatArray], ArrayLike], initial_point: ArrayLike, *, bounds: PointBounds | DesignBox | None=None, options: GaussNewtonOptions | LevenbergMarquardtOptions | None=None, jacobian: Callable[[FloatArray], ArrayLike] | None=None, progress: Callable[[LeastSquaresIteration], bool] | None=None) -> LeastSquaresResult:
+def optimize_least_squares(method: Literal['gauss-newton', 'levenberg-marquardt'], residuals: Callable[[FloatArray], ArrayLike], initial_point: ArrayLike, *, bounds: PointBounds | DesignBox | None=None, options: GaussNewtonOptions | LevenbergMarquardtOptions | None=None, jacobian: Callable[[FloatArray], ArrayLike] | None=None, progress: Callable[[LeastSquaresIteration], bool] | None=None) -> LeastSquaresResult:
     ...
 
 def trust_region(objective: Callable[[FloatArray], float], initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, options: TrustRegionOptions | None=None, gradient: ScalarDerivativeProvider | None=None, hessian: ScalarDerivativeProvider | None=None, progress: Callable[[TrustRegionIteration], bool] | None=None) -> TrustRegionResult:

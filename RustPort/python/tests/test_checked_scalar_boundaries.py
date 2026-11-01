@@ -28,8 +28,8 @@ class CheckedScalarBoundaryBehavior(unittest.TestCase):
         actions: list[tuple[str, Callable[[Objective], PointOptimizationResult | PatternSearchResult | GradientOptimizationResult | PopulationResult | ConstrainedOptimizationResult]]] = [
             ("limited-memory", lambda scalar: limited_memory_bfgs(scalar, [0.5], bounds)),
             ("pattern", lambda scalar: pattern_search(scalar, [0.5], bounds)),
-            ("gradient", lambda scalar: optimize_gradient("steepest_descent", scalar, [0.5], bounds)),
-            ("population", lambda scalar: optimize_population("particle_swarm", scalar, bounds)),
+            ("gradient", lambda scalar: optimize_gradient("steepest-descent", scalar, [0.5], bounds)),
+            ("population", lambda scalar: optimize_population("particle-swarm", scalar, bounds)),
             ("constrained", lambda scalar: optimize_constrained("penalty", scalar,
                 lambda point: ConstraintResiduals([-1.0]), [0.5], bounds, inequality_tolerances=[0.0])),
         ]

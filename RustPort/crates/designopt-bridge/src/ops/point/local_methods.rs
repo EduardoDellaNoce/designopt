@@ -136,8 +136,8 @@ value_name!(CgStopReason, NelderMeadOperation);
 
 option_record!(LeastSquaresOptions, "LeastSquaresOptions" { max_iterations, max_evaluations,
     gradient_tolerance, step_tolerance, jacobian_step, rank_tolerance, retain_history, history_stride, history_limit });
-option_record!(GaussNewtonOptions, "gauss_newton" { common, max_backtracks, sufficient_decrease_fraction, step_contraction_factor });
-option_record!(LevenbergMarquardtOptions, "levenberg_marquardt" { common, initial_damping,
+option_record!(GaussNewtonOptions, "gauss-newton" { common, max_backtracks, sufficient_decrease_fraction, step_contraction_factor });
+option_record!(LevenbergMarquardtOptions, "levenberg-marquardt" { common, initial_damping,
     minimum_damping, maximum_damping, damping_increase, damping_decrease, acceptance_threshold });
 option_record!(TrustRegionOptions, "TrustRegionOptions" { max_iterations, max_evaluations,
     gradient_tolerance, gradient_step, hessian_step, typical_x, initial_radius, maximum_radius,
@@ -151,9 +151,9 @@ option_record!(NelderMeadOptions, "NelderMeadOptions" { max_iterations, max_eval
 /// Optional Jacobians are residual-by-variable matrices. Return stationarity, counts, and history.
 fn least(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let method = args.text("method")?;
-    if !matches!(method, "gauss_newton" | "levenberg_marquardt") {
+    if !matches!(method, "gauss-newton" | "levenberg-marquardt") {
         return Err(BridgeError::invalid(
-            "method must be gauss_newton or levenberg_marquardt",
+            "method must be gauss-newton or levenberg-marquardt",
         ));
     }
     let domain = args.optional("bounds").map(bounds).transpose()?;
@@ -183,7 +183,7 @@ fn least(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     };
     let derivative = jacobian.map(|_| &mut derivative as &mut dyn Jacobian);
     let observer = progress.map(|_| &mut observer as &mut LeastSquaresProgressCallback<'_>);
-    let result = if method == "gauss_newton" {
+    let result = if method == "gauss-newton" {
         gauss_newton(
             &mut residual,
             initial.view(),
@@ -334,7 +334,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("progress", K::Any, "None"),
             ]
         },
-        "Minimize half the squared finite residual norm. Select gauss_newton or levenberg_marquardt. Only verified projected J.T*r stationarity gives success. Return counts and optional diagnostics.",
+        "Minimize half the squared finite residual norm. Select gauss-newton or levenberg-marquardt. Only verified projected J.T*r stationarity gives success. Return counts and optional diagnostics.",
         least,
     );
     add(

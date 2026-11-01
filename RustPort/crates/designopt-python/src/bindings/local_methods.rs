@@ -19,7 +19,7 @@ use std::cell::RefCell;
 
 /// Minimize half the squared norm of a finite residual vector with a native residual model.
 ///
-/// Method selects gauss_newton or levenberg_marquardt. Residuals receives owned
+/// Method selects gauss-newton or levenberg-marquardt. Residuals receives owned
 /// finite points and returns a fixed nonempty finite vector. Optional Jacobian
 /// returns finite residual-by-variable derivatives. Omission uses bounded three-point differences.
 /// Optional bounds accept PointBounds or DesignBox. Omission permits any finite design.
@@ -44,9 +44,9 @@ fn optimize_least_squares<'py>(
     progress: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let bounds = bounds.map(super::extract_point_bounds).transpose()?;
-    if !matches!(method, "gauss_newton" | "levenberg_marquardt") {
+    if !matches!(method, "gauss-newton" | "levenberg-marquardt") {
         return Err(PyValueError::new_err(
-            "method must be gauss_newton or levenberg_marquardt",
+            "method must be gauss-newton or levenberg-marquardt",
         ));
     }
     let mut gauss = GaussNewtonOptions::default();
@@ -60,31 +60,31 @@ fn optimize_least_squares<'py>(
                     gauss.common = common.clone();
                     levenberg.common = common;
                 }
-                ("gauss_newton", "max_backtracks") => {
+                ("gauss-newton", "max_backtracks") => {
                     gauss.max_backtracks = super::scalars::checked_extract(&value)?
                 }
-                ("gauss_newton", "sufficient_decrease_fraction") => {
+                ("gauss-newton", "sufficient_decrease_fraction") => {
                     gauss.sufficient_decrease_fraction = super::scalars::checked_extract(&value)?
                 }
-                ("gauss_newton", "step_contraction_factor") => {
+                ("gauss-newton", "step_contraction_factor") => {
                     gauss.step_contraction_factor = super::scalars::checked_extract(&value)?
                 }
-                ("levenberg_marquardt", "initial_damping") => {
+                ("levenberg-marquardt", "initial_damping") => {
                     levenberg.initial_damping = super::scalars::checked_extract(&value)?
                 }
-                ("levenberg_marquardt", "minimum_damping") => {
+                ("levenberg-marquardt", "minimum_damping") => {
                     levenberg.minimum_damping = super::scalars::checked_extract(&value)?
                 }
-                ("levenberg_marquardt", "maximum_damping") => {
+                ("levenberg-marquardt", "maximum_damping") => {
                     levenberg.maximum_damping = super::scalars::checked_extract(&value)?
                 }
-                ("levenberg_marquardt", "damping_increase") => {
+                ("levenberg-marquardt", "damping_increase") => {
                     levenberg.damping_increase = super::scalars::checked_extract(&value)?
                 }
-                ("levenberg_marquardt", "damping_decrease") => {
+                ("levenberg-marquardt", "damping_decrease") => {
                     levenberg.damping_decrease = super::scalars::checked_extract(&value)?
                 }
-                ("levenberg_marquardt", "acceptance_threshold") => {
+                ("levenberg-marquardt", "acceptance_threshold") => {
                     levenberg.acceptance_threshold = super::scalars::checked_extract(&value)?
                 }
                 _ => {
@@ -153,7 +153,7 @@ fn optimize_least_squares<'py>(
     } else {
         None
     };
-    let result = if method == "gauss_newton" {
+    let result = if method == "gauss-newton" {
         gauss_newton(
             &mut residual,
             initial_point.as_array(),

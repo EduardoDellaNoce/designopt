@@ -28,9 +28,9 @@ pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearc
         .get_item("kind")?
         .map(|value| value.extract())
         .transpose()?
-        .unwrap_or_else(|| "golden_section".into());
+        .unwrap_or_else(|| "golden-section".into());
     match kind.as_str() {
-        "golden_section" => {
+        "golden-section" => {
             let mut options = GoldenSectionOptions::default();
             for (key, value) in dictionary {
                 let name: String = key.extract()?;
@@ -97,7 +97,7 @@ pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearc
             Ok(LineSearchOptions::Armijo(options))
         }
         _ => Err(PyValueError::new_err(
-            "line_search.kind must be golden_section or armijo",
+            "line_search.kind must be golden-section or armijo",
         )),
     }
 }
@@ -274,10 +274,10 @@ pub(super) fn result_to_python<'py>(
     item.set_item(
         "method",
         match result.method {
-            GradientMethod::SteepestDescent => "steepest_descent",
-            GradientMethod::ConjugateGradient => "conjugate_gradient",
-            GradientMethod::QuasiNewton => "quasi_newton",
-            GradientMethod::ModifiedNewton => "modified_newton",
+            GradientMethod::SteepestDescent => "steepest-descent",
+            GradientMethod::ConjugateGradient => "conjugate-gradient",
+            GradientMethod::QuasiNewton => "quasi-newton",
+            GradientMethod::ModifiedNewton => "modified-newton",
         },
     )?;
     item.set_item("point", result.point.into_pyarray(py))?;
@@ -303,8 +303,8 @@ pub(super) fn result_to_python<'py>(
 
 /// Run one explicitly selected native local gradient method inside PointBounds or DesignBox.
 ///
-/// Method selects steepest_descent, conjugate_gradient, quasi_newton, or
-/// modified_newton. Scalar, gradient, and optional Hessian callbacks receive owned
+/// Method selects steepest-descent, conjugate-gradient, quasi-newton, or
+/// modified-newton. Scalar, gradient, and optional Hessian callbacks receive owned
 /// points. Derivatives return finite matching arrays directly, or generators
 /// yielding bounded points and receiving actual counted scalar observations.
 /// The generator returns its derivative array. Conjugacy receives owned current
@@ -339,10 +339,10 @@ fn optimize_gradient<'py>(
     line_search: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let selected = match method {
-        "steepest_descent" => GradientMethod::SteepestDescent,
-        "conjugate_gradient" => GradientMethod::ConjugateGradient,
-        "quasi_newton" => GradientMethod::QuasiNewton,
-        "modified_newton" => GradientMethod::ModifiedNewton,
+        "steepest-descent" => GradientMethod::SteepestDescent,
+        "conjugate-gradient" => GradientMethod::ConjugateGradient,
+        "quasi-newton" => GradientMethod::QuasiNewton,
+        "modified-newton" => GradientMethod::ModifiedNewton,
         _ => {
             return Err(PyValueError::new_err(
                 "unknown native local gradient method",
@@ -351,12 +351,12 @@ fn optimize_gradient<'py>(
     };
     if hessian.is_some() && selected != GradientMethod::ModifiedNewton {
         return Err(PyValueError::new_err(
-            "hessian requires method=modified_newton",
+            "hessian requires method=modified-newton",
         ));
     }
     if conjugacy_coefficient.is_some() && selected != GradientMethod::ConjugateGradient {
         return Err(PyValueError::new_err(
-            "conjugacy_coefficient requires method=conjugate_gradient",
+            "conjugacy_coefficient requires method=conjugate-gradient",
         ));
     }
     let settings = local_options(options)?;

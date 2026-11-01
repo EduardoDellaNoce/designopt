@@ -619,7 +619,7 @@ class GradientIteration(TypedDict):
     effective_coefficient: float | None
     hessian_shift: float | None
 
-GradientMethod: TypeAlias = Literal['steepest_descent', 'conjugate_gradient', 'quasi_newton', 'modified_newton']
+GradientMethod: TypeAlias = Literal['steepest-descent', 'conjugate-gradient', 'quasi-newton', 'modified-newton']
 
 class GradientOptimizationResult(TypedDict):
     """Return an explicitly selected direction method and independent projected stationarity evidence."""
@@ -746,7 +746,7 @@ class ConstrainedOptimizationResult(TypedDict):
     mma_subproblem_failure: MmaSubproblemResult | None
     budget_exhausted: bool
 
-ConstrainedMethod: TypeAlias = Literal['penalty', 'log_barrier', 'inverse_barrier', 'augmented_lagrangian', 'sequential_linear_programming', 'sequential_quadratic_programming', 'moving_asymptotes']
+ConstrainedMethod: TypeAlias = Literal['penalty', 'log-barrier', 'inverse-barrier', 'augmented-lagrangian', 'slp', 'sqp', 'mma']
 ConstraintCallback: TypeAlias = Callable[[FloatArray], 'ConstraintResiduals']
 ConstrainedProgress: TypeAlias = Callable[[ConstrainedIteration], bool]
 
@@ -811,7 +811,7 @@ class ScalarPopulation(TypedDict):
 
 class DifferentialEvolutionDetails(TypedDict):
     """Retain mutation sources, feasible donors, crossover choices, and strict replacements."""
-    kind: Literal['differential_evolution']
+    kind: Literal['differential-evolution']
     starting_population: FloatArray
     donor_indices: list[list[int]]
     donors: FloatArray
@@ -822,7 +822,7 @@ class DifferentialEvolutionDetails(TypedDict):
 
 class ParticleSwarmDetails(TypedDict):
     """Retain physical movement and personal/global memories before and after a generation."""
-    kind: Literal['particle_swarm']
+    kind: Literal['particle-swarm']
     starting_population: FloatArray
     velocities: FloatArray
     starting_personal_best: FloatArray
@@ -832,7 +832,7 @@ class ParticleSwarmDetails(TypedDict):
 
 class GeneticDetails(TypedDict):
     """Retain the distinct parent-selection, crossover, mutation, and survival stages."""
-    kind: Literal['genetic_algorithm']
+    kind: Literal['genetic-algorithm']
     starting_population: FloatArray
     fitness: list[float]
     parent_indices: list[list[int]]
@@ -844,11 +844,11 @@ class GeneticDetails(TypedDict):
     ages: list[int]
     evaluation_is_reused: list[bool]
 
-PopulationMethod: TypeAlias = Literal['differential_evolution', 'particle_swarm', 'genetic_algorithm']
+PopulationMethod: TypeAlias = Literal['differential-evolution', 'particle-swarm', 'genetic-algorithm']
 
 class CovarianceMatrixAdaptationDetails(TypedDict):
     """Retain native free-coordinate covariance updates and selected parent evidence."""
-    kind: Literal['covariance_matrix_adaptation']
+    kind: Literal['covariance-matrix-adaptation']
     free_indices: list[int]
     starting_mean: FloatArray
     mean: FloatArray
@@ -875,7 +875,7 @@ class PopulationIteration(TypedDict):
 
 class PopulationResult(TypedDict):
     """Return the best finite observation, native stop reason, exact work, and seed provenance."""
-    method: PopulationMethod | Literal['covariance_matrix_adaptation', 'brute_force_sampling']
+    method: PopulationMethod | Literal['covariance-matrix-adaptation', 'sampling']
     seed: int
     random_algorithm: str
     point: FloatArray | None
@@ -1492,7 +1492,7 @@ class ScalarLineSearchResult(TypedDict):
 
 class LocalGoldenSectionOptions(GoldenSectionOptions, total=False):
     """Select nested golden-section controls; omitted kind retains the native default."""
-    kind: Literal['golden_section']
+    kind: Literal['golden-section']
 
 class LocalBacktrackingOptions(BacktrackingOptions):
     """Select nested Armijo controls with the required native policy discriminator."""
@@ -1696,7 +1696,7 @@ class ParetoResult(TypedDict):
     counts: EvaluationCounts
     planned_initial_population: FloatArray | None
 
-ScalarDomainMethod: TypeAlias = Literal['differential_evolution', 'particle_swarm', 'genetic_algorithm', 'covariance_matrix_adaptation', 'brute_force_sampling']
+ScalarDomainMethod: TypeAlias = Literal['differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling']
 DomainPopulationOptions: TypeAlias = DifferentialEvolutionOptions | ParticleSwarmOptions | GeneticAlgorithmOptions | CovarianceMatrixAdaptationOptions | BruteForceOptions
 
 class PopulationFeasibilityOptions(TypedDict, total=False):
@@ -2036,7 +2036,7 @@ class LeastSquaresIteration(TypedDict):
 
 class LeastSquaresResult(TypedDict):
     """Describe native LeastSquaresResult controls or retained numerical evidence."""
-    method: Literal['gauss_newton', 'levenberg_marquardt']
+    method: Literal['gauss-newton', 'levenberg-marquardt']
     point: FloatArray
     final_residuals: FloatArray | None
     objective_value: float | None

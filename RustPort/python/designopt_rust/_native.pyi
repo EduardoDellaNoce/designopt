@@ -2560,7 +2560,7 @@ def solve_quadratic_program_callbacks(objective: CoefficientFunction, initial_po
     """Use checked native inputs and return copied evidence for solve_quadratic_program_callbacks."""
     ...
 
-def optimize_least_squares(method: Literal['gauss_newton', 'levenberg_marquardt'], residuals: Callable[[FloatArray], ArrayLike], initial_point: ArrayLike, *, bounds: PointBounds | DesignBox | None=None, options: GaussNewtonOptions | LevenbergMarquardtOptions | None=None, jacobian: Callable[[FloatArray], ArrayLike] | None=None, progress: Callable[[LeastSquaresIteration], bool] | None=None) -> LeastSquaresResult:
+def optimize_least_squares(method: Literal['gauss-newton', 'levenberg-marquardt'], residuals: Callable[[FloatArray], ArrayLike], initial_point: ArrayLike, *, bounds: PointBounds | DesignBox | None=None, options: GaussNewtonOptions | LevenbergMarquardtOptions | None=None, jacobian: Callable[[FloatArray], ArrayLike] | None=None, progress: Callable[[LeastSquaresIteration], bool] | None=None) -> LeastSquaresResult:
     """Minimize half the squared finite residual norm, optionally within point bounds, and retain available convergence evidence."""
     ...
 

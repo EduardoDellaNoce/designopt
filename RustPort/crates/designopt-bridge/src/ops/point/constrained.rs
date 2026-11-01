@@ -129,12 +129,12 @@ read_record!(CustomInnerResult {
     message
 });
 option_record!(StationarityOptions, "stationarity" { verify, tolerance, active_set_tolerance, radius, simplex_options });
-option_record!(AugmentedLagrangianOptions, "augmented_lagrangian" { common, initial_penalty, maximum_penalty, penalty_growth, required_progress });
+option_record!(AugmentedLagrangianOptions, "augmented-lagrangian" { common, initial_penalty, maximum_penalty, penalty_growth, required_progress });
 option_record!(SequentialOptions, "sequential" { common, move_limit, relative_move_limit,
     move_limit_update, minimum_move_limit, initial_penalty_weight, optimality_tolerance,
     simplex_options, use_bfgs, curvature_policy, minimum_subproblem_curvature, normalize_direction,
     initial_inequality_multipliers, initial_equality_multipliers, quadratic_program_options, line_search_options });
-option_record!(MovingAsymptotesOptions, "moving_asymptotes" { common, initial_asymptote_fraction,
+option_record!(MovingAsymptotesOptions, "mma" { common, initial_asymptote_fraction,
     asymptote_update, asymptote_relaxation_exponent, move_limit_fraction, asymptote_distance_bounds,
     raa0, artificial_linear_cost, artificial_quadratic_cost, subproblem_tolerance, subproblem_max_iterations });
 
@@ -464,12 +464,12 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     if !matches!(
         method,
         "penalty"
-            | "log_barrier"
-            | "inverse_barrier"
-            | "augmented_lagrangian"
-            | "sequential_linear_programming"
-            | "sequential_quadratic_programming"
-            | "moving_asymptotes"
+            | "log-barrier"
+            | "inverse-barrier"
+            | "augmented-lagrangian"
+            | "slp"
+            | "sqp"
+            | "mma"
     ) {
         return Err(BridgeError::invalid("unknown native constrained method"));
     }
@@ -481,11 +481,9 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .cloned()
         .unwrap_or_else(|| Value::Record(vec![]));
     let common_base = match method {
-        "sequential_linear_programming" | "sequential_quadratic_programming" => {
-            SequentialOptions::default().common
-        }
-        "moving_asymptotes" => MovingAsymptotesOptions::default().common,
-        "augmented_lagrangian" => AugmentedLagrangianOptions::default().common,
+        "slp" | "sqp" => SequentialOptions::default().common,
+        "mma" => MovingAsymptotesOptions::default().common,
+        "augmented-lagrangian" => AugmentedLagrangianOptions::default().common,
         _ => ConstrainedOptions::default(),
     };
     let common = match settings_value.field("common")? {
@@ -493,22 +491,19 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         None => common_base,
     };
     let callbacks = Rc::new(Callbacks::new(context));
-    let mut augmented = if method == "augmented_lagrangian" {
+    let mut augmented = if method == "augmented-lagrangian" {
         AugmentedLagrangianOptions::read(&settings_value)?
     } else {
         AugmentedLagrangianOptions::default()
     };
     augmented.common = common.clone();
-    let mut sequential = if matches!(
-        method,
-        "sequential_linear_programming" | "sequential_quadratic_programming"
-    ) {
+    let mut sequential = if matches!(method, "slp" | "sqp") {
         SequentialOptions::read(&settings_value)?
     } else {
         SequentialOptions::default()
     };
     sequential.common = common.clone();
-    let mut moving = if method == "moving_asymptotes" {
+    let mut moving = if method == "mma" {
         MovingAsymptotesOptions::read(&settings_value)?
     } else {
         MovingAsymptotesOptions::default()
@@ -517,13 +512,13 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let mut penalty = PenaltyOptions {
         common,
         mode: match method {
-            "log_barrier" => PenaltyMode::LogBarrier,
-            "inverse_barrier" => PenaltyMode::InverseBarrier,
+            "log-barrier" => PenaltyMode::LogBarrier,
+            "inverse-barrier" => PenaltyMode::InverseBarrier,
             _ => PenaltyMode::Exterior,
         },
         ..Default::default()
     };
-    if matches!(method, "penalty" | "log_barrier" | "inverse_barrier") {
+    if matches!(method, "penalty" | "log-barrier" | "inverse-barrier") {
         for (name, value) in settings_value.as_record()? {
             match name.as_str() {
                 "common" => {}
@@ -566,7 +561,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         &domain,
         &callbacks,
         |hooks| match method {
-            "augmented_lagrangian" => augmented_lagrangian_with_callbacks(
+            "augmented-lagrangian" => augmented_lagrangian_with_callbacks(
                 &mut scalar,
                 initial.view(),
                 &domain,
@@ -575,8 +570,8 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                 hooks,
                 progress,
             ),
-            "sequential_linear_programming" | "sequential_quadratic_programming" => {
-                if method == "sequential_linear_programming" {
+            "slp" | "sqp" => {
+                if method == "slp" {
                     sequential_linear_programming_with_callbacks(
                         &mut scalar,
                         initial.view(),
@@ -598,7 +593,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                     )
                 }
             }
-            "moving_asymptotes" => method_of_moving_asymptotes_with_callbacks(
+            "mma" => method_of_moving_asymptotes_with_callbacks(
                 &mut scalar,
                 initial.view(),
                 &domain,
@@ -623,7 +618,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
 
 /// Seek a physically feasible start with native residual work, restarts, and optional inner callbacks.
 fn feasible(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
-    super::constrained_callbacks::validate("feasible_start", args.optional("callbacks"))?;
+    super::constrained_callbacks::validate("feasible-start", args.optional("callbacks"))?;
     let domain = bounds(args.required("bounds")?)?;
     let initial = Array1::read(args.required("initial_point")?)?;
     let mut settings = FeasibleStartOptions::default();
@@ -632,7 +627,7 @@ fn feasible(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             .expect("the feasible-start default names a solver");
         for (name, value) in Args::options(
             value,
-            "feasible_start",
+            "feasible-start",
             &[
                 "inner_solver",
                 "inner_options",

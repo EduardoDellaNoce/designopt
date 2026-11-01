@@ -33,7 +33,7 @@ class NativePopulationBehavior(unittest.TestCase):
             constraint_calls += 1
             return ConstraintResiduals([1.0 - point[0]])
 
-        result = optimize_population_domain("differential_evolution", scalar, DesignBox([0.0], [2.0]),
+        result = optimize_population_domain("differential-evolution", scalar, DesignBox([0.0], [2.0]),
             initial=[[0.1], [0.9], [1.1], [1.9]], constraints=residuals,
             inequality_tolerances=[0.0], integer_variables=[0],
             options={"population": {"population_size": 4, "max_iterations": 0}})
@@ -58,7 +58,7 @@ class NativePopulationBehavior(unittest.TestCase):
             upper[:] = 999.0
             return rows
 
-        result = optimize_population_domain("particle_swarm", lambda point: float(point[0] ** 2),
+        result = optimize_population_domain("particle-swarm", lambda point: float(point[0] ** 2),
             DesignBox([0.0], [1.0]), sampling=sampler,
             options={"population": {"population_size": 4, "max_iterations": 0}})
         np.testing.assert_array_equal(result["bounds"].lower, [0.0])
@@ -70,13 +70,13 @@ class NativePopulationBehavior(unittest.TestCase):
             raise sentinel
 
         with self.assertRaises(LookupError) as context:
-            optimize_population_domain("genetic_algorithm", lambda point: float(point[0] ** 2),
+            optimize_population_domain("genetic-algorithm", lambda point: float(point[0] ** 2),
                 DesignBox([0.0], [1.0]), operators={"fitness": failed_fitness},
                 options={"population": {"population_size": 4, "max_iterations": 1,
                     "population_tolerance": None}})
         self.assertIs(context.exception, sentinel)
         with self.assertRaises(TypeError):
-            optimize_population_domain("particle_swarm", lambda point: 0.0,
+            optimize_population_domain("particle-swarm", lambda point: 0.0,
                 DesignBox([0.0], [1.0]), integer_variables=[True])
 
     def test_domain_pareto_archive_rechecks_physical_residuals_before_return(self) -> None:
@@ -111,8 +111,8 @@ class NativePopulationBehavior(unittest.TestCase):
         self.assertFalse(cma["success"])
         details = cma["history"][0]["details"]
         assert details is not None
-        self.assertEqual(details["kind"], "covariance_matrix_adaptation")
-        assert details["kind"] == "covariance_matrix_adaptation"
+        self.assertEqual(details["kind"], "covariance-matrix-adaptation")
+        assert details["kind"] == "covariance-matrix-adaptation"
         self.assertEqual(details["free_indices"], [0])
         final_population = cma["final_population"]
         assert final_population is not None
@@ -145,7 +145,7 @@ class NativePopulationBehavior(unittest.TestCase):
 
     def test_population_methods_replay_and_retain_native_variation_evidence(self) -> None:
         """Copied callbacks preserve fixed coordinates and exact counts for three methods."""
-        methods: tuple[PopulationMethod, ...] = ("differential_evolution", "particle_swarm", "genetic_algorithm")
+        methods: tuple[PopulationMethod, ...] = ("differential-evolution", "particle-swarm", "genetic-algorithm")
         bounds = DesignBox([0.0, 2.0], [1.0, 2.0])
         initial = np.array([[0.1, 2.0], [0.4, 2.0], [0.7, 2.0], [0.9, 2.0]])
         for method in methods:
@@ -177,7 +177,7 @@ class NativePopulationBehavior(unittest.TestCase):
                     details = record["details"]
                     assert details is not None
                     self.assertEqual(details["kind"], method)
-                    assert details["kind"] != "covariance_matrix_adaptation"
+                    assert details["kind"] != "covariance-matrix-adaptation"
                     self.assertLessEqual(float(np.max(details["starting_population"][:, 0])), 1.0)
                 replay = optimize_population(method, lambda point: float((point[0] - 0.25) ** 2), bounds,
                     initial=initial, seed=91,
@@ -193,7 +193,7 @@ class NativePopulationBehavior(unittest.TestCase):
             """Fail if a zero evaluation budget invokes the objective."""
             self.fail("zero population budget must prevent model work")
 
-        empty = optimize_population("differential_evolution", unexpected, bounds,
+        empty = optimize_population("differential-evolution", unexpected, bounds,
             options={"population": {"population_size": 4, "max_evaluations": 0}})
         assert empty["point"] is not None
         self.assertEqual(empty["point"].shape, (1,))
@@ -204,7 +204,7 @@ class NativePopulationBehavior(unittest.TestCase):
         self.assertEqual(empty["planned_initial_population"].shape, (4, 1))
         self.assertEqual(empty["evaluations"], 0)
         self.assertFalse(empty["success"] or empty["feasible"])
-        rejected = optimize_population("particle_swarm", lambda point: float("inf"), bounds,
+        rejected = optimize_population("particle-swarm", lambda point: float("inf"), bounds,
             options={"population": {"population_size": 4, "max_iterations": 0, "invalid_objective": "reject"}})
         self.assertIsNone(rejected["point"])
         self.assertEqual(rejected["invalid_evaluations"], 4)
@@ -224,10 +224,10 @@ class NativePopulationBehavior(unittest.TestCase):
             return float(point[0] ** 2)
 
         with self.assertRaises(ValueError):
-            optimize_population("particle_swarm", scalar, bounds,
+            optimize_population("particle-swarm", scalar, bounds,
                 convergence_options={"misspelled_tolerance": 1e-5})  # type: ignore[arg-type]
         with self.assertRaises(ValueError):
-            optimize_population("particle_swarm", scalar, bounds,
+            optimize_population("particle-swarm", scalar, bounds,
                 options={"normalize_coefficients": True})  # type: ignore[arg-type]
         self.assertEqual(calls, 0)
         velocity_calls = 0
@@ -244,7 +244,7 @@ class NativePopulationBehavior(unittest.TestCase):
             return np.zeros((count, 1))
 
         for iterations in [0, 1]:
-            optimize_population("particle_swarm", scalar, bounds, initial=[[0.0]],
+            optimize_population("particle-swarm", scalar, bounds, initial=[[0.0]],
                 options={"population": {"population_size": 1, "max_iterations": iterations}},
                 velocity_sampling=velocity, velocity_sampling_options={"scale": 0.5})
         self.assertEqual(velocity_calls, 1)
@@ -258,7 +258,7 @@ class NativePopulationBehavior(unittest.TestCase):
             observed = True
             return True
 
-        result = optimize_population_domain("particle_swarm", scalar, bounds, initial=[[0.0]],
+        result = optimize_population_domain("particle-swarm", scalar, bounds, initial=[[0.0]],
             options={"population": {"population_size": 1, "max_iterations": 1}},
             convergence=converge, convergence_options={"user_tolerance": 0.25})
         self.assertTrue(observed)
@@ -278,10 +278,10 @@ class NativePopulationBehavior(unittest.TestCase):
 
         bounds = DesignBox([0.0], [1.0])
         with self.assertRaises(LookupError) as objective_error:
-            optimize_population("particle_swarm", failed_scalar, bounds)
+            optimize_population("particle-swarm", failed_scalar, bounds)
         self.assertIs(objective_error.exception, sentinel)
         with self.assertRaises(LookupError) as progress_error:
-            optimize_population("particle_swarm", lambda point: float(point[0] ** 2), bounds,
+            optimize_population("particle-swarm", lambda point: float(point[0] ** 2), bounds,
                 options={"population": {"population_tolerance": None}}, progress=failed_progress)
         self.assertIs(progress_error.exception, sentinel)
 

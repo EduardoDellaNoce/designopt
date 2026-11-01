@@ -86,7 +86,7 @@ class NativeGeneticOperatorBehavior(unittest.TestCase):
             selections += 1
             return roulette_wheel_selection(weights, pairs=count, seed=seed)
 
-        result = optimize_population_domain("genetic_algorithm", scalar, DesignBox([0.0], [1.0]),
+        result = optimize_population_domain("genetic-algorithm", scalar, DesignBox([0.0], [1.0]),
             initial=[[0.1], [0.4], [0.7], [0.9]], seed=91,
             options={"population": {"population_size": 4, "max_iterations": 2, "population_tolerance": None}},
             operators={"fitness": fitness, "selection": selection})

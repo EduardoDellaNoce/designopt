@@ -141,13 +141,13 @@ pub enum GradientMethod {
 }
 
 impl GradientMethod {
-    /// Return the stable lowercase algorithm name used by external interfaces.
+    /// Return the hyphenated method name that the Python package also uses, such as `quasi-newton`.
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::SteepestDescent => "steepest_descent",
-            Self::ConjugateGradient => "conjugate_gradient",
-            Self::QuasiNewton => "quasi_newton",
-            Self::ModifiedNewton => "modified_newton",
+            Self::SteepestDescent => "steepest-descent",
+            Self::ConjugateGradient => "conjugate-gradient",
+            Self::QuasiNewton => "quasi-newton",
+            Self::ModifiedNewton => "modified-newton",
         }
     }
 }

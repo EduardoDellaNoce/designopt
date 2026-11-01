@@ -13,8 +13,8 @@ class NativeConstrainedBehavior(unittest.TestCase):
 
     def test_initial_constraint_denial_preserves_charged_partial_objective(self) -> None:
         """A one-row limit preserves only the target-approved objective-only result fields."""
-        methods: tuple[ConstrainedMethod, ...] = ("penalty", "augmented_lagrangian",
-            "sequential_linear_programming", "sequential_quadratic_programming", "moving_asymptotes")
+        methods: tuple[ConstrainedMethod, ...] = ("penalty", "augmented-lagrangian",
+            "slp", "sqp", "mma")
 
         def forbidden(point: FloatArray) -> ConstraintResiduals:
             """Fail if the exhausted ledger invokes the constraint callback."""
@@ -28,7 +28,7 @@ class NativeConstrainedBehavior(unittest.TestCase):
                 self.assertEqual(result["status"], "max_evaluations")
                 self.assertEqual(result["counts"]["objective"], 1)
                 self.assertEqual(result["counts"]["constraints"], 0)
-                expected = None if method in ("penalty", "augmented_lagrangian") else 7.0
+                expected = None if method in ("penalty", "augmented-lagrangian") else 7.0
                 self.assertEqual(result["objective_value"], expected)
                 self.assertIsNone(result["final_constraints"])
                 self.assertIsNone(result["feasible"])
@@ -64,8 +64,8 @@ class NativeConstrainedBehavior(unittest.TestCase):
 
     def test_outward_infinite_bounds_preserve_the_half_plane_optimum(self) -> None:
         """Finite relative moves and unbounded quadratic models reach the analytic projection."""
-        methods: tuple[ConstrainedMethod, ...] = ("sequential_linear_programming",
-            "sequential_quadratic_programming", "augmented_lagrangian", "penalty")
+        methods: tuple[ConstrainedMethod, ...] = ("slp",
+            "sqp", "augmented-lagrangian", "penalty")
         for method in methods:
             with self.subTest(method=method):
                 # Differential evolution, the penalty default, needs finite bounds, so the penalty run names its solver.
@@ -79,13 +79,13 @@ class NativeConstrainedBehavior(unittest.TestCase):
 
     def test_sequential_models_keep_original_counts_and_model_solver_evidence(self) -> None:
         """Native affine and quadratic subproblems reach the same active physical constraint."""
-        methods: tuple[ConstrainedMethod, ...] = ("sequential_linear_programming", "sequential_quadratic_programming")
+        methods: tuple[ConstrainedMethod, ...] = ("slp", "sqp")
         for method in methods:
             with self.subTest(method=method):
                 result = optimize_constrained(method, lambda point: float((point[0] - 1.0) ** 2),
                     lambda point: ConstraintResiduals([point[0] - 0.5]), [0.0],
                     DesignBox([-2.0], [2.0]), inequality_tolerances=[1e-6],
-                    options={"simplex_options": {"retain_history": True}} if method == "sequential_linear_programming" else {"quadratic_program_options": {"retain_history": True}})
+                    options={"simplex_options": {"retain_history": True}} if method == "slp" else {"quadratic_program_options": {"retain_history": True}})
                 self.assertTrue(result["success"], result["message"])
                 np.testing.assert_allclose(result["point"], [0.5], atol=2e-6)
                 self.assertTrue(result["final_checked"])
@@ -119,7 +119,7 @@ class NativeConstrainedBehavior(unittest.TestCase):
 
     def test_transformations_keep_physical_objectives_and_verified_endpoints(self) -> None:
         """Native penalty, barrier, and multiplier updates reach the known active-constraint optimum."""
-        methods: tuple[ConstrainedMethod, ...] = ("penalty", "log_barrier", "augmented_lagrangian")
+        methods: tuple[ConstrainedMethod, ...] = ("penalty", "log-barrier", "augmented-lagrangian")
         for method in methods:
             objective_calls = 0
             constraint_calls = 0

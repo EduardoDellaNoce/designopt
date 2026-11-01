@@ -11,11 +11,22 @@
 
 ## Unreleased
 
+### Rust audit remediation: point method names
+
+- Every point method selector and method-name value uses the hyphenated spelling of the Python package:
+  `steepest-descent`, `conjugate-gradient`, `quasi-newton`, `modified-newton`, `gauss-newton`, `levenberg-marquardt`, `differential-evolution`, `particle-swarm`, `genetic-algorithm`, `covariance-matrix-adaptation`, `pareto-search`, `augmented-lagrangian`, and `golden-section` (line search `kind`).
+  This covers `GradientMethod::as_str`, `ConstrainedCallbacks::supports_control`, the `method` argument and `method` result field in Python, C++, and Julia, and the population record `kind`.
+- The constrained methods follow the Python names `slp`, `sqp`, and `mma` instead of `sequential_linear_programming`, `sequential_quadratic_programming`, and `moving_asymptotes`. `penalty` and `augmented-lagrangian` are unchanged.
+  The references select the barrier through `Method='barrier'` plus a barrier function. Rust keeps two selectors for it, `log-barrier` and `inverse-barrier`, and the recovery method is `feasible-start`.
+- Direct sampling is selected with `sampling`, the Python solver name, instead of `brute_force_sampling`.
+- Function and operation names (`quasi_newton`, `trust_region`, `find_feasible_start`, and others) keep snake case. Status, stop-reason, and phase values (`zero_length`, `outside_contraction`, `max_iterations`) keep the underscores of the Python references.
+- The old underscore spellings no longer parse.
+
 ### Rust audit remediation: bindings
 
 - Bindings report native result names unchanged, with hyphens: `work-limit`, `iteration-limit`, `not-run`, and the others. Remove both `enum_name` rewrites.
   Native serialized enums use `kebab-case`, so a default record reenters as options. Python keeps `squared_exponential` and `rational_quadratic` for Gaussian kernels, and native kernels follow it.
-  Point status, method, and termination names keep underscores, as the Python reference does.
+  Point status and stop-reason names keep the underscores of Python's `OptimizationStatus`. Point method names use hyphens: see "method names" below.
 - Hyphenate option values in Python, C++, and Julia: `per-row`, `max-distance`, `forward-euler`, `input-sites`, `standardized-euclidean`, `squared-euclidean`, `third-order`, `latin-hypercube`, `verify-all`, `input-order`, and the others. Component batch tables take the same names.
   The underscore spellings no longer parse.
 - Remove the model-work ledger from all bindings: `model_work` keywords and results, `work_limit`, `partial_evaluation`, and the structured limit evidence. `NativeEvaluator` returns a `DesignEvaluation`, and `diagnostics` holds its row counts.

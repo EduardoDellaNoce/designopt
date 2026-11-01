@@ -68,7 +68,7 @@ fn inner_population_to_python<'py>(
     py: Python<'py>,
     result: &designopt_point::population::PopulationResult,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let data = super::population::result_to_python(py, result, "differential_evolution", 0)?;
+    let data = super::population::result_to_python(py, result, "differential-evolution", 0)?;
     data.del_item("seed")?;
     Ok(data)
 }
@@ -789,12 +789,12 @@ fn optimize_constrained<'py>(
     if !matches!(
         method,
         "penalty"
-            | "log_barrier"
-            | "inverse_barrier"
-            | "augmented_lagrangian"
-            | "sequential_linear_programming"
-            | "sequential_quadratic_programming"
-            | "moving_asymptotes"
+            | "log-barrier"
+            | "inverse-barrier"
+            | "augmented-lagrangian"
+            | "slp"
+            | "sqp"
+            | "mma"
     ) {
         return Err(PyValueError::new_err("unknown native constrained method"));
     }
@@ -807,14 +807,11 @@ fn optimize_constrained<'py>(
             .as_ref()
             .map(|value| value.cast::<PyDict>())
             .transpose()?,
-        if matches!(
-            method,
-            "sequential_linear_programming" | "sequential_quadratic_programming"
-        ) {
+        if matches!(method, "slp" | "sqp") {
             SequentialOptions::default().common
-        } else if method == "moving_asymptotes" {
+        } else if method == "mma" {
             MovingAsymptotesOptions::default().common
-        } else if method == "augmented_lagrangian" {
+        } else if method == "augmented-lagrangian" {
             AugmentedLagrangianOptions::default().common
         } else {
             ConstrainedOptions::default()
@@ -822,9 +819,9 @@ fn optimize_constrained<'py>(
     )?;
     let mut penalty = PenaltyOptions {
         common: common.clone(),
-        mode: if method == "inverse_barrier" {
+        mode: if method == "inverse-barrier" {
             PenaltyMode::InverseBarrier
-        } else if method == "log_barrier" {
+        } else if method == "log-barrier" {
             PenaltyMode::LogBarrier
         } else {
             PenaltyMode::Exterior
@@ -849,46 +846,42 @@ fn optimize_constrained<'py>(
             match name.as_str() {
                 "common" => {}
                 "duality_gap_tolerance"
-                    if matches!(method, "penalty" | "log_barrier" | "inverse_barrier") =>
+                    if matches!(method, "penalty" | "log-barrier" | "inverse-barrier") =>
                 {
                     penalty.duality_gap_tolerance = super::scalars::checked_extract(&value)?
                 }
                 "penalty_function" if method == "penalty" => {
                     penalty.penalty_function = Some(penalty_function(&value, errors.clone())?)
                 }
-                "barrier_function" if matches!(method, "log_barrier" | "inverse_barrier") => {
+                "barrier_function" if matches!(method, "log-barrier" | "inverse-barrier") => {
                     penalty.barrier_function = Some(penalty_function(&value, errors.clone())?)
                 }
                 "initial_penalty_factor"
-                    if matches!(method, "penalty" | "log_barrier" | "inverse_barrier") =>
+                    if matches!(method, "penalty" | "log-barrier" | "inverse-barrier") =>
                 {
                     penalty.initial_penalty_factor = super::scalars::checked_extract(&value)?
                 }
                 "factor_reduction"
-                    if matches!(method, "penalty" | "log_barrier" | "inverse_barrier") =>
+                    if matches!(method, "penalty" | "log-barrier" | "inverse-barrier") =>
                 {
                     penalty.factor_reduction = super::scalars::checked_extract(&value)?
                 }
-                "initial_penalty" if method == "augmented_lagrangian" => {
+                "initial_penalty" if method == "augmented-lagrangian" => {
                     augmented.initial_penalty = super::scalars::checked_extract(&value)?
                 }
-                "maximum_penalty" if method == "augmented_lagrangian" => {
+                "maximum_penalty" if method == "augmented-lagrangian" => {
                     augmented.maximum_penalty = super::scalars::checked_extract(&value)?
                 }
-                "penalty_growth" if method == "augmented_lagrangian" => {
+                "penalty_growth" if method == "augmented-lagrangian" => {
                     augmented.penalty_growth = super::scalars::checked_extract(&value)?
                 }
-                "required_progress" if method == "augmented_lagrangian" => {
+                "required_progress" if method == "augmented-lagrangian" => {
                     augmented.required_progress = super::scalars::checked_extract(&value)?
                 }
-                _ if matches!(
-                    method,
-                    "sequential_linear_programming" | "sequential_quadratic_programming"
-                ) =>
-                {
+                _ if matches!(method, "slp" | "sqp") => {
                     sequential_option(&mut sequential, &name, &value)?
                 }
-                _ if method == "moving_asymptotes" => moving_option(&mut moving, &name, &value)?,
+                _ if method == "mma" => moving_option(&mut moving, &name, &value)?,
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "unknown {method} option: {name}"
@@ -970,7 +963,7 @@ fn optimize_constrained<'py>(
         &bounds,
         &errors,
         |callbacks| {
-            if method == "augmented_lagrangian" {
+            if method == "augmented-lagrangian" {
                 designopt_point::constrained::augmented_lagrangian_with_callbacks(
                     &mut scalar,
                     initial_point.as_array(),
@@ -980,7 +973,7 @@ fn optimize_constrained<'py>(
                     callbacks,
                     progress,
                 )
-            } else if method == "sequential_linear_programming" {
+            } else if method == "slp" {
                 designopt_point::constrained::sequential_linear_programming_with_callbacks(
                     &mut scalar,
                     initial_point.as_array(),
@@ -990,7 +983,7 @@ fn optimize_constrained<'py>(
                     callbacks,
                     progress,
                 )
-            } else if method == "sequential_quadratic_programming" {
+            } else if method == "sqp" {
                 designopt_point::constrained::sequential_quadratic_programming_with_callbacks(
                     &mut scalar,
                     initial_point.as_array(),
@@ -1000,7 +993,7 @@ fn optimize_constrained<'py>(
                     callbacks,
                     progress,
                 )
-            } else if method == "moving_asymptotes" {
+            } else if method == "mma" {
                 designopt_point::constrained::method_of_moving_asymptotes_with_callbacks(
                     &mut scalar,
                     initial_point.as_array(),
@@ -1055,7 +1048,7 @@ fn find_feasible_start<'py>(
     callbacks: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let bounds = extract_point_bounds(bounds)?;
-    super::constrained_callbacks::validate_method_callbacks("feasible_start", callbacks)?;
+    super::constrained_callbacks::validate_method_callbacks("feasible-start", callbacks)?;
     let mut settings = FeasibleStartOptions::default();
     if let Some(dictionary) = options {
         let inner = PyDict::new(py);

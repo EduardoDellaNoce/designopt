@@ -34,7 +34,7 @@ class NativeSlpFailureBehavior(unittest.TestCase):
             return inner
 
         result = optimize_constrained(
-            "sequential_linear_programming", objective, residuals, [0.0],
+            "slp", objective, residuals, [0.0],
             PointBounds([-2.0], [2.0]), inequality_tolerances=[1e-6],
             options={"common": {"max_evaluations": 100}},
             callbacks={"linear_solver": fail},

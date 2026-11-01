@@ -59,7 +59,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let method = args.text("method")?;
     if !matches!(
         method,
-        "steepest_descent" | "conjugate_gradient" | "quasi_newton" | "modified_newton"
+        "steepest-descent" | "conjugate-gradient" | "quasi-newton" | "modified-newton"
     ) {
         return Err(BridgeError::invalid("unknown native local gradient method"));
     }
@@ -87,14 +87,14 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .optional("line_search")
         .map(Value::as_callback)
         .transpose()?;
-    if hessian.is_some() && method != "modified_newton" {
+    if hessian.is_some() && method != "modified-newton" {
         return Err(BridgeError::invalid(
-            "hessian requires method=modified_newton",
+            "hessian requires method=modified-newton",
         ));
     }
-    if conjugacy.is_some() && method != "conjugate_gradient" {
+    if conjugacy.is_some() && method != "conjugate-gradient" {
         return Err(BridgeError::invalid(
-            "conjugacy_coefficient requires method=conjugate_gradient",
+            "conjugacy_coefficient requires method=conjugate-gradient",
         ));
     }
     let domain = bounds(args.required("bounds")?)?;
@@ -168,7 +168,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let second = hessian.map(|_| &mut second as &mut dyn Hessian);
     let result = if line.is_some() {
         match method {
-            "steepest_descent" => steepest_descent_with_line_search(
+            "steepest-descent" => steepest_descent_with_line_search(
                 &mut scalar,
                 initial.view(),
                 &domain,
@@ -176,7 +176,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                 hooks,
                 &mut custom_line,
             ),
-            "conjugate_gradient" => conjugate_gradient_with_line_search(
+            "conjugate-gradient" => conjugate_gradient_with_line_search(
                 &mut scalar,
                 initial.view(),
                 &domain,
@@ -185,7 +185,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                 coefficient,
                 &mut custom_line,
             ),
-            "quasi_newton" => quasi_newton_with_line_search(
+            "quasi-newton" => quasi_newton_with_line_search(
                 &mut scalar,
                 initial.view(),
                 &domain,
@@ -205,10 +205,10 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         }
     } else {
         match method {
-            "steepest_descent" => {
+            "steepest-descent" => {
                 steepest_descent(&mut scalar, initial.view(), &domain, &settings, hooks)
             }
-            "conjugate_gradient" => conjugate_gradient(
+            "conjugate-gradient" => conjugate_gradient(
                 &mut scalar,
                 initial.view(),
                 &domain,
@@ -216,7 +216,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                 hooks,
                 coefficient,
             ),
-            "quasi_newton" => quasi_newton(&mut scalar, initial.view(), &domain, &settings, hooks),
+            "quasi-newton" => quasi_newton(&mut scalar, initial.view(), &domain, &settings, hooks),
             _ => modified_newton(
                 &mut scalar,
                 initial.view(),
@@ -250,7 +250,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("line_search", K::Any, "None"),
             ]
         },
-        "Select steepest_descent, conjugate_gradient, quasi_newton, or modified_newton. Derivative and custom line scopes expose point.objective(vector)->real. Native verification owns stationarity and accepted observation reuse.",
+        "Select steepest-descent, conjugate-gradient, quasi-newton, or modified-newton. Derivative and custom line scopes expose point.objective(vector)->real. Native verification owns stationarity and accepted observation reuse.",
         solve,
     );
 }

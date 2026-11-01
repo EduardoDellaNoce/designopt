@@ -48,7 +48,7 @@ class NativeLocalAndProgrammingBehavior(unittest.TestCase):
 
     def test_local_direction_methods_keep_stationarity_and_work_counts_truthful(self) -> None:
         """Each selected native direction method minimizes the same bounded smooth scalar."""
-        methods: tuple[GradientMethod, ...] = ("steepest_descent", "conjugate_gradient", "quasi_newton", "modified_newton")
+        methods: tuple[GradientMethod, ...] = ("steepest-descent", "conjugate-gradient", "quasi-newton", "modified-newton")
         bounds = DesignBox([0.0], [1.0])
         for method in methods:
             calls = 0
@@ -74,7 +74,7 @@ class NativeLocalAndProgrammingBehavior(unittest.TestCase):
                     "retain_derivatives": False, "retain_line_search": False,
                 }
                 result = optimize_gradient(method, scalar, [0.9], bounds, gradient=gradient,
-                    hessian=hessian if method == "modified_newton" else None,
+                    hessian=hessian if method == "modified-newton" else None,
                     options=options)
                 self.assertTrue(result["success"], result["message"])
                 self.assertTrue(result["feasible"])
@@ -107,7 +107,7 @@ class NativeLocalAndProgrammingBehavior(unittest.TestCase):
             raise sentinel
 
         with self.assertRaises(LookupError) as context:
-            optimize_gradient("quasi_newton", scalar, [0.9], DesignBox([0.0], [1.0]), convergence=convergence)
+            optimize_gradient("quasi-newton", scalar, [0.9], DesignBox([0.0], [1.0]), convergence=convergence)
         self.assertIs(context.exception, sentinel)
         self.assertEqual(later_calls, [])
 
@@ -138,8 +138,8 @@ class NativeLocalAndProgrammingBehavior(unittest.TestCase):
 
     def test_local_derivative_generators_use_actual_counted_objective_contexts(self) -> None:
         """Limited-memory, Newton, and trust-region providers observe real bounded scalar work."""
-        methods: tuple[Literal["limited_memory_bfgs", "modified_newton", "trust_region"], ...] = (
-            "limited_memory_bfgs", "modified_newton", "trust_region",
+        methods: tuple[Literal["limited_memory_bfgs", "modified-newton", "trust_region"], ...] = (
+            "limited_memory_bfgs", "modified-newton", "trust_region",
         )
         for method in methods:
             calls = 0
@@ -174,7 +174,7 @@ class NativeLocalAndProgrammingBehavior(unittest.TestCase):
             result: PointOptimizationResult | GradientOptimizationResult | TrustRegionResult
             if method == "limited_memory_bfgs":
                 result = limited_memory_bfgs(scalar, [0.9], DesignBox([0.0], [1.0]), gradient=gradient)
-            elif method == "modified_newton":
+            elif method == "modified-newton":
                 result = optimize_gradient(method, scalar, [0.9], DesignBox([0.0], [1.0]),
                     gradient=gradient, hessian=hessian)
             else:

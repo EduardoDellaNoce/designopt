@@ -144,9 +144,9 @@ pub(super) fn validate_velocity_sampling(
     callback: Option<&Bound<'_, PyAny>>,
     options: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<()> {
-    if callback.is_some() && method != "particle_swarm" {
+    if callback.is_some() && method != "particle-swarm" {
         return Err(PyValueError::new_err(
-            "velocity_sampling requires particle_swarm",
+            "velocity_sampling requires particle-swarm",
         ));
     }
     if callback.is_some_and(|callback| !callback.is_callable()) {
@@ -187,7 +187,7 @@ pub(super) fn details_to_python<'py>(
             forced_coordinates,
             accepted,
         } => {
-            item.set_item("kind", "differential_evolution")?;
+            item.set_item("kind", "differential-evolution")?;
             item.set_item(
                 "starting_population",
                 starting_population.to_owned().into_pyarray(py),
@@ -210,7 +210,7 @@ pub(super) fn details_to_python<'py>(
             personal_best,
             improved,
         } => {
-            item.set_item("kind", "particle_swarm")?;
+            item.set_item("kind", "particle-swarm")?;
             item.set_item(
                 "starting_population",
                 starting_population.to_owned().into_pyarray(py),
@@ -241,7 +241,7 @@ pub(super) fn details_to_python<'py>(
             accepted,
             ages,
         } => {
-            item.set_item("kind", "genetic_algorithm")?;
+            item.set_item("kind", "genetic-algorithm")?;
             item.set_item(
                 "starting_population",
                 starting_population.to_owned().into_pyarray(py),
@@ -269,7 +269,7 @@ pub(super) fn details_to_python<'py>(
             selected_indices,
             recombination_weights,
         } => {
-            item.set_item("kind", "covariance_matrix_adaptation")?;
+            item.set_item("kind", "covariance-matrix-adaptation")?;
             item.set_item("free_indices", free_indices)?;
             item.set_item("starting_mean", starting_mean.to_owned().into_pyarray(py))?;
             item.set_item("mean", mean.to_owned().into_pyarray(py))?;
@@ -422,18 +422,18 @@ pub(super) fn scalar_options(
                 (_, "population") => population_options(
                     value.cast::<PyDict>()?,
                     match method {
-                        "differential_evolution" => &mut differential.population,
-                        "particle_swarm" => &mut swarm.population,
+                        "differential-evolution" => &mut differential.population,
+                        "particle-swarm" => &mut swarm.population,
                         _ => &mut genetic.population,
                     },
                 )?,
-                ("differential_evolution", "mutation_factor") => {
+                ("differential-evolution", "mutation_factor") => {
                     differential.mutation_factor = super::scalars::checked_extract(&value)?
                 }
-                ("differential_evolution", "crossover_probability") => {
+                ("differential-evolution", "crossover_probability") => {
                     differential.crossover_probability = super::scalars::checked_extract(&value)?
                 }
-                ("differential_evolution", "crossover") => {
+                ("differential-evolution", "crossover") => {
                     differential.crossover = match value.extract::<String>()?.as_str() {
                         "whole-vector" => DifferentialCrossover::WholeVector,
                         "binomial" => DifferentialCrossover::Binomial,
@@ -444,16 +444,16 @@ pub(super) fn scalar_options(
                         }
                     }
                 }
-                ("particle_swarm", "inertia") => {
+                ("particle-swarm", "inertia") => {
                     swarm.inertia = super::scalars::checked_extract(&value)?
                 }
-                ("particle_swarm", "cognitive") => {
+                ("particle-swarm", "cognitive") => {
                     swarm.cognitive = super::scalars::checked_extract(&value)?
                 }
-                ("particle_swarm", "social") => {
+                ("particle-swarm", "social") => {
                     swarm.social = super::scalars::checked_extract(&value)?
                 }
-                ("particle_swarm", "coefficients") => {
+                ("particle-swarm", "coefficients") => {
                     swarm.coefficients = match value.extract::<String>()?.as_str() {
                         "fixed" => SwarmCoefficients::Fixed,
                         "signed-uniform" => SwarmCoefficients::SignedUniform,
@@ -465,7 +465,7 @@ pub(super) fn scalar_options(
                         }
                     }
                 }
-                ("particle_swarm", "velocity_bounds") => {
+                ("particle-swarm", "velocity_bounds") => {
                     swarm.velocity_bounds = if let Ok(dictionary) = value.cast::<PyDict>() {
                         for (key, _) in dictionary {
                             if !matches!(key.extract::<String>()?.as_str(), "lower" | "upper") {
@@ -507,31 +507,31 @@ pub(super) fn scalar_options(
                         }
                     };
                 }
-                ("genetic_algorithm", "crossover_rate") => {
+                ("genetic-algorithm", "crossover_rate") => {
                     genetic.crossover_rate = super::scalars::checked_extract(&value)?
                 }
-                ("genetic_algorithm", "mutation_rate") => {
+                ("genetic-algorithm", "mutation_rate") => {
                     genetic.mutation_rate = super::scalars::checked_extract(&value)?
                 }
-                ("genetic_algorithm", "maximum_population_age") => {
+                ("genetic-algorithm", "maximum_population_age") => {
                     genetic.maximum_population_age = super::scalars::checked_extract(&value)?
                 }
-                ("genetic_algorithm", "fitness_exponent") => {
+                ("genetic-algorithm", "fitness_exponent") => {
                     genetic.fitness = GeneticFitness::Normalized {
                         exponent: super::scalars::checked_extract(&value)?,
                     }
                 }
-                ("genetic_algorithm", "rank_fitness") => {
+                ("genetic-algorithm", "rank_fitness") => {
                     if super::scalars::checked_extract::<bool>(&value)? {
                         genetic.fitness = GeneticFitness::Rank;
                     }
                 }
-                ("genetic_algorithm", "tournament_size") => {
+                ("genetic-algorithm", "tournament_size") => {
                     genetic.selection = GeneticSelection::Tournament {
                         size: super::scalars::checked_extract(&value)?,
                     }
                 }
-                ("genetic_algorithm", "crossover") => {
+                ("genetic-algorithm", "crossover") => {
                     genetic.crossover = match value.extract::<String>()?.as_str() {
                         "heuristic" => GeneticCrossover::Heuristic,
                         "arithmetic" => GeneticCrossover::Arithmetic,
@@ -543,7 +543,7 @@ pub(super) fn scalar_options(
                         }
                     }
                 }
-                ("genetic_algorithm", "gaussian_mutation_scale") => {
+                ("genetic-algorithm", "gaussian_mutation_scale") => {
                     genetic.mutation = GeneticMutation::Gaussian {
                         relative_scale: super::scalars::checked_extract(&value)?,
                     }
@@ -588,10 +588,10 @@ fn optimize_population<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     if !matches!(
         method,
-        "differential_evolution" | "particle_swarm" | "genetic_algorithm"
+        "differential-evolution" | "particle-swarm" | "genetic-algorithm"
     ) {
         return Err(PyValueError::new_err(
-            "method must be differential_evolution, particle_swarm, or genetic_algorithm",
+            "method must be differential-evolution, particle-swarm, or genetic-algorithm",
         ));
     }
     let (mut differential, mut swarm, mut genetic) = scalar_options(method, options)?;
@@ -667,7 +667,7 @@ fn optimize_population<'py>(
         };
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let result = match method {
-        "differential_evolution" => differential_evolution(
+        "differential-evolution" => differential_evolution(
             &mut scalar,
             &bounds.inner,
             initial,
@@ -675,7 +675,7 @@ fn optimize_population<'py>(
             &differential,
             callback,
         ),
-        "particle_swarm" => particle_swarm_with_velocity_sampling(
+        "particle-swarm" => particle_swarm_with_velocity_sampling(
             &mut scalar,
             &bounds.inner,
             initial,

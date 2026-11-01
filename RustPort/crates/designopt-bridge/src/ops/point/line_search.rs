@@ -8,7 +8,7 @@ use designopt_point::line_search::*;
 use designopt_point::{LineSearchIteration, LineSearchResult, Objective, PointBounds};
 use ndarray::{Array1, ArrayView1};
 
-option_record!(GoldenSectionOptions, "golden_section" { max_iterations, sectioning_relative_tolerance,
+option_record!(GoldenSectionOptions, "golden-section" { max_iterations, sectioning_relative_tolerance,
     initial_step, initial_step_relative_factor, bracketing_update_factor, retain_history });
 option_record!(BacktrackingOptions, "Armijo" { initial_step, max_iterations,
     sufficient_decrease_fraction, step_contraction_factor, retain_history });
@@ -32,7 +32,7 @@ impl FromValue for LineSearchOptions {
             .field("kind")?
             .map(Value::as_text)
             .transpose()?
-            .unwrap_or("golden_section");
+            .unwrap_or("golden-section");
         let entries = value
             .as_record()?
             .iter()
@@ -41,10 +41,10 @@ impl FromValue for LineSearchOptions {
             .collect();
         let settings = Value::Record(entries);
         match kind {
-            "golden_section" => Ok(Self::GoldenSection(GoldenSectionOptions::read(&settings)?)),
+            "golden-section" => Ok(Self::GoldenSection(GoldenSectionOptions::read(&settings)?)),
             "armijo" => Ok(Self::Armijo(BacktrackingOptions::read(&settings)?)),
             _ => Err(BridgeError::invalid(
-                "line_search.kind must be golden_section or armijo",
+                "line_search.kind must be golden-section or armijo",
             )),
         }
     }

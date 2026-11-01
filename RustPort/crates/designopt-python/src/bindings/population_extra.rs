@@ -256,7 +256,7 @@ fn py_covariance_matrix_adaptation<'py>(
     super::population::result_to_python(
         py,
         &result.map_err(native_error)?,
-        "covariance_matrix_adaptation",
+        "covariance-matrix-adaptation",
         seed,
     )
 }
@@ -322,12 +322,7 @@ fn py_brute_force_sampling<'py>(
     if let Some(error) = errors.borrow_mut().take() {
         return Err(error);
     }
-    super::population::result_to_python(
-        py,
-        &result.map_err(native_error)?,
-        "brute_force_sampling",
-        seed,
-    )
+    super::population::result_to_python(py, &result.map_err(native_error)?, "sampling", seed)
 }
 
 /// Copy evaluated multiobjective rows, retaining None for invoked rejected vector observations.
@@ -451,7 +446,7 @@ fn py_pareto_search<'py>(
     }
     let result = result.map_err(native_error)?;
     let item = PyDict::new(py);
-    item.set_item("method", "pareto_search")?;
+    item.set_item("method", "pareto-search")?;
     item.set_item("seed", seed)?;
     item.set_item("random_algorithm", "ChaCha8Rng (rand_chacha 0.9)")?;
     item.set_item("pareto_designs", result.pareto_designs.into_pyarray(py))?;
