@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol, cast
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core import BottomUpMapping
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
@@ -67,7 +68,7 @@ from designopt.surrogate.logging_options import logging_level as _logging_level
 from designopt.surrogate.model_protocols import _real_numeric_array
 
 
-def _binary_labels(value: object) -> BoolArray:
+def _binary_labels(value: ArrayLike) -> BoolArray:
     """Convert finite binary labels to a Boolean vector.
 
     Parameters
@@ -1321,8 +1322,8 @@ class SvmActiveLearningResult(ImmutableArrayRecord):
 
 def classify_designs(
     measures: FloatArray,
-    lower_limits: object = -np.inf,
-    upper_limits: object = np.inf,
+    lower_limits: ArrayLike = -np.inf,
+    upper_limits: ArrayLike = np.inf,
 ) -> BoolArray:
     """Classify rows that lie inclusively within every measure limit.
 
@@ -1482,8 +1483,8 @@ def _nearest_boundary_rows(
 def train_svm_active(
     bottom_up_mapping: BottomUpMapping | Callable[[FloatArray], object],
     design_space: Box,
-    lower_limits: object,
-    upper_limits: object,
+    lower_limits: ArrayLike,
+    upper_limits: ArrayLike,
     *,
     iterations: int = 30,
     number_initial_evaluations: int = 10,

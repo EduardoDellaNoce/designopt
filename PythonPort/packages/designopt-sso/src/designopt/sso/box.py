@@ -271,7 +271,7 @@ def box_measure_minimum_length(
     box: Box,
     fraction_useful: float = 1.0,
     *,
-    weight: object = 1.0,
+    weight: ArrayLike = 1.0,
 ) -> float:
     """Return the smallest weighted interval length of a box.
 
@@ -337,8 +337,8 @@ def sample_box(box: Box, number_samples: int, rng: np.random.Generator) -> Float
 
 
 def trimming_order(
-    is_exclude: object,
-    score: object,
+    is_exclude: ArrayLike,
+    score: ArrayLike,
     *,
     mode: TrimmingOrderMode = TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING,
     rng: np.random.Generator | int | None = None,
@@ -621,9 +621,9 @@ def _best_boundary_move(
 
 
 def trim_box(
-    samples: object,
-    is_viable: object,
-    order: object,
+    samples: ArrayLike,
+    is_viable: ArrayLike,
+    order: ArrayLike,
     candidate_box: Box | None = None,
     *,
     measure: BoxMeasure = box_measure_volume,
@@ -869,9 +869,9 @@ def trim_box(
 
 
 def make_box_lean(
-    samples: object,
-    is_keep: object,
-    order: object,
+    samples: ArrayLike,
+    is_keep: ArrayLike,
+    order: ArrayLike,
     candidate_box: Box | None = None,
     *,
     slack: float = 0.5,
@@ -1437,7 +1437,7 @@ def _end_box_leanness(
 
 def optimize_box(
     evaluator: DesignEvaluator | Callable[[FloatArray], object],
-    initial_box: Box | object,
+    initial_box: Box | ArrayLike,
     design_space: Box,
     *,
     options: BoxSsoOptions | None = None,

@@ -270,7 +270,7 @@ class CallableMapping:
     parameters: object = None
     parameter_mode: str = "omit"
     feasibility_function: SystemFunction | None = None
-    default_feasibility: object | None = None
+    default_feasibility: ArrayLike | None = None
     feasibility_parameters: object | None = None
     feasibility_parameter_mode: str | None = None
 
@@ -583,7 +583,7 @@ def _coerce_feasibility_result(
 
 
 def _repeat_default(
-    value: object | None, n_sample: int, name: str, *, finite: bool = False
+    value: ArrayLike | None, n_sample: int, name: str, *, finite: bool = False
 ) -> FloatArray | None:
     """Repeat a real default row without NaN. An absent default stays ``None``.
 
@@ -812,8 +812,8 @@ class SurrogateMapping:
 
     performance_model: Predictor | Callable[[FloatArray], object] | None = None
     feasibility_model: Predictor | Callable[[FloatArray], object] | None = None
-    default_performance: object | None = None
-    default_feasibility: object | None = None
+    default_performance: ArrayLike | None = None
+    default_feasibility: ArrayLike | None = None
     performance_trusted_range: FloatArray | None = None
     feasibility_trusted_range: FloatArray | None = None
 
@@ -915,7 +915,7 @@ class SurrogateMapping:
     @staticmethod
     def _prediction_or_default(
         model: Predictor | Callable[[FloatArray], object] | None,
-        default: object | None,
+        default: ArrayLike | None,
         trusted_range: FloatArray | None,
         samples: FloatArray,
         name: str,
@@ -994,7 +994,7 @@ class SurrogateMapping:
         return measure, prediction_output, ~is_predicted
 
 
-def _trusted_range(value: object, name: str) -> FloatArray:
+def _trusted_range(value: ArrayLike, name: str) -> FloatArray:
     """Validate a trusted design range and return a read-only copy.
 
     Parameters
@@ -1080,8 +1080,8 @@ class FixedVariableMapping:
 
     mapping: BottomUpMapping
     n_dimension: int
-    fixed_indices: object
-    fixed_values: object
+    fixed_indices: ArrayLike
+    fixed_values: ArrayLike
 
     def __post_init__(self) -> None:
         """Validate the full design width and the fixed-variable indices and values.
@@ -1193,7 +1193,7 @@ class FixedVariableMapping:
         expanded = self.expand(design_sample)
         return coerce_mapping_result(self.mapping.response(expanded), expanded.shape[0])
 
-    def reduce_bounds(self, lower: object, upper: object) -> tuple[FloatArray, FloatArray]:
+    def reduce_bounds(self, lower: ArrayLike, upper: ArrayLike) -> tuple[FloatArray, FloatArray]:
         """Remove fixed-variable columns from the full-design bounds.
 
         Parameters
@@ -1220,8 +1220,8 @@ class FixedVariableMapping:
     def from_mask(
         cls,
         mapping: BottomUpMapping,
-        is_fixed_variable: object,
-        fixed_values: object,
+        is_fixed_variable: ArrayLike,
+        fixed_values: ArrayLike,
     ) -> FixedVariableMapping:
         """Construct a fixed-variable mapping from a Boolean mask and the fixed values.
 
@@ -1255,9 +1255,9 @@ class FixedVariableMapping:
     def transform_design_data(
         self,
         *,
-        lower_bound: object | None = None,
-        upper_bound: object | None = None,
-        initial_design: object | None = None,
+        lower_bound: ArrayLike | None = None,
+        upper_bound: ArrayLike | None = None,
+        initial_design: ArrayLike | None = None,
         component_indices: Sequence[object] = (),
     ) -> FixedVariableDesignData:
         """Remove fixed variables from bounds, starting values, and component indices.
@@ -1281,7 +1281,7 @@ class FixedVariableMapping:
             index is not a nonnegative integer inside the full design.
         """
 
-        def reduced(value: object | None, name: str) -> FloatArray | None:
+        def reduced(value: ArrayLike | None, name: str) -> FloatArray | None:
             """If a full-design vector is supplied, retain only its free-variable entries.
 
             Parameters
@@ -1580,14 +1580,14 @@ class ContinuousVariableMapping:
     def from_design_spaces(
         cls,
         system_function: FunctionalDesignMapping | Callable[[FunctionalDesignBatch], object],
-        base_variable_bounds: object,
-        functional_bounds: object,
-        initial_design: object,
+        base_variable_bounds: ArrayLike,
+        functional_bounds: ArrayLike,
+        initial_design: ArrayLike,
         *,
         component_indices: Sequence[object] = (),
         number_of_free_interpolation_nodes: int | Sequence[int] = 1,
-        fixed_point_locations: object | None = None,
-        fixed_point_values: object | None = None,
+        fixed_point_locations: ArrayLike | None = None,
+        fixed_point_values: ArrayLike | None = None,
         interpolator_factory: InterpolatorFactory = _default_interpolator_factory,
         interpolation_options: Mapping[str, object] | None = None,
     ) -> ContinuousMappingSetup:
@@ -1759,7 +1759,7 @@ def _wrap_interpolator(
     return evaluate
 
 
-def _as_two_by_n(value: object, name: str) -> FloatArray:
+def _as_two_by_n(value: ArrayLike, name: str) -> FloatArray:
     """Require a nonempty numeric matrix with lower and upper bound rows.
 
     Parameters
@@ -1820,8 +1820,8 @@ def _coerce_free_interpolation_node_count(
 
 
 def _coerce_fixed_point_matrices(
-    locations: object | None,
-    values: object | None,
+    locations: ArrayLike | None,
+    values: ArrayLike | None,
     n_dimension: int,
 ) -> tuple[tuple[FloatArray, FloatArray], ...]:
     """Select the present fixed interpolation constraints for each functional variable.

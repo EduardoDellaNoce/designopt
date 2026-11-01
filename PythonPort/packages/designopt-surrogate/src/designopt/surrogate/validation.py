@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from designopt.core import (
     BottomUpMapping,
@@ -574,8 +574,8 @@ def cross_validate(
 
 def _frozen_conversion(
     policy: DeficitConversionPolicy | None,
-    lower_limits: object,
-    upper_limits: object,
+    lower_limits: ArrayLike,
+    upper_limits: ArrayLike,
     reference: FloatArray,
 ) -> DeficitConversionPolicy:
     """Infer a common normalization once from the declared observed reference.
@@ -624,8 +624,8 @@ def validate_uncertainty_threshold(
     validation_designs: FloatArray,
     evaluated_measures: FloatArray,
     *,
-    lower_limits: object = -np.inf,
-    upper_limits: object = np.inf,
+    lower_limits: ArrayLike = -np.inf,
+    upper_limits: ArrayLike = np.inf,
     conversion_policy: DeficitConversionPolicy | None = None,
     scoring_policy: DeficitScoringPolicy | None = None,
     normalization_reference: FloatArray | None = None,
@@ -746,8 +746,8 @@ def validate_uncertainty_threshold(
 def find_uncertainty_score(
     bottom_up_mapping: BottomUpMapping | Callable[[FloatArray], object],
     model: RetainedPredictionModel,
-    lower_limits: object,
-    upper_limits: object,
+    lower_limits: ArrayLike,
+    upper_limits: ArrayLike,
     *,
     measure_choice: str | int = "solution",
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,

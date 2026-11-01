@@ -22,6 +22,7 @@ from dataclasses import dataclass, field, replace
 from typing import Literal, Protocol, cast
 
 import numpy as np
+from numpy.typing import ArrayLike
 from scipy.optimize import Bounds, minimize
 from scipy.spatial.distance import cdist
 
@@ -183,10 +184,10 @@ class MeasureDeficitOptions(ImmutableArrayRecord):
     rankings.
     """
 
-    normalization_factor: object = np.nan
-    weight: object = 1.0
-    weight_lower_limit: object | None = None
-    weight_upper_limit: object | None = None
+    normalization_factor: ArrayLike = np.nan
+    weight: ArrayLike = 1.0
+    weight_lower_limit: ArrayLike | None = None
+    weight_upper_limit: ArrayLike | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -430,7 +431,7 @@ class MappingEvaluator(ImmutableArrayRecord):
 
 
 def _deficit_conversion(
-    lower: object, upper: object, options: MeasureDeficitOptions
+    lower: ArrayLike, upper: ArrayLike, options: MeasureDeficitOptions
 ) -> DeficitConversionPolicy:
     """Check the conversion settings of one response group and return its conversion.
 
@@ -561,8 +562,8 @@ class FastForwardEvaluator(ImmutableArrayRecord):
         default_factory=MeasureDeficitOptions
     )
     physical_deficit_options: MeasureDeficitOptions = field(default_factory=MeasureDeficitOptions)
-    performance_default_deficit: object | None = None
-    physical_default_deficit: object | None = None
+    performance_default_deficit: ArrayLike | None = None
+    physical_default_deficit: ArrayLike | None = None
     performance_trusted_range: FloatArray | None = None
     physical_trusted_range: FloatArray | None = None
     _base: MappingEvaluator = field(
@@ -700,7 +701,7 @@ class FastForwardEvaluator(ImmutableArrayRecord):
         )
 
 
-def _repeat_deficit_default(value: object | None, n_sample: int, name: str) -> FloatArray:
+def _repeat_deficit_default(value: ArrayLike | None, n_sample: int, name: str) -> FloatArray:
     """Repeat one configured deficit row for every requested sample.
 
     A fast-forward evaluator uses this row when the response group has no model. NaN and
@@ -864,8 +865,8 @@ def score_threshold_decision(
     performance_upper_threshold: float | None = None,
     physical_lower_threshold: float | None = None,
     physical_upper_threshold: float | None = None,
-    performance_deficit_weight: object | None = None,
-    physical_deficit_weight: object | None = None,
+    performance_deficit_weight: ArrayLike | None = None,
+    physical_deficit_weight: ArrayLike | None = None,
     performance_scoring: DeficitScoringPolicy | None = None,
     physical_scoring: DeficitScoringPolicy | None = None,
     performance_calibration_status: (
@@ -1125,8 +1126,8 @@ class CompensationScoring(ImmutableArrayRecord):
     Other custom scores must be finite, so a callback cannot create a rejection signal.
     """
 
-    performance_deficit_weight: object = 1.0
-    physical_feasibility_deficit_weight: object = 1.0
+    performance_deficit_weight: ArrayLike = 1.0
+    physical_feasibility_deficit_weight: ArrayLike = 1.0
     score_good: ScoreFunction | str | None = None
     score_bad: ScoreFunction | str | None = None
     score_good_options: ScoreOptions = None

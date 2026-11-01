@@ -463,7 +463,7 @@ class ConvexPolytope(ImmutableArrayRecord):
 
     def facet_deficits(
         self,
-        samples: object,
+        samples: ArrayLike,
         *,
         tolerance: float | None = None,
     ) -> FloatArray:
@@ -525,7 +525,7 @@ class ConvexPolytope(ImmutableArrayRecord):
 
     def classify(
         self,
-        samples: object,
+        samples: ArrayLike,
         *,
         tolerance: float | None = None,
     ) -> tuple[BoolArray, FloatArray]:
@@ -568,7 +568,7 @@ class ConvexPolytope(ImmutableArrayRecord):
 
     def classify_linear_programming(
         self,
-        samples: object,
+        samples: ArrayLike,
         *,
         tolerance: float = 1e-9,
         options: Mapping[str, object] | None = None,
@@ -610,7 +610,7 @@ class ConvexPolytope(ImmutableArrayRecord):
         )
 
 
-def convex_hull(points: object) -> ConvexPolytope:
+def convex_hull(points: ArrayLike) -> ConvexPolytope:
     """Construct a convex hull whose points span all coordinate directions.
 
     SciPy Qhull supplies facets and volume. One-dimensional hulls use the endpoint extrema.
@@ -676,7 +676,7 @@ def convex_hull(points: object) -> ConvexPolytope:
     )
 
 
-def compute_convex_hull(points: object) -> tuple[IntArray, float]:
+def compute_convex_hull(points: ArrayLike) -> tuple[IntArray, float]:
     """Construct a full-dimensional hull and return its facet indices and geometric measure.
 
     Parameters
@@ -708,8 +708,8 @@ def compute_convex_hull(points: object) -> tuple[IntArray, float]:
 
 
 def find_facet_reference_point_normal(
-    facet_vertices: object,
-    facet_indices: object,
+    facet_vertices: ArrayLike,
+    facet_indices: ArrayLike,
     *,
     face_point_preference: str = "center",
 ) -> tuple[FloatArray, FloatArray]:
@@ -812,7 +812,7 @@ def find_facet_reference_point_normal(
 
 
 def find_convex_hull_facet_normal_inside(
-    points: object,
+    points: ArrayLike,
 ) -> tuple[FloatArray, FloatArray, IntArray, float, FloatArray]:
     """Construct a hull and return its facet reference points and inward unit normals.
 
@@ -875,9 +875,9 @@ def find_convex_hull_facet_normal_inside(
 
 
 def is_in_convex_hull_with_facet_normal(
-    facet_points: object,
-    inward_normals: object,
-    query_points: object,
+    facet_points: ArrayLike,
+    inward_normals: ArrayLike,
+    query_points: ArrayLike,
     *,
     tolerance: float | None = None,
     facet_offset: ArrayLike | None = None,
@@ -998,8 +998,8 @@ def is_in_convex_hull_with_facet_normal(
 
 
 def is_in_convex_hull_linear_programming(
-    hull_points: object,
-    query_points: object,
+    hull_points: ArrayLike,
+    query_points: ArrayLike,
     *,
     tolerance: float = 1e-9,
     options: Mapping[str, object] | None = None,

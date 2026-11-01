@@ -153,7 +153,7 @@ class Box(ImmutableArrayRecord):
             raise ValueError("box measure is not finite, outside the float64 range")
         return measure
 
-    def contains(self, samples: object) -> BoolArray:
+    def contains(self, samples: ArrayLike) -> BoolArray:
         """Return inclusive membership of each point, without violation scores.
 
         A point is inside when every coordinate lies between its lower and upper bound, bounds
@@ -184,7 +184,7 @@ class Box(ImmutableArrayRecord):
             raise ValueError("sample width must match box dimension")
         return np.all((points >= self.lower) & (points <= self.upper), axis=1)
 
-    def classify(self, samples: object) -> tuple[BoolArray, FloatArray]:
+    def classify(self, samples: ArrayLike) -> tuple[BoolArray, FloatArray]:
         """Return inclusive membership and each point's largest normalized coordinate violation.
 
         Parameters
@@ -212,7 +212,7 @@ class Box(ImmutableArrayRecord):
 
         return points_in_box(samples, self)
 
-    def interpolate(self, unit_samples: object) -> FloatArray:
+    def interpolate(self, unit_samples: ArrayLike) -> FloatArray:
         """Map unit coordinates to points between the finite bounds.
 
         Each coordinate is scaled from the unit interval and shifted to its lower bound. This
@@ -262,7 +262,7 @@ class Box(ImmutableArrayRecord):
         result[:, self.lower == self.upper] = self.lower[self.lower == self.upper]
         return np.asarray(result, dtype=np.float64)
 
-    def unit_coordinates(self, samples: object) -> FloatArray:
+    def unit_coordinates(self, samples: ArrayLike) -> FloatArray:
         """Map physical coordinates to normalized box coordinates.
 
         A nonfixed coordinate maps to ``(x - lower) / (upper - lower)``. A matching fixed
@@ -368,7 +368,7 @@ class Box(ImmutableArrayRecord):
         return np.vstack((self.lower, self.upper))
 
 
-def points_in_box(samples: object, box: Box) -> tuple[BoolArray, FloatArray]:
+def points_in_box(samples: ArrayLike, box: Box) -> tuple[BoolArray, FloatArray]:
     """Return inclusive box membership and signed violation scores for input points.
 
     The largest normalized coordinate violation determines each score.
@@ -413,7 +413,7 @@ def points_in_box(samples: object, box: Box) -> tuple[BoolArray, FloatArray]:
     return np.asarray(inside, dtype=np.bool_), np.asarray(score, dtype=np.float64)
 
 
-def bounding_boxes(samples: object, labels: object | None = None) -> tuple[Box, Box]:
+def bounding_boxes(samples: ArrayLike, labels: ArrayLike | None = None) -> tuple[Box, Box]:
     """Return strict and relaxed bounding boxes for included samples.
 
     The strict box uses included extrema. The relaxed box uses excluded face distances when
@@ -665,7 +665,7 @@ def box_measure(
         return math.inf
 
 
-def box_volumes(lower: object, upper: object, factors: object = 1.0) -> FloatArray:
+def box_volumes(lower: ArrayLike, upper: ArrayLike, factors: ArrayLike = 1.0) -> FloatArray:
     """Return the scaled volumes of many boxes at once, each equal to :func:`box_measure`.
 
     Row ``i`` of ``lower`` and ``upper`` holds the bounds of box ``i``. The result is

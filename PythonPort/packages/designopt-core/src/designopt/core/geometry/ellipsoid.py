@@ -20,6 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import (
     BoolArray,
@@ -145,7 +146,7 @@ class Ellipsoid(ImmutableArrayRecord):
             )
         return result
 
-    def normalized_radius_squared(self, samples: object) -> FloatArray:
+    def normalized_radius_squared(self, samples: ArrayLike) -> FloatArray:
         """Return the squared normalized radius for each sample.
 
         The method computes in the principal-axis frame, so it does not need the
@@ -191,7 +192,9 @@ class Ellipsoid(ImmutableArrayRecord):
             )
         return np.asarray(radius_squared, dtype=np.float64)
 
-    def classify(self, samples: object, *, tolerance: float = 0.0) -> tuple[BoolArray, FloatArray]:
+    def classify(
+        self, samples: ArrayLike, *, tolerance: float = 0.0
+    ) -> tuple[BoolArray, FloatArray]:
         """Return inclusive membership and the squared normalized radius minus one.
 
         Parameters
@@ -223,7 +226,7 @@ class Ellipsoid(ImmutableArrayRecord):
         return np.asarray(score <= tolerance, dtype=np.bool_), score
 
 
-def ellipse_2d(center: object, semi_axes: object, theta: float = 0.0) -> Ellipsoid:
+def ellipse_2d(center: ArrayLike, semi_axes: ArrayLike, theta: float = 0.0) -> Ellipsoid:
     """Construct an ellipse from its center, semi-axes, and rotation angle.
 
     A planar rotation maps principal-axis coordinates into world coordinates.
@@ -260,8 +263,8 @@ def ellipse_2d(center: object, semi_axes: object, theta: float = 0.0) -> Ellipso
 
 
 def ellipsoid_3d(
-    center: object,
-    semi_axes: object,
+    center: ArrayLike,
+    semi_axes: ArrayLike,
     alpha: float = 0.0,
     beta: float = 0.0,
     gamma: float = 0.0,
@@ -308,7 +311,7 @@ def ellipsoid_3d(
     )
 
 
-def circle_2d(center: object, radius: object) -> Ellipsoid:
+def circle_2d(center: ArrayLike, radius: object) -> Ellipsoid:
     """Construct a circle as an ellipse with two equal semi-axes.
 
     Equal semi-axes make the boundary independent of rotation.
@@ -336,7 +339,7 @@ def circle_2d(center: object, radius: object) -> Ellipsoid:
     return ellipse_2d(center, np.full(2, radius_value, dtype=np.float64))
 
 
-def sphere_3d(center: object, radius: object) -> Ellipsoid:
+def sphere_3d(center: ArrayLike, radius: object) -> Ellipsoid:
     """Construct a sphere as an ellipsoid with three equal semi-axes.
 
     Equal semi-axes make the boundary independent of rotation.

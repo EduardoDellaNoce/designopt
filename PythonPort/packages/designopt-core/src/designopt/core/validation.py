@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import as_integer_array
 
@@ -274,7 +275,7 @@ def is_valid_component_index(
 
 
 def is_valid_design_box(
-    design_box: object,
+    design_box: ArrayLike,
     n_dimension: object = None,
 ) -> tuple[bool, str]:
     """Check finite lower and upper bound rows with lower bounds no greater than upper bounds.

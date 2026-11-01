@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import ImmutableArrayRecord
 from designopt.core.geometry import Box
@@ -175,7 +176,7 @@ class AnalyticalRegion(ImmutableArrayRecord):
 
         return None
 
-    def classify(self, samples: object) -> RegionClassification:
+    def classify(self, samples: ArrayLike) -> RegionClassification:
         """Classify sample rows using the analytical and optional box scores.
 
         Parameters
@@ -228,7 +229,7 @@ class AnalyticalRegion(ImmutableArrayRecord):
 
     def update_candidate_space(
         self,
-        design_samples: object,
+        design_samples: ArrayLike,
         is_inside: object,
         update_data: object | None = None,
     ) -> AnalyticalRegion:

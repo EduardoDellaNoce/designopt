@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import (
     FloatArray,
@@ -59,7 +60,7 @@ def compute_design_space_grid_value(
     design_space: Box,
     *,
     number_points: int | Sequence[int] = 100,
-    fixed_variables: object | None = None,
+    fixed_variables: ArrayLike | None = None,
     role: Literal["scalar", "objective", "constraint"] = "scalar",
     callback_options: Mapping[str, object] | None = None,
 ) -> tuple[FloatArray | tuple[FloatArray, FloatArray], DesignSpaceGridData]:
@@ -221,7 +222,7 @@ def compute_design_space_grid_value(
     return result, DesignSpaceGridData(points, primary, secondary, metadata)
 
 
-def _grid_values(value: object, count: int, name: str) -> FloatArray:
+def _grid_values(value: ArrayLike, count: int, name: str) -> FloatArray:
     """Convert a grid output to a finite matrix with one sample per row.
 
     Changing supported vectors or matrices to the required floating-point matrix is coercion.

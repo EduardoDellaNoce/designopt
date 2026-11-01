@@ -31,6 +31,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import FloatArray, as_float_array, expand_row
 from designopt.point.problem import Bounds, _as_real_scalar
@@ -284,7 +285,7 @@ def _stencil(
 
 def finite_difference_gradient(
     function: Callable[[FloatArray], float],
-    point: object,
+    point: ArrayLike,
     *,
     relative_step: float | FloatArray = DEFAULT_GRADIENT_STEP,
     typical_x: float | FloatArray = 1.0,
@@ -361,7 +362,7 @@ def finite_difference_gradient(
 
 def finite_difference_jacobian(
     function: Callable[[FloatArray], FloatArray],
-    point: object,
+    point: ArrayLike,
     *,
     relative_step: float | FloatArray = DEFAULT_GRADIENT_STEP,
     typical_x: float | FloatArray = 1.0,
@@ -469,7 +470,7 @@ def finite_difference_jacobian(
 
 def finite_difference_hessian(
     function: Callable[[FloatArray], float],
-    point: object,
+    point: ArrayLike,
     *,
     relative_step: float | FloatArray = DEFAULT_HESSIAN_STEP,
     typical_x: float | FloatArray = 1.0,
@@ -540,7 +541,7 @@ def finite_difference_hessian(
 
 def finite_difference_gradient_and_hessian(
     function: Callable[[FloatArray], float],
-    point: object,
+    point: ArrayLike,
     *,
     relative_step: float | FloatArray = DEFAULT_HESSIAN_STEP,
     typical_x: float | FloatArray = 1.0,
@@ -608,7 +609,7 @@ def finite_difference_gradient_and_hessian(
 
 def _second_order_sweep(
     function: Callable[[FloatArray], float],
-    point: object,
+    point: ArrayLike,
     relative_step: float | FloatArray,
     typical_x: float | FloatArray,
     bounds: Bounds | None,

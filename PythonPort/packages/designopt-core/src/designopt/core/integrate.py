@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array, as_vector
 
@@ -92,9 +93,9 @@ class OdeResult(ImmutableArrayRecord):
 
 def integrate_runge_kutta(
     ode_function: OdeFunction,
-    time_values: object,
-    initial_state: object,
-    external_input: object | None = None,
+    time_values: ArrayLike,
+    initial_state: ArrayLike,
+    external_input: ArrayLike | None = None,
     *,
     method: RungeKuttaMethod | str = RungeKuttaMethod.FORWARD_EULER,
     evaluate_auxiliary_outputs: bool | None = None,

@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 from designopt.surrogate.model_protocols import _real_numeric_array
@@ -81,7 +82,7 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
     Option mappings store names as keys and their values as settings.
     """
 
-    partition: object | None = None
+    partition: ArrayLike | None = None
     splitter: SelectionSplitter | None = None
     scorer: SelectionScorer | None = None
     score_options: Mapping[str, object] = field(default_factory=dict)

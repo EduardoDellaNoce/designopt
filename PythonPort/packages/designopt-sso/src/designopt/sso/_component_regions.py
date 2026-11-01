@@ -12,8 +12,10 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import cast
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import FloatArray
 from designopt.core.geometry import Box
@@ -458,11 +460,11 @@ def sample_component_shapes(
 
 
 def _initial_component_regions(
-    initial_design: Box | object | Sequence[CandidateRegion],
+    initial_design: Box | ArrayLike | Sequence[CandidateRegion],
     design_space: Box,
     layout: ComponentLayout,
     options: ComponentSsoOptions,
-) -> tuple[tuple[CandidateRegion, ...], object]:
+) -> tuple[tuple[CandidateRegion, ...], Box | tuple[CandidateRegion, ...]]:
     """Return validated initial regions and the declared starting geometry.
 
     Parameters
@@ -506,9 +508,10 @@ def _initial_component_regions(
         if not all(region_flags):
             raise ValueError("initial regions cannot be mixed with numeric coordinates")
         regions: tuple[CandidateRegion, ...] = entries
-        initial: object = regions
+        initial: Box | tuple[CandidateRegion, ...] = regions
     else:
-        initial_box = coerce_box(initial_design)
+        # Entries without a classify method form numeric coordinates, not regions.
+        initial_box = coerce_box(cast(Box | ArrayLike, initial_design))
         if initial_box.dimension != design_space.dimension:
             raise ValueError("initial design and design space dimensions differ")
         if np.any(initial_box.lower < design_space.lower) or np.any(

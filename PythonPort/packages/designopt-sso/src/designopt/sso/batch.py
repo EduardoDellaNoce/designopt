@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core import DesignEvaluator, RequirementSpace
 from designopt.core.arrays import ImmutableArrayRecord
@@ -692,8 +693,8 @@ def batch_sso_stochastic_analysis(
     cases: Sequence[BatchCase] | str | Path,
     evaluator: DesignEvaluator,
     initial_design: object,
-    design_space_lower: object,
-    design_space_upper: object,
+    design_space_lower: ArrayLike,
+    design_space_upper: ArrayLike,
     *,
     component_layout: ComponentLayout | None = None,
     fixed_options: Mapping[str, object] | None = None,
@@ -1674,8 +1675,8 @@ def iter_batch_sso_stochastic_analysis(
     cases: Sequence[BatchCase] | str | Path,
     evaluator: DesignEvaluator,
     initial_design: object,
-    design_space_lower: object,
-    design_space_upper: object,
+    design_space_lower: ArrayLike,
+    design_space_upper: ArrayLike,
     *,
     component_layout: ComponentLayout | None = None,
     fixed_options: Mapping[str, object] | None = None,

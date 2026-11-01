@@ -21,6 +21,7 @@ from dataclasses import dataclass, replace
 from time import perf_counter
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core import DesignEvaluation, DesignEvaluator
 from designopt.core.arrays import BoolArray, FloatArray
@@ -782,7 +783,7 @@ def _component_converged(
 
 def optimize_components(
     evaluator: DesignEvaluator | Callable[[FloatArray], object],
-    initial_design: Box | object | Sequence[CandidateRegion],
+    initial_design: Box | ArrayLike | Sequence[CandidateRegion],
     design_space: Box,
     component_layout: ComponentLayout,
     *,

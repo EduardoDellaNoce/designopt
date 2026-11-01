@@ -17,6 +17,7 @@ from dataclasses import dataclass, fields
 from typing import Any, Literal, Protocol, cast
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import (
     BoolArray,
@@ -535,7 +536,7 @@ class Bounds(ImmutableArrayRecord):
 
         return self.upper - self.lower
 
-    def clip(self, points: object) -> FloatArray:
+    def clip(self, points: ArrayLike) -> FloatArray:
         """Clip one or more points to the bounds.
 
         The method returns design rows after replacing values below or above their coordinate
@@ -556,7 +557,7 @@ class Bounds(ImmutableArrayRecord):
         values = as_points(points, dimension=self.dimension)
         return np.clip(values, self.lower, self.upper)
 
-    def contains(self, points: object, *, tolerance: float = 0.0) -> BoolArray:
+    def contains(self, points: ArrayLike, *, tolerance: float = 0.0) -> BoolArray:
         """Return one containment flag per supplied point.
 
         The method checks every coordinate in each design row against lower and upper limits
@@ -586,7 +587,7 @@ class Bounds(ImmutableArrayRecord):
             (values >= self.lower - tolerance) & (values <= self.upper + tolerance), axis=1
         )
 
-    def maximum_step(self, points: object, directions: object) -> FloatArray:
+    def maximum_step(self, points: ArrayLike, directions: object) -> FloatArray:
         """Largest nonnegative step along each direction that remains bounded.
 
         The method returns the smallest bound-crossing step among moving coordinates in each row.
@@ -993,7 +994,7 @@ class LinearConstraints(ImmutableArrayRecord):
         )
         ImmutableArrayRecord.__post_init__(self)
 
-    def evaluate(self, points: object) -> ConstraintValues:
+    def evaluate(self, points: ArrayLike) -> ConstraintValues:
         """Evaluate both linear residual families for a batch with one sample per row.
 
         The method returns ``points @ A.T - b`` and ``points @ Aeq.T - beq`` with the source
@@ -1094,7 +1095,7 @@ class NonlinearConstraints:
             return 1
         return int(self.inequality is not None) + int(self.equality is not None)
 
-    def evaluate(self, points: object) -> ConstraintValues:
+    def evaluate(self, points: ArrayLike) -> ConstraintValues:
         """Evaluate constraints and normalize their layout with one sample per row.
 
         The method invokes the configured residual callbacks and normalizes both outputs to
@@ -1141,7 +1142,7 @@ class NonlinearConstraints:
         )
 
     def evaluate_group(
-        self, points: object, group: Literal["inequality", "equality"]
+        self, points: ArrayLike, group: Literal["inequality", "equality"]
     ) -> FloatArray:
         """Evaluate one residual group and run only the callbacks that this group needs.
 
@@ -1450,7 +1451,7 @@ class OptimizationProblem(ImmutableArrayRecord):
         ]
         return min(tolerances) if tolerances else DEFAULT_CONSTRAINT_TOLERANCE
 
-    def evaluate_constraints(self, points: object) -> ConstraintValues:
+    def evaluate_constraints(self, points: ArrayLike) -> ConstraintValues:
         """Evaluate every constraint source at design rows with per-column tolerances.
 
         The method evaluates the linear rows with coefficient arithmetic and runs the nonlinear
@@ -1524,7 +1525,7 @@ class OptimizationProblem(ImmutableArrayRecord):
         )
 
     def evaluate_constraint_group(
-        self, points: object, group: Literal["inequality", "equality"]
+        self, points: ArrayLike, group: Literal["inequality", "equality"]
     ) -> FloatArray:
         """Evaluate one residual group of every constraint source.
 
@@ -1581,7 +1582,7 @@ class OptimizationProblem(ImmutableArrayRecord):
 
         return bool(np.asarray(self.integer_variables).size)
 
-    def project(self, points: object) -> FloatArray:
+    def project(self, points: ArrayLike) -> FloatArray:
         """Clip points to the bounds and round declared integer variables.
 
         The method clips design rows and rounds declared integer coordinates to the nearest
@@ -1609,7 +1610,7 @@ class OptimizationProblem(ImmutableArrayRecord):
             )
         return projected
 
-    def domain_contains(self, points: object) -> BoolArray:
+    def domain_contains(self, points: ArrayLike) -> BoolArray:
         """Check box bounds and declared integer restrictions without repairing designs.
 
         The method returns one boolean per design row. A row is accepted only when every
@@ -1668,9 +1669,9 @@ class OptimizationProblem(ImmutableArrayRecord):
     def from_bounds(
         cls,
         objective: ObjectiveFunction,
-        initial_design: object,
-        lower: object,
-        upper: object,
+        initial_design: ArrayLike,
+        lower: ArrayLike,
+        upper: ArrayLike,
         *,
         constraints: NonlinearConstraints | None = None,
         linear_constraints: LinearConstraints | None = None,

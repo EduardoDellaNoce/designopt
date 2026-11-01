@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Literal, Protocol, Self, runtime_checkable
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
 
@@ -31,7 +32,7 @@ class _OptimizerConvergenceError(RuntimeError):
     """Identify a completed optimizer run that did not converge successfully."""
 
 
-def _real_numeric_array(value: object, name: str) -> FloatArray:
+def _real_numeric_array(value: ArrayLike, name: str) -> FloatArray:
     """Reject nonnumeric or complex observations before converting their dtype.
 
     Parameters

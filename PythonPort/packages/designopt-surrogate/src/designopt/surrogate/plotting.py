@@ -21,6 +21,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+from numpy.typing import ArrayLike
 
 from designopt.core.plotting.level_sets import marching_tetrahedra
 from designopt.surrogate.model_protocols import SurrogateModel, _real_numeric_array
@@ -28,7 +29,7 @@ from designopt.surrogate.top_down import TopDownActiveLearningResult
 from designopt.surrogate.validation import CrossValidationResult
 
 
-def _matrix(value: object, name: str) -> np.ndarray:
+def _matrix(value: ArrayLike, name: str) -> np.ndarray:
     """Normalize real numeric plotting values to a sample-major matrix.
 
     Parameters
@@ -94,8 +95,8 @@ def _names(values: Sequence[str] | None, count: int, prefix: str) -> tuple[str, 
 
 
 def plot_data_scatter_full(
-    design_samples: object,
-    measures: object,
+    design_samples: ArrayLike,
+    measures: ArrayLike,
     *,
     skip_lower_triangle: bool = True,
     design_variable_names: Sequence[str] | None = None,

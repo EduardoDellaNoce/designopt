@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Enum options accept the member or its exact value only, so `trimming_order` takes `"score-ascending"` but not `"SCORE_ASCENDING"`.
+- `XRayOptimizationWorkPlan.hard_deadline_enforced` is removed. It was always false. The in-process worker cannot stop a running evaluator.
 - The local exclusion count of a component cut holds only the rows that the cut removes from that component. The default
   ranking gave credit for excluded rows already outside the component, so a seeded component run can trim differently.
 

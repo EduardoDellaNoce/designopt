@@ -59,7 +59,7 @@ class DecisionClassifier(Protocol):
 def plot_classifier_decision_boundary_2d(
     axes: Axes,
     classifier: DecisionClassifier,
-    training_samples: object,
+    training_samples: ArrayLike,
     *,
     resolution: int = 201,
     level: float = 0.0,
@@ -126,7 +126,7 @@ def plot_classifier_decision_boundary_2d(
 def plot_classifier_decision_boundary_3d(
     axes: Axes3D,
     classifier: DecisionClassifier,
-    training_samples: object,
+    training_samples: ArrayLike,
     *,
     resolution: int = 41,
     level: float = 0.0,
@@ -205,8 +205,8 @@ def plot_classifier_decision_boundary_3d(
 
 
 def _training_data(
-    training_samples: object,
-    labels: object,
+    training_samples: ArrayLike,
+    labels: ArrayLike,
     dimension: int,
 ) -> tuple[FloatArray, NDArray[np.bool_]]:
     """Extract finite sample-major classifier data and Boolean labels for plotting.
@@ -244,7 +244,7 @@ def _training_data(
 
 def _support_vectors(
     classifier: object,
-    support_vectors: object | None,
+    support_vectors: ArrayLike | None,
     dimension: int,
 ) -> FloatArray:
     """Extract optional support vectors and validate their design dimension.
@@ -292,10 +292,10 @@ def _support_vectors(
 def plot_classifier_training_data_2d(
     axes: Axes,
     classifier: object,
-    training_samples: object,
-    labels: object,
+    training_samples: ArrayLike,
+    labels: ArrayLike,
     *,
-    support_vectors: object | None = None,
+    support_vectors: ArrayLike | None = None,
     overall_options: Mapping[str, Any] | None = None,
     true_options: Mapping[str, Any] | None = None,
     false_options: Mapping[str, Any] | None = None,
@@ -378,10 +378,10 @@ def plot_classifier_training_data_2d(
 def plot_classifier_training_data_3d(
     axes: Axes3D,
     classifier: object,
-    training_samples: object,
-    labels: object,
+    training_samples: ArrayLike,
+    labels: ArrayLike,
     *,
-    support_vectors: object | None = None,
+    support_vectors: ArrayLike | None = None,
     overall_options: Mapping[str, Any] | None = None,
     true_options: Mapping[str, Any] | None = None,
     false_options: Mapping[str, Any] | None = None,
@@ -462,7 +462,7 @@ def plot_classifier_training_data_3d(
 
 
 def _grid_intervals(
-    training_samples: object,
+    training_samples: ArrayLike,
     dimension: int,
     resolution: int,
 ) -> tuple[FloatArray, tuple[FloatArray, ...]]:

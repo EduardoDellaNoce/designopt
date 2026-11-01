@@ -21,6 +21,7 @@ from typing import Literal, overload
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import FloatArray, as_float_array, as_vector
 
@@ -91,8 +92,8 @@ class FilterState:
 
 @overload
 def low_pass_filter_first_order(
-    signal_values: object,
-    time_values: object,
+    signal_values: ArrayLike,
+    time_values: ArrayLike,
     filter_time_constant: float = 0.01,
     *,
     time_constant_policy: TimeConstantPolicy = "clamp",
@@ -137,8 +138,8 @@ def low_pass_filter_first_order(
 
 @overload
 def low_pass_filter_first_order(
-    signal_values: object,
-    time_values: object,
+    signal_values: ArrayLike,
+    time_values: ArrayLike,
     filter_time_constant: float = 0.01,
     *,
     time_constant_policy: TimeConstantPolicy = "clamp",
@@ -182,8 +183,8 @@ def low_pass_filter_first_order(
 
 
 def low_pass_filter_first_order(
-    signal_values: object,
-    time_values: object,
+    signal_values: ArrayLike,
+    time_values: ArrayLike,
     filter_time_constant: float = 0.01,
     *,
     time_constant_policy: TimeConstantPolicy = "clamp",
@@ -302,8 +303,8 @@ def low_pass_filter_first_order(
 
 @overload
 def derivative_with_low_pass_filter(
-    function_values: object,
-    time_values: object,
+    function_values: ArrayLike,
+    time_values: ArrayLike,
     filter_time_constant: float = 0.01,
     *,
     startup_polynomial_degree: int = 3,
@@ -352,8 +353,8 @@ def derivative_with_low_pass_filter(
 
 @overload
 def derivative_with_low_pass_filter(
-    function_values: object,
-    time_values: object,
+    function_values: ArrayLike,
+    time_values: ArrayLike,
     filter_time_constant: float = 0.01,
     *,
     startup_polynomial_degree: int = 3,
@@ -401,8 +402,8 @@ def derivative_with_low_pass_filter(
 
 
 def derivative_with_low_pass_filter(
-    function_values: object,
-    time_values: object,
+    function_values: ArrayLike,
+    time_values: ArrayLike,
     filter_time_constant: float = 0.01,
     *,
     startup_polynomial_degree: int = 3,
@@ -534,7 +535,7 @@ def derivative_with_low_pass_filter(
     return (output, state) if return_state else output
 
 
-def spencer_smoothing(signal_values: object) -> FloatArray:
+def spencer_smoothing(signal_values: ArrayLike) -> FloatArray:
     """Smooth a signal with Spencer's 15-point rule and Savitzky--Golay edge filters.
 
     The function preserves the first and last three samples. The edge filters use quadratic
@@ -597,7 +598,9 @@ def spencer_smoothing(signal_values: object) -> FloatArray:
     return result
 
 
-def _signal_and_times(signal_values: object, time_values: object) -> tuple[FloatArray, FloatArray]:
+def _signal_and_times(
+    signal_values: ArrayLike, time_values: ArrayLike
+) -> tuple[FloatArray, FloatArray]:
     """Require equal-length finite signal and time vectors with strictly increasing times.
 
     Parameters

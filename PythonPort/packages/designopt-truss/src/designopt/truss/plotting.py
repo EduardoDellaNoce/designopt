@@ -21,6 +21,7 @@ from matplotlib.colors import Normalize
 from matplotlib.markers import MarkerStyle
 from mpl_toolkits.mplot3d.art3d import Line3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import FloatArray, IntArray, as_float_array, as_samples
 from designopt.truss.analysis import _validate_connectivity
@@ -50,11 +51,11 @@ _MARKER_OPTION_NAMES = frozenset(
 
 def plot_truss_deformation(
     axes: Axes,
-    node_positions: object,
-    connectivity: object,
+    node_positions: ArrayLike,
+    connectivity: ArrayLike,
     *,
-    node_displacements: object | None = None,
-    cross_section_areas: object = 1.0,
+    node_displacements: ArrayLike | None = None,
+    cross_section_areas: ArrayLike = 1.0,
     deformation_scale: float = 1.0,
     minimum_linewidth: float | None = None,
     maximum_linewidth: float = 1.0,
@@ -162,11 +163,11 @@ def plot_truss_deformation(
 
 def plot_truss_element_response(
     axes: Axes,
-    node_positions: object,
-    connectivity: object,
-    element_response: object,
+    node_positions: ArrayLike,
+    connectivity: ArrayLike,
+    element_response: ArrayLike,
     *,
-    cross_section_areas: object = 1.0,
+    cross_section_areas: ArrayLike = 1.0,
     minimum_linewidth: float | None = None,
     maximum_linewidth: float = 1.0,
     plot_options: ArtistOptions | None = None,
@@ -247,7 +248,7 @@ def plot_truss_element_response(
     return collection
 
 
-def _geometry(node_positions: object, connectivity: object) -> tuple[FloatArray, IntArray]:
+def _geometry(node_positions: ArrayLike, connectivity: ArrayLike) -> tuple[FloatArray, IntArray]:
     """Validate 2-D or 3-D node coordinates and nonempty connectivity starting at index zero.
 
     Parameters
@@ -297,7 +298,7 @@ def _validate_axes_dimension(axes: Axes, dimension: int) -> None:
 
 
 def _line_widths(
-    cross_section_areas: object,
+    cross_section_areas: ArrayLike,
     number_elements: int,
     *,
     minimum_linewidth: float | None,

@@ -28,6 +28,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import FloatArray, as_float_array
 from designopt.point._accounting import account_evaluations
@@ -63,7 +64,7 @@ from designopt.point.workflow_logging import (
 
 
 def nonlinear_constraint_violation(
-    points: object,
+    points: ArrayLike,
     constraints: NonlinearConstraints,
     *,
     equality_penalty_factor: float = 1.0,

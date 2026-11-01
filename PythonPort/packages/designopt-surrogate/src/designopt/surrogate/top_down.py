@@ -25,6 +25,7 @@ from enum import StrEnum
 from typing import Any, Literal, Protocol
 
 import numpy as np
+from numpy.typing import ArrayLike
 from scipy.optimize import minimize_scalar
 from scipy.spatial.distance import cdist
 
@@ -1519,8 +1520,8 @@ def train_top_down(
     initial_designs: FloatArray,
     design_space: Box,
     *,
-    lower_limits: object = None,
-    upper_limits: object = None,
+    lower_limits: ArrayLike | None = None,
+    upper_limits: ArrayLike | None = None,
     iterations: int = 30,
     limit_strategy: CandidateStrategy | None = None,
     exploration_strategy: CandidateStrategy | None = None,
@@ -2099,8 +2100,8 @@ def train_top_down_mapping(
     bottom_up_mapping: BottomUpMapping | Callable[[FloatArray], object],
     design_space_lower: FloatArray,
     design_space_upper: FloatArray,
-    lower_limits: object = None,
-    upper_limits: object = None,
+    lower_limits: ArrayLike | None = None,
+    upper_limits: ArrayLike | None = None,
     *,
     model_type: str = "gaussian",
     point_candidate_count: int | None = None,

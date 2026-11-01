@@ -28,6 +28,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core import DeficitScoringPolicy, DesignEvaluation, RequirementSpace
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
@@ -192,8 +193,8 @@ class TrimmingOrderStrategy(Protocol):
 
     def __call__(
         self,
-        is_exclude: object,
-        score: object,
+        is_exclude: ArrayLike,
+        score: ArrayLike,
         *,
         mode: TrimmingOrderMode,
         rng: np.random.Generator,
@@ -233,9 +234,9 @@ class BoxTrimmingStrategy(Protocol):
 
     def __call__(
         self,
-        samples: object,
-        is_viable: object,
-        order: object,
+        samples: ArrayLike,
+        is_viable: ArrayLike,
+        order: ArrayLike,
         candidate_box: Box,
         *,
         measure: Callable[[Box, float], float],
@@ -334,9 +335,9 @@ class ComponentTrimmingStrategy(Protocol):
 
     def __call__(
         self,
-        samples: object,
-        is_viable: object,
-        order: object,
+        samples: ArrayLike,
+        is_viable: ArrayLike,
+        order: ArrayLike,
         regions: Sequence[CandidateRegion],
         layout: ComponentLayout,
         *,
@@ -456,7 +457,7 @@ class CandidateRegionFactory(Protocol):
         ...
 
 
-def coerce_box(value: object) -> Box:
+def coerce_box(value: Box | ArrayLike) -> Box:
     """Convert a point or a two-row bound array to a box.
 
     Parameters
@@ -1042,8 +1043,8 @@ class SsoOptimizationResult(ImmutableArrayRecord):
 
     Attributes
     ----------
-    initial_design : object
-        Initial design or region specification supplied to the optimization.
+    initial_design : Box or tuple of CandidateRegion
+        Starting box of a numeric start, or the supplied regions of a region start.
     design_space : Box
         Lower and upper bounds for each design coordinate.
     options : CommonSsoOptions
@@ -1076,7 +1077,7 @@ class SsoOptimizationResult(ImmutableArrayRecord):
     no model evaluation.
     """
 
-    initial_design: object
+    initial_design: Box | tuple[CandidateRegion, ...]
     design_space: Box
     options: CommonSsoOptions
     initial_rng_state: Mapping[str, Any]

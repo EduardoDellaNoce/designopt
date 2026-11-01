@@ -33,6 +33,7 @@ from typing import BinaryIO, TextIO
 from weakref import WeakValueDictionary
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.input_limits import InputLimits
 
@@ -161,7 +162,7 @@ def get_date_time(include_milliseconds: bool = False) -> str:
     return f"{timestamp}-{now.microsecond // 1000:03d}" if include_milliseconds else timestamp
 
 
-def get_number_digits_integer(values: object) -> np.ndarray:
+def get_number_digits_integer(values: ArrayLike) -> np.ndarray:
     """Count decimal digits in the integer magnitude, excluding the sign.
 
     Truncate finite fractions toward zero before counting. Zero, NaN, and infinity receive one

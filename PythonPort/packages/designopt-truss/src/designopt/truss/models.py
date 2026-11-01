@@ -24,7 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from designopt.core.arrays import (
     FloatArray,
@@ -125,7 +125,7 @@ class TrussApplicationDefinition(ImmutableArrayRecord):
 
 
 def evaluate_truss_bar_properties(
-    designs: object,
+    designs: ArrayLike,
     definition: TrussApplicationDefinition,
     *,
     material_feasibility_estimator: MaterialFeasibilityEstimator | None = None,
@@ -246,11 +246,11 @@ def evaluate_truss_bar_properties(
 
 
 def evaluate_truss_bar_properties_fixed_material(
-    designs: object,
+    designs: ArrayLike,
     definition: TrussApplicationDefinition,
     *,
-    density: object,
-    yield_strength: object,
+    density: ArrayLike,
+    yield_strength: ArrayLike,
     material_feasibility_estimator: MaterialFeasibilityEstimator | None = None,
 ) -> MappingResult:
     """Evaluate radius/thickness/modulus designs with fixed density and yield strength.
@@ -305,13 +305,13 @@ def evaluate_truss_bar_properties_fixed_material(
 
 
 def evaluate_movable_node_truss(
-    designs: object,
+    designs: ArrayLike,
     definition: TrussApplicationDefinition,
     *,
-    cross_section_areas: object,
-    young_moduli: object,
-    density: object | None = None,
-    moments_of_inertia: object | None = None,
+    cross_section_areas: ArrayLike,
+    young_moduli: ArrayLike,
+    density: ArrayLike | None = None,
+    moments_of_inertia: ArrayLike | None = None,
 ) -> MappingResult:
     """Evaluate displacement, mass, stress, and buckling for movable nodes.
 
@@ -782,7 +782,7 @@ def _require_finite_performance(row: FloatArray, names: tuple[str, ...]) -> None
         raise ValueError(f"truss performance {names[invalid[0]]} is not finite")
 
 
-def _tube_triplets(designs: object, number_elements: int) -> FloatArray:
+def _tube_triplets(designs: ArrayLike, number_elements: int) -> FloatArray:
     """Split radius, thickness, and modulus design triplets into sample-by-element matrices.
 
     Parameters
@@ -810,7 +810,7 @@ def _tube_triplets(designs: object, number_elements: int) -> FloatArray:
     return np.moveaxis(samples.reshape(-1, number_elements, 3), 2, 0)
 
 
-def _finite_design_blocks(value: object, *, block_count: int) -> FloatArray:
+def _finite_design_blocks(value: ArrayLike, *, block_count: int) -> FloatArray:
     """Validate finite design rows whose length is a multiple of ``block_count``.
 
     Parameters
@@ -843,7 +843,7 @@ def _finite_design_blocks(value: object, *, block_count: int) -> FloatArray:
     return samples
 
 
-def _element_property(value: object, rows: int, columns: int, name: str) -> FloatArray:
+def _element_property(value: ArrayLike, rows: int, columns: int, name: str) -> FloatArray:
     """Repeat a positive property to a ``(rows, columns)`` sample-by-element matrix.
 
     Parameters

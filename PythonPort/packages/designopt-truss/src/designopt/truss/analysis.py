@@ -23,6 +23,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
+from numpy.typing import ArrayLike
 from scipy.linalg import cho_factor, cho_solve, qr
 from scipy.sparse import coo_matrix, csr_matrix
 from scipy.sparse.csgraph import connected_components
@@ -528,9 +529,9 @@ def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -
 
 
 def truss_strain(
-    node_positions: object,
-    node_displacements: object,
-    connectivity: object,
+    node_positions: ArrayLike,
+    node_displacements: ArrayLike,
+    connectivity: ArrayLike,
 ) -> FloatArray:
     """Compute engineering axial strain from undeformed and deformed bar lengths.
 
@@ -577,7 +578,7 @@ def truss_strain(
     return np.asarray(strain, dtype=np.float64)
 
 
-def truss_stress(axial_force: object, cross_section_areas: object) -> FloatArray:
+def truss_stress(axial_force: ArrayLike, cross_section_areas: ArrayLike) -> FloatArray:
     """Compute tensile-positive engineering stress from bar axial forces.
 
     Parameters
@@ -851,7 +852,7 @@ def _backward_error(matrix: csr_matrix, solution: FloatArray, right_hand_side: F
     )
 
 
-def _element_values(value: object, count: int, name: str) -> FloatArray:
+def _element_values(value: ArrayLike, count: int, name: str) -> FloatArray:
     """Repeat a scalar or validate one positive finite property value per element.
 
     Parameters
@@ -884,7 +885,7 @@ def _element_values(value: object, count: int, name: str) -> FloatArray:
 
 
 def _validate_connectivity(
-    connectivity: object,
+    connectivity: ArrayLike,
     node_count: int,
     *,
     require_distinct_nodes: bool,

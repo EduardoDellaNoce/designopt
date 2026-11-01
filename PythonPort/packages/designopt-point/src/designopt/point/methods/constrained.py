@@ -57,6 +57,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designopt.point.differentiation import (
@@ -92,7 +93,7 @@ JacobianFunction = Callable[[OptimizationProblem, FloatArray], tuple[FloatArray,
 ConstraintConvergence = Callable[[float, float, ConstraintValues, int, float], bool]
 
 
-ConstraintEvaluator = Callable[[object], ConstraintValues]
+ConstraintEvaluator = Callable[[ArrayLike], ConstraintValues]
 """Function ``(points) -> ConstraintValues`` that evaluates every constraint source of a problem.
 """
 

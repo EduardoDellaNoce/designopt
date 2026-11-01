@@ -10,11 +10,12 @@ Validation rejects invalid shapes or values before geometry uses them.
 from __future__ import annotations
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import BoolArray, FloatArray, as_float_array, as_samples
 
 
-def _points(value: object, dimension: int, name: str = "samples") -> FloatArray:
+def _points(value: ArrayLike, dimension: int, name: str = "samples") -> FloatArray:
     """Convert points to a finite matrix with the required number of columns.
 
     Each row is one sample.
@@ -48,7 +49,7 @@ def _points(value: object, dimension: int, name: str = "samples") -> FloatArray:
     return points
 
 
-def _binary_labels(value: object, count: int, name: str = "is_inside") -> BoolArray:
+def _binary_labels(value: ArrayLike, count: int, name: str = "is_inside") -> BoolArray:
     """Validate Boolean labels or real numeric zero and one labels before converting them.
 
     Parameters
@@ -83,7 +84,7 @@ def _binary_labels(value: object, count: int, name: str = "is_inside") -> BoolAr
 
 
 def _trim_inputs(
-    samples: object, mask: object, order: object, dimension: int | None, mask_name: str
+    samples: ArrayLike, mask: ArrayLike, order: ArrayLike, dimension: int | None, mask_name: str
 ) -> tuple[FloatArray, BoolArray, np.ndarray]:
     """Validate the samples, binary labels, and zero-based removal order of a trimmer.
 

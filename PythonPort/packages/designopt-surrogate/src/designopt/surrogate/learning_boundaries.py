@@ -23,6 +23,7 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core import BottomUpMapping, coerce_mapping_result
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, IntArray
@@ -337,7 +338,7 @@ def _evaluate_measure(
 
 
 def _validate_box_sample(
-    sample: object,
+    sample: ArrayLike,
     design_space: Box,
     *,
     expected_rows: int | None = None,
@@ -477,7 +478,7 @@ def _stable_unique_rows(values: FloatArray) -> FloatArray:
     return values[np.sort(indices)]
 
 
-def _validated_evaluation_ledger(value: object, design_space: Box) -> FloatArray:
+def _validated_evaluation_ledger(value: ArrayLike | None, design_space: Box) -> FloatArray:
     """Read the evaluation coordinates of a sampling request without inventing responses.
 
     Parameters
@@ -840,8 +841,8 @@ def _is_final_round(
 
 
 def _response_limits(
-    lower_limits: object,
-    upper_limits: object,
+    lower_limits: ArrayLike | None,
+    upper_limits: ArrayLike | None,
     columns: int | None = None,
 ) -> tuple[FloatArray, FloatArray]:
     """Resolve the response limits of a limit-learning trainer.

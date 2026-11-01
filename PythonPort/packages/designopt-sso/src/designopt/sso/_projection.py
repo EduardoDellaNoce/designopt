@@ -25,6 +25,7 @@ from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Any, Literal, NamedTuple
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core import DeficitScoringPolicy, DesignEvaluation, DesignEvaluator, RequirementSpace
 from designopt.core.arrays import (
@@ -322,7 +323,7 @@ def evaluate_projection_pair(
     sampling_method: Callable[..., object] | None = None,
     sampling_options: Mapping[str, object] | None = None,
     requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
-    performance_active: object | None = None,
+    performance_active: ArrayLike | None = None,
     performance_scoring: DeficitScoringPolicy | None = None,
     physical_scoring: DeficitScoringPolicy | None = None,
     marker_colors_criterion: Literal["worst", "random"] = "worst",
@@ -456,7 +457,7 @@ def classify_projection_evaluation(
     rng: np.random.Generator,
     *,
     requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
-    performance_active: object | None = None,
+    performance_active: ArrayLike | None = None,
     performance_scoring: DeficitScoringPolicy | None = None,
     physical_scoring: DeficitScoringPolicy | None = None,
     marker_colors_criterion: Literal["worst", "random"] = "worst",
@@ -625,7 +626,7 @@ def _raise_if_cancelled(cancel_requested: Callable[[], bool] | None) -> None:
         raise XRayEvaluationCancelledError("Box X-Ray projection evaluation was cancelled")
 
 
-def _active_requirement_mask(value: object | None, size: int, name: str) -> BoolArray:
+def _active_requirement_mask(value: ArrayLike | None, size: int, name: str) -> BoolArray:
     """Validate one optional active-requirement mask.
 
     ``None`` activates all ``size`` columns. Otherwise the function requires a Boolean vector

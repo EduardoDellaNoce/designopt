@@ -19,6 +19,7 @@ from time import perf_counter
 from typing import Protocol, cast
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
 
@@ -1450,9 +1451,9 @@ def _component_trim_pass(
 
 
 def trim_components(
-    samples: object,
-    is_viable: object,
-    order: object,
+    samples: ArrayLike,
+    is_viable: ArrayLike,
+    order: ArrayLike,
     regions: Sequence[CandidateRegion],
     layout: ComponentLayout,
     *,
@@ -1766,9 +1767,9 @@ def _select_leanness_removal(
 
 
 def component_trimming_leanness(
-    samples: object,
-    is_keep: object,
-    order: object,
+    samples: ArrayLike,
+    is_keep: ArrayLike,
+    order: ArrayLike,
     component_indices: ComponentLayout | Sequence[object],
     regions: Sequence[CandidateRegion],
 ) -> tuple[CandidateRegion, ...]:
@@ -1839,9 +1840,9 @@ def component_trimming_leanness(
 
 
 def _component_leanness_pass(
-    samples: object,
-    is_keep: object,
-    order: object,
+    samples: ArrayLike,
+    is_keep: ArrayLike,
+    order: ArrayLike,
     component_indices: ComponentLayout | Sequence[object],
     regions: Sequence[CandidateRegion],
     *,

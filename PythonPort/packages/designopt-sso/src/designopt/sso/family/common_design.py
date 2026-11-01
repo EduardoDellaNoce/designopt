@@ -43,7 +43,7 @@ from dataclasses import dataclass, replace
 from typing import Literal, Protocol
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designopt.core.evaluation import deficit_to_label_score
@@ -445,7 +445,7 @@ def _outside_signed(values: FloatArray, inside: NDArray[np.bool_]) -> FloatArray
 
 
 def component_cumulative_score(
-    designs: object,
+    designs: ArrayLike,
     regions: Sequence[RegionQuery],
     *,
     use_variant_score: bool = True,

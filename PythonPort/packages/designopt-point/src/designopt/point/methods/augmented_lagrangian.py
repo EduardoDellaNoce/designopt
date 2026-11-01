@@ -80,6 +80,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designopt.core.validation import validate_integer
@@ -556,7 +557,7 @@ class _AugmentedObjective:
     """
 
     evaluator: ObjectiveEvaluator
-    constraints: Callable[[object], ConstraintValues]
+    constraints: Callable[[ArrayLike], ConstraintValues]
     penalty: float
     inequality_multipliers: FloatArray
     equality_multipliers: FloatArray

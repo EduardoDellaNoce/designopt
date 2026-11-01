@@ -24,6 +24,7 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core import (
     BottomUpMapping,
@@ -821,8 +822,8 @@ def optimize_performance_score(
     lower: object,
     upper: object,
     *,
-    performance_weight: object = 1.0,
-    physical_feasibility_weight: object = 1.0,
+    performance_weight: ArrayLike = 1.0,
+    physical_feasibility_weight: ArrayLike = 1.0,
     fixed_variables: object | None = None,
     score_good: ScoreFunction | str | None = None,
     score_bad: ScoreFunction | str | None = None,
@@ -871,9 +872,9 @@ def optimize_performance_score(
     upper : object
         Upper bounds with the same width and coordinate order as lower.
         The initial design supplies the fixed-coordinate upper bounds for nonfixed-only input.
-    performance_weight : object
+    performance_weight : array-like
         Strictly positive scalar or per-performance weight used in the deficit score.
-    physical_feasibility_weight : object
+    physical_feasibility_weight : array-like
         Strictly positive scalar or per-constraint multiplier for feasibility residuals.
     fixed_variables : object | None
         Boolean mask with one entry per design variable; true entries stay at their initial values.

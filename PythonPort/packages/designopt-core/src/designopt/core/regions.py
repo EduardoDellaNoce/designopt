@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 
 import numpy as np
+from numpy.typing import ArrayLike
 from scipy.spatial.distance import cdist
 
 from designopt.core.arrays import (
@@ -39,8 +40,8 @@ class DistanceMetricError(ValueError):
 
 
 def closest_points_with_different_labels(
-    samples: object,
-    labels: object,
+    samples: ArrayLike,
+    labels: ArrayLike,
     *,
     metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
@@ -157,8 +158,8 @@ def closest_points_with_different_labels(
 
 
 def boundary_samples(
-    samples: object,
-    labels: object,
+    samples: ArrayLike,
+    labels: ArrayLike,
     metrics: Sequence[str] = ("euclidean", "seuclidean", "cityblock", "chebyshev", "mahalanobis"),
     *,
     distance_options: Mapping[str, object] | None = None,
@@ -271,7 +272,7 @@ def _distances(
 
 
 def prepare_distance_metric(
-    samples: object,
+    samples: ArrayLike,
     metric: str,
     distance_options: Mapping[str, object] | None = None,
 ) -> tuple[str, dict[str, object]]:
@@ -449,8 +450,8 @@ def _positive_definite_failure(matrix: FloatArray) -> str:
 
 
 def select_max_distance(
-    reference: object,
-    query: object,
+    reference: ArrayLike,
+    query: ArrayLike,
     n_select: int | None = None,
     *,
     normalize_dimensions: bool = True,
@@ -553,7 +554,7 @@ def select_max_distance(
 
 
 def sort_min_distance(
-    query: object,
+    query: ArrayLike,
     n_initial_points: int | None = None,
     *,
     normalize_dimensions: bool = True,
@@ -660,8 +661,8 @@ def sort_min_distance(
 
 def region_limit_line_search(
     region_criterion: RegionCriterion | None,
-    initial_points: object,
-    directions: object,
+    initial_points: ArrayLike,
+    directions: ArrayLike,
     design_space: Box,
     *,
     max_iterations: int = 20,
@@ -884,7 +885,7 @@ def _nearest_distances(
     return result
 
 
-def _labels(value: object, size: int) -> BoolArray:
+def _labels(value: ArrayLike, size: int) -> BoolArray:
     """Require one Boolean label for each sample.
 
     Parameters

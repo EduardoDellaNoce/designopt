@@ -24,6 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import FloatArray, as_float_array
 from designopt.point.differentiation import finite_difference_gradient
@@ -173,7 +174,7 @@ class BacktrackingOptions:
 
 def golden_section_search(
     objective: Callable[[FloatArray], float],
-    starting_point: object,
+    starting_point: ArrayLike,
     direction: object,
     maximum_step: float,
     *,
@@ -602,7 +603,7 @@ def _quadratic_interpolation_step(
 
 def backtracking_search(
     objective: Callable[[FloatArray], float],
-    starting_point: object,
+    starting_point: ArrayLike,
     direction: object,
     maximum_step: float,
     *,

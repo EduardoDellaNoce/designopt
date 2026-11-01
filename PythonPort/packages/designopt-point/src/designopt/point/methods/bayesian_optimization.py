@@ -2286,7 +2286,7 @@ def _bayesian_samples(
 def _direct_constraint(
     point: FloatArray,
     *,
-    constraints: Callable[[object], ConstraintValues],
+    constraints: Callable[[ArrayLike], ConstraintValues],
     equality: bool,
 ) -> FloatArray:
     """Adapt one design's residuals to SciPy dictionary-constraint signs.
@@ -2299,7 +2299,7 @@ def _direct_constraint(
     ----------
     point : FloatArray
         Design vector, shape (n_variables,).
-    constraints : Callable[[object], ConstraintValues]
+    constraints : Callable[[ArrayLike], ConstraintValues]
         Evaluator of all constraint sources.
     equality : bool
         True returns equality residuals; False returns negated inequality residuals.

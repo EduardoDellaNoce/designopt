@@ -408,12 +408,12 @@ class DeficitConversionPolicy(ImmutableArrayRecord):
     same settings.
     """
 
-    lower_limit: object = -np.inf
-    upper_limit: object = 0.0
-    normalization_factor: object = np.nan
-    weight: object = 1.0
-    weight_lower_limit: object | None = None
-    weight_upper_limit: object | None = None
+    lower_limit: ArrayLike = -np.inf
+    upper_limit: ArrayLike = 0.0
+    normalization_factor: ArrayLike = np.nan
+    weight: ArrayLike = 1.0
+    weight_lower_limit: ArrayLike | None = None
+    weight_upper_limit: ArrayLike | None = None
     normalize_with_measure: bool = False
     reject_positive_infinity: bool = False
     _settings: _DeficitSettings = field(
@@ -470,7 +470,7 @@ class DeficitConversionPolicy(ImmutableArrayRecord):
         object.__setattr__(self, "_settings", settings)
         ImmutableArrayRecord.__post_init__(self)
 
-    def convert(self, measure: object) -> tuple[FloatArray, FloatArray]:
+    def convert(self, measure: ArrayLike) -> tuple[FloatArray, FloatArray]:
         """Convert a measure batch to deficits and return the normalization factors used.
 
         Parameters
@@ -530,7 +530,7 @@ class DeficitScoringPolicy(ImmutableArrayRecord):
         is not positive and finite.
     """
 
-    deficit_weight: object = 1.0
+    deficit_weight: ArrayLike = 1.0
     score_good: ScoreFunction | str | None = None
     score_bad: ScoreFunction | str | None = None
     score_good_options: ScoreOptions = None
@@ -559,7 +559,7 @@ class DeficitScoringPolicy(ImmutableArrayRecord):
         _validate_positive_weights(self.deficit_weight, "deficit_weight")
         ImmutableArrayRecord.__post_init__(self)
 
-    def score(self, measure_deficit: object) -> tuple[BoolArray, FloatArray]:
+    def score(self, measure_deficit: ArrayLike) -> tuple[BoolArray, FloatArray]:
         """Apply this policy to return satisfaction labels and ranking scores.
 
         Parameters
@@ -590,9 +590,9 @@ class DeficitScoringPolicy(ImmutableArrayRecord):
 
 
 def measure_normalization_factor(
-    measure: object,
-    lower_limit: object = -np.inf,
-    upper_limit: object = 0.0,
+    measure: ArrayLike,
+    lower_limit: ArrayLike = -np.inf,
+    upper_limit: ArrayLike = 0.0,
     *,
     normalize_with_measure: bool = False,
 ) -> FloatArray:
@@ -686,14 +686,14 @@ def measure_normalization_factor(
 
 
 def measure_to_deficit(
-    measure: object,
-    lower_limit: object = -np.inf,
-    upper_limit: object = 0.0,
-    normalization_factor: object = np.nan,
-    weight: object = 1.0,
+    measure: ArrayLike,
+    lower_limit: ArrayLike = -np.inf,
+    upper_limit: ArrayLike = 0.0,
+    normalization_factor: ArrayLike = np.nan,
+    weight: ArrayLike = 1.0,
     *,
-    weight_lower_limit: object | None = None,
-    weight_upper_limit: object | None = None,
+    weight_lower_limit: ArrayLike | None = None,
+    weight_upper_limit: ArrayLike | None = None,
     normalize_with_measure: bool = False,
     reject_positive_infinity: bool = False,
 ) -> tuple[FloatArray, FloatArray]:
@@ -918,10 +918,10 @@ class _DeficitSettings:
 
 
 def _validate_factors_and_weights(
-    normalization_factor: object,
-    weight: object,
-    weight_lower_limit: object | None,
-    weight_upper_limit: object | None,
+    normalization_factor: ArrayLike,
+    weight: ArrayLike,
+    weight_lower_limit: ArrayLike | None,
+    weight_upper_limit: ArrayLike | None,
 ) -> None:
     """Validate the supplied factors and weights before they are repeated across columns.
 
@@ -955,12 +955,12 @@ def _validate_factors_and_weights(
 
 
 def _deficit_settings(
-    lower_limit: object,
-    upper_limit: object,
-    normalization_factor: object,
-    weight: object,
-    weight_lower_limit: object | None,
-    weight_upper_limit: object | None,
+    lower_limit: ArrayLike,
+    upper_limit: ArrayLike,
+    normalization_factor: ArrayLike,
+    weight: ArrayLike,
+    weight_lower_limit: ArrayLike | None,
+    weight_upper_limit: ArrayLike | None,
     *,
     normalize_with_measure: bool,
     width: int | None,
@@ -1054,7 +1054,9 @@ def _deficit_settings(
     )
 
 
-def finite_solver_residuals(measure_deficit: object, deficit_weight: object = 1.0) -> FloatArray:
+def finite_solver_residuals(
+    measure_deficit: ArrayLike, deficit_weight: ArrayLike = 1.0
+) -> FloatArray:
     """Adapt signed requirement deficits to finite solver inequality residuals.
 
     The function replaces negative infinity with -1 and positive infinity with +1, then
@@ -1102,8 +1104,8 @@ def finite_solver_residuals(measure_deficit: object, deficit_weight: object = 1.
 
 
 def deficit_to_label_score(
-    measure_deficit: object,
-    deficit_weight: object = 1.0,
+    measure_deficit: ArrayLike,
+    deficit_weight: ArrayLike = 1.0,
     *,
     score_good: ScoreFunction | str | None = None,
     score_bad: ScoreFunction | str | None = None,
@@ -1361,7 +1363,7 @@ def _validate_scoring_configuration(
         raise TypeError(f"{name}_options must be a mapping, non-string sequence, or None")
 
 
-def _validate_positive_weights(value: object, name: str) -> None:
+def _validate_positive_weights(value: ArrayLike, name: str) -> None:
     """Reject invalid weights before repeating them across output columns.
 
     Parameters
@@ -1392,7 +1394,7 @@ def _validate_positive_weights(value: object, name: str) -> None:
         raise ValueError(f"{name} must contain positive finite weights")
 
 
-def _validate_normalization_factor(value: object) -> None:
+def _validate_normalization_factor(value: ArrayLike) -> None:
     """Validate explicit divisors and preserve NaN as a request for automatic normalization.
 
     Parameters
@@ -1458,8 +1460,8 @@ def _invoke_score(
 
 def requirement_space_labels(
     requirement_space: RequirementSpace | str,
-    is_good_performance: object,
-    is_physically_feasible: object,
+    is_good_performance: ArrayLike,
+    is_physically_feasible: ArrayLike,
 ) -> tuple[BoolArray, BoolArray]:
     """Combine performance and feasibility labels into acceptance and usefulness labels.
 

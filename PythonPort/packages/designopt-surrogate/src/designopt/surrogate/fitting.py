@@ -20,6 +20,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 from designopt.surrogate.model_protocols import _real_numeric_array
@@ -198,7 +199,7 @@ class FitMetadataPolicy(ImmutableArrayRecord):
         return result
 
 
-def observation_weights(value: object | None, rows: int) -> FloatArray | None:
+def observation_weights(value: ArrayLike | None, rows: int) -> FloatArray | None:
     """Validate nonnegative finite weights associated with observation rows.
 
     Parameters

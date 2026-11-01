@@ -102,7 +102,7 @@ class DerivativeResult(ImmutableArrayRecord):
 
 
 def finite_difference_coefficients(
-    sampled_points: object,
+    sampled_points: ArrayLike,
     derivative_order: int,
     conditioning_threshold: float = 1e-12,
 ) -> FloatArray:
@@ -174,8 +174,8 @@ def finite_difference_coefficients(
 
 
 def signal_derivative(
-    signal_values: object,
-    signal_step: object = 1.0,
+    signal_values: ArrayLike,
+    signal_step: ArrayLike = 1.0,
     derivative_order: int = 1,
     n_point: int = 7,
 ) -> FloatArray:
@@ -286,12 +286,12 @@ def signal_derivative(
 
 def gradient(
     function: BatchedFunction,
-    design_sample: object,
+    design_sample: ArrayLike,
     *,
-    step_size: object | None = None,
+    step_size: ArrayLike | None = None,
     use_relative_step_size: bool = True,
     typical_x: ArrayLike = 1.0,
-    relative_points: object = (-1, 0, 1),
+    relative_points: ArrayLike = (-1, 0, 1),
     lower_bound: ArrayLike | None = None,
     upper_bound: ArrayLike | None = None,
     evaluation_adapter: FunctionEvaluationAdapter | None = None,
@@ -504,12 +504,12 @@ def gradient(
 
 def hessian(
     function: BatchedFunction,
-    design_sample: object,
+    design_sample: ArrayLike,
     *,
-    step_size: object = 1e-4,
+    step_size: ArrayLike = 1e-4,
     use_relative_step_size: bool = True,
     typical_x: ArrayLike = 1.0,
-    relative_points: object = (-1, 0, 1),
+    relative_points: ArrayLike = (-1, 0, 1),
     lower_bound: ArrayLike | None = None,
     upper_bound: ArrayLike | None = None,
     evaluation_adapter: FunctionEvaluationAdapter | None = None,
@@ -729,10 +729,10 @@ def hessian(
 
 
 def gradient_from_function_values(
-    function_values: object,
+    function_values: ArrayLike,
     is_base_point_included: bool,
-    active_coefficients: object,
-    step_sizes: object,
+    active_coefficients: ArrayLike,
+    step_sizes: ArrayLike,
 ) -> FloatArray:
     """Calculate gradients from supplied finite-difference evaluation blocks.
 
@@ -1450,7 +1450,7 @@ def _require_finite_derivatives(values: FloatArray) -> None:
 
 def _step_sizes(
     samples: FloatArray,
-    step_size: object | None,
+    step_size: ArrayLike | None,
     use_relative: bool,
     typical_x: ArrayLike,
     relative: FloatArray,
