@@ -340,7 +340,7 @@ fn run(mut options: Options) -> Result<bool, String> {
             "Results describe these commands and this source state. They do not establish feature or language parity.".to_owned(),
             "Metadata records declared workspace dependencies, including optional and target-specific edges. It is not a resolved external dependency audit.".to_owned(),
             "Native selection uses explicit package metadata or known Python/GUI dependency and feature markers. Default features remain enabled.".to_owned(),
-            "Native binaries with a headless runtime policy run without arguments. Manual binary runtime policies require explicit invocation. Cargo example targets are compiled, never executed. Python import, wheel installation, and graphical interaction require separate qualification.".to_owned(),
+            "Binaries with required features take caller-owned input, so this group only compiles them. Native binaries with a headless runtime policy run without arguments. Manual binary runtime policies require explicit invocation. Cargo example targets are compiled, never executed. Python import, wheel installation, and graphical interaction require separate qualification.".to_owned(),
             "Cargo commands use live sources. Run at a coherent checkpoint; concurrent edits can invalidate results.".to_owned(),
         ],
         error: None,
@@ -840,10 +840,16 @@ impl Runner {
                 .iter()
                 .filter(|target| target.kind.iter().any(|kind| kind == "bin"))
             {
-                // A binary with required features does not build without them.
+                // An optional feature marks a binary that needs caller-owned input, such as
+                // catalogue files. It takes arguments, so this group only compiles it.
+                let action = if target.required_features.is_empty() {
+                    "run"
+                } else {
+                    "build"
+                };
                 commands.push((
                     target.name.as_str(),
-                    vec!["run", "--bin", &target.name],
+                    vec![action, "--bin", &target.name],
                     &target.required_features,
                 ));
             }

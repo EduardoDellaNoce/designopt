@@ -1380,7 +1380,7 @@ pub struct ComponentSsoOptions {
     pub minimum_growth_rate: f64,
     /// Largest source adapted rate. Default 0.2.
     pub maximum_growth_rate: f64,
-    /// Purity target in [0,1]. Adaptive growth needs a positive value. Default 0.7.
+    /// Purity target in the closed interval from 0 to 1. Adaptive growth needs a positive value. Default 0.7.
     pub target_accepted_fraction: f64,
     /// Adaptive exploration samples below this acceptable fraction roll back. Default 0.15.
     pub minimum_purity_reset: f64,
