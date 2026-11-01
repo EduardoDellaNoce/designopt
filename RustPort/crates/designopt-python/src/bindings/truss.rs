@@ -2,7 +2,7 @@
 
 use super::{RealArray2, RealArrayDyn};
 use designopt_truss::{
-    ConditionEstimateKind, ElementValues, TrussAnalysisOptions, TrussError, TrussGeometry,
+    ElementValues, TrussAnalysisOptions, TrussError, TrussGeometry,
     TrussModel, TrussResult, analyze_truss_with_options, prepare_truss_geometry,
 };
 use ndarray::Array2;
@@ -154,13 +154,6 @@ pub(super) fn result_to_python<'py>(
     dictionary.set_item("strain", result.strain.into_pyarray(py))?;
     dictionary.set_item("stress", result.stress.into_pyarray(py))?;
     dictionary.set_item("conditioning_estimate", result.conditioning_estimate)?;
-    dictionary.set_item(
-        "condition_estimate_kind",
-        match result.condition_estimate_kind {
-            ConditionEstimateKind::ExactOneNorm => "exact_one_norm",
-            ConditionEstimateKind::DeterministicLowerBound => "deterministic_lower_bound",
-        },
-    )?;
     dictionary.set_item("conditioning_warning", result.conditioning_warning)?;
     dictionary.set_item(
         "equilibrium_backward_error",
@@ -177,7 +170,6 @@ pub(super) fn result_to_python<'py>(
                 "recovered_force_backward_error",
                 record.recovered_force_backward_error,
             )?;
-            item.set_item("refinement_steps", record.refinement_steps)?;
             item.set_item("rigidity_reused", record.rigidity_reused)?;
             let rigidity = PyDict::new(py);
             rigidity.set_item("free_coordinates", record.rigidity.free_coordinates)?;

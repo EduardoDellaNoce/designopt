@@ -189,7 +189,6 @@ fn hit(value: Option<&Value>) -> BridgeResult<HitAndRunOptions> {
             "line_search_iterations",
             "line_search_tolerance",
             "thinning_normalize_dimensions",
-            "max_evaluations",
             "retain_history",
             "initial_point",
             "thinning_criterion",
@@ -235,13 +234,6 @@ fn hit(value: Option<&Value>) -> BridgeResult<HitAndRunOptions> {
                 }
             }
             "thinning_normalize_dimensions" => o.thinning_normalize_dimensions = v.as_bool()?,
-            "max_evaluations" => {
-                o.max_evaluations = if matches!(v, Value::None) {
-                    None
-                } else {
-                    Some(v.as_usize()?)
-                }
-            }
             "retain_history" => o.retain_history = v.as_bool()?,
             "initial_point" => {
                 o.initial_point = if matches!(v, Value::None) {
@@ -315,7 +307,7 @@ pub(super) fn register(registry: &mut Registry) {
     add_op(
         registry,
         "sample_hit_and_run",
-        "Sample finite box regions with native bounded rays and adaptive shell moves. Preserve actual predicate counts, partial initialization, budget termination, and optional history. Rows need not be independent or uniform.",
+        "Sample finite box regions with native bounded rays and adaptive shell moves. Preserve actual predicate counts, initialization failure, and optional history. Rows need not be independent or uniform.",
         const {
             &[
                 req("bounds", ParamKind::Object),

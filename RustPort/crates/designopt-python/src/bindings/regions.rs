@@ -62,7 +62,6 @@ pub(super) fn geometry_options(
                 "maximum_combinations" => options.maximum_combinations = checked_extract(&value)?,
                 "maximum_facets" => options.maximum_facets = checked_extract(&value)?,
                 "maximum_cells" => options.maximum_cells = checked_extract(&value)?,
-                "maximum_candidates" => options.maximum_candidates = checked_extract(&value)?,
                 "maximum_linear_programs" => {
                     options.maximum_linear_programs = checked_extract(&value)?
                 }
@@ -436,16 +435,16 @@ impl PyCandidateRegion {
         #[pyo3(from_py_with=checked_extract)] trial: bool,
         geometry_work: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
-        let policy = geometry_options(geometry_work)?;
+        geometry_options(geometry_work)?;
         let inner = match &self.inner {
             Region::Planar(region) => Region::Planar(
                 region
-                    .updated(samples.as_array(), &planar_cuts(cuts)?, trial, &policy)
+                    .updated(samples.as_array(), &planar_cuts(cuts)?, trial)
                     .map_err(region_error)?,
             ),
             Region::CornerRemoval(region) => Region::CornerRemoval(
                 region
-                    .updated(samples.as_array(), &corner_cuts(cuts)?, trial, &policy)
+                    .updated(samples.as_array(), &corner_cuts(cuts)?, trial)
                     .map_err(region_error)?,
             ),
             _ => {
@@ -480,17 +479,10 @@ impl PyCandidateRegion {
         })
     }
     /// Attach finite native evidence through the region's initialization or fixed-envelope rule.
-    /// This performs exactly evidence_classification_rows membership rows and invokes no native provider.
     fn with_evidence(&self, samples: RealArray2) -> PyResult<Self> {
         Ok(Self {
             inner: finish(self.inner.with_evidence(samples.as_array()), &[&self.inner])?,
         })
-    }
-    /// Return the exact native evidence row cost before a caller admits the operation.
-    fn evidence_classification_rows(&self, samples: RealArray2) -> PyResult<usize> {
-        self.inner
-            .evidence_classification_rows(samples.as_array())
-            .map_err(region_error)
     }
     /// Expose fitted hull deficits before aggregate ranking, including the configured or query tolerance.
     #[pyo3(signature=(samples,*,tolerance=None))]
@@ -815,9 +807,13 @@ fn py_sample_region(
                                 Some(value.extract::<RealArray1>()?.0)
                             }
                         }
-                        "sampling" => {
-                            controls.sampling = sampling_options(Some(value.cast::<PyDict>()?))?
+                        "maximum_proposals" => {
+                            controls.maximum_proposals = checked_extract(&value)?
                         }
+                        "maximum_transitions" => {
+                            controls.maximum_transitions = checked_extract(&value)?
+                        }
+                        "retain_history" => controls.retain_history = checked_extract(&value)?,
                         name => {
                             return Err(PyValueError::new_err(format!(
                                 "unknown hit-and-run option: {name}"
@@ -879,21 +875,19 @@ fn region_trimming_candidates(
     options: Option<&Bound<'_, PyDict>>,
     geometry_work: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Py<PyAny>> {
-    let policy = geometry_options(geometry_work)?;
+    geometry_options(geometry_work)?;
     let proposals = match kind {
         "planar" => planar_trimming_candidates(
             samples.as_array(),
             target,
             keep.0.view(),
             &super::components::planar_options(options)?,
-            &policy,
         ),
         "corner_removal" => corner_removal_candidates(
             samples.as_array(),
             target,
             keep.0.view(),
             &super::components::corner_options(options)?,
-            &policy,
         ),
         _ => {
             return Err(PyValueError::new_err(

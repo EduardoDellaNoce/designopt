@@ -827,16 +827,21 @@ impl Tracker {
         retained: ArrayView1<'_, bool>,
     ) -> ComponentStrategyResult<Option<Array1<bool>>> {
         self.trial_membership_requests += 1;
-        let Some(work) =
-            source.trimming_trial_work(samples, retained, &self.options.geometry_work)?
+        let Some(labels) = source.trimming_trial_membership(
+            samples,
+            retained,
+            &self.options.geometry_work,
+        )?
         else {
             return Ok(None);
         };
+        // A hull helper fits one region and classifies once. A box helper uses coordinate membership.
+        let hull_work = usize::from(matches!(source, Region::ConvexHull(_)));
         let constructions = self
             .work
             .trial_regions
             .checked_add(self.work.final_regions)
-            .and_then(|count| count.checked_add(work.region_constructions))
+            .and_then(|count| count.checked_add(hull_work))
             .ok_or_else(|| missing(GeometryStatus::WorkLimit))?;
         if self
             .options
@@ -848,25 +853,15 @@ impl Tracker {
         let admission = self.admit_membership(
             source,
             ComponentMembershipOperation::TrialMembership,
-            work.membership_rows,
-            work.classification_calls,
+            samples.nrows(),
+            hull_work,
         )?;
-        self.work.trial_regions += work.region_constructions;
-        let labels = source.trimming_trial_membership_with_policy(
-            samples,
-            retained,
-            &self.options.geometry_work,
-        )?;
-        let completed = usize::from(labels.is_some());
-        self.complete_membership(
-            admission,
-            completed * work.membership_rows,
-            completed * work.classification_calls,
-        );
-        self.work.classification_calls += completed * work.classification_calls;
-        self.trial_membership_rows += completed * work.membership_rows;
-        self.trial_membership_classification_calls += completed * work.classification_calls;
-        Ok(labels)
+        self.work.trial_regions += hull_work;
+        self.complete_membership(admission, samples.nrows(), hull_work);
+        self.work.classification_calls += hull_work;
+        self.trial_membership_rows += samples.nrows();
+        self.trial_membership_classification_calls += hull_work;
+        Ok(Some(labels))
     }
     /// Attach final evidence under the same caps. A hull also classifies its appended boundary vertices.
     fn attach_evidence(
@@ -874,11 +869,11 @@ impl Tracker {
         region: &Region,
         samples: ArrayView2<'_, f64>,
     ) -> ComponentStrategyResult<Region> {
-        let attachment_rows = if region.as_dynamic().is_some() {
-            samples.nrows()
-        } else {
-            region.evidence_classification_rows(samples)?
-        };
+        let attachment_rows = samples.nrows()
+            + match region {
+                Region::ConvexHull(hull) if hull.is_fitted() => hull.vertices().nrows(),
+                _ => 0,
+            };
         let calls = usize::from(!matches!(region, Region::BoundingBox(_)));
         let admission = self.admit_membership(
             region,
@@ -907,30 +902,10 @@ impl Tracker {
         {
             return Err(missing(GeometryStatus::WorkLimit));
         }
-        let rows = if source.as_dynamic().is_some() {
-            0
-        } else {
-            source.trimming_classification_rows(
-                samples,
-                retained,
-                std::slice::from_ref(cut),
-                trial,
-                &self.options.geometry_work,
-            )?
-        };
-        let calls = usize::from(rows > 0 && !matches!(source, Region::BoundingBox(_)));
-        let admission = if source.as_dynamic().is_some() {
+        if source.as_dynamic().is_some() {
             // Opaque application has no known coordinator classification. Its private work stays optional.
             self.query(source)?;
-            None
-        } else {
-            Some(self.admit_membership(
-                source,
-                ComponentMembershipOperation::CutApplication,
-                rows,
-                calls,
-            )?)
-        };
+        }
         if trial {
             self.work.trial_regions += 1;
         } else {
@@ -943,7 +918,27 @@ impl Tracker {
             trial,
             &self.options.geometry_work,
         )?;
-        if let Some(index) = admission {
+        if source.as_dynamic().is_none() {
+            // Cut regions classify their final evidence once. Boxes and hulls test prior rows after mixed labels.
+            let is_mixed =
+                retained.iter().any(|value| *value) && retained.iter().any(|value| !*value);
+            let rows = match source {
+                Region::Planar(_) | Region::CornerRemoval(_) => result
+                    .definition()
+                    .map_or(0, |definition| definition.samples().nrows()),
+                _ if !is_mixed => 0,
+                Region::BoundingBox(_) if trial && result.definition().is_none() => 0,
+                _ => source
+                    .definition()
+                    .map_or(0, |definition| definition.samples().nrows()),
+            };
+            let calls = usize::from(rows > 0 && !matches!(source, Region::BoundingBox(_)));
+            let index = self.admit_membership(
+                source,
+                ComponentMembershipOperation::CutApplication,
+                rows,
+                calls,
+            )?;
             self.complete_membership(index, rows, calls);
             self.work.classification_calls += calls;
         }
@@ -960,34 +955,9 @@ impl Tracker {
     ) -> ComponentStrategyResult<Vec<designopt_regions::TrimmingProposal>> {
         let propose_start = Instant::now();
         let result = (|| {
-            let rows = if region.as_dynamic().is_some() {
-                0
-            } else {
-                region.proposal_classification_rows(
-                    samples,
-                    target,
-                    keep,
-                    &self.options.planar,
-                    &self.options.corner,
-                    &self.options.geometry_work,
-                )?
-            };
-            let calls = if samples.nrows() == 0 {
-                0
-            } else {
-                rows / samples.nrows()
-            };
-            let admission = if region.as_dynamic().is_some() {
+            if region.as_dynamic().is_some() {
                 self.query(region)?;
-                None
-            } else {
-                Some(self.admit_membership(
-                    region,
-                    ComponentMembershipOperation::ProposalMasks,
-                    rows,
-                    calls,
-                )?)
-            };
+            }
             let result = region.propose_trimming(
                 samples,
                 target,
@@ -996,7 +966,15 @@ impl Tracker {
                 &self.options.corner,
                 &self.options.geometry_work,
             )?;
-            if let Some(index) = admission {
+            if region.as_dynamic().is_none() {
+                let calls = result.len();
+                let rows = samples.nrows() * calls;
+                let index = self.admit_membership(
+                    region,
+                    ComponentMembershipOperation::ProposalMasks,
+                    rows,
+                    calls,
+                )?;
                 self.complete_membership(index, rows, calls);
                 self.work.classification_calls += calls;
             }

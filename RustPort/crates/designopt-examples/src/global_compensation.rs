@@ -40,7 +40,7 @@ impl Default for GlobalCompensationOptions {
         let mut global = DifferentialEvolutionOptions::default();
         global.population.population_size = 24;
         global.population.max_iterations = 40;
-        global.population.max_evaluations = 2000;
+        global.population.max_evaluations = Some(2000);
         global.population.population_tolerance = None;
         Self {
             global,

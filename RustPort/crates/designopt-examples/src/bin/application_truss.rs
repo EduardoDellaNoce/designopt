@@ -52,10 +52,9 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     );
     println!("Support reactions [N]:\n{}", result.reactions);
     println!(
-        "Equilibrium backward error: {:.3e}; condition estimate: {:.3e} ({:?}); conditioning warning: {}",
+        "Equilibrium backward error: {:.3e}; condition estimate: {:.3e}; conditioning warning: {}",
         result.equilibrium_backward_error,
         result.conditioning_estimate,
-        result.condition_estimate_kind,
         result.conditioning_warning
     );
     println!(

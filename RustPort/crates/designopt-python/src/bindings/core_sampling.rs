@@ -8,7 +8,6 @@ use designopt_core::{
     HitAndRunTermination, HitAndRunThinning, LatinHypercubeCriterion, LatinHypercubeOptions,
     LatinHypercubeResult, LatinHypercubeStrength, LatinOptimization, LloydGeometryDiagnostics,
     LloydOptions, LloydResult, LloydVoronoiMode, LloydWork, RaySearchStrategy, SamplingResult,
-    SamplingTermination,
 };
 use numpy::IntoPyArray;
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -443,7 +442,6 @@ fn hit_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HitAndRunOpti
                 "thinning_normalize_dimensions" => {
                     options.thinning_normalize_dimensions = checked_extract(&value)?
                 }
-                "max_evaluations" => options.max_evaluations = checked_extract(&value)?,
                 "retain_history" => options.retain_history = checked_extract(&value)?,
                 "initial_point" => {
                     options.initial_point = if value.is_none() {
@@ -532,7 +530,6 @@ fn sample_hit_and_run<'py>(
         "termination",
         match record.termination {
             HitAndRunTermination::SampleCountReached => "sample_count_reached",
-            HitAndRunTermination::EvaluationBudgetExhausted => "evaluation_budget_exhausted",
             HitAndRunTermination::InitializationFailed => "initialization_failed",
         },
     )?;
@@ -581,13 +578,6 @@ fn sampling_result<'py>(py: Python<'py>, record: SamplingResult) -> PyResult<Bou
     result.set_item("samples", record.samples.into_pyarray(py))?;
     result.set_item("proposals", record.proposals)?;
     result.set_item("batches", record.batches)?;
-    result.set_item(
-        "termination",
-        match record.termination {
-            SamplingTermination::SampleCountReached => "sample_count_reached",
-            SamplingTermination::ProposalBudgetExhausted => "proposal_budget_exhausted",
-        },
-    )?;
     result.set_item("elapsed_seconds", record.elapsed_seconds)?;
     let history = record
         .history

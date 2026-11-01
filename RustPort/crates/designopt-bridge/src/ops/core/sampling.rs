@@ -49,22 +49,25 @@ pub(super) fn register(registry: &mut Registry) {
     add_op(
         registry,
         "sample_rejection",
-        "Draw native uniform proposals and retain Boolean-accepted rows. Preserve partial samples, proposal/batch counts, termination, time, and optional proposal history.",
+        "Draw native uniform proposals and retain Boolean-accepted rows. Return the exact sample count, proposal/batch counts, time, and optional proposal history. Exhausted limits raise errors.",
         const {
             &[
                 req("bounds", ParamKind::Object),
                 req("count", ParamKind::UInt),
                 req("criterion", ParamKind::Callback),
                 kw("seed", ParamKind::UInt, "0"),
-                kw("batch_size", ParamKind::UInt, "1024"),
-                kw("max_proposals", ParamKind::UInt, "1000000"),
+                kw("max_iterations", ParamKind::UInt, "1000"),
+                kw("max_proposals", ParamKind::UInt, "none"),
                 kw("retain_history", ParamKind::Bool, "false"),
             ]
         },
         |a, c| {
-            let o = designopt_core::RejectionSamplingOptions {
-                batch_size: size_or(a, "batch_size", 1024)?,
-                max_proposals: size_or(a, "max_proposals", 1_000_000)?,
+            let o = designopt_core::BoxRegionSamplingOptions {
+                max_iterations: size_or(a, "max_iterations", 1000)?,
+                max_proposals: a
+                    .optional("max_proposals")
+                    .map(Value::as_usize)
+                    .transpose()?,
                 retain_history: bool_or(a, "retain_history", false)?,
             };
             let mut rng = ChaCha8Rng::seed_from_u64(seed(a)?);
@@ -76,13 +79,17 @@ pub(super) fn register(registry: &mut Registry) {
                     |v| b1(&v),
                 )
             };
-            evidence(&designopt_core::sample_rejection(
-                &native::<DesignBox>(a.required("bounds")?)?,
-                a.usize("count")?,
-                &mut rng,
-                &mut criterion,
-                &o,
-            )?)
+            evidence(
+                &designopt_core::sample_box_region(
+                    &native::<DesignBox>(a.required("bounds")?)?,
+                    a.usize("count")?,
+                    &mut rng,
+                    Some(&mut criterion),
+                    &designopt_core::BoxSamplingMethod::Uniform,
+                    &o,
+                )?
+                .sampling,
+            )
         },
     );
 }

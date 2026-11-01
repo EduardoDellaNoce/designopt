@@ -85,7 +85,7 @@ pub(super) fn population_options(
         match name.as_str() {
             "population_size" => options.population_size = usize::read(value)?,
             "max_iterations" => options.max_iterations = usize::read(value)?,
-            "max_evaluations" => options.max_evaluations = usize::read(value)?,
+            "max_evaluations" => options.max_evaluations = Option::<usize>::read(value)?,
             "evaluation_budget" => {
                 options.evaluation_ledger = Option::<EvaluationLedger>::read(value)?
             }

@@ -153,7 +153,10 @@ fn advanced_shape_contexts_keep_owner_rows_and_truthful_sampling_work() {
         &layout,
         ComponentShapeType::Advanced,
         &mut ChaCha8Rng::seed_from_u64(2),
-        &RegionSamplingOptions::default(),
+        &RegionSamplingOptions {
+            maximum_batches: None,
+            ..Default::default()
+        },
     )
     .unwrap();
     let capped = sample_component_shapes(

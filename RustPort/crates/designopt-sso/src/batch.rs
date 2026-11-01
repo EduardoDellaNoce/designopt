@@ -566,7 +566,6 @@ fn apply_component_batch_option(
         "trimming.retain_diagnostics" => trimming.retain_diagnostics,
         "trimming.geometry_work.maximum_facets" => trimming.geometry_work.maximum_facets,
         "trimming.geometry_work.maximum_cells" => trimming.geometry_work.maximum_cells,
-        "trimming.geometry_work.maximum_candidates" => trimming.geometry_work.maximum_candidates,
         "trimming.measure.number_samples" => trimming.measure.number_samples,
         "trimming.measure.seed" => trimming.measure.seed,
         "trimming.measure.maximum_evaluations" => trimming.measure.maximum_evaluations,
@@ -1311,14 +1310,12 @@ impl BatchComponentRun {
 
 /// Export frozen component regions as metadata, without serializing providers or inventing a restore operation.
 /// Dynamic descriptors preserve their metadata-only or registry-dependent restoration declarations.
-/// The returned object explicitly marks executable code and portable restoration as absent.
+/// The returned object holds data only, so it contains no executable code and promises no portable restoration.
 pub fn component_solution_metadata(regions: &[Region]) -> Result<serde_json::Value> {
     let regions = serde_json::to_value(regions).map_err(|error| {
         DesignOptError::Io(format!("serialize component region metadata: {error}"))
     })?;
-    Ok(
-        serde_json::json!({ "regions": regions, "executable_in_export": false, "portable_restore": false }),
-    )
+    Ok(serde_json::json!({ "regions": regions }))
 }
 
 /// Stream component SSO cases with matched generator starts and fully typed options.

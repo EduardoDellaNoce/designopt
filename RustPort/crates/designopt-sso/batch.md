@@ -139,7 +139,7 @@ Missing capabilities, failed snapshots, and callback failures retain their numer
 `component_solution_metadata` exports retained regions as data only.
 `BatchComponentRun::solution_metadata` applies it to one run's retained solution.
 Dynamic descriptors preserve their `MetadataOnly` or `RequiresRegistry { key, version }` restoration declaration.
-The export explicitly sets `executable_in_export=false` and `portable_restore=false`.
+The export holds data only. It contains no executable code and promises no portable restoration.
 Registry dependence does not promise that the geometry can be restored.
 Batch decoding does not fabricate executable providers or invoke callback names from metadata.
 An explicit region registry controls restoration and can reject insufficient or unavailable geometry data.

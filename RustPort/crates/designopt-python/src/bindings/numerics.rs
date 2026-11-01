@@ -6,7 +6,7 @@ use super::{
 };
 use designopt_core::{
     DerivativeOrder, DifferentiationOptions, DifferentiationTermination, IntegrationOptions,
-    IntegrationTermination, RungeKuttaMethod, RungeKuttaTableau, differentiate,
+    RungeKuttaMethod, RungeKuttaTableau, differentiate,
     finite_differences_coefficients, finite_differences_derivative, integrate_ode_runge_kutta,
 };
 use ndarray::{ArrayView1, ArrayView2};
@@ -287,9 +287,6 @@ pub(super) fn integration_options(
                         )
                     }
                 }
-                "max_evaluations" => {
-                    settings.max_evaluations = super::scalars::checked_extract(&value)?
-                }
                 "retain_stage_history" => {
                     settings.retain_stage_history = super::scalars::checked_extract(&value)?
                 }
@@ -318,13 +315,6 @@ pub(super) fn integration_result_to_python<'py>(
     )?;
     dictionary.set_item("output_evaluations", result.output_evaluations)?;
     dictionary.set_item("evaluations", result.evaluations)?;
-    dictionary.set_item(
-        "termination",
-        match result.termination {
-            IntegrationTermination::FinalTimeReached => "final_time_reached",
-            IntegrationTermination::EvaluationBudgetExhausted => "evaluation_budget_exhausted",
-        },
-    )?;
     dictionary.set_item("elapsed_seconds", result.elapsed_seconds)?;
     let history = result
         .history

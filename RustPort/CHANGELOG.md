@@ -11,6 +11,66 @@
 
 ## Unreleased
 
+### Region geometry alignment
+
+- Hull fits follow `normalize_variables`: the rank test uses physical or normalized coordinates and the usual numerical rank rule.
+  Facets are built in evidence-box coordinates, so construction tolerances are relative to the evidence.
+  A hull can now be unavailable for strongly anisotropic physical evidence, and available for small evidence in a large domain.
+- Hull vertices exclude points that are not extreme. Facet references are facet centers. Rows that differ only in the sign of a zero merge.
+- `trimming_trial_membership` takes the geometry policy, and the hull helper applies to unsorted and duplicate rows with one fit.
+- Add `Region::has_exact_proposal_masks` and `Region::proposal_membership`: planar and corner trial membership from a mask without a trial region.
+- Remove the classification-row accounting API, `TrimmingTrialWork`, and `GeometryWorkPolicy::maximum_candidates`.
+  Remove the unused policy from `updated`, `planar_trimming_candidates`, and `corner_removal_candidates`.
+- `sample_rejection` defaults to 1000 batches of the requested row count. An exhausted limit returns `WorkLimit` and no partial sample.
+  `batch_size` is optional. A different proposal count can change the random stream and a seeded result.
+- `HitAndRunOptions` holds `maximum_proposals`, `maximum_transitions`, and `retain_history`, and no longer holds unused sampling controls.
+- Box scores divide by the width of the box, and a fixed coordinate uses its physical distance. This changes scores, not labels.
+  An analytical region without a score function reports the box score.
+- The automatic planar allowance is `10 * eps`, as in the Python package, and no longer `32 * eps`. This can change a label on a plane by rounding.
+- `PlanarCut::new` rejects normalization entries that are not positive.
+- Planar pruning merges only exactly equal unit normals, and detailed proofs do the rest. A cut that retains the domain stays until growth or a detailed proof removes it, so later anchors can change.
+- Planar growth moves each cut before its deletion test. An axis-aligned sampling box uses exact faces.
+  Plane-direction growth uses the grown envelope without linear programs. Corner updates start the face search from the previous sampling box.
+- An exact corner measure above `maximum_cells` selects the Monte Carlo estimate and no longer returns `WorkLimit`.
+- An empty cut list on a fitted hull refits with the update rule, so it refreshes the evidence.
+- One-dimensional planar proposals order the normals -1, then +1. An exact cost tie can therefore select another cut.
+- `maximum_linear_program_iterations` is optional and grows with the program.
+- Remove `format_version`, `executable_in_export`, and `portable_restore` from region exports and component metadata.
+- A dynamic query no longer copies the snapshot. `DynamicRegion::new` still checks that a clone keeps the configuration.
+
+### Rust audit remediation: core, truss, applications, IO, plotting
+
+- Spell score-policy names with hyphens: `geometric-mean`, `euclidean-norm`, `worst-case`. Spell Lloyd termination names with hyphens too.
+  The underscore spellings no longer parse. Bindings must send the hyphenated names. No `max` alias is added.
+- Raise a numerical error when `sample_box_region` exhausts `max_iterations` or `max_proposals`. Return no partial sample.
+  Remove `sample_rejection`, `RejectionSamplingOptions`, `SamplingTermination`, and `SamplingResult::termination`.
+  Use `sample_box_region` with `BoxSamplingMethod::Uniform`. The defaults are 1000 batches and no proposal cap.
+  Each batch holds the remaining need. The fixed batch size of 1024 and the cap of 1,000,000 proposals are gone.
+- Add `DeficitConversionPolicy::reject_positive_infinity`, as Python `DeficitConversionPolicy.reject_positive_infinity`.
+  When set, every measure of positive infinity gives a deficit of positive infinity, whatever the limits.
+- Remove `max_evaluations` from integration and hit-and-run. Remove `IntegrationTermination`, `IntegrationResult::termination`, and `HitAndRunTermination::EvaluationBudgetExhausted`.
+  The grid length and `max_steps` already bound the work, as in the Python package.
+- Remove `ConditionEstimateKind`, `TrussResult::condition_estimate_kind`, and `TrussDiagnostics::refinement_steps`.
+  Accept an infinite unscaled condition number as the estimate, set `conditioning_warning`, and keep the scaled rank test, as the Python package does.
+- Replace panic paths in region growth ordering, the hit-and-run step limit, and truss rigidity reuse.
+
+### Rust audit remediation: point
+
+- Set simplex defaults to 100 pivots and tolerance `1e-10`. Set active-set defaults to 100 iterations and tolerances `1e-10`.
+  These are the Python values. The sequential linear programming simplex keeps its tolerance of `1e-6`.
+  A linear program that needed more than 100 pivots now ends with `MaxIterations`. Raise `max_iterations` to allow more pivots.
+- Set the penalty and barrier default to 100 outer iterations. The augmented Lagrangian default stays at 50.
+- Make `max_evaluations` an `Option<usize>` with default `None` for differential evolution, particle swarm, genetic algorithm, and Pareto search.
+  The 100000-row cap is gone, as in the Python package. Covariance matrix adaptation (100000) and brute-force sampling (1000) keep their caps, as in the Python package.
+  Make `PopulationFeasibilityOptions::max_constraint_evaluations` an `Option<usize>` with default `None` too.
+- Compute `DEFAULT_GRADIENT_STEP` as `cbrt(EPSILON)`. The old literal differed in the last digits.
+- Make least-squares `rank_tolerance` an `Option<f64>`. `None` uses `max(rows, columns) * EPSILON`, the NumPy `lstsq` rule.
+  The old default of `1e-12` treated singular values between the new cutoff and `1e-12` as zero.
+- Add `DEFAULT_CONSTRAINT_TOLERANCE` (`1e-6`) and `ConstraintTolerances::default_for`. Hosts that omit tolerances use this one value.
+- Replace the mutex inside `EvaluationLedger` with `Rc<RefCell>`. The ledger is single-threaded, like the callbacks.
+- Sort with `total_cmp` in population and Nelder-Mead ranking, so a future change cannot panic.
+- Rename review and alignment test files after the behavior they protect.
+
 ### Current dev-del workflow alignment
 
 - Integrate applicable Python changes through `d63fbe1d` while preserving native optimized numerical kernels.

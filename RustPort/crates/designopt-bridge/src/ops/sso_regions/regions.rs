@@ -18,7 +18,6 @@ pub(super) fn geometry_options(dictionary: Option<&Value>) -> BridgeResult<Geome
                 "maximum_combinations" => options.maximum_combinations = read(value)?,
                 "maximum_facets" => options.maximum_facets = read(value)?,
                 "maximum_cells" => options.maximum_cells = read(value)?,
-                "maximum_candidates" => options.maximum_candidates = read(value)?,
                 "maximum_linear_programs" => options.maximum_linear_programs = read(value)?,
                 "maximum_linear_program_iterations" => {
                     options.maximum_linear_program_iterations = read(value)?
@@ -527,21 +526,6 @@ fn with_evidence(
         ))
     })
 }
-/// Return the native admission cost before classifying any new evidence rows.
-fn evidence_rows(
-    object: &ObjectRef,
-    args: &Args,
-    context: &mut CallContext,
-) -> BridgeResult<Value> {
-    let samples = matrix(args.required("samples")?)?;
-    with_region(object, context, |region| {
-        Ok(Value::UInt(
-            region
-                .evidence_classification_rows(samples.view())
-                .map_err(region_error)? as u64,
-        ))
-    })
-}
 /// Expand copied native geometry by a nonnegative fraction of declared domain widths.
 fn expanded(object: &ObjectRef, args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let policy = geometry_options(args.optional("geometry_work"))?;
@@ -654,7 +638,7 @@ fn generated(object: &ObjectRef, args: &Args, context: &mut CallContext) -> Brid
 /// Add cuts and refresh native evidence. Trial mode skips detailed redundancy proofs only.
 fn updated(object: &ObjectRef, args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let samples = matrix(args.required("samples")?)?;
-    let policy = geometry_options(args.optional("geometry_work"))?;
+    geometry_options(args.optional("geometry_work"))?;
     let trial = default(args, "trial", false)?;
     with_region(object, context, |region| {
         Ok(region_value(match region {
@@ -664,7 +648,6 @@ fn updated(object: &ObjectRef, args: &Args, context: &mut CallContext) -> Bridge
                         samples.view(),
                         &planar_cuts(args.required("cuts")?)?,
                         trial,
-                        &policy,
                     )
                     .map_err(region_error)?,
             ),
@@ -674,7 +657,6 @@ fn updated(object: &ObjectRef, args: &Args, context: &mut CallContext) -> Bridge
                         samples.view(),
                         &corner_cuts(args.required("cuts")?)?,
                         trial,
-                        &policy,
                     )
                     .map_err(region_error)?,
             ),
@@ -723,7 +705,9 @@ fn sample(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                                 options.maximum_seed_proposals = read(value)?
                             }
                             "initial_point" => options.initial_point = read(value)?,
-                            "sampling" => options.sampling = sampling_options(Some(value))?,
+                            "maximum_proposals" => options.maximum_proposals = read(value)?,
+                            "maximum_transitions" => options.maximum_transitions = read(value)?,
+                            "retain_history" => options.retain_history = read(value)?,
                             name => {
                                 return Err(BridgeError::invalid(format!(
                                     "unknown hit-and-run option: {name}"
@@ -762,7 +746,7 @@ fn trimming_candidates(args: &Args, _context: &mut CallContext) -> BridgeResult<
     let samples = matrix(args.required("samples")?)?;
     let keep: Array1<bool> = read(args.required("keep")?)?;
     let target = args.usize("target")?;
-    let policy = geometry_options(args.optional("geometry_work"))?;
+    geometry_options(args.optional("geometry_work"))?;
     let result = match args
         .optional("kind")
         .map(Value::as_text)
@@ -774,14 +758,12 @@ fn trimming_candidates(args: &Args, _context: &mut CallContext) -> BridgeResult<
             target,
             keep.view(),
             &super::components::planar_options(args.optional("options"))?,
-            &policy,
         ),
         "corner_removal" => corner_removal_candidates(
             samples.view(),
             target,
             keep.view(),
             &super::components::corner_options(args.optional("options"))?,
-            &policy,
         ),
         _ => {
             return Err(BridgeError::invalid(
@@ -921,7 +903,6 @@ pub(super) fn register(registry: &mut Registry) {
             Method { name: "classify", doc: "Classify finite query rows and return native Boolean membership and real scores.", params: &[p("samples", RealArray), k("include_bounding_box", Bool, "true"), k("distance_to_plane_tolerance", Optional(&Real), "None")], run: classify },
             Method { name: "contains", doc: "Return native inclusive membership labels for finite query rows.", params: &[p("samples", RealArray)], run: contains },
             Method { name: "with_evidence", doc: "Attach evidence through the native initialization or fixed-envelope rule.", params: &[p("samples", RealArray)], run: with_evidence },
-            Method { name: "evidence_classification_rows", doc: "Return authoritative native evidence admission cost.", params: &[p("samples", RealArray)], run: evidence_rows },
             Method { name: "expanded", doc: "Grow by a nonnegative fraction of domain widths.", params: &[p("rate", Real), k("geometry_work", Optional(&Record), "None")], run: expanded },
             Method { name: "exact_measure", doc: "Return exact ambient measure or None when estimation is required.", params: &[k("geometry_work", Optional(&Record), "None")], run: exact_measure },
             Method { name: "geometry_change", doc: "Return native complete or unavailable geometry evidence and actual work.", params: &[p("other", Object), k("geometry_work", Optional(&Record), "None")], run: geometry_change },

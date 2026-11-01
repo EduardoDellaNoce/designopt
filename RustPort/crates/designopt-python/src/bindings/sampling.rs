@@ -2,8 +2,8 @@
 
 use super::{PyDesignBox, callback_failure, native_error};
 use designopt_core::{
-    RejectionSamplingOptions, SamplingTermination, sample_full_factorial, sample_latin_hypercube,
-    sample_rejection,
+    BoxRegionSamplingOptions, BoxSamplingMethod, sample_box_region, sample_full_factorial,
+    sample_latin_hypercube,
 };
 use ndarray::ArrayView2;
 use numpy::{IntoPyArray, PyArray2, PyReadonlyArray1};
@@ -52,11 +52,11 @@ fn py_full_factorial<'py>(
 ///
 /// The criterion receives an owned proposal matrix and returns a Boolean NumPy
 /// vector with one entry per row. Return samples, proposal and batch counts,
-/// termination, elapsed seconds, and optional proposal history. Budget exhaustion
-/// returns partial samples with proposal_budget_exhausted. Zero target calls no
-/// criterion. Original callback exceptions propagate unchanged. Uniformity on
+/// elapsed seconds, and optional proposal history. Exhausting max_iterations
+/// batches or the optional max_proposals raises RuntimeError and returns no partial sample. Zero
+/// target calls no criterion. Original callback exceptions propagate unchanged. Uniformity on
 /// the region assumes deterministic membership and positive region volume.
-#[pyfunction(name = "sample_rejection", signature = (bounds, count, criterion, *, seed=0, batch_size=1024, max_proposals=1_000_000, retain_history=false))]
+#[pyfunction(name = "sample_rejection", signature = (bounds, count, criterion, *, seed=0, max_iterations=1000, max_proposals=None, retain_history=false))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Python keyword controls expose proposal budget and diagnostic retention directly."
@@ -67,12 +67,12 @@ fn py_rejection<'py>(
     #[pyo3(from_py_with = super::scalars::checked_extract)] count: usize,
     criterion: Bound<'py, PyAny>,
     #[pyo3(from_py_with = super::scalars::checked_extract)] seed: u64,
-    #[pyo3(from_py_with = super::scalars::checked_extract)] batch_size: usize,
-    #[pyo3(from_py_with = super::scalars::checked_extract)] max_proposals: usize,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] max_iterations: usize,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] max_proposals: Option<usize>,
     #[pyo3(from_py_with = super::scalars::checked_extract)] retain_history: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let options = RejectionSamplingOptions {
-        batch_size,
+    let options = BoxRegionSamplingOptions {
+        max_iterations,
         max_proposals,
         retain_history,
     };
@@ -91,22 +91,22 @@ fn py_rejection<'py>(
             Err(error) => callback_failure(&errors, error),
         }
     };
-    let result = sample_rejection(&bounds.inner, count, &mut rng, &mut callback, &options);
+    let result = sample_box_region(
+        &bounds.inner,
+        count,
+        &mut rng,
+        Some(&mut callback),
+        &BoxSamplingMethod::Uniform,
+        &options,
+    );
     if let Some(error) = errors.borrow_mut().take() {
         return Err(error);
     }
-    let result = result.map_err(native_error)?;
+    let result = result.map_err(native_error)?.sampling;
     let dictionary = PyDict::new(py);
     dictionary.set_item("samples", result.samples.into_pyarray(py))?;
     dictionary.set_item("proposals", result.proposals)?;
     dictionary.set_item("batches", result.batches)?;
-    dictionary.set_item(
-        "termination",
-        match result.termination {
-            SamplingTermination::SampleCountReached => "sample_count_reached",
-            SamplingTermination::ProposalBudgetExhausted => "proposal_budget_exhausted",
-        },
-    )?;
     dictionary.set_item("elapsed_seconds", result.elapsed_seconds)?;
     let history = result
         .history

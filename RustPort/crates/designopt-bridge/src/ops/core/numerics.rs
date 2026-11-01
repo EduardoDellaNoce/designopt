@@ -57,7 +57,7 @@ fn differentiation_options(value: Option<&Value>) -> BridgeResult<Differentiatio
     Ok(o)
 }
 
-/// Read built-in/custom integration controls. An absent evaluation limit remains unlimited.
+/// Read built-in/custom integration controls.
 pub(super) fn integration_options(value: Option<&Value>) -> BridgeResult<IntegrationOptions> {
     let mut o = IntegrationOptions::default();
     for (key, v) in options(
@@ -66,7 +66,6 @@ pub(super) fn integration_options(value: Option<&Value>) -> BridgeResult<Integra
         &[
             "method",
             "tableau",
-            "max_evaluations",
             "retain_stage_history",
         ],
     )? {
@@ -88,13 +87,6 @@ pub(super) fn integration_options(value: Option<&Value>) -> BridgeResult<Integra
                     None
                 } else {
                     Some(native::<RungeKuttaTableau>(v)?)
-                }
-            }
-            "max_evaluations" => {
-                o.max_evaluations = if matches!(v, Value::None) {
-                    None
-                } else {
-                    Some(v.as_usize()?)
                 }
             }
             "retain_stage_history" => o.retain_stage_history = v.as_bool()?,

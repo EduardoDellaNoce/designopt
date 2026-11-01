@@ -1008,16 +1008,6 @@ fn native_planar_and_corner_refresh_cost_is_checked_before_cut_application() {
             let initial_rows = fixture.samples.nrows();
             let options = settings();
             let native = &fixture.regions[0];
-            let proposal_rows = native
-                .proposal_classification_rows(
-                    fixture.samples.view(),
-                    2,
-                    fixture.acceptable.view(),
-                    &options.planar,
-                    &options.corner,
-                    &options.geometry_work,
-                )
-                .unwrap();
             let proposals = native
                 .propose_trimming(
                     fixture.samples.view(),
@@ -1028,23 +1018,22 @@ fn native_planar_and_corner_refresh_cost_is_checked_before_cut_application() {
                     &options.geometry_work,
                 )
                 .unwrap();
-            let refresh_rows = native
-                .trimming_classification_rows(
+            let proposal_rows = fixture.samples.nrows() * proposals.len();
+            let refreshed = native
+                .apply_trimming(
                     fixture.samples.view(),
                     fixture.acceptable.view(),
-                    std::slice::from_ref(
-                        &proposals
-                            .iter()
-                            .find(|proposal| {
-                                proposal.removal[2] && (0..2).any(|row| !proposal.removal[row])
-                            })
-                            .expect("fixture has a target-removing viable cut")
-                            .cut,
-                    ),
-                    false,
+                    &proposals
+                        .iter()
+                        .find(|proposal| {
+                            proposal.removal[2] && (0..2).any(|row| !proposal.removal[row])
+                        })
+                        .expect("fixture has a target-removing viable cut")
+                        .cut,
                     &options.geometry_work,
                 )
                 .unwrap();
+            let refresh_rows = refreshed.definition().unwrap().samples().nrows();
             let cap = initial_rows + proposal_rows + refresh_rows - 1;
             let outcome = execute(
                 &fixture,

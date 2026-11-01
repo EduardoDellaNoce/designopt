@@ -92,8 +92,6 @@ fn component_metadata_export_retains_frozen_dynamic_geometry_and_registry_depend
     );
     assert!(saved[0].membership_box().is_none());
     let metadata = component_solution_metadata(&saved)?;
-    assert_eq!(metadata["executable_in_export"], false);
-    assert_eq!(metadata["portable_restore"], false);
     let exported = serde_json::to_string(&metadata)?;
     assert!(exported.contains("batch-interval-registry"));
     assert!(exported.contains("batch-interval-provider"));

@@ -725,26 +725,9 @@ pub fn trim_components_with_ordering(
                             (local.view(), retained.view())
                         };
                         best.trial_membership_requests += 1;
-                        let helper_work = current[component]
-                            .trimming_trial_work(
-                                local_all.view(),
-                                full_retained.view(),
-                                &options.geometry_work,
-                            )
-                            .map_err(region_error)?;
-                        if let Some(work) = &helper_work {
-                            if options.maximum_candidates.is_some_and(|cap| {
-                                work.region_constructions
-                                    > cap.saturating_sub(best.candidates_evaluated)
-                            }) {
-                                note_unavailable(&mut best, GeometryStatus::WorkLimit);
-                                break 'passes;
-                            }
-                            best.candidates_evaluated += work.region_constructions;
-                        }
                         // Helpers return full-row actual membership. Their fitted construction cost is admitted first.
                         let membership = match current[component]
-                            .trimming_trial_membership_with_policy(
+                            .trimming_trial_membership(
                                 local_all.view(),
                                 full_retained.view(),
                                 &options.geometry_work,
@@ -762,9 +745,20 @@ pub fn trim_components_with_ordering(
                             }
                         };
                         let membership_helper = membership.is_some();
-                        if membership_helper && let Some(work) = helper_work {
-                            best.trial_membership_rows += work.membership_rows;
-                            best.trial_membership_classification_calls += work.classification_calls;
+                        if membership_helper {
+                            // A hull helper fits one region and classifies once. A box helper does neither.
+                            let is_hull = matches!(current[component], Region::ConvexHull(_));
+                            if is_hull
+                                && options
+                                    .maximum_candidates
+                                    .is_some_and(|cap| best.candidates_evaluated >= cap)
+                            {
+                                note_unavailable(&mut best, GeometryStatus::WorkLimit);
+                                break 'passes;
+                            }
+                            best.candidates_evaluated += usize::from(is_hull);
+                            best.trial_membership_rows += local_all.nrows();
+                            best.trial_membership_classification_calls += usize::from(is_hull);
                         }
                         let trial = if membership.is_none()
                             || options.ranking == ComponentCutRanking::ViableThenMeasure
@@ -1257,7 +1251,21 @@ pub fn sample_individual_feasible(
                 .map(|cap| cap.saturating_sub(result.batches)),
             ..options.clone()
         };
-        let local = sample_region(region, count, rng, &local_options).map_err(region_error)?;
+        let local = match sample_region(region, count, rng, &local_options) {
+            // Rejection sampling now raises this error. This keeps the work-limit stop of the workflow.
+            Err(RegionError::GeometryUnavailable {
+                status: GeometryStatus::WorkLimit,
+                message,
+            }) if message.starts_with("rejection sampling") => {
+                result.termination = if message.contains("proposal limit") {
+                    RegionSamplingTermination::ProposalLimit
+                } else {
+                    RegionSamplingTermination::BatchLimit
+                };
+                break;
+            }
+            other => other.map_err(region_error)?,
+        };
         result.attempted_count += local.attempted_count;
         result.batches += local.batches;
         if local.termination != RegionSamplingTermination::Complete {
@@ -2431,7 +2439,7 @@ impl ComponentSsoOptions {
             ));
         }
         if self.number_samples == 0
-            || self.sampling.batch_size == 0
+            || self.sampling.batch_size == Some(0)
             || !self.growth_rate.is_finite()
             || self.growth_rate < 0.0
             || !self.minimum_growth_rate.is_finite()
