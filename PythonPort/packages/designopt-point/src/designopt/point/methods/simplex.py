@@ -47,6 +47,33 @@ their columns are exact negatives, so the map back is exact. Saved tableaus and 
 the split problem: the x_minus columns follow the design columns, and the free-coordinate upper
 rows follow the supplied inequality rows. Each split adds one tableau column.
 
+Infeasibility certificate
+-------------------------
+A positive Phase I objective alone does not prove infeasibility, because the tableau rows are
+rounded. For example, the rows x1 + x2 = 2^21, x1 + 2 * x2 = 3 * 2^20, 2 * x1 + 3 * x2 = 5 * 2^20
+have the solution [2^20, 2^20], but Phase I can end with a positive objective made of cancellation
+noise. INFEASIBLE therefore requires a separating certificate (multipliers whose combination of the
+rows contradicts every point of the box) that holds on the supplied rows. The certificate has one
+multiplier per supplied row and none per bound, because the proof already minimizes the combined
+row over the box. Compensated sums evaluate this combination, because its terms cancel by design.
+An uncertain certificate gives NUMERICAL_ERROR. See :func:`_verified_contradiction`.
+
+Tradeoff: a coordinate without a bound in the descending direction needs an exact coefficient sign.
+Rounded multipliers of general real rows rarely cancel exactly on a free coordinate. A truly
+infeasible problem with such rows and a free coordinate in the Phase I basis can therefore give
+NUMERICAL_ERROR.
+
+Unboundedness claim
+-------------------
+A column without a leaving row only proposes a ray, because rounding can remove a blocking
+coefficient. UNBOUNDED requires a check on the supplied model: an origin that is feasible within
+rounding and an improving recession direction whose row slopes have exact signs. See
+:func:`_unbounded_claim_failure`. A failed check gives NUMERICAL_ERROR. A ray in Phase I also gives
+NUMERICAL_ERROR, because the sum of artificial variables cannot decrease without limit.
+
+Tradeoff: a computed direction rarely has an exact zero slope on a binding row with general real
+coefficients. A truly unbounded problem with such a row can therefore give NUMERICAL_ERROR.
+
 SimplexIteration retains the transformed post-pivot tableau, basis, entering column, leaving row,
 and phase. Its tableau objective belongs to the transformed phase model; its public objective uses
 the caller's model. Dense tableau storage grows with constraint, variable, and completed-pivot
@@ -75,6 +102,7 @@ Here, feasible means that the configured optimization constraints are satisfied.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from fractions import Fraction
 from typing import Literal
 
 import numpy as np
@@ -219,6 +247,36 @@ class SimplexIteration(IterationRecord):
 
 
 @dataclass(frozen=True, slots=True)
+class _CallerModel:
+    """Store the supplied model that decides an infeasibility or unboundedness claim.
+
+    A split problem has separate nonnegative parts for one free coordinate. A claim must hold on the
+    supplied coordinate, so the split solve keeps this record of the supplied problem.
+
+    Attributes
+    ----------
+    linear : FloatArray
+        Supplied objective coefficients, shape (n_variables,).
+    inequality_matrix, inequality_rhs : FloatArray
+        Supplied inequality rows, shape (n_inequalities, n_variables), and right-hand sides.
+    equality_matrix, equality_rhs : FloatArray
+        Supplied equality rows, shape (n_equalities, n_variables), and right-hand sides.
+    bounds : Bounds
+        Supplied bounds; a lower bound of -inf marks a free coordinate.
+    split_map : FloatArray
+        Map ``x = split_map @ z`` from tableau design columns to supplied coordinates.
+    """
+
+    linear: FloatArray
+    inequality_matrix: FloatArray
+    inequality_rhs: FloatArray
+    equality_matrix: FloatArray
+    equality_rhs: FloatArray
+    bounds: Bounds
+    split_map: FloatArray
+
+
+@dataclass(frozen=True, slots=True)
 class _TableauPivot:
     """Store one internal post-pivot tableau and basis snapshot.
 
@@ -241,7 +299,8 @@ class _TableauSolve:
 
     The record holds the final tableau, explicit basis, status, and diagnostic message together.
     The outer
-    solver uses completed-pivot counts to enforce the shared phase budget.
+    solver uses completed-pivot counts to enforce the shared phase budget. ``ray`` is the proposed
+    tableau direction of an UNBOUNDED end, with one entry per tableau column, and None otherwise.
     """
 
     tableau: FloatArray
@@ -249,6 +308,7 @@ class _TableauSolve:
     status: OptimizationStatus
     message: str
     basis: IntArray
+    ray: FloatArray | None = None
 
 
 def simplex(
@@ -318,6 +378,11 @@ def simplex(
         ``feasible`` is the final primal feasibility check of the candidate whenever Phase II ran
         (also at ``MAX_ITERATIONS``, ``UNBOUNDED``, and a failed certificate), and None when
         Phase I or the artificial-basis cleanup stopped first.
+        ``INFEASIBLE`` requires a separating certificate that holds on the supplied rows. A positive
+        Phase I objective without such a certificate gives ``NUMERICAL_ERROR``, because it can be
+        cancellation noise on a feasible problem (see the module Infeasibility certificate section).
+        ``UNBOUNDED`` requires a checked origin and recession direction on the supplied model. A
+        failed check gives ``NUMERICAL_ERROR`` (see the module Unboundedness claim section).
 
     Raises
     ------
@@ -505,6 +570,15 @@ def _solve_split_problem(
         equality_rhs,
         split_bounds,
         options,
+        _CallerModel(
+            linear,
+            inequality_matrix,
+            inequality_rhs,
+            equality_matrix,
+            equality_rhs,
+            bounds,
+            split_map,
+        ),
     )
     candidate = split_map @ split.point
     # The split tableau origin maps to x = 0 for a free coordinate, which can lie above a
@@ -559,6 +633,7 @@ def _dense_two_phase_simplex(
     equality_rhs: FloatArray,
     bounds: Bounds,
     options: SimplexOptions,
+    caller: _CallerModel | None = None,
 ) -> LinearProgrammingResult:
     """Solve the normalized linear model and return the original-coordinate result.
 
@@ -588,13 +663,19 @@ def _dense_two_phase_simplex(
         Finite lower bounds and finite or infinite upper bounds.
     options : SimplexOptions
         Shared pivot budget and relative tolerance.
+    caller : _CallerModel | None
+        Supplied problem of a split solve, which decides an infeasibility or unboundedness claim.
+        None means that this model is the supplied problem.
 
     Returns
     -------
     LinearProgrammingResult
         Candidate in caller coordinates, objective, status, phase statuses, slack, and every
         completed pivot. Success requires OPTIMAL after the feasibility and dual checks.
-        ``feasible`` holds the primal check after every Phase II end, else None.
+        ``feasible`` holds the primal check after every Phase II end, else None. A positive
+        Phase I objective gives INFEASIBLE only with a verified certificate, else NUMERICAL_ERROR.
+        A Phase II ray gives UNBOUNDED only after its check on the supplied model, else
+        NUMERICAL_ERROR. A Phase I ray gives NUMERICAL_ERROR.
 
     Raises
     ------
@@ -603,6 +684,19 @@ def _dense_two_phase_simplex(
     """
 
     dimension = linear.size
+    supplied = (
+        _CallerModel(
+            linear,
+            inequality_matrix,
+            inequality_rhs,
+            equality_matrix,
+            equality_rhs,
+            bounds,
+            np.eye(dimension),
+        )
+        if caller is None
+        else caller
+    )
     finite_upper = np.isfinite(bounds.upper)
     # Original-unit rows for the final feasibility check; finite upper bounds become rows.
     inequalities = np.vstack((inequality_matrix, np.eye(dimension)[finite_upper]))
@@ -620,12 +714,13 @@ def _dense_two_phase_simplex(
         np.isfinite(transformed_equalities)
     ):
         raise ValueError("simplex coordinate scaling exceeds finite precision.")
-    # 2. Shift by the scaled lower bound, so z = x / s - lower / s >= 0.
-    shifted_rhs = (
-        np.concatenate((inequality_rhs, scaled_upper[finite_upper]))
-        - transformed_inequalities @ scaled_lower
-    )
-    shifted_equalities = equality_rhs - transformed_equalities @ scaled_lower
+    # 2. Shift by the scaled lower bound, so z = x / s - lower / s >= 0. One compensated sum keeps
+    # a small shift product when large products cancel. Sequential addition gives
+    # 1 + 1e16 - 1e16 = 0 for an exact sum of 1, so a zero right-hand side would become 1.
+    shifted_rhs = np.concatenate(
+        (inequality_rhs, scaled_upper[finite_upper])
+    ) - _compensated_products(transformed_inequalities, scaled_lower)
+    shifted_equalities = equality_rhs - _compensated_products(transformed_equalities, scaled_lower)
     inequality_count = transformed_inequalities.shape[0]
     equality_count = equality_matrix.shape[0]
     # Row-implied movement limits of z. Only the dual certificate uses them.
@@ -702,9 +797,38 @@ def _dense_two_phase_simplex(
         )
         phase_one_status = phase_one.status
         status, message = phase_one.status, phase_one.message
+        if status is OptimizationStatus.UNBOUNDED:
+            # The sum of nonnegative artificial variables has the lower limit zero.
+            status = phase_one_status = OptimizationStatus.NUMERICAL_ERROR
+            message = (
+                "Phase I proposed a ray, but the sum of artificial variables cannot decrease "
+                "without limit, so this ray comes from rounding."
+            )
         if status is OptimizationStatus.OPTIMAL and tableau[-1, -1] > options.tolerance:
-            status = OptimizationStatus.INFEASIBLE
-            message = "Phase I could not reduce the sum of artificial variables to zero."
+            contradiction = _phase_one_contradiction(
+                coefficients,
+                original_rhs,
+                basis,
+                first_artificial,
+                inequality_count,
+                np.concatenate((np.where(violated, -1.0, 1.0), np.where(negative, -1.0, 1.0))),
+                np.concatenate((inequality_scale, equality_scale)),
+                supplied,
+                options.tolerance,
+            )
+            if contradiction is None:
+                status = OptimizationStatus.NUMERICAL_ERROR
+                message = (
+                    "Phase I kept a positive sum of artificial variables, but no separating "
+                    "certificate passed against the supplied rows."
+                )
+            else:
+                status = OptimizationStatus.INFEASIBLE
+                message = (
+                    "Phase I could not reduce the sum of artificial variables to zero, and a "
+                    "separating certificate passed against the supplied rows "
+                    f"(contradiction {contradiction:.6g})."
+                )
         if status is OptimizationStatus.OPTIMAL:
             # Count cleanup pivots against the shared budget. Record them as Phase I pivots.
             while np.any(basis >= first_artificial):
@@ -785,6 +909,19 @@ def _dense_two_phase_simplex(
             options.tolerance,
         )
         feasible = failure is None
+        if status is OptimizationStatus.UNBOUNDED and phase_two.ray is not None:
+            claim_failure = _unbounded_claim_failure(
+                supplied.split_map @ candidate,
+                supplied.split_map @ (phase_two.ray[:dimension] * coordinate_scale),
+                supplied,
+            )
+            if claim_failure is None:
+                message = (
+                    "A feasible improving recession direction passed the supplied-model check."
+                )
+            else:
+                status = phase_two_status = OptimizationStatus.NUMERICAL_ERROR
+                message = claim_failure
         if status is OptimizationStatus.OPTIMAL:
             reduced = tableau[-1, :-1]
             # Check primal feasibility and dual feasibility before declaring an optimum.
@@ -852,6 +989,433 @@ def _dense_two_phase_simplex(
         phase_one_status=phase_one_status,
         phase_two_status=phase_two_status,
     )
+
+
+def _compensated_products(matrix: FloatArray, vector: FloatArray) -> FloatArray:
+    """Return ``matrix @ vector``, computed as if in twice the working precision (the Dot2 method).
+
+    The function adds one column product at a time to every row sum. Veltkamp splitting and the
+    Dekker product recover the rounding remainder of each product, and an error-free addition
+    recovers the remainder of each sum. The remainders are added separately at the end, so a small
+    term survives the cancellation of large terms. Zero entries of ``vector`` add nothing, so an
+    all-zero vector returns exact zeros.
+
+    The domain is finite real input. Splitting overflows for a magnitude near 1e300. The function
+    then omits the remainder of that product, which keeps its ordinary rounding, and still adds the
+    remainder of the sum. A sum beyond the float64 range gives a nonfinite entry.
+
+    Parameters
+    ----------
+    matrix : FloatArray
+        Coefficients, shape (n_rows, n_columns). n_rows can be zero.
+    vector : FloatArray
+        Multiplied values, shape (n_columns,).
+
+    Returns
+    -------
+    FloatArray
+        Accurate products, shape (n_rows,).
+    """
+    total = np.zeros(matrix.shape[0])
+    error = np.zeros(matrix.shape[0])
+    split_factor = 134217729.0  # 2**27 + 1 splits a float64 into two halves of about 26 bits.
+    with np.errstate(over="ignore", invalid="ignore"):
+        for column in np.flatnonzero(vector):
+            left = matrix[:, column]
+            right = float(vector[column])
+            left_carry = split_factor * left
+            left_high = left_carry - (left_carry - left)
+            left_low = left - left_high
+            right_carry = split_factor * right
+            right_high = right_carry - (right_carry - right)
+            right_low = right - right_high
+            product = left * right
+            product_error = left_low * right_low - (
+                ((product - left_high * right_high) - left_low * right_high) - left_high * right_low
+            )
+            next_total = total + product
+            virtual_part = next_total - total
+            sum_error = (total - (next_total - virtual_part)) + (product - virtual_part)
+            error += np.where(np.isfinite(product_error), product_error, 0.0)
+            error += np.where(np.isfinite(sum_error), sum_error, 0.0)
+            total = next_total
+        return total + error
+
+
+def _basis_dual(coefficients: FloatArray, basis: IntArray, cost: FloatArray) -> FloatArray:
+    """Solve ``B.T @ dual = cost[basis]`` for the basic columns B, without the pivoted tableau.
+
+    The function uses the minimum-norm least-squares solution, because redundant rows leave the
+    multipliers nonunique. Three refinement steps reduce the linear residual. The solve does not
+    inherit the rounding that the tableau accumulates over its pivots.
+
+    Parameters
+    ----------
+    coefficients : FloatArray
+        Constraint rows without pivoting, shape (n_rows, n_columns).
+    basis : IntArray
+        Basic column per remaining tableau row. It can be empty.
+    cost : FloatArray
+        Cost per column, shape (n_columns,).
+
+    Returns
+    -------
+    FloatArray
+        One multiplier per row, shape (n_rows,); zeros for an empty basis.
+    """
+    if not basis.size:
+        return np.zeros(coefficients.shape[0])
+    basic_columns = coefficients[:, basis].T
+    target = cost[basis]
+    dual = np.linalg.lstsq(basic_columns, target, rcond=None)[0]
+    # Refine the solution to reduce rounding residuals.
+    # Retain small improving directions in coordinates without upper bounds.
+    for _ in range(3):
+        residual = target - basic_columns @ dual
+        dual += np.linalg.lstsq(basic_columns, residual, rcond=None)[0]
+    return dual
+
+
+def _has_unsafe_product(left: FloatArray, right: FloatArray) -> bool:
+    """Return True when a nonzero product underflows or overflows in float64 arithmetic.
+
+    The floor ``2^54`` times the smallest normal float64 keeps the lowest bit of each product and
+    of its size estimate. For example, ``2^-1000 * 2^-75`` rounds to zero, so its sum and its size
+    would both report zero for a nonzero term.
+
+    Parameters
+    ----------
+    left, right : FloatArray
+        Nonnegative factor magnitudes with a common broadcast shape.
+
+    Returns
+    -------
+    bool
+        True when a product of two nonzero factors lies outside the safe range.
+    """
+    with np.errstate(over="ignore", under="ignore"):
+        product = left * right
+    floor = float(np.finfo(np.float64).tiny) * 2.0**54
+    nonzero = (left != 0.0) & (right != 0.0)
+    return bool(np.any(nonzero & ((product < floor) | ~np.isfinite(product))))
+
+
+def _exact_dot_sign(left: FloatArray, right: FloatArray) -> int | None:
+    """Return the exact sign of ``left @ right``, or None when a product is unsafe.
+
+    Rational arithmetic evaluates the sum without rounding. Rational arithmetic itself has no
+    unsafe product, but the float64 sums that use this sign do, so the function rejects one
+    (:func:`_has_unsafe_product`).
+
+    The domain is finite real input of one common length.
+
+    Parameters
+    ----------
+    left, right : FloatArray
+        Factors of the products, shape (n_terms,).
+
+    Returns
+    -------
+    int | None
+        -1, 0, or +1, or None when a product is unsafe.
+    """
+    if _has_unsafe_product(np.abs(left), np.abs(right)):
+        return None
+    total = sum(
+        (Fraction(float(a)) * Fraction(float(b)) for a, b in zip(left, right, strict=True)),
+        Fraction(0),
+    )
+    return (total > 0) - (total < 0)
+
+
+def _short_multipliers(
+    inequality: FloatArray, equality: FloatArray
+) -> tuple[FloatArray, FloatArray]:
+    """Return multipliers with their rounding noise removed, on a short binary grid.
+
+    The function divides all multipliers by the smallest significant magnitude. It rounds each
+    ratio to a multiple of ``2^-20`` and clears a magnitude below ``2^-30`` of the largest one.
+    Integer rows often have small rational multipliers. For example, the noisy multipliers
+    ``[1 + 2^-52, 1, -1]`` become ``[1, 1, -1]``, which cancel exactly on a free coordinate. The
+    result is only a candidate: :func:`_verified_contradiction` still decides.
+
+    Parameters
+    ----------
+    inequality, equality : FloatArray
+        Multipliers of the supplied inequality and equality rows.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray]
+        Rounded multipliers with the input shapes. All-zero input stays zero.
+    """
+    magnitude = np.abs(np.concatenate((inequality, equality)))
+    largest = float(np.max(magnitude, initial=0.0))
+    if largest == 0.0:
+        return inequality, equality
+    cutoff = 2.0**-30 * largest
+    unit = float(np.min(magnitude[magnitude > cutoff]))
+    grid = 2.0**20
+    return (
+        np.where(np.abs(inequality) > cutoff, np.round(inequality / unit * grid) / grid, 0.0),
+        np.where(np.abs(equality) > cutoff, np.round(equality / unit * grid) / grid, 0.0),
+    )
+
+
+def _phase_one_contradiction(
+    coefficients: FloatArray,
+    rhs: FloatArray,
+    basis: IntArray,
+    first_artificial: int,
+    inequality_count: int,
+    row_signs: FloatArray,
+    row_scales: FloatArray,
+    caller: _CallerModel,
+    tolerance: float,
+) -> float | None:
+    """Express the Phase I dual as a separating certificate in supplied units, and verify it.
+
+    The Phase I multipliers ``dual`` satisfy ``dual @ column <= 0`` for each real column and
+    ``dual @ rhs > 0`` at a positive Phase I optimum. Together with nonnegative real variables, this
+    contradicts ``coefficients @ z == rhs``. The multiplier of supplied row i is
+    ``-dual_i * sign_i / scale_i``, because the tableau flipped and scaled that row. The scaled rows
+    are rounded, so these values alone prove nothing; :func:`_verified_contradiction` decides.
+
+    The upper-bound rows of the tableau give no multipliers. The verifier minimizes the combined row
+    over the supplied box, so a bound added to that row cannot raise its minimum.
+
+    A basic slack column has zero cost and one nonzero row entry, so the multiplier of its row is
+    exactly zero. The function sets this zero, so rounding cannot put a false term on that row.
+
+    The verifier needs an exact coefficient sign on each coordinate without a bound in the
+    descending direction. A basic column has a zero reduced cost, so rounding alone would set that
+    sign. The function therefore tries two candidates that do not depend on that rounding:
+
+    1. Short multipliers (:func:`_short_multipliers`). They cancel exactly when the true
+       multipliers are small rational numbers. A free coordinate has no other way to pass.
+    2. Multipliers with a small positive coefficient margin on every coordinate that has only a
+       lower bound. The solve targets a reduced cost equal to the margin on such a basic column.
+       The coefficient then points to the finite lower bound beyond the rounding of the solve.
+
+    Each candidate proves infeasibility only through the verifier, so its construction needs no
+    proof. A margin can use up a very small separation; the result is then NUMERICAL_ERROR.
+
+    Parameters
+    ----------
+    coefficients : FloatArray
+        Scaled tableau rows before pivoting, with design, slack, and artificial columns.
+    rhs : FloatArray
+        Scaled nonnegative right-hand sides, shape (n_rows,).
+    basis : IntArray
+        Basic column per row at the end of Phase I.
+    first_artificial : int
+        Index of the first artificial column.
+    inequality_count : int
+        Number of leading tableau inequality rows, which own the slack columns.
+    row_signs, row_scales : FloatArray
+        Sign flip and positive scale of each tableau row, shape (n_rows,).
+    caller : _CallerModel
+        Supplied rows, bounds, and split map.
+    tolerance : float
+        Positive tolerance that the separation must exceed.
+
+    Returns
+    -------
+    float | None
+        Positive contradiction, or None when the certificate is uncertain.
+    """
+    design_columns = first_artificial - inequality_count
+    dimension = caller.split_map.shape[0]
+    caller_rows = caller.inequality_rhs.size
+    only_lower = np.isfinite(caller.bounds.lower) & ~np.isfinite(caller.bounds.upper)
+    basic_design = basis[basis < dimension]
+    margin_columns = basic_design[only_lower[basic_design]]
+    slack_basis = basis[(basis >= design_columns) & (basis < first_artificial)]
+    cost = np.zeros(coefficients.shape[1])
+    cost[first_artificial:] = 1.0
+    margin_size = 64.0 * 8.0 * (rhs.size + 1) * float(np.finfo(np.float64).eps)
+    for margin in (0.0, margin_size):
+        target = cost.copy()
+        target[margin_columns] = -margin
+        dual = _basis_dual(coefficients, basis, target)
+        dual[slack_basis - design_columns] = 0.0
+        if not np.all(np.isfinite(dual)) or not float(rhs @ dual) > tolerance:
+            return None
+        row_multipliers = -dual * row_signs / row_scales
+        # The tableau inequality rows start with the supplied rows. Later rows hold upper bounds.
+        inequality = np.maximum(row_multipliers[:caller_rows], 0.0)
+        equality = row_multipliers[inequality_count:]
+        if margin == 0.0:
+            inequality, equality = _short_multipliers(inequality, equality)
+        contradiction = _verified_contradiction(inequality, equality, caller)
+        if contradiction is not None:
+            return contradiction
+    return None
+
+
+def _verified_contradiction(
+    inequality: FloatArray, equality: FloatArray, caller: _CallerModel
+) -> float | None:
+    """Prove a contradiction from multipliers with the supplied coefficients and right-hand sides.
+
+    The combination of the rows gives ``g @ x <= R`` for every feasible x. Thus
+    ``min(g @ x) > R`` over the box is a contradiction. Compensated sums evaluate g and R, because
+    their terms cancel by design.
+
+    The bounds enter only through this minimum. Adding the bound row ``x_j <= u_j`` with a
+    multiplier ``v >= 0`` subtracts ``v * (u_j - x_j) >= 0`` from the contradiction at each box
+    point, so bound multipliers cannot strengthen the proof.
+
+    The exact sign of each ``g_j`` selects its descending direction. A term ``g_j * x_j`` has the
+    minimum ``g_j * endpoint`` when the box has a finite endpoint in that direction. A nonzero
+    ``g_j`` without such an endpoint has no minimum, so the proof fails. A small remainder is not
+    harmless here: the rows ``8 * x1 + (8 + 2^-49) * x2 = 8``, ``5 * x1 + (5 + 2^-50) * x2 = 4``
+    admit the distant point [-2^52, 2^52] exactly, although rounded multipliers suggest a
+    contradiction.
+
+    Each minimum term has the coefficient-evaluation error ``8 * (rows + 1) * eps *
+    sum(abs(terms)) * abs(endpoint)``. The contradiction ``min(g @ x) - R`` must exceed these errors
+    and the same relative bound on R and on the minimum terms.
+
+    An unsafe product in any sum rejects the proof (:func:`_has_unsafe_product`). The rows
+    ``2^-1000 * x = 2^-500``, ``x = 2^500`` are feasible, but the multiplier ``-2^-75`` has a
+    coefficient that underflows to zero and leaves only ``R = -2^-575``.
+
+    Parameters
+    ----------
+    inequality, equality : FloatArray
+        Multipliers of the supplied inequality and equality rows. The inequality multipliers are
+        nonnegative.
+    caller : _CallerModel
+        Supplied rows and bounds.
+
+    Returns
+    -------
+    float | None
+        Positive contradiction ``min(g @ x) - R``, or None when the proof is uncertain.
+    """
+    bounds = caller.bounds
+    rows = np.vstack((caller.inequality_matrix, caller.equality_matrix))
+    right_side = np.concatenate((caller.inequality_rhs, caller.equality_rhs))
+    multipliers = np.concatenate((inequality, equality))
+    roundoff = 8.0 * (multipliers.size + 1) * float(np.finfo(np.float64).eps)
+    if _has_unsafe_product(np.abs(right_side), np.abs(multipliers)):
+        return None
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        combined = float(_compensated_products(right_side[None, :], multipliers)[0])
+        remainder = _compensated_products(rows.T, multipliers)
+        term_size = np.abs(rows.T) @ np.abs(multipliers)
+        minimum = 0.0
+        size = float(np.abs(right_side) @ np.abs(multipliers))
+        for column in range(bounds.lower.size):
+            sign = _exact_dot_sign(rows[:, column], multipliers)
+            if sign is None:
+                return None
+            if sign == 0:
+                continue
+            endpoint = float(bounds.lower[column] if sign > 0 else bounds.upper[column])
+            if not np.isfinite(endpoint):
+                return None
+            term = float(remainder[column]) * endpoint
+            minimum += term - roundoff * float(term_size[column]) * abs(endpoint)
+            size += abs(term)
+        contradiction = minimum - combined
+        # A nonfinite value fails this comparison, so it cannot prove a contradiction.
+        return contradiction if contradiction > roundoff * size else None
+
+
+def _unbounded_claim_failure(
+    point: FloatArray, direction: FloatArray, model: _CallerModel
+) -> str | None:
+    """Return why a proposed unbounded ray fails on the supplied model, or None when it passes.
+
+    The claim needs an origin and a direction. The origin must meet each row and bound within
+    rounding. The direction must have ``A @ d <= 0``, ``E @ d == 0``, ``d_j >= 0`` on a finite lower
+    bound, ``d_j <= 0`` on a finite upper bound, and a strictly negative objective slope. Then
+    ``point + t * d`` stays feasible for every ``t >= 0``, and the objective has no lower limit.
+
+    The origin and the objective slope use the cancellation error bound
+    ``8 * (n_variables + 2) * eps * sum(abs(terms))``. An origin passes within this bound, because
+    its exact residual cannot be told apart from zero. The bound is relative to the terms, so the
+    rows ``x1 = 0``, ``x1 = 1e-14`` fail at the origin ``x1 = 0``. A true problem with
+    ``3 * x1 = 1`` passes at the rounded origin. The objective slope must lie below minus its bound,
+    because a zero slope gives no descent. Thus ``c = [2, -1, 1]``,
+    ``A = [[-2, 0, 1], [-2, 3, -5]]``, ``b = 0``, ``x >= 0``, with ``d = [1, 4, 2]``, fails:
+    rounding removed a blocking coefficient, and its slope is exactly zero.
+
+    The row slopes ``A @ d`` and ``E @ d`` use exact signs (:func:`_exact_dot_sign`). A wrong or
+    unavailable sign fails the claim. A ray goes to any distance, so a rounding-level slope grows
+    without limit. The free problem ``c = [-1, 0]``, ``E = [[1, 1 + 2^-52], [1, 1]]``, ``d = 0``
+    forces ``x = 0``, although a computed direction near ``[1, -1]`` has only a rounding-level
+    slope.
+
+    Tradeoff: a computed direction rarely has an exact zero slope on a binding row with general
+    real coefficients, so a truly unbounded problem with such a row can give NUMERICAL_ERROR.
+
+    Limit: the origin check stays relative, because an origin stays at one point and the solver
+    defines feasible by a relative tolerance. A ray from a rounded origin can therefore pass on rows
+    that are inconsistent only at a rounding level. ``c = [0, -1]``, ``E = [[3, 0], [3, 0]]``,
+    ``d = [1, 1 + 2^-51]`` reports UNBOUNDED, although no exact point meets both rows.
+
+    An unsafe product (:func:`_has_unsafe_product`) or a nonfinite value fails the claim. This
+    includes an origin residual or a sum of absolute products beyond the float64 range, because an
+    infinite error bound accepts any residual.
+
+    Parameters
+    ----------
+    point : FloatArray
+        Origin in supplied coordinates, shape (n_variables,).
+    direction : FloatArray
+        Proposed recession direction in supplied coordinates, shape (n_variables,).
+    model : _CallerModel
+        Supplied objective, rows, and bounds.
+
+    Returns
+    -------
+    str | None
+        Message for the first failed check, or None when the claim passes.
+    """
+    roundoff = 8.0 * (point.size + 2) * float(np.finfo(np.float64).eps)
+    bounds = model.bounds
+    if not np.all(np.isfinite(point)) or not np.all(np.isfinite(direction)):
+        return "The proposed unbounded ray has a nonfinite origin or direction."
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        for matrix, rhs, is_equality in (
+            (model.inequality_matrix, model.inequality_rhs, False),
+            (model.equality_matrix, model.equality_rhs, True),
+        ):
+            terms = np.column_stack((matrix, rhs))
+            vector = np.r_[point, -1.0]
+            if _has_unsafe_product(np.abs(terms), np.abs(vector)):
+                return "The origin of the proposed unbounded ray has an unsafe product."
+            value = _compensated_products(terms, vector)
+            size = np.abs(terms) @ np.abs(vector)
+            if not np.all(np.isfinite(value)) or not np.all(np.isfinite(size)):
+                return "The origin of the proposed unbounded ray has a nonfinite row sum."
+            excess = np.abs(value) if is_equality else value
+            if not np.all(excess <= roundoff * size):
+                return "The origin of the proposed unbounded ray fails a supplied row."
+            for row in matrix:
+                sign = _exact_dot_sign(row, direction)
+                if sign is None or sign > 0 or (is_equality and sign != 0):
+                    return "The direction of the proposed unbounded ray fails an exact row sign."
+        lower_gap = roundoff * (np.abs(point) + np.abs(bounds.lower))
+        upper_gap = roundoff * (np.abs(point) + np.abs(bounds.upper))
+        below = np.isfinite(bounds.lower) & ~(point >= bounds.lower - lower_gap)
+        above = np.isfinite(bounds.upper) & ~(point <= bounds.upper + upper_gap)
+        if np.any(below | above):
+            return "The origin of the proposed unbounded ray fails a supplied bound."
+        if np.any(np.isfinite(bounds.lower) & (direction < 0.0)) or np.any(
+            np.isfinite(bounds.upper) & (direction > 0.0)
+        ):
+            return "The proposed unbounded ray leaves a supplied bound."
+        if _has_unsafe_product(np.abs(model.linear), np.abs(direction)):
+            return "The slope of the proposed unbounded ray has an unsafe product."
+        slope = float(_compensated_products(model.linear[None, :], direction)[0])
+        slope_error = roundoff * float(np.abs(model.linear) @ np.abs(direction))
+        if not slope < -slope_error:
+            return "The proposed unbounded ray has no objective descent beyond rounding."
+    return None
 
 
 def _simplex_coordinate_limits(
@@ -1000,17 +1564,7 @@ def _simplex_optimality_message(
     str | None
         Failure message, or None when the dual lower bound certifies the candidate value.
     """
-    if basis.size:
-        basic_columns = coefficients[:, basis].T
-        target = cost[basis]
-        dual = np.linalg.lstsq(basic_columns, target, rcond=None)[0]
-        # Refine the solution to reduce rounding residuals.
-        # Retain small improving directions in coordinates without upper bounds.
-        for _ in range(3):
-            residual = target - basic_columns @ dual
-            dual += np.linalg.lstsq(basic_columns, residual, rcond=None)[0]
-    else:
-        dual = np.zeros(rhs.size)
+    dual = _basis_dual(coefficients, basis, cost)
     dimension = point.size
     slack_signs = np.diag(coefficients[:inequality_count, dimension:])
     invalid_sign = dual[:inequality_count] * slack_signs > 0.0
@@ -1261,7 +1815,8 @@ def _solve_tableau(
     -------
     _TableauSolve
         Final tableau, completed pivots, status (OPTIMAL, MAX_ITERATIONS, UNBOUNDED, or
-        NUMERICAL_ERROR), message, and basis.
+        NUMERICAL_ERROR), message, basis, and the proposed ray of an UNBOUNDED end. The caller
+        verifies this ray.
     """
     current = tableau.copy()
     current_basis = basis.copy()
@@ -1293,12 +1848,17 @@ def _solve_tableau(
         column = current[: current_basis.size, entering]
         eligible = column > 0.0
         if not np.any(eligible):
+            # Entering by one unit moves each basic variable by minus its column coefficient.
+            ray = np.zeros(current.shape[1] - 1)
+            ray[entering] = 1.0
+            ray[current_basis] = -column
             return _TableauSolve(
                 current,
                 tuple(pivots),
                 OptimizationStatus.UNBOUNDED,
                 "No leaving row exists for an improving direction.",
                 current_basis,
+                ray,
             )
         ratios = np.full(column.size, np.inf)
         ratios[eligible] = (

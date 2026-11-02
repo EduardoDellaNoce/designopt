@@ -69,14 +69,12 @@ read_record!(ProgramIteration {
 value_record!(InfeasibilityCertificate {
     inequality_multipliers,
     equality_multipliers,
-    contradiction,
-    stationarity_residual
+    contradiction
 });
 read_record!(InfeasibilityCertificate {
     inequality_multipliers,
     equality_multipliers,
-    contradiction,
-    stationarity_residual
+    contradiction
 });
 read_record!(ProgramResult {
     point,

@@ -272,7 +272,6 @@ pub(super) fn result_to_python<'py>(
                 record.equality_multipliers.into_pyarray(py),
             )?;
             item.set_item("contradiction", record.contradiction)?;
-            item.set_item("stationarity_residual", record.stationarity_residual)?;
             Ok(item)
         })
         .transpose()?;

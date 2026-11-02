@@ -199,26 +199,54 @@ A basis identifies the variables determined by the current constraint equations.
 
 The algorithm follows these steps:
 
-1. Replace each unrestricted variable by the difference of two nonnegative variables.
-2. Append finite upper and lower bounds as inequality rows.
-3. Normalize constraint rows and add slack or artificial variables.
-4. Minimize the artificial-variable sum during Phase I.
-5. Remove artificial variables from the basis. Remove redundant transformed equations when necessary.
-6. Minimize the original linear objective during Phase II.
-7. Check the returned candidate and numerical certificates in original coefficient units.
+1. Scale each coordinate by its finite positive bound width `s`, and shift it by its scaled lower bound: `z = x / s - lower / s >= 0`.
+   A coordinate without a finite positive width keeps the scale one.
+2. Split only a coordinate with lower bound negative infinity: `x = x_plus - x_minus`. It has no lower bound to shift by.
+3. Write finite upper bounds as rows after the caller inequalities. Free-coordinate upper bounds come first. A finite lower bound needs no row.
+4. Divide each row by its largest coefficient. The right-hand side is excluded.
+5. Add slack variables. Add artificial variables to equalities and to rows with a negative shifted right-hand side.
+6. Minimize the artificial-variable sum during Phase I.
+7. Remove artificial variables from the basis. Remove redundant transformed equations when necessary.
+8. Minimize the original linear objective during Phase II.
+9. Check the returned candidate and numerical certificates in original coefficient units.
+
+The Python package `simplex` uses the same formulation.
+The same pivot rule therefore follows the same pivots on the same problem, unless rounding separates them.
+Scaling gives each bounded coordinate a unit range, so Dantzig compares objective change per full range instead of per caller unit.
+The shift makes the lower bound the tableau origin, so a nonzero finite lower bound needs no row and no Phase I.
+Splitting only free coordinates and writing no lower-bound rows gives `n` fewer rows and up to `n` fewer columns than a full split.
+`initial_point` is this origin: the lower bound, or zero clipped to the upper bound of a free coordinate.
+Multipliers remain in caller units, whichever tableau coordinates produced them.
 
 A slack variable measures unused inequality allowance.
 An artificial variable provides a temporary initial basis for an equality or reversed inequality.
 A pivot exchanges one basic variable while preserving the constraint equations.
-`pivot_rule` defaults to `PivotRule::Dantzig`, which enters the largest improving reduced cost.
-It keeps the first leaving row on an exact ratio tie.
-`PivotRule::Bland` enters the first improving column and prefers the smallest basic-variable index on a leaving tie.
+A reduced cost is material when it exceeds `optimality_tolerance` times the largest reduced-cost magnitude.
+A smaller positive cost is material when its largest ratio-test step changes the objective by more than `optimality_tolerance * max(1 objective unit, abs(objective))`.
+A positive cost on an unblocked column is always material. The first test ignores rounding-level costs. The second keeps small slopes over wide ranges.
+`pivot_rule` defaults to `PivotRule::Dantzig`, which enters the largest material reduced cost.
+Leaving ratios within `feasibility_tolerance * abs(minimum)` of the minimum are ties. Dantzig keeps the lowest tied row.
+`PivotRule::Bland` enters the first material column and prefers the smallest basic-variable index on a leaving tie.
 Bland prevents exact-arithmetic cycling at degenerate vertices. Dantzig can use fewer pivots on other models.
 A pivot cap can therefore return a different partial candidate under these two policies.
-Full-rank bases are rebuilt from the original equations after each pivot.
-This extra dense factorization limits accumulated pivot error.
-Split-variable columns retain their exact opposite signs.
-Cancellation-aware pivot checks avoid treating rounded zero coefficients as valid limiting rows.
+Pivots use plain Gauss-Jordan elimination, without a refactorization. This makes each pivot cheaper, and rounding can accumulate over many pivots.
+Split-variable columns stay exact negatives under these row operations, so both parts of one coordinate cannot be basic together.
+Any positive entering coefficient is eligible, as in the Python package. A rounding-level coefficient can then produce a large candidate.
+This is a solution-quality tradeoff for path agreement. The endpoint checks return `NumericalError` in that case, not a false optimum.
+Multipliers come from a separate least-squares solve with the unmodified rows of the final basis, so pivot rounding does not enter them.
+The solve drops singular values below `rows * eps` of the largest one, as the Python package does. Below that size, a singular value is indistinguishable from rounding.
+An exact solve of a basis that a rounding-level pivot made nearly singular gives multipliers near `1 / eps`, and their rounding hides any stationarity residual.
+This solve costs more than one LU factorization, once per solve. It does not change the pivots.
+Pivots and shifts stay in the tableau formulation. The shift of each row uses one compensated sum, so a small product survives when large products cancel.
+
+`Optimal` also requires a finite weak-duality lower bound, as in the Python package.
+With nonnegative `z`, sign-corrected row weights `y`, and residual costs `r = cost - y' A`, the bound is `y' rhs + sum(r[j] * limit[j])` over the negative `r[j]`.
+`limit[j]` is the bound width of the column, or the smallest limit from a row with only nonnegative coefficients.
+A negative residual on a column without a finite limit gives no finite bound.
+A residual within its rounding, `8 * (rows + 1) * eps * (abs(cost[j]) + abs(A[j])' abs(y))`, counts as zero, because an exact zero residual would otherwise fail at random.
+The tableau objective must match the bound within `optimality_tolerance * max(1, abs(primal), abs(dual))`, in normalized cost units.
+Otherwise the result is `NumericalError`, because a stopped basis does not prove that no improving direction exists.
+`evidence.dual_lower_bound` and `evidence.duality_gap` retain this bound in caller units.
 
 `SimplexOptions::max_iterations` limits pivots across both phases and artificial-basis cleanup.
 A zero limit is valid. It can return an already qualified basis without taking a pivot.
@@ -232,16 +260,14 @@ Use one for fixed or unbounded coordinates.
 Each affine row uses the allowance `t * (abs(rhs) + sum(abs(A[j]) * (abs(x[j]) + s[j])))`.
 Each finite bound uses `t * (s[j] + abs(bound[j]) + abs(x[j]))`.
 Here `t` is `feasibility_tolerance`. Equality residuals use absolute values; inequalities use positive violations.
-These scales define a unit-consistent tolerance agreement with the Python simplex.
-They do not bound native tableau rounding error.
-Native split-variable columns remain in caller units. Only constraint rows receive maximum-magnitude normalization.
+These scales are the same coordinate scales that the tableau uses, so a rounding error in `z` is proportional to `s[j]` in caller units.
 Wide intervals make final qualification more permissive. Narrow intervals make it stricter than the previous unit-floor rule.
 A wide interval can therefore accept a physical residual larger than native rounding error.
-This agreement changes finite-point qualification without changing pivot decisions or endpoint restoration.
 The native linear solver and its linear callback check share the same allowance calculation.
 They normalize row coefficients and coordinate terms before multiplying and summing them.
-This keeps the comparison finite when an unnormalized allowance would overflow.
-An infinite allowance never acts as proof of feasibility. Nonfinite candidates and row values remain unqualified.
+This keeps the comparison finite when an unnormalized allowance or row value would overflow.
+For example, the origin `[-1e308, -1e308]` of `x1 + x2 <= 1` passes, although its raw row value overflows.
+An infinite allowance never acts as proof of feasibility. Nonfinite candidates remain unqualified.
 
 Downstream linear consumers inherit this tolerance agreement.
 These include sequential linear programming elastic subproblems, feasible-direction stationarity subproblems, and region geometry and cut lifecycle solves.
@@ -249,27 +275,36 @@ Quadratic feasibility preparation also uses the linear solver, so its preparatio
 The restored quadratic candidate still passes the unchanged quadratic endpoint checks.
 
 Positive artificial mass alone does not trigger an infeasible result.
-The solver also checks a numerical separating certificate.
-Its nonnegative inequality multipliers cancel variable coefficients with unrestricted equality multipliers.
-The combined right-hand side is negative. Simultaneous feasibility would contradict that inequality.
+The solver also checks a separating certificate against the caller coefficients and right-hand sides.
+Its multipliers combine the caller rows into `g' x <= R`, which holds for every feasible `x`. The minimum of `g' x` over the box exceeds `R`, and simultaneous feasibility would contradict that.
 `InfeasibilityCertificate` retains these multipliers and the positive contradiction magnitude.
-Its inequality layout includes caller inequalities, finite upper bounds, and finite lower bounds.
+`inequality_multipliers` holds one nonnegative multiplier per caller inequality row. `equality_multipliers` holds one unrestricted multiplier per caller equality row. The multipliers use caller units.
+The certificate has no bound multipliers. Adding the bound row `x[j] <= u[j]` with a multiplier `v >= 0` subtracts `v * (u[j] - x[j]) >= 0` from the contradiction at each box point, so a bound multiplier cannot strengthen a proof that already minimizes over the box.
+
+The rows of the tableau are rounded, so the tableau value of the contradiction proves nothing by itself.
+For example, `x1+x2=2^21`, `x1+2*x2=3*2^20`, `2*x1+3*x2=5*2^20` has the exact solution `[2^20, 2^20]`.
+Phase I rounding leaves a positive artificial sum there, but in caller units the coefficient remainder is `[0, 2^-54]` and the combined right-hand side is `+2^-34`.
+Combining all rows gives `g' x <= R` for every feasible `x`. Compensated sums evaluate `g` and `R`, because their terms cancel by design.
+The exact sign of each `g[j]` selects its descending direction. A term `g[j] * x[j]` has the minimum `g[j]` times the finite bound in that direction.
+A nonzero `g[j]` without such a bound has no minimum, so the proof fails. A small remainder is not harmless: `8*x1 + (8+2^-49)*x2 = 8`, `5*x1 + (5+2^-50)*x2 = 4` admit the distant point `[-2^52, 2^52]` exactly.
+Each minimum term has the coefficient-evaluation error `8 * (rows + 1) * eps * sum(abs(terms))` times the bound magnitude.
+The contradiction `min(g' x) - R` must exceed these errors and the same relative bound on `R`. An unsafe product rejects the proof. An uncertain certificate gives `NumericalError`, not `Infeasible`.
+Two multiplier candidates reach this check. Short multipliers cancel exactly when the true multipliers are small rational numbers. Multipliers with a small coefficient margin give a basic coordinate with only a lower bound a sign that points to that bound.
+Tradeoff: rounded multipliers of general real rows rarely cancel exactly on a free coordinate, so a truly infeasible problem with such rows and a free coordinate in the Phase-I basis can give `NumericalError`.
 
 An unblocked descending variable defines a candidate recession direction.
 The solver checks both its origin and direction against original constraints and bounds before returning `Unbounded`.
 `unbounded_ray` retains the improving direction.
-The returned point must satisfy every original affine equality exactly and every inequality without a positive residual.
-It must also satisfy each literal finite bound. Relative finite-point feasibility alone cannot establish this origin.
-Error-free expansions evaluate each affine residual, including its original right-hand side.
+The returned point must meet each row and bound within rounding, so a rounded solution of `3*x = 1` passes.
 The direction checks use the actual returned coordinates, without normalization that could erase a small component.
-Each equality slope must be exactly zero. Each inequality slope must be nonpositive.
-The objective slope must be strictly negative. Bound directions must preserve every finite endpoint.
-Error-free product/sum expansions establish these signs; an unavailable sign returns numerical failure.
-Finite-point feasibility tolerances do not establish infinite recession directions.
-They also do not prove that a feasible origin exists when nearly contradictory rows pass those tolerances.
-An unavailable exact origin or direction certificate returns `NumericalError` with no retained ray.
-This conservative policy can leave a truly unbounded model unclassified when no exactly feasible floating-point witness is returned.
-For example, a rounded solution of `3*x = 1` cannot establish an exact origin, although the real equation is feasible.
+Each equality slope must be exactly zero and each inequality slope must be exactly nonpositive. The objective slope must be strictly negative. Bound directions must preserve every finite endpoint.
+The row slopes use exact signs because a ray goes to any distance, so a rounding-level slope grows without limit. Free coordinates, `c = [-1, 0]`, `E = [[1, 1 + 2^-52], [1, 1]]`, and `d = [0, 0]` force `x = 0`, although a computed direction near `[1, -1]` has only a rounding-level slope.
+The origin and the objective slope use the cancellation error bound `8 * (n + 2) * eps * sum(abs(terms))`. An origin row passes within this bound. The objective slope must lie below minus its bound, because a zero slope gives no descent. A sum beyond the floating-point range fails, because an infinite bound accepts any residual.
+The bound is relative to the terms, so the tolerances of finite-point feasibility do not apply: the rows `x1 = 0`, `x1 = 1e-14` fail at `x1 = 0`.
+A failed check, an unsafe product, or a ray in Phase I returns `NumericalError` with no retained ray. A false `Unbounded` is worse than this refusal.
+Tradeoff: a computed direction rarely has an exact zero slope on a binding row with general real coefficients, so a truly unbounded problem with such a row can return `NumericalError`.
+Limit: the origin check stays relative, because an origin stays at one point and the solver defines feasible by a relative tolerance. A ray from a rounded origin can therefore pass on rows that are inconsistent only at a rounding level: `c = [0, -1]`, `E = [[3, 0], [3, 0]]`, `d = [1, 1 + 2^-51]` reports `Unbounded`, although no exact point meets both rows.
+The quadratic solver keeps a stricter origin rule: an exactly feasible origin. Its direction signs follow the same exact rule.
 
 ## Native convex active-set quadratic programming
 

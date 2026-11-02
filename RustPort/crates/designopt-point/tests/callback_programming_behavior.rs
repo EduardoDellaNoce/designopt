@@ -192,7 +192,7 @@ fn callback_candidate_qualification_rejects_a_false_model_optimum_and_counts_its
 }
 
 /// Apply the same coordinate-scale allowance to the recovered linear model and the real affine callback.
-/// Input is the zero objective with 49*x=1 on [0,100], using a 1e-18 feasibility tolerance.
+/// Input is the zero objective with 49*x=1 on [0,1000], using a 1e-18 feasibility tolerance.
 /// Return no value. Assertions require agreement despite a nonzero represented equation residual.
 #[test]
 fn linear_callback_final_feasibility_matches_simplex_coordinate_scale() {
@@ -211,7 +211,7 @@ fn linear_callback_final_feasibility_matches_simplex_coordinate_scale() {
             metadata: BTreeMap::new(),
         })
     };
-    let bounds = ProgramBounds::new(array![0.0], array![100.0]).unwrap();
+    let bounds = ProgramBounds::new(array![0.0], array![1000.0]).unwrap();
     let options = SimplexOptions {
         feasibility_tolerance: 1e-18,
         ..SimplexOptions::default()

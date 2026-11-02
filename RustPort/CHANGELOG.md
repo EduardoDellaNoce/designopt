@@ -11,6 +11,14 @@
 
 ## Unreleased
 
+### Simplex formulation follows the Python package
+
+- Give `solve_linear_program` the tableau of the Python package: bound-width coordinate scales, lower-bound shifts, a split only for free coordinates, and row scales that exclude the right-hand side.
+  The same pivot rule now follows the same pivots unless rounding separates them. See the `designopt-point` changelog for the behavior changes.
+- `Optimal` now requires a verified finite dual lower bound. `Infeasible` now requires a certificate that holds on the caller rows. Uncertain evidence returns `NumericalError`.
+- `solve_linear_program` reports `Unbounded` with the rule of the Python package: an origin feasible within rounding and an improving recession direction on the caller model, whose row slopes have exact signs.
+- `InfeasibilityCertificate::inequality_multipliers` now holds only caller inequality rows. The certificate has no bound multipliers.
+
 ### Agreement with the Python package: bindings and X-Ray
 
 The earlier point and SSO changes now reach the bridge, Python, C++, and Julia.

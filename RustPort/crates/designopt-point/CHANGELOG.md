@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- Give `solve_linear_program` the tableau of the Python package `simplex`.
+  It scales each coordinate by its finite positive bound width, shifts it by its lower bound, and splits only a coordinate with lower bound negative infinity.
+  A finite lower bound needs no row, and each row scale excludes the right-hand side.
+  The material reduced-cost test, ratio ties, cleanup, and budget order follow the same rules. Pivots use plain Gauss-Jordan elimination.
+  Dantzig and Bland now follow the Python path on a 100-row, 50-variable test problem: Dantzig takes 89 pivots to the optimum, where the old tableau stopped at the limit of 100 with a worse objective.
+  Behavior changes: the simplex origin and `initial_point` are the lower bound; `ProgramIteration::basis` uses the new column order;
+  a scaled coefficient outside the floating-point range returns `Err`; a material violation on a narrow box can now report `Infeasible`.
+  Rounding-level coefficients are eligible pivots, as in the Python package. They can produce `NumericalError` on a problem that the old cancellation guard resolved.
+  The active-set QP keeps its own model, but its feasibility repair uses this solver, so a repaired start can change.
+- Require a finite weak-duality lower bound before `solve_linear_program` returns `Optimal`, with the row-implied limits and the gap test of the Python package.
+  Without this bound the result is `NumericalError`. `evidence.dual_lower_bound` and `evidence.duality_gap` now hold this bound.
+  The dual is now a least-squares solve on all model rows, as in the Python package. It costs more than the earlier LU factorization, and it does not change the pivots.
+- Verify an infeasibility certificate against the caller coefficients and right-hand sides, with a cancellation error bound. An uncertain certificate returns `NumericalError`, also through QP feasibility repair.
+  `InfeasibilityCertificate::contradiction` now uses caller units.
+- Prove `Infeasible` only with an exact coefficient sign on each coordinate without a bound in the descending direction, so a small remainder cannot hide a distant feasible point. An unsafe product rejects the proof.
+  Finite-endpoint terms now include the coefficient-evaluation error. `InfeasibilityCertificate::contradiction` is now `min(g' x) - R`.
+  Tradeoff: a truly infeasible problem with general real rows and a free coordinate in the Phase-I basis can return `NumericalError`.
+- Remove bound multipliers from `InfeasibilityCertificate`. `inequality_multipliers` now holds only caller inequality rows, because the proof already minimizes the combined row over the box.
+  The field `stationarity_residual` is removed from the certificate: an exact-sign proof requires it to be zero. It was zero on each returned certificate.
+- `solve_linear_program` reports `Unbounded` when the origin is feasible within rounding and the direction is an improving recession direction on the caller model.
+  The origin and the objective slope use a cancellation error bound. The row slopes use exact signs, because a rounding-level slope grows without limit along a ray.
+  The earlier exact origin rule refused true rays, such as one with `3*x1 = 1` in a row. A failed check or a Phase-I ray returns `NumericalError`. `solve_quadratic_program` keeps its exact origin rule.
+  Tradeoff: a truly unbounded problem with a binding row of general real coefficients can return `NumericalError`. On two random problem sets of 2700 problems each, 41% to 44% of true `Unbounded` results became refusals, including every result of the family with general real equality rows.
+  Limit: the origin check stays relative, so rows that are inconsistent only at a rounding level, such as `3*x1 = 1`, `3*x1 = 1 + 2^-51`, can still return `Unbounded`.
+- Remove the absolute artificial-value limit from artificial-basis cleanup. The final relative checks on the caller model qualify the point.
+- Accumulate the lower-bound shift of each row with one compensated sum, so `lower = upper = [1e16, -1e16, 1]` with `x1+x2+x3=1` is no longer `Infeasible`.
+- Record the ratio of the selected row as the simplex history `step_size`, not the minimum ratio of the tied rows.
+
 - Add `PopulationStop::status` and `FeasiblePopulationStop::status`: the public `OptimizationStatus` with the names of the Python package. `as_str` keeps the detail.
 - Change the active-set QP multipliers to `W' lambda = -(g + H p)`, and apply the final small correction `x + p` at acceptance.
   A failed final certificate now returns `NumericalError` instead of a further step. The rounding floor and Householder QR stay.

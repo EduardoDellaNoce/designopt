@@ -20,8 +20,11 @@ from numpy.testing import assert_allclose
 from designopt.point.methods.simplex import (
     SimplexIteration,
     SimplexOptions,
+    _CallerModel,
     _simplex_coordinate_scale,
     _simplex_feasibility_message,
+    _unbounded_claim_failure,
+    _verified_contradiction,
     simplex,
 )
 from designopt.point.problem import Bounds
@@ -891,3 +894,301 @@ def test_simplex_scaled_coordinates_keep_one_total_pivot_budget() -> None:
     assert result.status is OptimizationStatus.MAX_ITERATIONS
     assert not result.success
     assert result.objective_value == pytest.approx(-1.0, abs=1e-10)
+
+
+def test_infeasible_status_needs_a_certificate_that_holds_on_the_supplied_rows() -> None:
+    """A positive Phase I objective made of cancellation noise is not a proof of infeasibility.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The first input has the exact solution [2^20, 2^20], and its multipliers only cancel to
+    rounding level. The second input moves the third right-hand side by one, which is truly
+    infeasible, so the check must not reject every large model.
+
+    Regression: Prevent a false INFEASIBLE from a certificate that holds only in rounded rows.
+    """
+    rows = [[1.0, 1.0], [1.0, 2.0], [2.0, 3.0]]
+    free_lower = [-np.inf, -np.inf]
+    free_upper = [np.inf, np.inf]
+    uncertain = simplex(
+        [0.0, 0.0], 0.0, None, None, rows, [2097152.0, 3145728.0, 5242880.0], free_lower, free_upper
+    )
+    assert uncertain.status is OptimizationStatus.NUMERICAL_ERROR
+    proven = simplex(
+        [0.0, 0.0], 0.0, None, None, rows, [2097152.0, 3145728.0, 5242881.0], free_lower, free_upper
+    )
+    assert proven.status is OptimizationStatus.INFEASIBLE
+
+
+@pytest.mark.parametrize("fixed", [[1e16, -1e16, 1.0], [1.0, 1e16, -1e16]])
+def test_lower_bound_shift_keeps_small_products_when_large_products_cancel(
+    fixed: list[float],
+) -> None:
+    """Fixed coordinates meet x1 + x2 + x3 = 1 exactly, in every coordinate order.
+
+    Parameters
+    ----------
+    fixed : list[float]
+        Value of each fixed coordinate, in one order.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Sequential addition gives 1 + 1e16 - 1e16 = 0, so the shifted right-hand side becomes 1 instead
+    of the exact zero.
+
+    Regression: Prevent a false INFEASIBLE from a shift product lost to sequential arithmetic.
+    """
+    result = simplex([0.0, 0.0, 0.0], 0.0, None, None, [[1.0, 1.0, 1.0]], [1.0], fixed, fixed)
+    assert result.status is OptimizationStatus.OPTIMAL
+    assert_allclose(result.point, fixed, rtol=0.0, atol=0.0)
+
+
+@pytest.mark.parametrize(
+    ("first_column_sign", "lower"),
+    [(1.0, [-np.inf, -np.inf]), (-1.0, [0.0, 0.0])],
+)
+def test_distant_feasible_point_is_not_reported_infeasible(
+    first_column_sign: float, lower: list[float]
+) -> None:
+    """Rows with a small coefficient remainder admit a distant point, so no contradiction exists.
+
+    Parameters
+    ----------
+    first_column_sign : float
+        Sign of the first column. -1 turns the free problem into its mirror with ``x >= 0``.
+    lower : list[float]
+        Lower bounds of the two coordinates.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The point ``[-2^52, 2^52]`` (or its mirror ``[2^52, 2^52]``) satisfies both equations exactly.
+    The Phase I point cannot bound a coordinate without a bound in the descending direction.
+
+    Regression: Prevent a false INFEASIBLE from a coefficient remainder inside its error bound.
+    """
+    rows = [
+        [first_column_sign * 8.0, 8.0 + 2.0**-49],
+        [first_column_sign * 5.0, 5.0 + 2.0**-50],
+    ]
+    result = simplex([0.0, 0.0], 0.0, None, None, rows, [8.0, 4.0], lower, [np.inf, np.inf])
+    assert result.status is OptimizationStatus.NUMERICAL_ERROR
+
+
+def test_real_rows_keep_their_infeasibility_proof_on_nonnegative_coordinates() -> None:
+    """General real rows on ``x >= 0`` still prove infeasibility, although their multipliers round.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Both coordinates end Phase I basic, so their coefficients only cancel to rounding level. The
+    coefficient margin gives them a sign that points to the finite lower bound.
+
+    Regression: Prevent the exact-sign rule from refusing every certificate on real rows.
+    """
+    rows = [[0.1, 0.7], [0.3, 0.9], [0.4, 1.6]]
+    result = simplex([0.0, 0.0], 0.0, None, None, rows, [1.0, 2.0, 5.0], [0.0, 0.0], None)
+    assert result.status is OptimizationStatus.INFEASIBLE
+
+
+def test_unbounded_status_needs_its_check_on_the_supplied_model() -> None:
+    """A ray with a zero slope is refused, and a true ray from a rounded origin is accepted.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The first objective equals ``-(2 * A[0] + A[1]) / 3``, so its minimum is zero on ``A @ x <= 0``.
+    The second problem has a free descent along x2, and ``3 * x1 = 1`` has only a rounded origin.
+
+    Regression: Prevent a false UNBOUNDED from a missing leaving row, and a refusal of a true ray.
+    """
+    cone = simplex(
+        [2.0, -1.0, 1.0],
+        0.0,
+        [[-2.0, 0.0, 1.0], [-2.0, 3.0, -5.0]],
+        [0.0, 0.0],
+        None,
+        None,
+        [0.0, 0.0, 0.0],
+        None,
+    )
+    assert cone.status is OptimizationStatus.NUMERICAL_ERROR
+    rounded_origin = simplex(
+        [0.0, -1.0],
+        0.0,
+        None,
+        None,
+        [[3.0, 0.0]],
+        [1.0],
+        [-np.inf, -np.inf],
+        [np.inf, np.inf],
+    )
+    assert rounded_origin.status is OptimizationStatus.UNBOUNDED
+
+
+def test_large_right_sides_reach_the_exact_solution_after_cleanup() -> None:
+    """Rounding above the absolute tolerance on large right-hand sides does not stop the run.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The rows have the exact solution ``[2^24, 2^19]``. The final relative checks qualify the point.
+
+    Regression: Prevent an absolute artificial-value limit from refusing a correct answer.
+    """
+    result = simplex(
+        [0.0, 0.0],
+        0.0,
+        None,
+        None,
+        [[-4.0, 5.0], [5.0, 2.0], [4.0, 5.0]],
+        [-64487424.0, 84934656.0, 69730304.0],
+        [-np.inf, -np.inf],
+        [np.inf, np.inf],
+    )
+    assert result.status is OptimizationStatus.OPTIMAL
+    assert_allclose(result.point, [2.0**24, 2.0**19], rtol=1e-12)
+
+
+def test_contradiction_rejects_a_coefficient_that_underflows() -> None:
+    """A coefficient below the float64 range cannot disappear from a contradiction proof.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    ``2^-1000 * x = 2^-500`` with ``x = 2^500`` is feasible. No public input reaches these values,
+    because Phase I scales its rows, so the test calls the verifier directly.
+
+    Regression: Prevent a false contradiction when a product and its size estimate underflow.
+    """
+    model = _CallerModel(
+        np.zeros(1),
+        np.zeros((0, 1)),
+        np.empty(0),
+        np.array([[2.0**-1000]]),
+        np.array([2.0**-500]),
+        Bounds([2.0**500], [2.0**500]),
+        np.eye(1),
+    )
+    contradiction = _verified_contradiction(np.empty(0), np.array([-(2.0**-75)]), model)
+    assert contradiction is None
+
+
+def test_split_overflow_keeps_the_valid_sum_correction() -> None:
+    """Fixed coordinates near the float64 limit keep the small term of their shift sum.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Splitting ``1e308`` overflows, so only that product correction is unavailable. The sum
+    correction still holds the term 1 of ``1 + 1e308 - 1e308``.
+
+    Regression: Prevent a split overflow from discarding a valid sum correction.
+    """
+    fixed = [1.0, 1e308, -1e308]
+    result = simplex([0.0, 0.0, 0.0], 0.0, None, None, [[1.0, 1.0, 1.0]], [1.0], fixed, fixed)
+    assert result.status is OptimizationStatus.OPTIMAL
+
+
+def test_ray_check_refuses_a_rounding_level_row_slope() -> None:
+    """Independent free equalities force ``x = 0``, so no ray can pass on them.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A ray goes to any distance, so a rounding-level slope on ``x1 + (1 + 2^-52) * x2 = 0`` grows
+    without limit.
+
+    Regression: Prevent a false UNBOUNDED from a direction whose row slope lies within rounding.
+    """
+    free = [-np.inf, -np.inf]
+    rows = [[1.0, 1.0 + 2.0**-52], [1.0, 1.0]]
+    result = simplex([-1.0, 0.0], 0.0, None, None, rows, [0.0, 0.0], free, [np.inf, np.inf])
+    assert result.status is not OptimizationStatus.UNBOUNDED
+
+
+def test_ray_check_refuses_an_overflowing_row_sum() -> None:
+    """An origin row sum beyond the float64 range cannot pass with an infinite error bound.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The origin ``[1.5e308, -5e307]`` has the residual ``1e308`` on ``x1 + x2 = 0``. No public input
+    reaches this origin, because the solver computes it, so the test also calls the check directly.
+    The direction ``[1, -1]`` has an exact zero slope, so only the origin can fail.
+
+    Regression: Prevent a false UNBOUNDED when an infinite error bound accepts any residual.
+    """
+    free = [-np.inf, -np.inf]
+    model = _CallerModel(
+        np.array([-1.0, 0.0]),
+        np.zeros((0, 2)),
+        np.empty(0),
+        np.array([[1.0, 1.0]]),
+        np.zeros(1),
+        Bounds(free, [np.inf, np.inf]),
+        np.eye(2),
+    )
+    failure = _unbounded_claim_failure(np.array([1.5e308, -5e307]), np.array([1.0, -1.0]), model)
+    assert failure is not None
+    rows = [[1e308, 1e308], [1e308, float(np.nextafter(1e308, np.inf))]]
+    result = simplex([-1.0, 0.0], 0.0, None, None, rows, [0.0, 0.0], free, [np.inf, np.inf])
+    assert result.status is not OptimizationStatus.UNBOUNDED

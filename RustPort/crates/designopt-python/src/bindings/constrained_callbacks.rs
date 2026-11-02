@@ -800,10 +800,6 @@ fn infeasibility_certificate_from_python(
             .extract::<RealArray1>()?
             .0,
         contradiction: super::scalars::checked_extract(&required(dictionary, "contradiction")?)?,
-        stationarity_residual: super::scalars::checked_extract(&required(
-            dictionary,
-            "stationarity_residual",
-        )?)?,
     })
 }
 

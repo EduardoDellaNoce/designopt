@@ -351,6 +351,37 @@ def test_contradictory_quadratic_program_reports_infeasibility() -> None:
     assert result.preparation_result.status is OptimizationStatus.INFEASIBLE
 
 
+def test_start_repair_does_not_report_a_feasible_model_as_infeasible() -> None:
+    """The equalities have the exact solution [2^20, 2^20], so repair must not claim infeasibility.
+
+    Regression: Prevent a false INFEASIBLE from a Phase I objective made of cancellation noise.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The repair Phase I ends with a rounding-level positive objective, and its certificate is
+    uncertain. The truthful result is a numerical failure.
+    """
+    program = QuadraticProgram(
+        quadratic=np.eye(2),
+        linear=np.zeros(2),
+        constant=0.0,
+        bounds=Bounds([-np.inf, -np.inf], [np.inf, np.inf]),
+        equality_matrix=np.array([[1.0, 2.0], [3.0, 9.0], [4.0, 11.0]]),
+        equality_rhs=1048576.0 * np.array([3.0, 12.0, 15.0]),
+    )
+    result = solve_quadratic_program(program, [0.0, 0.0])
+    assert result.status is OptimizationStatus.NUMERICAL_ERROR
+    assert result.preparation_result is not None
+    assert result.preparation_result.status is OptimizationStatus.NUMERICAL_ERROR
+
+
 def test_start_repair_budget_returns_a_status_with_its_pivot_count() -> None:
     """The clipped start x = -2.5 violates x >= 1, and its repair needs one Phase I pivot.
 

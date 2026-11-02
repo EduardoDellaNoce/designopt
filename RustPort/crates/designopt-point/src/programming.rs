@@ -11,7 +11,7 @@
 use std::{cmp::Ordering, time::Instant};
 
 use designopt_core::{DesignBox, DesignOptError, Result};
-use nalgebra::{DMatrix, DVector, SymmetricEigen};
+use nalgebra::{DMatrix, DVector, SVD, SymmetricEigen};
 use ndarray::{Array1, Array2, ArrayView1, Axis};
 
 use crate::OptimizationStatus;
@@ -223,10 +223,10 @@ impl QuadraticProgram {
 /// Select an entering column and break leaving-row ties in two-phase simplex.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum PivotRule {
-    /// Enter the largest improving reduced cost. Keep the first leaving row on an exact tie.
+    /// Enter the largest material reduced cost. Keep the lowest tied leaving row.
     #[default]
     Dantzig,
-    /// Enter the lowest-index improving column. Prefer the lowest-index basic variable on a tie.
+    /// Enter the lowest-index material column. Prefer the lowest-index basic variable on a tie.
     Bland,
 }
 
@@ -238,8 +238,10 @@ pub struct SimplexOptions {
     /// Pivot selection policy. Dantzig is the default; Bland limits exact-arithmetic cycling.
     pub pivot_rule: PivotRule,
     /// Positive relative tolerance for original-coordinate residuals, including bound-width coordinate scales.
+    /// It also sets the Phase-I artificial sum limit, the ratio-tie allowance, and the cleanup pivot threshold.
     pub feasibility_tolerance: f64,
     /// Positive relative tolerance for dual feasibility, stationarity, and the objective gap.
+    /// It also sets the threshold for a material reduced cost.
     pub optimality_tolerance: f64,
     /// Keep completed pivots. Counts and certificates do not require history.
     pub retain_history: bool,
@@ -333,7 +335,9 @@ pub struct KktEvidence {
     pub dual_residual: Option<f64>,
     /// Maximum relative product of inequality multiplier and unused constraint allowance.
     pub complementarity_residual: Option<f64>,
-    /// Independent convex lower bound, when finite variable bounds permit its calculation.
+    /// Objective lower bound in caller units.
+    /// Simplex uses the weak-duality bound of its final basis, and `Optimal` requires this bound.
+    /// A quadratic model uses a convex tangent bound, when finite variable bounds permit its calculation.
     pub dual_lower_bound: Option<f64>,
     /// Candidate objective minus the lower bound; absent when the bound is unavailable.
     pub duality_gap: Option<f64>,
@@ -353,6 +357,7 @@ pub struct ProgramIteration {
     /// Working inequality indices; layout is caller rows, finite upper bounds, finite lower bounds.
     pub active_inequalities: Vec<usize>,
     /// Simplex basis columns, or an empty vector for quadratic iterations.
+    /// Column order is design coordinates, one `x_minus` per free coordinate, slacks, and artificial variables.
     pub basis: Vec<usize>,
     /// Accepted direction multiplier, including zero for a working-set release.
     pub step_size: f64,
@@ -360,18 +365,20 @@ pub struct ProgramIteration {
 
 /// Describe a numerical separating certificate for an infeasible affine model.
 ///
-/// Nonnegative inequality multipliers cancel all variable coefficients with equality multipliers.
-/// Their combined right-hand side is negative, which contradicts simultaneous feasibility.
+/// The multipliers combine the caller rows into `g' x <= R`, which holds for every feasible `x`.
+/// The minimum of `g' x` over the box exceeds `R`, which contradicts simultaneous feasibility.
+/// The certificate has no bound multipliers, because this minimum already uses the bounds. A bound added to the row cannot raise it.
+/// The solver evaluates both results with the caller coefficients and right-hand sides, not with the scaled tableau.
+/// A coordinate without a finite bound in the descending direction of `g[j]` needs an exactly zero `g[j]`.
 #[derive(Clone, Debug)]
 pub struct InfeasibilityCertificate {
-    /// Multipliers for caller inequalities followed by finite upper and finite lower bounds.
+    /// Nonnegative multipliers for caller inequality rows.
     pub inequality_multipliers: Array1<f64>,
     /// Unrestricted multipliers for caller equality rows.
     pub equality_multipliers: Array1<f64>,
-    /// Positive negative-of-combined right-hand side.
+    /// Positive contradiction `min(g' x) - R` over the box in caller units.
+    /// It exceeds the cancellation error of `R` and of each coefficient that reaches a bound.
     pub contradiction: f64,
-    /// Relative uncancelled coefficient norm.
-    pub stationarity_residual: f64,
 }
 
 /// Return a native program candidate and the evidence for its termination status.
@@ -383,7 +390,7 @@ pub struct InfeasibilityCertificate {
 pub struct ProgramResult {
     /// Finite candidate in original design coordinates. It can be infeasible on failure.
     pub point: Array1<f64>,
-    /// Initial simplex origin, or the clipped and successfully repaired quadratic starting design.
+    /// Simplex tableau origin in caller coordinates, or the clipped and successfully repaired quadratic starting design.
     pub initial_point: Array1<f64>,
     /// Displacement-coordinate feasibility solve for a quadratic start, when repair was required.
     /// Its point is a scaled displacement. Its certificates apply to that retained preparation model.
@@ -451,17 +458,62 @@ enum BoundLocation {
     Lower(usize),
 }
 
-/// Keep a canonical simplex basis and the row operations used to derive its dual variables.
-struct Tableau {
-    dimension: usize,
-    a: DMatrix<f64>,
-    b: DVector<f64>,
-    transform: DMatrix<f64>,
-    basis: Vec<usize>,
-    artificial: Vec<bool>,
+/// Identify the caller row or coordinate bound represented by one tableau inequality row.
+#[derive(Clone, Copy)]
+enum SimplexRow {
+    Inequality(usize),
+    Upper(usize),
+}
+
+/// Hold one linear program in the nonnegative form that the simplex tableau requires.
+///
+/// The tableau variables are `z = x / s - lower / s` for a coordinate with a finite lower bound.
+/// A free coordinate, which has lower bound negative infinity, uses `x = x_plus - x_minus` and the scale one.
+/// The columns are `n` design columns, one `x_minus` column per free coordinate, one slack per inequality row, and the artificial columns.
+struct SimplexModel {
+    /// Free coordinates in ascending order. Column `n + k` holds `x_minus` of `free[k]`.
+    free: Vec<usize>,
+    /// Positive coordinate scale `s`, with one entry per caller coordinate.
+    scale: Array1<f64>,
+    /// Shift `lower / s`, or zero for a free coordinate.
+    scaled_lower: Array1<f64>,
+    /// Meaning of each tableau inequality row. Equality rows follow these rows.
+    locations: Vec<SimplexRow>,
+    /// Largest coefficient of each row after coordinate scaling, or one for a zero row.
+    row_scale: Vec<f64>,
+    /// Plus one, or minus one for a row that changed sign to get a nonnegative right-hand side.
     signs: Vec<f64>,
-    original_a: DMatrix<f64>,
-    original_b: DVector<f64>,
+    /// Number of design and `x_minus` columns.
+    design_columns: usize,
+    /// First artificial column, which equals the number of real columns.
+    first_artificial: usize,
+    /// Transformed rows with all real and artificial columns. Pivots do not change this matrix.
+    matrix: DMatrix<f64>,
+    /// Nonnegative transformed right-hand sides. Pivots do not change this vector.
+    rhs: DVector<f64>,
+    /// Basic slack or artificial column of each row before the first pivot.
+    initial_basis: Vec<usize>,
+    /// Phase II cost of each column in tableau units.
+    cost: DVector<f64>,
+    /// Largest scaled objective coefficient, or one for a zero objective.
+    objective_scale: f64,
+}
+
+/// Keep the current simplex rows, the objective row of the phase, and the explicit basis.
+struct Tableau {
+    /// Constraint rows, then the reduced-cost row. The final column holds the right-hand side.
+    rows: DMatrix<f64>,
+    /// Basic column of each remaining constraint row. Cleanup can delete a redundant row.
+    basis: Vec<usize>,
+}
+
+/// Share the inputs, the pivot count, and the retained history across all phases of one solve.
+struct SimplexRun<'a> {
+    model: &'a SimplexModel,
+    program: &'a LinearProgram,
+    options: &'a SimplexOptions,
+    pivots: usize,
+    history: Vec<ProgramIteration>,
 }
 
 /// Describe a simplex phase endpoint without assigning mathematical success prematurely.
@@ -476,25 +528,44 @@ enum PhaseEnd {
 ///
 /// # Inputs and outputs
 /// Supply finite coefficients, affine rows, ordered bounds, and validated options.
-/// Return a candidate, original-row multipliers, phase counts, certificates, and optional pivots.
-/// No starting point is needed. Phase I constructs a feasible basis.
-/// Invalid models return `Err`; budget or numerical termination returns a non-successful result.
+/// Bounds can be finite or outward infinite. Return a candidate, caller-unit multipliers, phase counts, certificates, and optional pivots.
+/// No starting point is needed. `initial_point` is the tableau origin: the lower bound, or zero clipped to the upper bound of a free coordinate.
+/// Invalid models and coefficients that coordinate scaling moves outside the floating-point range return `Err`.
+/// Budget or numerical termination returns a non-successful result.
 ///
 /// # Algorithm and limits
-/// Split each unrestricted variable into positive and negative nonnegative variables.
-/// Add finite bounds as inequalities, then add slack and artificial variables.
-/// Phase I minimizes artificial variables. Phase II minimizes the original objective.
-/// Dantzig selects the largest improving reduced cost. Optional Bland selection limits exact-arithmetic cycling.
+/// The tableau has the same formulation as the Python package `simplex`.
+/// Rounding differences aside, the same pivot rule therefore follows the same pivots on the same problem.
+/// 1. Scale each coordinate by its finite positive bound width, and shift it by its scaled lower bound: `z = x / s - lower / s >= 0`.
+///    Equal unit ranges make Dantzig compare objective change per full range, rather than per caller unit.
+/// 2. Split only a coordinate with lower bound negative infinity: `x = x_plus - x_minus`. It has no lower bound to shift by.
+/// 3. Write finite upper bounds as rows, after the caller inequalities. A finite lower bound needs no row.
+/// 4. Divide each row by its largest coefficient. The right-hand side is excluded, so a large bound keeps a small coefficient eligible.
+/// 5. Add slack variables, and add artificial variables to equalities and to rows with a negative shifted right-hand side.
+/// 6. Phase I minimizes the artificial sum. Cleanup removes artificial basic variables. Phase II minimizes the original objective.
+///
+/// A reduced cost is material when it exceeds a relative threshold, or when its largest step can change the objective materially.
+/// Dantzig enters the largest material reduced cost. Bland enters the lowest-index material column.
+/// Ratios within the relative feasibility tolerance of the minimum are ties.
+/// Dantzig takes the lowest tied row. Bland takes the row with the lowest-index basic variable.
+/// Pivots use plain Gauss-Jordan elimination, with no refactorization. Rounding can therefore accumulate over many pivots.
+/// A rounding-level positive coefficient is an eligible pivot, as in the Python package, and it can produce a large candidate.
+/// The endpoint checks then return `NumericalError` rather than a false optimum.
+/// Multipliers come from a separate least-squares solve with the unmodified rows of the final basis.
 /// Independent original-coordinate residuals qualify every claimed optimum or recession ray.
-/// Finite-point optimality and Phase-I separating checks use the supplied numerical tolerances.
+/// `Optimal` also requires a finite weak-duality lower bound that matches the tableau objective within `optimality_tolerance`.
+/// Without this bound, the result is `NumericalError`: a stopped basis does not prove that no improving direction exists.
+/// `Infeasible` requires a separating certificate that passes against the caller coefficients and right-hand sides.
+/// An uncertain certificate, such as a combined right-hand side within its cancellation error, gives `NumericalError`.
+/// Finite-point optimality checks use the supplied numerical tolerances.
 /// Final row allowances are `t * (abs(b) + abs(A) * (abs(x) + s))`.
 /// Bound allowances are `t * (s + abs(bound) + abs(x))`.
 /// Coordinate scale `s` is the positive finite bound width, or the maximum endpoint magnitude after width overflow.
 /// Fixed or unbounded coordinates use one.
-/// These scales define cross-language tolerance agreement, rather than a native tableau rounding bound.
-/// Native split columns stay in caller units. Wide bounds loosen qualification; narrow bounds tighten it.
-/// Unboundedness requires an exactly feasible returned origin and exact original-row recession signs.
-/// Unsafe products or an approximate origin leave unboundedness unclassified.
+/// Wide bounds loosen qualification; narrow bounds tighten it.
+/// `Unbounded` requires an origin that is feasible within rounding and an improving recession direction on the caller model, whose row slopes have exact signs.
+/// A failed check, or a ray in Phase I, gives `NumericalError`.
+/// Tradeoff: a computed direction rarely has an exact zero slope on a binding row with general real coefficients, so a truly unbounded problem with such a row can give `NumericalError`.
 pub fn solve_linear_program(
     program: &LinearProgram,
     options: &SimplexOptions,
@@ -503,85 +574,85 @@ pub fn solve_linear_program(
     program.validate()?;
     options.validate()?;
     let n = program.linear.len();
-    let model = constraint_model(&program.constraints, &program.bounds);
-    let mut tableau = make_tableau(&model, n);
+    let model = simplex_model(program)?;
+    let mut tableau = initial_tableau(&model);
     let mut result = empty_result(n, &program.constraints);
-    result.initial_point = original_point(&tableau, n);
-    let mut pivots = 0;
-    let mut phase_one = DVector::zeros(tableau.a.ncols());
-    for (j, artificial) in tableau.artificial.iter().enumerate() {
-        if *artificial {
-            phase_one[j] = 1.0;
-        }
-    }
-    let has_artificial = tableau.artificial.iter().any(|&v| v);
+    result.initial_point = simplex_origin(&program.bounds);
+    let mut run = SimplexRun {
+        model: &model,
+        program,
+        options,
+        pivots: 0,
+        history: Vec::new(),
+    };
     let mut endpoint = PhaseEnd::Stationary;
-    if has_artificial {
-        endpoint = simplex_phase(
-            &mut tableau,
-            &phase_one,
-            1,
-            program,
-            options,
-            &mut pivots,
-            &mut result.history,
-        );
-        result.phase_one_iterations = pivots;
-        result.phase_one_objective = Some(basic_objective(&tableau, &phase_one));
-        if matches!(endpoint, PhaseEnd::Stationary)
-            && result.phase_one_objective.unwrap_or(f64::INFINITY) > options.feasibility_tolerance
+    if model.rhs.iter().any(|value| !value.is_finite()) {
+        result.message =
+            "A right-hand side left the floating-point range after row scaling and the lower-bound shift.".into();
+        endpoint = PhaseEnd::Numerical;
+    } else if model.first_artificial < model.matrix.ncols() {
+        let phase_one = DVector::from_fn(model.matrix.ncols(), |j, _| {
+            if j >= model.first_artificial {
+                1.0
+            } else {
+                0.0
+            }
+        });
+        set_objective_row(&mut tableau, &phase_one);
+        // The Phase I objective sums artificial variables in row-scaled units.
+        endpoint = simplex_phase(&mut tableau, &mut run, 1, 1.0);
+        result.phase_one_iterations = run.pivots;
+        let artificial_sum = tableau_objective(&tableau);
+        result.phase_one_objective = Some(artificial_sum);
+        if matches!(endpoint, PhaseEnd::Ray(_)) {
+            // The sum of nonnegative artificial variables has the lower limit zero.
+            result.message = "Phase I proposed a ray, but the sum of artificial variables cannot decrease without limit, so this ray comes from rounding.".into();
+            endpoint = PhaseEnd::Numerical;
+        } else if matches!(endpoint, PhaseEnd::Stationary)
+            && artificial_sum > options.feasibility_tolerance
         {
-            let dual = tableau_dual(&tableau, &phase_one);
-            result.infeasibility_certificate =
-                separating_certificate(&model, &tableau, &dual, options.optimality_tolerance);
+            result.infeasibility_certificate = separating_certificate(
+                &model,
+                &tableau,
+                &phase_one,
+                program,
+                options.optimality_tolerance,
+            );
             result.status = if result.infeasibility_certificate.is_some() {
                 OptimizationStatus::Infeasible
             } else {
                 OptimizationStatus::NumericalError
             };
             result.message = if result.infeasibility_certificate.is_some() {
-                "Phase I found positive artificial mass and a numerical separating certificate."
+                "Phase I found positive artificial mass, and a separating certificate passed against the caller rows."
             } else {
-                "Positive Phase-I objective lacked a valid separating certificate."
+                "Positive Phase-I objective lacked a separating certificate that passes against the caller rows."
             }
             .into();
             endpoint = PhaseEnd::Numerical;
         } else if matches!(endpoint, PhaseEnd::Stationary) {
-            endpoint = remove_artificial_basis(
-                &mut tableau,
-                options.max_iterations,
-                &mut pivots,
-                program,
-                options,
-                &mut result.history,
-            );
-            result.phase_one_iterations = pivots;
+            endpoint = remove_artificial_basis(&mut tableau, &mut run);
+            result.phase_one_iterations = run.pivots;
         }
-    }
-    let objective_scale = max_abs(program.linear.iter().copied());
-    let objective_scale = if program.linear.iter().all(|&v| v == 0.0) {
-        1.0
-    } else {
-        objective_scale
-    };
-    let mut cost = DVector::zeros(tableau.a.ncols());
-    for j in 0..n {
-        cost[j] = program.linear[j] / objective_scale;
-        cost[n + j] = -cost[j];
     }
     let phase_two_started = matches!(endpoint, PhaseEnd::Stationary);
     if phase_two_started {
-        endpoint = simplex_phase(
-            &mut tableau,
-            &cost,
-            2,
-            program,
-            options,
-            &mut pivots,
-            &mut result.history,
-        );
+        let artificial_count = model.matrix.ncols() - model.first_artificial;
+        if artificial_count > 0 {
+            tableau.rows = tableau
+                .rows
+                .clone()
+                .remove_columns(model.first_artificial, artificial_count);
+        }
+        set_objective_row(&mut tableau, &model.cost);
+        endpoint = simplex_phase(&mut tableau, &mut run, 2, 1.0 / model.objective_scale);
     }
-    result.point = original_point(&tableau, n);
+    let SimplexRun {
+        pivots, history, ..
+    } = run;
+    result.history = history;
+    result.n_iterations = pivots;
+    result.point = simplex_point(&model, &tableau);
     restore_bound_roundoff(
         &mut result.point,
         &program.bounds,
@@ -589,10 +660,11 @@ pub fn solve_linear_program(
     );
     result.objective_value =
         objective_value(&result.point, &program.linear, program.constant, None);
-    result.n_iterations = pivots;
-    let dual = tableau_dual(&tableau, &cost);
-    let (lambda, nu) = original_multipliers(&model, &tableau, &dual, objective_scale);
-    install_multipliers(&mut result, &model, &lambda, &nu);
+    let mut dual_bound = None;
+    if let Some(dual) = basis_dual(&model, &tableau, &model.cost) {
+        install_simplex_multipliers(&mut result, &model, &tableau, &dual);
+        dual_bound = simplex_dual_bound(&model, &dual, &simplex_coordinate_limits(&model, program));
+    }
     result.evidence = kkt_evidence(
         &result.point,
         &program.linear,
@@ -602,15 +674,36 @@ pub fn solve_linear_program(
         &program.bounds,
         &result,
     );
+    // The tableau bound replaces the tangent bound, which is infinite for any rounding-level
+    // remainder on a coordinate without an upper bound.
+    result.evidence.dual_lower_bound = dual_bound
+        .map(|bound| simplex_caller_bound(&model, program, bound))
+        .filter(|bound| bound.is_finite());
+    result.evidence.duality_gap = result
+        .objective_value
+        .zip(result.evidence.dual_lower_bound)
+        .map(|(objective, lower)| objective - lower);
     let primal_feasible = result.point.iter().all(|v| v.is_finite())
         && result.evidence.primal_residual <= options.feasibility_tolerance;
     result.feasible = phase_two_started.then_some(primal_feasible);
     if result.infeasibility_certificate.is_none() {
         match endpoint {
             PhaseEnd::Stationary => {
-                if qualified_optimum(&result, options.optimality_tolerance) {
+                if result.evidence.dual_lower_bound.is_none() {
+                    result.status = OptimizationStatus::NumericalError;
+                    result.message =
+                        "The simplex basis stopped improving, but no finite dual lower bound could be verified.".into();
+                } else if basic_reduced_costs_vanish(&tableau, options.optimality_tolerance)
+                    && qualified_residuals(&result, options.optimality_tolerance)
+                    && simplex_gap_closed(
+                        &model,
+                        &tableau,
+                        dual_bound,
+                        options.optimality_tolerance,
+                    )
+                {
                     result.status = OptimizationStatus::Optimal;
-                    result.message = "Original-model feasibility, multiplier signs, stationarity, and complementarity passed; available dual-gap evidence also passed.".into();
+                    result.message = "Original-model feasibility, multiplier signs, stationarity, complementarity, and the dual lower bound passed.".into();
                 } else {
                     result.status = OptimizationStatus::NumericalError;
                     result.message = "The simplex basis stopped improving, but independent endpoint checks did not qualify optimality.".into();
@@ -621,17 +714,8 @@ pub fn solve_linear_program(
                 result.message = "The shared simplex pivot budget was exhausted.".into();
             }
             PhaseEnd::Ray(ray) => {
-                let ray = Array1::from_iter((0..n).map(|j| ray[j] - ray[n + j]));
-                if primal_feasible
-                    && verified_ray(
-                        &result.point,
-                        &ray,
-                        &program.linear,
-                        None,
-                        &program.constraints,
-                        &program.bounds,
-                    )
-                {
+                let ray = simplex_direction(&model, &ray);
+                if simplex_verified_ray(&result.point, &ray, program) {
                     result.status = OptimizationStatus::Unbounded;
                     result.unbounded_ray = Some(ray);
                     result.message =
@@ -651,7 +735,8 @@ pub fn solve_linear_program(
         }
     }
     result.success = result.status == OptimizationStatus::Optimal && result.feasible == Some(true);
-    mark_tight_rows(&mut result, &model, options.feasibility_tolerance);
+    let tight_rows = constraint_model(&program.constraints, &program.bounds);
+    mark_tight_rows(&mut result, &tight_rows, options.feasibility_tolerance);
     result.elapsed_seconds = started.elapsed().as_secs_f64();
     Ok(result)
 }
@@ -1273,356 +1358,501 @@ fn constraint_model(constraints: &LinearConstraints, bounds: &ProgramBounds) -> 
     }
 }
 
-/// Construct a feasible nonnegative basis using slacks and artificial variables.
-fn make_tableau(model: &ConstraintModel, n: usize) -> Tableau {
-    let rows = model.a.nrows() + model.e.nrows();
-    let artificial_count =
-        (0..model.a.nrows()).filter(|&i| model.b[i] < 0.0).count() + model.e.nrows();
-    let columns = 2 * n + model.a.nrows() + artificial_count;
-    let mut a = DMatrix::zeros(rows, columns);
-    let mut b = DVector::zeros(rows);
-    let mut basis = Vec::new();
-    let mut artificial = vec![false; columns];
-    let mut signs = Vec::new();
-    let mut next_artificial = 2 * n + model.a.nrows();
-    for i in 0..rows {
-        let inequality = i < model.a.nrows();
-        let rhs = if inequality {
-            model.b[i]
+/// Write one linear program in the nonnegative form that the simplex tableau requires.
+///
+/// Input is a validated program with finite coefficients and ordered, possibly infinite bounds.
+/// Output is a [`SimplexModel`]. An `Err` reports a scaled coefficient outside the floating-point range.
+/// A coordinate with a finite lower bound becomes `z = x / s - lower / s >= 0`, so its lower bound needs no row.
+/// A coordinate with lower bound negative infinity becomes `x = x_plus - x_minus`, because it has no such shift.
+/// The rows are the caller inequalities, the upper bounds of free coordinates, the other finite upper bounds, and the equalities.
+/// Each row is divided by its largest coefficient. The right-hand side does not take part in this scale.
+/// Thus `1e-12 * x <= 1` and `x <= 1e12` have equal rows and equal pivot decisions.
+/// The row scale applies before the shift, so finite bounds with an overflowing width stay finite.
+/// A row with a negative shifted right-hand side changes sign and receives a surplus and an artificial variable.
+fn simplex_model(program: &LinearProgram) -> Result<SimplexModel> {
+    let (bounds, constraints) = (&program.bounds, &program.constraints);
+    let n = program.linear.len();
+    let scale = simplex_coordinate_scales(bounds);
+    let free: Vec<usize> = (0..n)
+        .filter(|&j| bounds.lower[j] == f64::NEG_INFINITY)
+        .collect();
+    let scaled_lower = Array1::from_iter((0..n).map(|j| {
+        if bounds.lower[j].is_finite() {
+            bounds.lower[j] / scale[j]
         } else {
-            model.d[i - model.a.nrows()]
-        };
-        let sign = if rhs < 0.0 { -1.0 } else { 1.0 };
-        signs.push(sign);
-        b[i] = sign * rhs;
+            0.0
+        }
+    }));
+    let mut locations: Vec<SimplexRow> = (0..constraints.inequality_rhs.len())
+        .map(SimplexRow::Inequality)
+        .collect();
+    locations.extend(
+        free.iter()
+            .copied()
+            .filter(|&j| bounds.upper[j].is_finite())
+            .map(SimplexRow::Upper),
+    );
+    locations.extend(
+        (0..n)
+            .filter(|&j| bounds.lower[j].is_finite() && bounds.upper[j].is_finite())
+            .map(SimplexRow::Upper),
+    );
+    let inequality_count = locations.len();
+    let row_count = inequality_count + constraints.equality_rhs.len();
+    let design_columns = n + free.len();
+    let mut design = DMatrix::zeros(row_count, design_columns);
+    let mut rhs = DVector::zeros(row_count);
+    let mut copy_caller_row = |i: usize, row: ArrayView1<'_, f64>, value: f64| {
         for j in 0..n {
-            let coefficient = sign
-                * if inequality {
-                    model.a[(i, j)]
-                } else {
-                    model.e[(i - model.a.nrows(), j)]
-                };
-            a[(i, j)] = coefficient;
-            a[(i, n + j)] = -coefficient;
+            design[(i, j)] = row[j] * scale[j];
         }
-        if inequality {
-            a[(i, 2 * n + i)] = sign;
+        for (k, &j) in free.iter().enumerate() {
+            design[(i, n + k)] = -row[j] * scale[j];
         }
-        if inequality && sign > 0.0 {
-            basis.push(2 * n + i);
-        } else {
-            a[(i, next_artificial)] = 1.0;
-            artificial[next_artificial] = true;
-            basis.push(next_artificial);
-            next_artificial += 1;
+        rhs[i] = value;
+    };
+    for k in 0..constraints.inequality_rhs.len() {
+        copy_caller_row(
+            k,
+            constraints.inequality_matrix.row(k),
+            constraints.inequality_rhs[k],
+        );
+    }
+    for k in 0..constraints.equality_rhs.len() {
+        copy_caller_row(
+            inequality_count + k,
+            constraints.equality_matrix.row(k),
+            constraints.equality_rhs[k],
+        );
+    }
+    // An upper-bound row has the exact coefficient one, because its right-hand side uses the same coordinate scale.
+    for (i, location) in locations.iter().enumerate() {
+        if let SimplexRow::Upper(j) = *location {
+            design[(i, j)] = 1.0;
+            if let Ok(k) = free.binary_search(&j) {
+                design[(i, n + k)] = -1.0;
+            }
+            rhs[i] = bounds.upper[j] / scale[j];
         }
     }
-    Tableau {
-        dimension: n,
-        original_a: a.clone(),
-        original_b: b.clone(),
-        a,
-        b,
-        transform: DMatrix::identity(rows, rows),
-        basis,
-        artificial,
+    if design.iter().any(|value| !value.is_finite()) {
+        return Err(DesignOptError::Numerical(
+            "simplex coordinate scaling exceeds finite precision; rescale the model".into(),
+        ));
+    }
+    let mut row_scale = vec![1.0; row_count];
+    let mut signs = vec![1.0; row_count];
+    let mut artificial_rows = Vec::new();
+    for i in 0..row_count {
+        let largest = max_abs(design.row(i).iter().copied());
+        if largest > 0.0 {
+            row_scale[i] = largest;
+        }
+        for j in 0..design_columns {
+            design[(i, j)] /= row_scale[i];
+        }
+        rhs[i] /= row_scale[i];
+        // One compensated sum keeps a small shift product when large products cancel.
+        // Sequential subtraction computes 1 - 1e16 + 1e16 - 1 = -1 from an exact zero.
+        rhs[i] -= compensated_dot((0..n).map(|j| (design[(i, j)], scaled_lower[j])));
+        if rhs[i] < 0.0 {
+            signs[i] = -1.0;
+            rhs[i] = -rhs[i];
+            for j in 0..design_columns {
+                design[(i, j)] = -design[(i, j)];
+            }
+        }
+        if signs[i] < 0.0 || i >= inequality_count {
+            artificial_rows.push(i);
+        }
+    }
+    let first_artificial = design_columns + inequality_count;
+    let mut matrix = DMatrix::zeros(row_count, first_artificial + artificial_rows.len());
+    matrix
+        .view_mut((0, 0), (row_count, design_columns))
+        .copy_from(&design);
+    for i in 0..inequality_count {
+        matrix[(i, design_columns + i)] = signs[i];
+    }
+    let mut initial_basis: Vec<usize> = (0..row_count).map(|i| design_columns + i).collect();
+    for (k, &i) in artificial_rows.iter().enumerate() {
+        matrix[(i, first_artificial + k)] = 1.0;
+        initial_basis[i] = first_artificial + k;
+    }
+    let scaled_cost = Array1::from_iter((0..n).map(|j| program.linear[j] * scale[j]));
+    if scaled_cost.iter().any(|value| !value.is_finite()) {
+        return Err(DesignOptError::Numerical(
+            "simplex objective scaling exceeds finite precision; rescale the model".into(),
+        ));
+    }
+    let largest_cost = max_abs(scaled_cost.iter().copied());
+    let objective_scale = if largest_cost > 0.0 {
+        largest_cost
+    } else {
+        1.0
+    };
+    let mut cost = DVector::zeros(matrix.ncols());
+    for j in 0..n {
+        cost[j] = scaled_cost[j] / objective_scale;
+    }
+    for (k, &j) in free.iter().enumerate() {
+        cost[n + k] = -cost[j];
+    }
+    Ok(SimplexModel {
+        free,
+        scale,
+        scaled_lower,
+        locations,
+        row_scale,
         signs,
+        design_columns,
+        first_artificial,
+        matrix,
+        rhs,
+        initial_basis,
+        cost,
+        objective_scale,
+    })
+}
+
+/// Build the first tableau: constraint rows, one objective row, and a final right-hand-side column.
+///
+/// Input is a complete model. Output has the slack or artificial basis of each row.
+/// The objective row stays zero until [`set_objective_row`] writes the cost of a phase.
+fn initial_tableau(model: &SimplexModel) -> Tableau {
+    let row_count = model.matrix.nrows();
+    let column_count = model.matrix.ncols();
+    let mut rows = DMatrix::zeros(row_count + 1, column_count + 1);
+    rows.view_mut((0, 0), (row_count, column_count))
+        .copy_from(&model.matrix);
+    rows.view_mut((0, column_count), (row_count, 1))
+        .copy_from(&model.rhs);
+    Tableau {
+        rows,
+        basis: model.initial_basis.clone(),
     }
 }
 
-/// Sum basic costs times right-hand sides for a matching canonical tableau.
-fn basic_objective(tableau: &Tableau, cost: &DVector<f64>) -> f64 {
+/// Write the reduced-cost row of one phase for the current basis.
+///
+/// Input `cost` has at least one entry per tableau column.
+/// The row starts at the negative cost. Basic costs are then eliminated with the constraint rows.
+/// A positive entry then marks a column that improves the minimization. The final entry is the phase objective.
+fn set_objective_row(tableau: &mut Tableau, cost: &DVector<f64>) {
+    let objective_row = tableau.basis.len();
+    let rhs_column = tableau.rows.ncols() - 1;
+    for j in 0..rhs_column {
+        tableau.rows[(objective_row, j)] = -cost[j];
+    }
+    tableau.rows[(objective_row, rhs_column)] = 0.0;
+    for i in 0..objective_row {
+        let basic_cost = cost[tableau.basis[i]];
+        if basic_cost != 0.0 {
+            for j in 0..=rhs_column {
+                let term = basic_cost * tableau.rows[(i, j)];
+                tableau.rows[(objective_row, j)] += term;
+            }
+        }
+    }
+}
+
+/// Return the objective value of the current phase. It excludes the additive program constant.
+fn tableau_objective(tableau: &Tableau) -> f64 {
+    tableau.rows[(tableau.basis.len(), tableau.rows.ncols() - 1)]
+}
+
+/// Require a zero reduced cost for every basic column, within the positive `tolerance`.
+///
+/// Gauss-Jordan elimination sets these entries to zero. A larger value reveals a damaged objective row.
+fn basic_reduced_costs_vanish(tableau: &Tableau, tolerance: f64) -> bool {
+    let objective_row = tableau.basis.len();
     tableau
         .basis
         .iter()
-        .enumerate()
-        .map(|(i, &j)| cost[j] * tableau.b[i])
-        .sum()
+        .all(|&j| tableau.rows[(objective_row, j)].abs() <= tolerance)
 }
 
-/// Recover dual row weights from accumulated canonical row operations and basic costs.
-fn tableau_dual(tableau: &Tableau, cost: &DVector<f64>) -> DVector<f64> {
-    let basic = DVector::from_iterator(tableau.basis.len(), tableau.basis.iter().map(|&j| cost[j]));
-    tableau.transform.transpose() * basic
+/// Solve the dual row weights of the current basis from the unmodified rows of the model.
+///
+/// Input `cost` has one entry per model column. Output has one entry per model row.
+/// `None` means that the factorization failed or that a weight is not finite.
+/// The solve `B' y = c_B` does not use the tableau, so it does not inherit accumulated pivot rounding.
+/// It is a minimum-norm least-squares solve, which drops singular values below `size * eps` of the largest one.
+/// An exact solve of a basis that a rounding-level pivot made nearly singular gives weights near `1 / eps`.
+/// The rounding of such weights hides any stationarity residual, so the solve drops that direction, and the residual stays visible.
+/// The solve uses all model rows, also after cleanup deleted a tableau row. A tableau row is a combination of model rows,
+/// so its position does not name a redundant model row. The basis has full column rank on all rows, so the weights exist.
+/// Three steps of iterative refinement reduce the linear residual of `y`.
+/// A basic slack column has a zero cost and one nonzero row entry, so the weight of its row is exactly zero.
+fn basis_dual(
+    model: &SimplexModel,
+    tableau: &Tableau,
+    cost: &DVector<f64>,
+) -> Option<DVector<f64>> {
+    let size = tableau.basis.len();
+    if size == 0 {
+        return Some(DVector::zeros(model.rhs.len()));
+    }
+    let transposed = DMatrix::from_fn(size, model.rhs.len(), |i, k| {
+        model.matrix[(k, tableau.basis[i])]
+    });
+    let target = DVector::from_iterator(size, tableau.basis.iter().map(|&j| cost[j]));
+    let factor = SVD::try_new(transposed.clone(), true, true, f64::EPSILON, 10_000)?;
+    let cutoff = factor.singular_values.max() * model.rhs.len() as f64 * f64::EPSILON;
+    let mut dual = factor.solve(&target, cutoff).ok()?;
+    for _ in 0..3 {
+        let residual = &target - &transposed * &dual;
+        dual += factor.solve(&residual, cutoff).ok()?;
+    }
+    for &j in &tableau.basis {
+        if (model.design_columns..model.first_artificial).contains(&j) {
+            dual[j - model.design_columns] = 0.0;
+        }
+    }
+    dual.iter().all(|value| value.is_finite()).then_some(dual)
 }
 
-/// Eliminate one entering column and exchange its basic variable, preserving all row equations.
-fn pivot(tableau: &mut Tableau, row: usize, column: usize) -> bool {
-    let value = tableau.a[(row, column)];
+/// Exchange one basic variable with a Gauss-Jordan pivot. All row equations stay equivalent.
+///
+/// Inputs are a constraint row and a tableau column. Output is false for a zero or nonfinite pivot or
+/// for a nonfinite result. The tableau then keeps its state from before the pivot.
+fn pivot(tableau: &mut Tableau, leaving: usize, entering: usize) -> bool {
+    let value = tableau.rows[(leaving, entering)];
     if value == 0.0 || !value.is_finite() {
         return false;
     }
-    for j in 0..tableau.a.ncols() {
-        tableau.a[(row, j)] /= value;
-    }
-    for j in 0..tableau.transform.ncols() {
-        tableau.transform[(row, j)] /= value;
-    }
-    tableau.b[row] /= value;
-    for i in 0..tableau.a.nrows() {
-        if i != row {
-            let multiplier = tableau.a[(i, column)];
-            for j in 0..tableau.a.ncols() {
-                tableau.a[(i, j)] -= multiplier * tableau.a[(row, j)];
-            }
-            for j in 0..tableau.transform.ncols() {
-                tableau.transform[(i, j)] -= multiplier * tableau.transform[(row, j)];
-            }
-            tableau.b[i] -= multiplier * tableau.b[row];
-            tableau.a[(i, column)] = 0.0;
-        }
-    }
-    tableau.a[(row, column)] = 1.0;
-    tableau.basis[row] = column;
-    // Rebuild full-rank bases from the original equations. This limits accumulated pivot error.
-    if tableau.basis.len() == tableau.original_a.nrows() {
-        let basis = DMatrix::from_fn(tableau.basis.len(), tableau.basis.len(), |i, j| {
-            tableau.original_a[(i, tableau.basis[j])]
-        });
-        let factor = basis.lu();
-        let Some(a) = factor.solve(&tableau.original_a) else {
-            return false;
-        };
-        let Some(b) = factor.solve(&tableau.original_b) else {
-            return false;
-        };
-        let Some(transform) =
-            factor.solve(&DMatrix::identity(tableau.basis.len(), tableau.basis.len()))
-        else {
-            return false;
-        };
-        tableau.a = a;
-        tableau.b = b;
-        tableau.transform = transform;
-    }
-    // Split variable columns are exact negatives. A basic column is an exact coordinate vector.
-    for (i, &basic) in tableau.basis.iter().enumerate() {
-        for k in 0..tableau.a.nrows() {
-            tableau.a[(k, basic)] = if i == k { 1.0 } else { 0.0 };
-        }
-    }
-    for j in 0..tableau.dimension {
-        if tableau.basis.contains(&(tableau.dimension + j)) {
-            for i in 0..tableau.a.nrows() {
-                tableau.a[(i, j)] = -tableau.a[(i, tableau.dimension + j)];
-            }
-        } else {
-            for i in 0..tableau.a.nrows() {
-                tableau.a[(i, tableau.dimension + j)] = -tableau.a[(i, j)];
+    let mut rows = tableau.rows.clone();
+    let row_count = rows.nrows();
+    let entering_column = tableau.rows.column(entering);
+    // The storage holds one column after another. Each column applies the same update to all rows.
+    for column in rows.as_mut_slice().chunks_exact_mut(row_count) {
+        let normalized = column[leaving] / value;
+        if normalized != 0.0 {
+            for (entry, factor) in column.iter_mut().zip(entering_column.iter()) {
+                *entry -= factor * normalized;
             }
         }
+        column[leaving] = normalized;
     }
-    tableau
-        .a
-        .iter()
-        .chain(tableau.b.iter())
-        .chain(tableau.transform.iter())
-        .all(|v| v.is_finite())
+    if rows.iter().any(|entry| !entry.is_finite()) {
+        return false;
+    }
+    tableau.rows = rows;
+    tableau.basis[leaving] = entering;
+    true
 }
 
-/// Apply the selected pivot rule until reduced costs, a ray, or the shared pivot budget stops the phase.
+/// Return the nonbasic columns whose positive reduced cost is a material improvement, in ascending order.
+///
+/// Inputs are a canonical tableau, the positive relative `tolerance`, and the tableau value of one objective unit.
+/// A cost is material when it exceeds `tolerance` times the largest reduced-cost magnitude.
+/// A smaller cost is material when the largest step of the ratio test changes the objective by more than
+/// `tolerance * max(objective_unit, abs(objective))`. An unblocked column has unlimited gain, so it is always material.
+/// The relative test ignores rounding-level costs. The gain test keeps a small slope over a wide range.
+fn improving_columns(tableau: &Tableau, tolerance: f64, objective_unit: f64) -> Vec<usize> {
+    let objective_row = tableau.basis.len();
+    let rhs_column = tableau.rows.ncols() - 1;
+    let mut nonbasic = vec![true; rhs_column];
+    for &j in &tableau.basis {
+        nonbasic[j] = false;
+    }
+    let largest = (0..rhs_column)
+        .map(|j| tableau.rows[(objective_row, j)].abs())
+        .fold(0.0_f64, f64::max);
+    let threshold = tolerance * largest;
+    let gain_tolerance = tolerance * objective_unit.max(tableau_objective(tableau).abs());
+    let mut improving = Vec::new();
+    for j in (0..rhs_column).filter(|&j| nonbasic[j]) {
+        let cost = tableau.rows[(objective_row, j)];
+        if cost > threshold {
+            improving.push(j);
+        } else if cost > 0.0 {
+            let mut maximum_step = f64::INFINITY;
+            for i in 0..objective_row {
+                let coefficient = tableau.rows[(i, j)];
+                if coefficient > 0.0 {
+                    maximum_step =
+                        maximum_step.min(tableau.rows[(i, rhs_column)].max(0.0) / coefficient);
+                }
+            }
+            if !maximum_step.is_finite() || cost * maximum_step > gain_tolerance {
+                improving.push(j);
+            }
+        }
+    }
+    improving
+}
+
+/// Choose the leaving row of one entering column, and return it with the ratio of that row.
+///
+/// Inputs are the entering column, the relative tie `tolerance`, and the pivot rule. `None` means that no row blocks the column.
+/// Ratios within `tolerance * abs(minimum)` of the minimum are ties, so rounding noise does not select a row.
+/// A tied row can have a ratio above the minimum. The pivot moves the entering variable by the ratio of the selected row.
+/// Dantzig takes the lowest tied row. Bland takes the row with the lowest-index basic variable.
+fn ratio_test(
+    tableau: &Tableau,
+    entering: usize,
+    tolerance: f64,
+    rule: PivotRule,
+) -> Option<(usize, f64)> {
+    let rhs_column = tableau.rows.ncols() - 1;
+    let ratio = |i: usize| {
+        let coefficient = tableau.rows[(i, entering)];
+        (coefficient > 0.0).then(|| tableau.rows[(i, rhs_column)].max(0.0) / coefficient)
+    };
+    let minimum = (0..tableau.basis.len())
+        .filter_map(ratio)
+        .fold(f64::INFINITY, f64::min);
+    let tied = (0..tableau.basis.len())
+        .filter(|&i| ratio(i).is_some_and(|value| value <= minimum + tolerance * minimum.abs()));
+    let leaving = match rule {
+        PivotRule::Dantzig => tied.min(),
+        PivotRule::Bland => tied.min_by_key(|&i| tableau.basis[i]),
+    }?;
+    Some((leaving, ratio(leaving)?))
+}
+
+/// Apply the selected pivot rule until no material column remains, a ray appears, or the shared budget stops the phase.
+///
+/// Inputs are a canonical tableau, the phase number, and the tableau value of one objective unit.
+/// Dantzig enters the largest material reduced cost. Bland enters the lowest-index material column.
+/// The budget check precedes the ray check, because an improving column already needs another pivot decision.
 fn simplex_phase(
     tableau: &mut Tableau,
-    cost: &DVector<f64>,
+    run: &mut SimplexRun<'_>,
     phase: u8,
-    program: &LinearProgram,
-    options: &SimplexOptions,
-    pivots: &mut usize,
-    history: &mut Vec<ProgramIteration>,
+    objective_unit: f64,
 ) -> PhaseEnd {
     loop {
-        let mut entering = None;
-        let mut best_reduced = 0.0;
-        let mut candidates = Vec::new();
-        let mut largest_cost = 0.0_f64;
-        for j in 0..tableau.a.ncols() {
-            if tableau.basis.contains(&j) || (phase == 2 && tableau.artificial[j]) {
-                continue;
-            }
-            if j < 2 * tableau.dimension {
-                let opposite = if j < tableau.dimension {
-                    j + tableau.dimension
-                } else {
-                    j - tableau.dimension
-                };
-                if tableau.basis.contains(&opposite) {
-                    continue;
-                }
-            }
-            let reduction: f64 = tableau
-                .basis
-                .iter()
-                .enumerate()
-                .map(|(i, &basic)| cost[basic] * tableau.a[(i, j)])
-                .sum();
-            let reduced = cost[j] - reduction;
-            let roundoff = 32.0
-                * f64::EPSILON
-                * (cost[j].abs()
-                    + tableau
-                        .basis
-                        .iter()
-                        .enumerate()
-                        .map(|(i, &basic)| (cost[basic] * tableau.a[(i, j)]).abs())
-                        .sum::<f64>());
-            if !reduced.is_finite() {
-                return PhaseEnd::Numerical;
-            }
-            largest_cost = largest_cost.max(reduced.abs());
-            if reduced < -roundoff {
-                candidates.push((j, reduced));
-            }
-        }
-        let cost_unit = if phase == 2 {
-            let scale = max_abs(program.linear.iter().copied());
-            if scale > 0.0 { 1.0 / scale } else { 1.0 }
-        } else {
-            1.0
-        };
-        let gain_tolerance =
-            options.optimality_tolerance * cost_unit.max(basic_objective(tableau, cost).abs());
-        for (j, reduced) in candidates {
-            if -reduced <= options.optimality_tolerance * largest_cost {
-                // A small reduced cost can still change the objective materially over a wide range.
-                let mut maximum_step = f64::INFINITY;
-                for i in 0..tableau.a.nrows() {
-                    let coefficient = tableau.a[(i, j)];
-                    let cancellation_bound = 64.0
-                        * f64::EPSILON
-                        * (0..tableau.original_a.nrows())
-                            .map(|k| (tableau.transform[(i, k)] * tableau.original_a[(k, j)]).abs())
-                            .sum::<f64>();
-                    if coefficient > cancellation_bound {
-                        maximum_step = maximum_step.min(tableau.b[i].max(0.0) / coefficient);
-                    }
-                }
-                if maximum_step.is_finite() && -reduced * maximum_step <= gain_tolerance {
-                    continue;
-                }
-            }
-            if options.pivot_rule == PivotRule::Bland {
-                entering = Some(j);
-                break;
-            }
-            if entering.is_none() || reduced < best_reduced {
-                entering = Some(j);
-                best_reduced = reduced;
-            }
-        }
-        let Some(column) = entering else {
+        let improving =
+            improving_columns(tableau, run.options.optimality_tolerance, objective_unit);
+        let Some(&first) = improving.first() else {
             return PhaseEnd::Stationary;
         };
-        let mut leaving = None;
-        let mut ratio = f64::INFINITY;
-        for i in 0..tableau.a.nrows() {
-            let coefficient = tableau.a[(i, column)];
-            let cancellation_bound = 64.0
-                * f64::EPSILON
-                * (0..tableau.original_a.nrows())
-                    .map(|k| (tableau.transform[(i, k)] * tableau.original_a[(k, column)]).abs())
-                    .sum::<f64>();
-            if coefficient > cancellation_bound {
-                let candidate = tableau.b[i].max(0.0) / coefficient;
-                if candidate < ratio
-                    || (candidate == ratio
-                        && options.pivot_rule == PivotRule::Bland
-                        && leaving.is_none_or(|old| tableau.basis[i] < tableau.basis[old]))
-                {
-                    ratio = candidate;
-                    leaving = Some(i);
-                }
-            }
+        if run.pivots >= run.options.max_iterations {
+            return PhaseEnd::Limit;
         }
-        let Some(row) = leaving else {
-            let mut ray = DVector::zeros(tableau.a.ncols());
-            ray[column] = 1.0;
+        let objective_row = tableau.basis.len();
+        let entering = match run.options.pivot_rule {
+            PivotRule::Bland => first,
+            PivotRule::Dantzig => improving.iter().copied().fold(first, |best, j| {
+                if tableau.rows[(objective_row, j)] > tableau.rows[(objective_row, best)] {
+                    j
+                } else {
+                    best
+                }
+            }),
+        };
+        let leaving = ratio_test(
+            tableau,
+            entering,
+            run.options.feasibility_tolerance,
+            run.options.pivot_rule,
+        );
+        let Some((row, step)) = leaving else {
+            let mut ray = DVector::zeros(tableau.rows.ncols() - 1);
+            ray[entering] = 1.0;
             for (i, &basic) in tableau.basis.iter().enumerate() {
-                ray[basic] = -tableau.a[(i, column)];
+                ray[basic] = -tableau.rows[(i, entering)];
             }
             return PhaseEnd::Ray(ray);
         };
-        if *pivots >= options.max_iterations {
-            return PhaseEnd::Limit;
-        }
-        if !pivot(tableau, row, column) {
+        if !pivot(tableau, row, entering) {
             return PhaseEnd::Numerical;
         }
-        *pivots += 1;
-        record_pivot(tableau, program, options, history, *pivots, phase, ratio);
+        run.pivots += 1;
+        record_pivot(tableau, run, phase, step);
     }
 }
 
-/// Remove zero artificial basic variables by pivots, or delete redundant transformed rows.
-fn remove_artificial_basis(
-    tableau: &mut Tableau,
-    limit: usize,
-    pivots: &mut usize,
-    program: &LinearProgram,
-    options: &SimplexOptions,
-    history: &mut Vec<ProgramIteration>,
-) -> PhaseEnd {
-    let mut i = 0;
-    while i < tableau.basis.len() {
-        if !tableau.artificial[tableau.basis[i]] {
-            i += 1;
-            continue;
-        }
-        let entering = (0..tableau.a.ncols()).find(|&j| {
-            !tableau.artificial[j]
-                && !tableau.basis.contains(&j)
-                && tableau.a[(i, j)].abs() > 64.0 * f64::EPSILON
-        });
+/// Remove zero artificial basic variables by pivots, or delete their redundant rows.
+///
+/// Input is a tableau at the end of Phase I. Pivots count against the shared budget and belong to Phase I.
+/// Each artificial row enters the first nonbasic real column with a coefficient above `feasibility_tolerance`.
+/// A row with only smaller real coefficients is a redundant equation, so its deletion keeps the feasible set.
+/// The artificial value has no absolute limit here. A right-hand side near `2^26` can leave rounding above an absolute limit
+/// on an exactly feasible model. The relative primal and dual checks on the caller model qualify the final point.
+fn remove_artificial_basis(tableau: &mut Tableau, run: &mut SimplexRun<'_>) -> PhaseEnd {
+    let first_artificial = run.model.first_artificial;
+    let tolerance = run.options.feasibility_tolerance;
+    while let Some(row) = tableau.basis.iter().position(|&j| j >= first_artificial) {
+        let entering = (0..first_artificial)
+            .find(|&j| !tableau.basis.contains(&j) && tableau.rows[(row, j)].abs() > tolerance);
         if let Some(j) = entering {
-            if *pivots >= limit {
+            if run.pivots >= run.options.max_iterations {
                 return PhaseEnd::Limit;
             }
-            if !pivot(tableau, i, j) {
+            if !pivot(tableau, row, j) {
                 return PhaseEnd::Numerical;
             }
-            *pivots += 1;
-            record_pivot(tableau, program, options, history, *pivots, 1, 0.0);
-            i += 1;
+            run.pivots += 1;
+            record_pivot(tableau, run, 1, 0.0);
+        } else if (0..first_artificial).all(|j| tableau.rows[(row, j)].abs() <= tolerance) {
+            tableau.rows = tableau.rows.clone().remove_row(row);
+            tableau.basis.remove(row);
         } else {
-            if tableau.b[i].abs() > options.feasibility_tolerance {
-                return PhaseEnd::Numerical;
-            }
-            tableau.a = tableau.a.clone().remove_row(i);
-            tableau.b = tableau.b.clone().remove_row(i);
-            tableau.transform = tableau.transform.clone().remove_row(i);
-            tableau.basis.remove(i);
+            return PhaseEnd::Numerical;
         }
     }
     PhaseEnd::Stationary
 }
 
-/// Map nonnegative split basic variables back to the original unrestricted design vector.
-fn original_point(tableau: &Tableau, n: usize) -> Array1<f64> {
-    let mut point = Array1::zeros(n);
-    for (i, &j) in tableau.basis.iter().enumerate() {
-        if j < n {
-            point[j] += tableau.b[i];
-        } else if j < 2 * n {
-            point[j - n] -= tableau.b[i];
+/// Return the caller point of the tableau origin: the lower bound, or zero clipped to the upper bound of a free coordinate.
+fn simplex_origin(bounds: &ProgramBounds) -> Array1<f64> {
+    Array1::from_iter((0..bounds.lower.len()).map(|j| {
+        if bounds.lower[j].is_finite() {
+            bounds.lower[j]
+        } else {
+            bounds.upper[j].min(0.0)
         }
+    }))
+}
+
+/// Return the tableau value of each design and `x_minus` column. A nonbasic column has the value zero.
+fn design_values(model: &SimplexModel, tableau: &Tableau) -> DVector<f64> {
+    let rhs_column = tableau.rows.ncols() - 1;
+    let mut values = DVector::zeros(model.design_columns);
+    for (i, &j) in tableau.basis.iter().enumerate() {
+        if j < model.design_columns {
+            values[j] = tableau.rows[(i, rhs_column)];
+        }
+    }
+    values
+}
+
+/// Map the basic design values of a tableau to caller coordinates.
+///
+/// A shifted coordinate returns `x = (z + lower / s) * s`, which stays finite for every finite bound.
+/// A free coordinate returns `x = x_plus - x_minus`. Its two columns are exact negatives, so they cannot both be basic.
+fn simplex_point(model: &SimplexModel, tableau: &Tableau) -> Array1<f64> {
+    let values = design_values(model, tableau);
+    let n = model.scale.len();
+    let mut point =
+        Array1::from_iter((0..n).map(|j| (values[j] + model.scaled_lower[j]) * model.scale[j]));
+    for (k, &j) in model.free.iter().enumerate() {
+        point[j] -= values[n + k];
     }
     point
 }
 
+/// Map a tableau direction to a caller direction. A direction has no lower-bound shift.
+fn simplex_direction(model: &SimplexModel, ray: &DVector<f64>) -> Array1<f64> {
+    let n = model.scale.len();
+    let mut direction = Array1::from_iter((0..n).map(|j| ray[j] * model.scale[j]));
+    for (k, &j) in model.free.iter().enumerate() {
+        direction[j] -= ray[n + k];
+    }
+    direction
+}
+
 /// Retain one completed simplex pivot only when history storage is enabled.
-fn record_pivot(
-    tableau: &Tableau,
-    program: &LinearProgram,
-    options: &SimplexOptions,
-    history: &mut Vec<ProgramIteration>,
-    iteration: usize,
-    phase: u8,
-    step: f64,
-) {
-    if options.retain_history {
-        let point = original_point(tableau, program.linear.len());
-        let objective_value = objective_value(&point, &program.linear, program.constant, None);
-        history.push(ProgramIteration {
-            iteration,
+fn record_pivot(tableau: &Tableau, run: &mut SimplexRun<'_>, phase: u8, step: f64) {
+    if run.options.retain_history {
+        let point = simplex_point(run.model, tableau);
+        let objective_value =
+            objective_value(&point, &run.program.linear, run.program.constant, None);
+        run.history.push(ProgramIteration {
+            iteration: run.pivots,
             phase,
             point,
             objective_value,
@@ -1633,77 +1863,433 @@ fn record_pivot(
     }
 }
 
-/// Convert normalized row duals into original objective and constraint units.
-fn original_multipliers(
-    model: &ConstraintModel,
-    tableau: &Tableau,
+/// Convert one dual row weight to the caller multiplier of that row, before any coordinate scale.
+///
+/// The row sign and the row scale cancel their transformation. `objective_scale` restores the caller objective unit.
+fn row_multiplier(
+    model: &SimplexModel,
     dual: &DVector<f64>,
+    row: usize,
     objective_scale: f64,
-) -> (DVector<f64>, DVector<f64>) {
-    let lambda = DVector::from_fn(model.a.nrows(), |i, _| {
-        -dual[i] * tableau.signs[i] * objective_scale / model.inequality_scale[i]
-    });
-    let nu = DVector::from_fn(model.e.nrows(), |i, _| {
-        -dual[model.a.nrows() + i] * tableau.signs[model.a.nrows() + i] * objective_scale
-            / model.equality_scale[i]
-    });
-    (lambda, nu)
+) -> f64 {
+    -dual[row] * model.signs[row] * objective_scale / model.row_scale[row]
 }
 
-/// Verify Phase-I dual cancellation and a positive infeasibility contradiction.
-fn separating_certificate(
-    model: &ConstraintModel,
+/// Return the reduced cost `cost[j] - y' A[j]` of one design column in tableau units.
+fn design_reduced_cost(model: &SimplexModel, dual: &DVector<f64>, cost: f64, column: usize) -> f64 {
+    cost - (0..dual.len())
+        .map(|i| model.matrix[(i, column)] * dual[i])
+        .sum::<f64>()
+}
+
+/// Convert the Phase II dual row weights to multipliers in caller units.
+///
+/// Inputs are the model, the final tableau, and one weight per model row. Outputs fill the four multiplier arrays of `result`.
+/// An upper-bound row works in `z`, so dividing by the coordinate scale gives its multiplier per caller unit.
+/// A finite lower bound has no row. The nonbasic reduced cost of its column is its multiplier, by stationarity.
+/// A basic column has a zero reduced cost. A free coordinate has no bound to hold a reduced cost,
+/// so any remaining value appears in the stationarity residual.
+fn install_simplex_multipliers(
+    result: &mut ProgramResult,
+    model: &SimplexModel,
     tableau: &Tableau,
     dual: &DVector<f64>,
-    tolerance: f64,
-) -> Option<InfeasibilityCertificate> {
-    let mut residual = 0.0_f64;
-    for j in 0..tableau.original_a.ncols() {
-        if !tableau.artificial[j] {
-            let coefficient: f64 = (0..dual.len())
-                .map(|i| tableau.original_a[(i, j)] * dual[i])
-                .sum();
-            if coefficient > tolerance * (1.0 + max_abs(dual.iter().copied())) {
-                return None;
+) {
+    let objective_scale = model.objective_scale;
+    for (i, location) in model.locations.iter().enumerate() {
+        let value = row_multiplier(model, dual, i, objective_scale);
+        match *location {
+            SimplexRow::Inequality(k) => result.inequality_multipliers[k] = value,
+            SimplexRow::Upper(j) => {
+                result.upper_bound_multipliers[j] = value / model.scale[j];
             }
         }
     }
-    let (lambda, nu) = original_multipliers(model, tableau, dual, 1.0);
-    if lambda
-        .iter()
-        .chain(nu.iter())
-        .any(|value| !value.is_finite())
-    {
-        return None;
+    let inequality_count = model.locations.len();
+    for k in 0..result.equality_multipliers.len() {
+        result.equality_multipliers[k] =
+            row_multiplier(model, dual, inequality_count + k, objective_scale);
     }
-    let normalized_lambda = DVector::from_fn(model.a.nrows(), |i, _| {
-        lambda[i] * model.inequality_scale[i]
-    });
-    let normalized_nu = DVector::from_fn(model.e.nrows(), |i, _| nu[i] * model.equality_scale[i]);
-    let stationarity =
-        model.a.transpose() * &normalized_lambda + model.e.transpose() * &normalized_nu;
-    for v in stationarity.iter() {
-        residual = residual.max(
-            v.abs()
-                / (1.0
-                    + max_abs(
-                        normalized_lambda
-                            .iter()
-                            .chain(normalized_nu.iter())
-                            .copied(),
-                    )),
-        );
+    for j in 0..model.scale.len() {
+        if model.free.binary_search(&j).is_err() && !tableau.basis.contains(&j) {
+            result.lower_bound_multipliers[j] = design_reduced_cost(model, dual, model.cost[j], j)
+                * objective_scale
+                / model.scale[j];
+        }
     }
-    let contradiction = tableau.original_b.dot(dual);
-    if residual > tolerance || contradiction <= tolerance || !contradiction.is_finite() {
-        return None;
+}
+
+/// Return the movement limit of each design and `x_minus` column from its bound width and from eligible rows.
+///
+/// Inputs are the model and its program. Output has one nonnegative or infinite limit per column.
+/// For `a' z <= b` with `a >= 0`, `b >= 0`, and `z >= 0`, each column with `a[j] > 0` satisfies `z[j] <= b / a[j]`.
+/// An equality row with only nonpositive coefficients and a zero right-hand side is eligible after a sign change.
+/// The factor above one keeps rounding from excluding a feasible boundary. Only the dual bound uses these limits.
+fn simplex_coordinate_limits(model: &SimplexModel, program: &LinearProgram) -> Vec<f64> {
+    let bounds = &program.bounds;
+    let mut limits = vec![f64::INFINITY; model.design_columns];
+    for (j, limit) in limits.iter_mut().enumerate().take(model.scale.len()) {
+        if bounds.lower[j].is_finite() {
+            *limit = bounds.upper[j] / model.scale[j] - model.scaled_lower[j];
+        }
     }
-    Some(InfeasibilityCertificate {
-        inequality_multipliers: array(&lambda),
-        equality_multipliers: array(&nu),
-        contradiction,
-        stationarity_residual: residual,
+    let inequality_count = model.locations.len();
+    for i in 0..model.rhs.len() {
+        let coefficient = |j: usize| model.matrix[(i, j)];
+        let columns = 0..model.design_columns;
+        let rhs = model.rhs[i];
+        // A sign-changed inequality had a negative right-hand side, so it does not limit a column.
+        let eligible = if i < inequality_count {
+            model.signs[i] > 0.0 && columns.clone().all(|j| coefficient(j) >= 0.0)
+        } else {
+            columns.clone().all(|j| coefficient(j) >= 0.0)
+                || (rhs == 0.0 && columns.clone().all(|j| coefficient(j) <= 0.0))
+        };
+        if eligible {
+            for j in columns.filter(|&j| coefficient(j) != 0.0) {
+                let implied = (rhs / coefficient(j).abs()) * (1.0 + 4.0 * f64::EPSILON);
+                limits[j] = limits[j].min(implied);
+            }
+        }
+    }
+    limits
+}
+
+/// Return a weak-duality lower bound of the tableau objective, or `None` when the dual gives no finite bound.
+///
+/// Inputs are the model, one Phase II weight per row, and one movement limit per design column.
+/// For nonnegative `z` and sign-corrected weights `y`, `cost' z = y' rhs + r' z` with residual cost `r = cost - y' A`.
+/// A negative `r[j]` lowers the bound by `r[j] * limit[j]`. On a column without a finite limit it gives no finite bound.
+/// A residual within its dot-product rounding, `8 * (rows + 1) * eps * (abs(cost[j]) + abs(A[j])' abs(y))`, cannot be told
+/// apart from zero. It counts as zero, because a basic or free column with an exact zero residual would otherwise fail at random.
+fn simplex_dual_bound(model: &SimplexModel, dual: &DVector<f64>, limits: &[f64]) -> Option<f64> {
+    let mut weights = dual.clone();
+    for i in 0..model.locations.len() {
+        if weights[i] * model.signs[i] > 0.0 {
+            weights[i] = 0.0;
+        }
+    }
+    let roundoff = 8.0 * (model.rhs.len() + 1) as f64 * f64::EPSILON;
+    let mut bound = model.rhs.dot(&weights);
+    for (j, &limit) in limits.iter().enumerate() {
+        let residual = design_reduced_cost(model, &weights, model.cost[j], j);
+        if !residual.is_finite() {
+            return None;
+        }
+        if residual < 0.0 {
+            if limit.is_finite() {
+                bound += residual * limit;
+            } else {
+                let size = model.cost[j].abs()
+                    + (0..weights.len())
+                        .map(|i| (model.matrix[(i, j)] * weights[i]).abs())
+                        .sum::<f64>();
+                if residual < -roundoff * size {
+                    return None;
+                }
+            }
+        }
+    }
+    bound.is_finite().then_some(bound)
+}
+
+/// Convert a tableau objective bound to caller units: undo the objective scale, then add the shift and the constant.
+fn simplex_caller_bound(model: &SimplexModel, program: &LinearProgram, bound: f64) -> f64 {
+    let shift = compensated_dot(
+        (0..model.scale.len())
+            .filter(|&j| program.bounds.lower[j].is_finite())
+            .map(|j| (program.linear[j], program.bounds.lower[j])),
+    );
+    bound * model.objective_scale + shift + program.constant
+}
+
+/// Compare the tableau objective with its dual bound, in normalized cost units.
+///
+/// The gap passes when `abs(gap) <= tolerance * max(1, abs(primal), abs(dual))`.
+/// These units exclude the additive constant and the lower-bound shift, so large offsets cannot hide a gap.
+fn simplex_gap_closed(
+    model: &SimplexModel,
+    tableau: &Tableau,
+    dual_bound: Option<f64>,
+    tolerance: f64,
+) -> bool {
+    dual_bound.is_some_and(|dual| {
+        let values = design_values(model, tableau);
+        let primal: f64 = (0..model.design_columns)
+            .map(|j| model.cost[j] * values[j])
+            .sum();
+        let gap = primal - dual;
+        gap.is_finite() && gap.abs() <= tolerance * primal.abs().max(dual.abs()).max(1.0)
     })
+}
+
+/// Return multipliers with their rounding noise removed, on a short binary grid.
+///
+/// Inputs are the caller-row and equality multipliers. Outputs have the same shapes. All-zero input stays zero.
+/// The function divides all multipliers by the smallest significant magnitude. It rounds each ratio to a multiple of `2^-20`
+/// and clears a magnitude below `2^-30` of the largest one.
+/// Integer rows often have small rational multipliers. The noisy multipliers `[1 + 2^-52, 1, -1]` become `[1, 1, -1]`,
+/// which cancel exactly on a free coordinate. The result is only a candidate: [`verified_contradiction`] still decides.
+fn short_multipliers(parts: [&mut Array1<f64>; 2]) {
+    let largest = parts
+        .iter()
+        .flat_map(|part| part.iter())
+        .fold(0.0_f64, |best, value| best.max(value.abs()));
+    if largest == 0.0 {
+        return;
+    }
+    let cutoff = largest * 2.0_f64.powi(-30);
+    let unit = parts
+        .iter()
+        .flat_map(|part| part.iter())
+        .map(|value| value.abs())
+        .filter(|&value| value > cutoff)
+        .fold(f64::INFINITY, f64::min);
+    let grid = 2.0_f64.powi(20);
+    for part in parts {
+        part.mapv_inplace(|value| {
+            if value.abs() > cutoff {
+                (value / unit * grid).round() / grid
+            } else {
+                0.0
+            }
+        });
+    }
+}
+
+/// Express the Phase-I dual as a separating certificate in caller units, and verify it against the caller rows.
+///
+/// Inputs are the model, the tableau at the end of Phase I, the Phase-I cost, the program, and the positive `tolerance`.
+/// Output is `None` when no candidate proves a contradiction. A separating vector `y` has `y' column <= 0` for
+/// each real column and `y' rhs > 0`. Together with nonnegative real variables, this contradicts `Mz = rhs`.
+/// `y' rhs` equals the negative combined right-hand side of the caller multipliers, in exact arithmetic.
+/// The scaled rows are rounded, so that value alone proves nothing. [`verified_contradiction`] therefore decides.
+/// The upper-bound rows of the tableau give no multipliers. The verifier minimizes the combined row over the box, so a bound added to that row cannot raise its minimum.
+///
+/// The verifier needs an exact coefficient sign on each coordinate without a bound in the descending direction.
+/// A basic column has a zero reduced cost, so rounding alone would set that sign. The function therefore tries two candidates:
+/// 1. Short multipliers ([`short_multipliers`]). They cancel exactly when the true multipliers are small rational numbers.
+///    A free coordinate has no other way to pass.
+/// 2. Multipliers with a small positive coefficient margin on every coordinate that has only a lower bound.
+///    The solve targets a reduced cost equal to the margin on such a basic column.
+///    The coefficient then points to the finite lower bound beyond the rounding of the solve.
+///
+/// Each candidate proves infeasibility only through the verifier, so its construction needs no proof.
+/// A margin can use up a very small separation; the result is then `None`.
+/// Tradeoff: rounded multipliers of general real rows rarely cancel exactly on a free coordinate.
+/// A truly infeasible problem with such rows and a free coordinate in the Phase-I basis can therefore give `NumericalError`.
+fn separating_certificate(
+    model: &SimplexModel,
+    tableau: &Tableau,
+    phase_one: &DVector<f64>,
+    program: &LinearProgram,
+    tolerance: f64,
+) -> Option<InfeasibilityCertificate> {
+    let bounds = &program.bounds;
+    let n = model.scale.len();
+    let caller_count = program.constraints.inequality_rhs.len();
+    let inequality_count = model.locations.len();
+    let margin_size = 64.0 * 8.0 * (model.rhs.len() + 1) as f64 * f64::EPSILON;
+    for margin in [0.0, margin_size] {
+        let mut target = phase_one.clone();
+        for &j in &tableau.basis {
+            if j < n && bounds.lower[j].is_finite() && !bounds.upper[j].is_finite() {
+                target[j] = -margin;
+            }
+        }
+        let dual = basis_dual(model, tableau, &target)?;
+        let separation = model.rhs.dot(&dual);
+        if separation.is_nan() || separation <= tolerance {
+            return None;
+        }
+        let mut caller = Array1::zeros(caller_count);
+        for (i, location) in model.locations.iter().enumerate() {
+            if let SimplexRow::Inequality(k) = *location {
+                caller[k] = row_multiplier(model, &dual, i, 1.0).max(0.0);
+            }
+        }
+        let mut equality_multipliers = Array1::from_iter(
+            (inequality_count..model.rhs.len()).map(|i| row_multiplier(model, &dual, i, 1.0)),
+        );
+        if margin == 0.0 {
+            short_multipliers([&mut caller, &mut equality_multipliers]);
+        }
+        let Some(contradiction) = verified_contradiction(&caller, &equality_multipliers, program)
+        else {
+            continue;
+        };
+        return Some(InfeasibilityCertificate {
+            inequality_multipliers: caller,
+            equality_multipliers,
+            contradiction,
+        });
+    }
+    None
+}
+
+/// Prove a contradiction from multipliers with the caller coefficients and right-hand sides.
+///
+/// Inputs are the nonnegative caller-row multipliers, the equality multipliers, and the program.
+/// Output is the positive contradiction `min(g' x) - R`, or `None` when the proof is uncertain.
+/// The combination of the rows gives `g' x <= R` for every feasible `x`. Thus `min(g' x) > R` over the box is a contradiction.
+/// Compensated sums evaluate `g` and `R`, because their terms cancel by design.
+/// The bounds enter only through this minimum. Adding the bound row `x[j] <= u[j]` with a multiplier `v >= 0` subtracts `v * (u[j] - x[j]) >= 0`
+/// from the contradiction at each box point, so bound multipliers cannot strengthen the proof.
+/// The exact sign of each `g[j]` selects its descending direction. A term `g[j] * x[j]` has the minimum `g[j] * endpoint`
+/// when the box has a finite endpoint in that direction. A nonzero `g[j]` without such an endpoint has no minimum, so the proof fails.
+/// A small remainder is not harmless here: the rows `8*x1 + (8+2^-49)*x2 = 8`, `5*x1 + (5+2^-50)*x2 = 4` admit the distant point `[-2^52, 2^52]` exactly,
+/// although rounded multipliers suggest a contradiction.
+/// Each minimum term has the coefficient-evaluation error `8 * (rows + 1) * eps * sum(abs(terms)) * abs(endpoint)`.
+/// The contradiction must exceed these errors and the same relative bound on `R` and on the minimum terms.
+/// An unsafe product in any sum rejects the proof ([`product_is_unsafe`]). The rows `2^-1000*x = 2^-500`, `x = 2^500` are feasible,
+/// but the multiplier `-2^-75` has a coefficient that underflows to zero and leaves only `R = -2^-575`.
+fn verified_contradiction(
+    caller: &Array1<f64>,
+    equality: &Array1<f64>,
+    program: &LinearProgram,
+) -> Option<f64> {
+    let (bounds, constraints) = (&program.bounds, &program.constraints);
+    let term_size =
+        |pairs: &[(f64, f64)]| -> f64 { pairs.iter().map(|&(a, b)| (a * b).abs()).sum() };
+    let row_count = caller.len() + equality.len();
+    let roundoff = 8.0 * (row_count + 1) as f64 * f64::EPSILON;
+    let rhs_pairs: Vec<(f64, f64)> = caller
+        .iter()
+        .copied()
+        .zip(constraints.inequality_rhs.iter().copied())
+        .chain(
+            equality
+                .iter()
+                .copied()
+                .zip(constraints.equality_rhs.iter().copied()),
+        )
+        .collect();
+    if rhs_pairs.iter().any(|&(a, b)| product_is_unsafe(a, b)) {
+        return None;
+    }
+    let combined = compensated_dot(rhs_pairs.iter().copied());
+    let mut size = term_size(&rhs_pairs);
+    let mut minimum = 0.0_f64;
+    for j in 0..bounds.lower.len() {
+        let pairs: Vec<(f64, f64)> = caller
+            .iter()
+            .copied()
+            .zip(constraints.inequality_matrix.column(j).iter().copied())
+            .chain(
+                equality
+                    .iter()
+                    .copied()
+                    .zip(constraints.equality_matrix.column(j).iter().copied()),
+            )
+            .collect();
+        let sign = exact_dot_sign(pairs.iter().copied())?;
+        let endpoint = match sign {
+            Ordering::Equal => continue,
+            Ordering::Greater => bounds.lower[j],
+            Ordering::Less => bounds.upper[j],
+        };
+        if !endpoint.is_finite() {
+            return None;
+        }
+        let term = compensated_dot(pairs.iter().copied()) * endpoint;
+        minimum += term - roundoff * term_size(&pairs) * endpoint.abs();
+        size += term.abs();
+    }
+    let contradiction = minimum - combined;
+    // A nonfinite value fails this comparison, so it cannot prove a contradiction.
+    (contradiction > roundoff * size).then_some(contradiction)
+}
+
+/// Verify a proposed simplex ray on the caller model: a feasible origin and an improving recession direction.
+///
+/// Inputs are the origin and the direction in caller coordinates, and the program. Output is true only when every check passes.
+/// The origin must meet each row and bound within rounding. The direction must have `A d <= 0`, `E d = 0`, `d[j] >= 0` on a finite lower bound,
+/// `d[j] <= 0` on a finite upper bound, and a strictly negative objective slope. Then `origin + t * d` stays feasible for every `t >= 0`,
+/// and the objective has no lower limit.
+///
+/// The origin and the objective slope use the cancellation error bound `8 * (n + 2) * eps * sum(abs(terms))`. An origin passes within this bound,
+/// because its exact residual cannot be told apart from zero. The bound is relative to the terms, so the rows `x1 = 0`, `x1 = 1e-14` fail at the origin `x1 = 0`.
+/// A true problem with `3 * x1 = 1` passes at the rounded origin. The objective slope must lie below minus its bound, because a zero slope gives no descent.
+/// Thus `c = [2, -1, 1]`, `A = [[-2, 0, 1], [-2, 3, -5]]`, `b = 0`, `x >= 0`, with `d = [1, 4, 2]`, fails:
+/// rounding removed a blocking coefficient, and its slope is exactly zero.
+///
+/// The row slopes `A d` and `E d` use exact signs ([`ray_keeps_rows`]). A wrong or unavailable sign fails the check.
+/// A ray goes to any distance, so a rounding-level slope grows without limit. The free problem `c = [-1, 0]`, `E = [[1, 1 + 2^-52], [1, 1]]`, `d = 0`
+/// forces `x = 0`, although a computed direction near `[1, -1]` has only a rounding-level slope.
+/// Tradeoff: a computed direction rarely has an exact zero slope on a binding row with general real coefficients,
+/// so a truly unbounded problem with such a row can give `NumericalError`.
+///
+/// Limit: the origin check stays relative, because an origin stays at one point and the solver defines feasible by a relative tolerance.
+/// A ray from a rounded origin can therefore pass on rows that are inconsistent only at a rounding level.
+/// `c = [0, -1]`, `E = [[3, 0], [3, 0]]`, `d = [1, 1 + 2^-51]` reports `Unbounded`, although no exact point meets both rows.
+///
+/// An unsafe product ([`product_is_unsafe`]) or a nonfinite value fails the check. This includes an origin residual or a sum of absolute products
+/// beyond the floating-point range, because an infinite error bound accepts any residual.
+fn simplex_verified_ray(origin: &Array1<f64>, ray: &Array1<f64>, program: &LinearProgram) -> bool {
+    let (bounds, constraints) = (&program.bounds, &program.constraints);
+    let n = ray.len();
+    let roundoff = 8.0 * (n + 2) as f64 * f64::EPSILON;
+    let bounded_dot = |pairs: Vec<(f64, f64)>| -> Option<(f64, f64)> {
+        if pairs.iter().any(|&(a, b)| product_is_unsafe(a, b)) {
+            return None;
+        }
+        let size: f64 = pairs.iter().map(|&(a, b)| (a * b).abs()).sum();
+        let value = compensated_dot(pairs.iter().copied());
+        (value.is_finite() && size.is_finite()).then_some((value, roundoff * size))
+    };
+    if origin.iter().chain(ray).any(|value| !value.is_finite()) {
+        return false;
+    }
+    for j in 0..n {
+        let (x, step) = (origin[j], ray[j]);
+        let (lower, upper) = (bounds.lower[j], bounds.upper[j]);
+        if lower.is_finite() && (step < 0.0 || x < lower - roundoff * (x.abs() + lower.abs())) {
+            return false;
+        }
+        if upper.is_finite() && (step > 0.0 || x > upper + roundoff * (x.abs() + upper.abs())) {
+            return false;
+        }
+    }
+    for (matrix, rhs, equality) in [
+        (
+            &constraints.inequality_matrix,
+            &constraints.inequality_rhs,
+            false,
+        ),
+        (
+            &constraints.equality_matrix,
+            &constraints.equality_rhs,
+            true,
+        ),
+    ] {
+        for (row, &value) in matrix.rows().into_iter().zip(rhs) {
+            let at_origin: Vec<(f64, f64)> = row
+                .iter()
+                .zip(origin)
+                .map(|(&a, &b)| (a, b))
+                .chain(std::iter::once((value, -1.0)))
+                .collect();
+            let Some((sum, allowance)) = bounded_dot(at_origin) else {
+                return false;
+            };
+            let excess = if equality { sum.abs() } else { sum };
+            if excess > allowance {
+                return false;
+            }
+        }
+    }
+    if !ray_keeps_rows(ray, constraints) {
+        return false;
+    }
+    bounded_dot(
+        program
+            .linear
+            .iter()
+            .zip(ray)
+            .map(|(&a, &b)| (a, b))
+            .collect(),
+    )
+    .is_some_and(|(slope, allowance)| slope < -allowance)
 }
 
 /// Create a non-successful result with correctly sized optional evidence and multiplier arrays.
@@ -1863,11 +2449,12 @@ fn simplex_row_allowance(
 ///
 /// Inputs are matching finite affine coefficients and ordered bounds, including outward infinities.
 /// Return the largest violation divided by its arithmetic and coordinate scale.
-/// Nonfinite candidates or row values return infinity. An exact zero row contributes zero.
+/// Nonfinite candidates return infinity. An exact zero row contributes zero.
 /// Coordinate scales use positive finite bound widths, maximum endpoint magnitudes after width overflow, or one otherwise.
 /// Row scales are `abs(rhs) + abs(A) * (abs(x) + coordinate_scale)`.
 /// Bound scales are `coordinate_scale + abs(bound) + abs(x)`.
-/// Normalize row allowances before sums and bound operands before subtraction to preserve finite extreme-scale checks.
+/// Normalize row allowances before sums, an overflowing row value before its comparison, and bound operands before subtraction.
+/// These steps preserve finite extreme-scale checks.
 /// This simplex-only rule keeps quadratic qualification and exact recession checks independent.
 fn simplex_primal_residual(
     x: &Array1<f64>,
@@ -1892,17 +2479,18 @@ fn simplex_primal_residual(
         ),
     ] {
         for i in 0..rhs.len() {
-            let value: f64 = (0..x.len()).map(|j| matrix[(i, j)] * x[j]).sum();
-            if !value.is_finite() {
-                return f64::INFINITY;
-            }
             let (row_scale, point_scale, allowance) =
                 simplex_row_allowance(matrix.row(i), rhs[i], x, &coordinate_scale);
+            let value: f64 = (0..x.len()).map(|j| matrix[(i, j)] * x[j]).sum();
             let difference = value - rhs[i];
             let difference = if difference.is_finite() {
                 (difference / row_scale) / point_scale
             } else {
-                (value / row_scale) / point_scale - (rhs[i] / row_scale) / point_scale
+                // Each normalized term has a magnitude of at most one, so this sum cannot overflow.
+                let normalized: f64 = (0..x.len())
+                    .map(|j| (matrix[(i, j)] / row_scale) * (x[j] / point_scale))
+                    .sum();
+                normalized - (rhs[i] / row_scale) / point_scale
             };
             let residual = if equality {
                 difference.abs()
@@ -2020,6 +2608,7 @@ fn restore_bound_roundoff(point: &mut Array1<f64>, bounds: &ProgramBounds, toler
 
 /// Independently reconstruct KKT residuals and a convex tangent lower bound in original units.
 /// Linear models use simplex coordinate scales. Quadratic models retain the unit-floor primal rule.
+/// `solve_linear_program` replaces the two bound fields with its weak-duality bound.
 fn kkt_evidence(
     x: &Array1<f64>,
     linear: &Array1<f64>,
@@ -2160,6 +2749,19 @@ fn kkt_evidence(
 
 /// Require finite objective and all independent KKT tests, plus a finite lower-bound gap when available.
 fn qualified_optimum(result: &ProgramResult, tolerance: f64) -> bool {
+    qualified_residuals(result, tolerance)
+        && result.evidence.duality_gap.is_none_or(|gap| {
+            let objective = result.objective_value.unwrap_or(0.0).abs();
+            let lower = result.evidence.dual_lower_bound.unwrap_or(0.0).abs();
+            let scale = objective.max(lower).max(1.0);
+            gap.is_finite()
+                && gap.abs() / scale
+                    <= tolerance * (1.0 / scale + objective / scale + lower / scale)
+        })
+}
+
+/// Require feasibility, a finite objective, and passing stationarity, multiplier-sign, and complementarity residuals.
+fn qualified_residuals(result: &ProgramResult, tolerance: f64) -> bool {
     result.feasible == Some(true)
         && result.objective_value.is_some()
         && result
@@ -2174,17 +2776,9 @@ fn qualified_optimum(result: &ProgramResult, tolerance: f64) -> bool {
             .evidence
             .complementarity_residual
             .is_some_and(|v| v <= tolerance)
-        && result.evidence.duality_gap.is_none_or(|gap| {
-            let objective = result.objective_value.unwrap_or(0.0).abs();
-            let lower = result.evidence.dual_lower_bound.unwrap_or(0.0).abs();
-            let scale = objective.max(lower).max(1.0);
-            gap.is_finite()
-                && gap.abs() / scale
-                    <= tolerance * (1.0 / scale + objective / scale + lower / scale)
-        })
 }
 
-/// Verify a feasible origin and a nonzero improving mathematical recession direction for the supplied model.
+/// Verify a feasible origin and a nonzero improving mathematical recession direction for the quadratic solver.
 ///
 /// The finite origin must satisfy every affine row exactly and lie within every finite bound.
 /// Equality slopes must be exactly zero. Inequality slopes must be nonpositive. Finite-point tolerances do not apply.
@@ -2221,23 +2815,29 @@ fn verified_ray(
             return false;
         }
     }
-    for (matrix, equality) in [
+    ray_keeps_rows(ray, constraints)
+}
+
+/// Return true when a ray has an exact nonpositive slope on each inequality row and an exact zero slope on each equality row.
+///
+/// Inputs have validated matching dimensions. An unavailable exact sign returns false.
+/// A ray goes to any distance, so a rounding-level slope cannot count as zero: it grows without limit along the ray.
+fn ray_keeps_rows(ray: &Array1<f64>, constraints: &LinearConstraints) -> bool {
+    [
         (&constraints.inequality_matrix, false),
         (&constraints.equality_matrix, true),
-    ] {
-        for row in matrix.rows() {
+    ]
+    .into_iter()
+    .all(|(matrix, equality)| {
+        matrix.rows().into_iter().all(|row| {
             let sign = exact_dot_sign(row.iter().zip(ray).map(|(&a, &b)| (a, b)));
-            let valid = if equality {
+            if equality {
                 sign == Some(Ordering::Equal)
             } else {
                 matches!(sign, Some(Ordering::Less | Ordering::Equal))
-            };
-            if !valid {
-                return false;
             }
-        }
-    }
-    true
+        })
+    })
 }
 
 /// Prove feasibility of one finite represented point using exact affine residual signs and literal bounds.
@@ -2299,9 +2899,38 @@ fn exact_null_direction(matrix: &DMatrix<f64>, direction: &DVector<f64>) -> bool
     })
 }
 
+/// Return a sum of products, computed as if in twice the working precision (the Dot2 method).
+///
+/// Inputs are finite pairs. Output is finite unless the sum leaves the floating-point range, which gives a nonfinite value.
+/// Fused multiply-add recovers each product remainder, and an error-free addition recovers each sum remainder.
+/// The remainders are added separately at the end, so a small term survives the cancellation of large terms.
+fn compensated_dot(pairs: impl Iterator<Item = (f64, f64)>) -> f64 {
+    let (mut sum, mut error) = (0.0_f64, 0.0_f64);
+    for (a, b) in pairs {
+        let product = a * b;
+        let next = sum + product;
+        let virtual_part = next - sum;
+        error +=
+            a.mul_add(b, -product) + ((sum - (next - virtual_part)) + (product - virtual_part));
+        sum = next;
+    }
+    sum + error
+}
+
+/// Return true when a product of two nonzero factors overflows or falls below the safe floor.
+///
+/// A double product has at most 106 significant bits. The floor `2^54` times the smallest normal double preserves its lowest bit.
+/// Below it, a sum and its size estimate can both lose the product: `2^-1000 * 2^-75` rounds to zero.
+fn product_is_unsafe(a: f64, b: f64) -> bool {
+    let product = a * b;
+    a != 0.0
+        && b != 0.0
+        && (!product.is_finite() || product.abs() < f64::MIN_POSITIVE * 18014398509481984.0)
+}
+
 /// Return the exact sign of a sum of finite products, or None when its expansion is unsafe.
 ///
-/// Fused multiply-add recovers each product remainder. The lower guard keeps every product bit representable.
+/// Fused multiply-add recovers each product remainder. The guard of [`product_is_unsafe`] keeps every product bit representable.
 /// This conservative guard leaves uncertain underflow or overflow evidence unavailable.
 fn exact_dot_sign(pairs: impl Iterator<Item = (f64, f64)>) -> Option<Ordering> {
     let mut expansion = Vec::new();
@@ -2313,8 +2942,7 @@ fn exact_dot_sign(pairs: impl Iterator<Item = (f64, f64)>) -> Option<Ordering> {
             continue;
         }
         let product = a * b;
-        // A double product has at most 106 significant bits. This guard preserves its lowest bit.
-        if !product.is_finite() || product.abs() < f64::MIN_POSITIVE * 18014398509481984.0 {
+        if product_is_unsafe(a, b) {
             return None;
         }
         let remainder = a.mul_add(b, -product);

@@ -560,7 +560,6 @@ class InfeasibilityCertificate(TypedDict):
     inequality_multipliers: FloatArray
     equality_multipliers: FloatArray
     contradiction: float
-    stationarity_residual: float
 
 class ProgramIteration(TypedDict):
     """Describe one completed simplex pivot or attempted quadratic working-set step."""
