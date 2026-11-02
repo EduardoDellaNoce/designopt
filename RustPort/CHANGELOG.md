@@ -11,6 +11,12 @@
 
 ## Unreleased
 
+### Rust audit remediation: qualification
+
+- `xtask` passes `CARGO_TARGET_DIR` without the Windows prefix `\\?\`.
+  With the prefix, `link.exe` stopped with `LNK1181: cannot open input file '.obj'` for the two example binaries with the longest names, in a deep result folder.
+  The report still records the canonical path.
+
 ### Rust audit remediation: review round 2
 
 - An omitted constraint tolerance no longer calls the residual callback before the solver starts.

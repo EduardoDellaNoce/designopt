@@ -260,6 +260,22 @@ fn parse_options(arguments: Vec<String>) -> Result<Options, String> {
     Ok(options)
 }
 
+/// Return a local path without the Windows extended-length prefix `\\?\`.
+///
+/// `canonicalize` adds this prefix on Windows. Cargo then passes it to rustc and to the
+/// MSVC linker. With the prefix, `link.exe` stops with `LNK1181: cannot open input file
+/// '.obj'` for the binaries with the longest names when the target directory is deep. The
+/// plain form names the same folder and links. A network path (`\\?\UNC\`) stays unchanged,
+/// because removing the prefix would not give a valid path.
+///
+/// Input: any path. Output: the same location, spelled for child build processes.
+fn without_extended_length_prefix(path: &Path) -> PathBuf {
+    match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(plain) if !plain.starts_with(r"UNC\") => PathBuf::from(plain),
+        _ => path.to_path_buf(),
+    }
+}
+
 /// Prepare local output paths and return whether every required check passed.
 /// An existing result directory is rejected, so earlier evidence cannot be overwritten.
 fn run(mut options: Options) -> Result<bool, String> {
@@ -435,7 +451,10 @@ impl Runner {
             .args(&step.arguments)
             .current_dir(&self.report.workspace_root)
             .env("CARGO_HOME", &self.report.cargo_home)
-            .env("CARGO_TARGET_DIR", &self.report.target_directory)
+            .env(
+                "CARGO_TARGET_DIR",
+                without_extended_length_prefix(&self.report.target_directory),
+            )
             .env("CARGO_TERM_COLOR", "never")
             .env(
                 "RUSTDOCFLAGS",
