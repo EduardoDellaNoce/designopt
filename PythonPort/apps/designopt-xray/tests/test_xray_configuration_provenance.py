@@ -201,18 +201,17 @@ def test_shared_session_replacement_retires_prior_controls() -> None:
     independent = create_xray_gui(_domain(_DeclaredModel()), show=False)
     replacement = None
     try:
-        previous.open_editor()
-        old_slider = previous.sliders[0]
         replacement = create_xray_gui(domain, session, show=False)
         assert not previous.ready
-        assert previous.editor_figure is None
         with pytest.raises(RuntimeError, match="figure"):
             _ = previous.figure
-        old_slider.set_val((0.25, 0.75))
+        with pytest.raises(RuntimeError, match="window"):
+            _ = previous.window
+        previous._on_box_interval_edited(0, 0.25, 0.75)
         np.testing.assert_allclose(domain.solution_box.as_array()[:, 0], [0, 1], atol=1e-12)
         assert replacement.ready
         assert independent.ready
-        replacement.sliders[0].set_val((0.1, 0.9))
+        replacement.window.sliders[0].values_changed.emit(0.1, 0.9)
         np.testing.assert_allclose(domain.solution_box.as_array()[:, 0], [0.1, 0.9], atol=1e-12)
     finally:
         previous.close()

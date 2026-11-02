@@ -17,7 +17,7 @@ from math import ceil, isfinite
 
 @dataclass(frozen=True, slots=True)
 class XRayRenderPolicy:
-    """Set the canvas sizes and resolutions of the application windows and exports.
+    """Set the canvas sizes and resolutions of the application window and exports.
 
     The policy validates the panel count, the physical canvas size, and the resolution before
     drawing or exporting. Resolution is measured in dots per inch (DPI).
@@ -29,12 +29,10 @@ class XRayRenderPolicy:
     export_dpi : float, default=300.0
         Positive finite resolution of exported Portable Network Graphics (PNG) images, in
         pixels per inch.
-    panel_width_inches : float, default=4.2
-        Positive finite width of one projection panel in the main window.
-    panel_height_inches : float, default=3.6
-        Positive finite height of one projection panel in the main window.
-    controls_height_inches : float, default=3.2
-        Positive finite height of the control area below the projection panels.
+    panel_inches : float, default=3.6
+        Positive finite width and height of one square projection tile on the canvas of a hidden
+        window. A shown window sets its canvas size from the available space, and its tiles stay
+        square.
 
     Raises
     ------
@@ -51,30 +49,22 @@ class XRayRenderPolicy:
 
     render_dpi: float = 100.0
     export_dpi: float = 300.0
-    panel_width_inches: float = 4.2
-    panel_height_inches: float = 3.6
-    controls_height_inches: float = 3.2
+    panel_inches: float = 3.6
 
     def __post_init__(self) -> None:
         """Reject a resolution or physical size that is not a positive finite number.
 
         No explicit inputs.
 
-        The method reads render_dpi, export_dpi, panel_width_inches, panel_height_inches, and
-        controls_height_inches from the new record. All must be positive finite scalars.
+        The method reads render_dpi, export_dpi, and panel_inches from the new record. All must
+        be positive finite scalars.
 
         Returns
         -------
         None
             No return value.
         """
-        for name in (
-            "render_dpi",
-            "export_dpi",
-            "panel_width_inches",
-            "panel_height_inches",
-            "controls_height_inches",
-        ):
+        for name in ("render_dpi", "export_dpi", "panel_inches"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be a positive finite scalar")

@@ -14,7 +14,6 @@ from threading import Event, Lock, get_ident
 
 import numpy as np
 import pytest
-from matplotlib.backend_bases import CloseEvent
 from xray_domains import (
     RadialDeficits,
     metadata_variables,
@@ -288,7 +287,7 @@ def test_async_startup_uses_worker_and_exposes_cancel() -> None:
     try:
         assert started.wait(5)
         assert all(identifier != get_ident() for identifier in evaluator_thread)
-        assert controller.buttons["cancel"].active
+        assert controller.window.buttons["cancel"].isEnabled()
         assert controller.cancel_background_job()
     finally:
         release.set()
@@ -360,8 +359,7 @@ def test_session_accepts_a_new_controller_only_after_the_earlier_worker_returns(
         with pytest.raises(RuntimeError, match="still runs"):
             create_xray_gui(domain, session, show=False)
         assert first.active_job == handle
-        canvas = first.figure.canvas
-        canvas.callbacks.process("close_event", CloseEvent("close_event", canvas))
+        first.window.close()
         with pytest.raises(RuntimeError, match="still runs"):
             create_xray_gui(domain, session, show=False)
         release.set()
@@ -396,8 +394,7 @@ def test_native_close_shuts_down_the_job_service() -> None:
     """
     controller = create_xray_gui(zero_measure_domain(), show=False)
     try:
-        canvas = controller.figure.canvas
-        canvas.callbacks.process("close_event", CloseEvent("close_event", canvas))
+        controller.window.close()
         with pytest.raises(RuntimeError, match="shut down"):
             controller.job_service.submit_projection_evaluation(controller.runtime)
     finally:

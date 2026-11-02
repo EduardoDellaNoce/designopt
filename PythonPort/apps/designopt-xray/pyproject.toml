@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "designopt-xray"
 version = "0.1.0.dev0"
-description = "Interactive Matplotlib application for DesignOpt X-Ray sessions"
+description = "Interactive Qt and Matplotlib application for DesignOpt X-Ray sessions"
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
 license = "MIT OR Apache-2.0"
@@ -16,6 +16,7 @@ dependencies = [
     "designopt-sso>=0.1.0.dev0,<0.2",
     "matplotlib>=3.11,<4",
     "numpy>=1.26,<3",
+    "pyside6-essentials>=6.10,<7",
 ]
 
 [project.scripts]

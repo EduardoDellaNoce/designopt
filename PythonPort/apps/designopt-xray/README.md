@@ -1,12 +1,13 @@
 # designopt-xray
 
-This application displays and edits Box X-Ray projections in an interactive Matplotlib window.
+This application displays and edits Box X-Ray projections in an interactive window.
 A projection shows two selected design variables and sampled requirement results.
+The window uses Qt for its controls and Matplotlib for its projections.
 
 Division of work:
 
 - The `designopt.sso.xray` engine configures the domain, computes projections, stores session state, and reads Excel workbooks.
-- The application provides figures, controls, and background model calculations.
+- The application provides the window, controls, and background model calculations.
 - The controller coordinates window actions with engine state.
 - Widgets are controls such as sliders, buttons, and text fields.
 
@@ -18,6 +19,10 @@ Before these projects are published to an index, install all three local project
 `./packages/designopt-core`, `./packages/designopt-sso`, and `./apps/designopt-xray`.
 The `designopt` distribution also includes this application.
 Before installing by package name from an index, verify the account that published the package and inspect its published files.
+
+The window needs `PySide6-Essentials`, the Qt library for Python, which is available under the GNU Lesser General Public License (LGPL) version 3.
+On a minimal Linux system, Qt also needs the system library `libEGL`, even for a hidden window.
+On Linux without a display, the application selects Qt's `offscreen` platform, which draws into memory.
 
 The application can be released separately from the engine.
 The [designopt-sso README](../../packages/designopt-sso/README.md#box-x-ray-engine) explains the engine.
@@ -76,9 +81,9 @@ What the window shows in this mode:
 - Selected rows use **Stored response**, and the legend uses **rejected row**.
 - A positive infinite measure marks an explicit rejection. NaN remains an input error.
 
-**Update plot** selects and labels the stored rows again under the current limits.
+**Update Plot** selects and labels the stored rows again under the current limits.
 It draws no new samples and calls no model.
-In both modes, editor changes, requirement toggles, and moved bounds remain historical until **Update plot**.
+In both modes, field edits, requirement toggles, and moved bounds remain historical until **Update Plot**.
 
 **Optimize** trims a box on stored evidence.
 It adds no growth step and makes no new model evaluation.
@@ -113,10 +118,10 @@ Without it, the application creates an unseeded random generator, as the library
 - With `show=False`, it computes the initial projections synchronously. They are complete before the function returns.
 - The argument `synchronous_initial` overrides this choice.
 - `controller.ready`, `active_job`, and `last_error` report completion and failure.
-- Interactive canvases poll jobs automatically.
+- A running Qt event loop polls jobs automatically.
 - Asynchronous calculations continue after the function returns.
   A worker thread runs model code independently within the same Python process.
-- Without a display, call `controller.poll_jobs()` to read worker messages and apply complete results.
+- Without a running event loop, call `controller.poll_jobs()` to read worker messages and apply complete results.
 - Projection progress counts completed design-variable pairs.
   An optimization is one work unit and completes only when the computation returns.
   Its progress fraction does not report intermediate iterations or evaluated rows.
@@ -197,58 +202,77 @@ A second evaluation would call that model from two threads.
 The `--evaluator` target imports and executes Python with the permissions of the current process.
 Use only a trusted workbook and evaluator module.
 
-## Editing and selecting designs
+## The window
 
-**Edit** opens paginated fields for these items:
+The left side holds five tabs. The right side shows the projections. The lower row shows the outcome of the last operation and the commands.
 
-- outer bounds and solution bounds;
-- scalar parameters;
-- limits and colors of each quantity of interest (QoI), a model output that describes or classifies a design;
-- sample count;
-- output directory.
+| Tab | Content |
+| --- | --- |
+| Design Variable | One panel per variable: four fields and a range slider. From left to right, the fields are space lower, box lower, box upper, and space upper. Red text marks the design-space bounds. |
+| System Parameters | One row per constant parameter. The tab appears only for a function evaluator, which is the only evaluator that receives the parameters. |
+| Quantities of Interest | One panel per quantity of interest (QoI), a model output that describes or classifies a design: active status, lower and upper limits, and violation color. |
+| Values from Plot | The full design and the quantities of the selected sample, its model response, and its physical feasibility. |
+| PostProcessing | The save path, **Save Figure and Data**, and **Discard Optimization Result**. |
 
-**Apply** validates the complete row and restores values that it rejects.
-Exact numeric fields keep 17-digit precision.
-Raw-measure callables and response methods permit quantity-limit edits.
-An `evaluate` method supplies normalized deficits and controls its own conversion limits.
-The controller therefore rejects measure-limit edits for that interface.
-Solution-bound sliders display at most six variables on the current page.
+The lower row holds these controls:
+
+- The status field shows the outcome of the last operation. The application opens no outcome dialogs.
+- **Update Plot** evaluates the current inputs. **Optimize** optimizes the box.
+- **Cancel** requests that a running background job stops. It is available only during a job.
+- A notice states whether the inputs changed since the last plot update.
+- **Points per Figure** sets the samples of each projection. An empty field selects the automatic count.
+
+The projections use a grid of square tiles with a separate legend tile, so the legend covers no sample.
+The grid scrolls when its tiles do not fit the panel.
+The legend lists only the classes that some projection shows.
+
+Each projection holds two kinds of box lines:
+
+- The black dashed lines and the solid black box show the box of the shown samples.
+- The blue dashed lines show the current box. You can drag them.
+
+The two kinds separate when you move a bound. This shows that the samples do not describe the current box.
+
+### Editing values
+
+- A field applies its value when you press Enter or leave the field.
+- Fields show the shortest decimal text that converts back to exactly the same number, so a field never rounds a value.
+- A box bound outside its allowed interval moves to the nearest end of that interval. The status reports `Input adjusted` as a warning.
+- A design-space bound that excludes part of the box also moves the box bound.
+- Rejected text returns to the accepted value. The status reports `Invalid Input` as an error.
+- A pointer that rests on a control shows its explanation.
+- Raw-measure callables and response methods permit quantity-limit edits.
+  An `evaluate` method supplies normalized deficits and controls its own conversion limits, so the limit fields are then disabled.
+
+Dragging a blue line and moving a slider handle redraw only the box lines, so these actions stay fast with many samples.
+The pointer shape shows when a press would grab a line.
 
 Main keyboard shortcuts:
 
 | Key | Action |
 | --- | --- |
-| E | Edit |
-| U | Update plot |
+| U | Update Plot |
 | O | Optimize |
 | S | Save |
 | Escape | Cancel |
-| Left, Right | Change the QoI or variable page |
 
-Editor keys:
-
-| Key | Action |
-| --- | --- |
-| Tab, Shift+Tab | Move between fields |
-| Ctrl+Enter | Apply a row |
-| Alt+D, Alt+Q, Alt+P, Alt+O | Select the Design, QoI, Parameters, or Output editor |
-| Escape | Close the editor |
+A text field that has the focus receives letter keys first, so typing never starts a command.
 
 ### Inspect a sample
 
-Click a projection sample to inspect its full design and cached quantities.
+Open the **Values from Plot** tab, then click a projection to inspect the nearest sample.
+On the other tabs, a press on a projection can only start a bound drag, so one press has one meaning.
 
-The status area shows:
+The tab shows:
 
-- the display names and coordinates of the clicked pair, with units;
-- up to two named quantities;
-- the count of omitted design values and quantities;
+- all design values, with units;
+- all quantity values, with units for raw measures;
 - the **Model response** of the selected design, separate from its **Physical feasibility**.
 
 Rules for the displayed values:
 
-- Raw measures show their configured units.
-  Normalized deficits are dimensionless, because their conversion removes physical units.
+- Raw measures use their configured units.
+  Normalized deficits are dimensionless, because their conversion removes physical units. Their values therefore carry the prefix `Deficit (dimensionless):`.
 - Model response is `available` or `rejected`.
   It is `unavailable` when rejection evidence is absent.
   A positive infinite deficit means that the model rejected the design.
@@ -272,28 +296,26 @@ Nearest-sample selection:
 - Before a replacement, an input edit makes both the retained projections and the selection historical.
 - `runtime.result_configuration_status("projection")` reports the input freshness of the projections.
 - A persistent notice states whether inputs changed since the last plot update.
-  After a change, it directs the user to **Update plot**.
+  After a change, it directs the user to **Update Plot**.
   An unchanged opaque model carries a warning that hidden model changes cannot be checked.
   The notice stays separate from the outcome of the last operation.
 
 ### Editing, updating, and discarding
 
-- Numeric editor changes redraw cached geometry and leave the retained evidence historical.
-  Press **Update plot** to compute projections from the edited inputs.
-- Moving a range slider or dragging a bound redraws boundaries without evaluating the model.
-  Toggling a requirement also waits for **Update plot**.
-  Use **Update plot** to replace the historical samples after moving the bounds.
+- Field edits, moved sliders, dragged bounds, and requirement toggles do not evaluate the model.
+  They leave the retained evidence historical.
+  Press **Update Plot** to compute projections from the edited inputs.
 - In model mode, the window keeps an edit of the samples per plot, or of the pairs, that exceeds the 2,000,000 total-sample rule.
-  **Update plot** then rejects the work before any sample is drawn.
+  **Update Plot** then rejects the work before any sample is drawn.
   The status area and `last_error` show the error.
   Reduce the pairs or the samples per plot, and evaluate again.
-- Changes to the output destination require no model evaluation.
+- Changes to the save path and to violation colors require no model evaluation.
 - A window keeps the model or stored-data source mode that it opened with.
   Open a new controller to change the source mode.
   A rejected mode change leaves input edits unapplied.
 - After optimization, editing, and refresh, **Discard optimization result** removes obsolete optimization evidence.
   It keeps the edited box and the current projections.
-  Its pointer hint explains this before use.
+  Its tooltip explains this before use.
   If no result exists, the status reports `Nothing discarded` as a warning.
 - Projection table exports require current projections.
   Combined archives also require any retained optimization result to be current.
@@ -320,7 +342,7 @@ With `marker_colors_criterion=None`, every bad sample has one common color.
 
 `XRayController.save` creates a timestamped folder containing:
 
-- `projections.png`, the combined projection figure.
+- `projections.png`, the combined projection figure with its legend tile.
 - One Portable Network Graphics (PNG) image per projection axes, at 300 dots per inch (dpi) by default.
 - `results.csv`, a comma-separated values (CSV) table with one row per sample.
   Its classification is `Valid`, `Bad`, `PhysicallyInfeasible`, or `Rejected`.
@@ -334,20 +356,20 @@ The application distribution does not include those scripts or workbooks.
 
 ### Controller structure
 
-- The controller keeps its figures, widgets, and editor navigation as attributes.
-  Examples are `figure`, `axes`, `sliders`, `buttons`, `qoi_checkboxes`, `editor_figure`, and `editors`.
-  `figure` raises `RuntimeError` after `close()`. The other handles are then empty or `None`.
-- Complete design and requirement editor rows are constructed and validated without widgets.
-- The controller installs accepted records and chooses whether to submit new model work.
+- The controller keeps the `window`, the `figure`, the projection `axes`, and the `legend_axes`.
+  `window` and `figure` raise `RuntimeError` after `close()`. The other handles are then empty or `None`.
+- `XRayWindow` holds the Qt controls and reports each edit through a signal. It contains no model logic.
+- The controller validates each edit, installs accepted records, and chooses whether to submit new model work.
 - An export-folder context owns staged files.
   It renames them into the destination when every writer finished, and it removes failures.
 - The controller retains figure rendering and the selection of scientific output files.
-  It creates and closes these windows. This responsibility is resource ownership.
+  It creates and closes the window. This responsibility is resource ownership.
 
 ### Render policy and limits
 
-- Pass `XRayRenderPolicy` as `render_policy` to `create_xray_gui` to set the panel sizes.
+- Pass `XRayRenderPolicy` as `render_policy` to `create_xray_gui` to set the tile size of a hidden window.
   It also sets the window and export resolutions in dots per inch (dpi).
+  A shown window sets its canvas size from the available space.
 - The policy validates each canvas size and resolution before drawing or saving.
   `save` checks every export image before it writes the first file.
 - `last_render_plan` records the bytes of one raster buffer of the window canvas.
@@ -358,8 +380,11 @@ The application distribution does not include those scripts or workbooks.
 
 ## Window design and input limits
 
-- The application uses Matplotlib sliders, buttons, checkboxes, and click-and-drag bound lines.
-- The bound hit test uses the `patch_relative_width` option of the domain.
+- The window uses Qt controls and one Matplotlib canvas.
+- The application evaluates on a background worker, so the window stays responsive. **Cancel** and the keyboard shortcuts control the worker.
+- Fields show the shortest text that reads back as the exact stored number.
+- The slider and a dragged line update the box and its fields while they move.
+- The bound hit test uses the `patch_relative_width` option of the domain, with a minimum of 5 pixels, so a thin line stays usable on small axes.
   `patch_options` supplies Matplotlib properties for the bound highlight patches.
 - A save writes PNG images, a CSV table, and an NPZ archive.
   The table uses CSV because the application has no workbook writer.

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from xray_domains import displayed_text
 
 from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRaySampleData
 from designopt.xray import XRayRenderPolicy, create_xray_gui
@@ -57,14 +58,13 @@ def test_stored_controls_and_empty_panels_show_actual_row_counts() -> None:
             (0, 2): "1 point",
             (1, 2): "0 points",
         }
-        assert "Data points: 3" in [artist.get_text() for artist in controller.figure.texts]
+        assert "Data points: 3" in displayed_text(controller)
+        assert controller.window.samples_field is None
         for axes in controller.axes.values():
             assert axes.xaxis.label.get_fontsize() == pytest.approx(12)
             assert axes.yaxis.label.get_fontsize() == pytest.approx(12)
-        controller.open_editor("Output")
-        assert tuple(controller.editors) == ("Output:0:directory",)
         retained = controller.runtime.projection_result
-        controller.sliders[1].set_val((0.0, 1.0))
+        controller.window.sliders[1].values_changed.emit(0.0, 1.0)
         assert controller.active_job is None
         assert controller.runtime.projection_result is retained
         assert not controller.ready
@@ -86,11 +86,11 @@ def test_stored_selection_and_legend_name_the_response_source() -> None:
     controller = create_xray_gui(domain, show=False, render_policy=XRayRenderPolicy(render_dpi=40))
     try:
         assert controller.select_nearest((0, 1), 0.3, 0.9) is not None
-        displayed = " ".join(artist.get_text() for artist in controller.figure.texts)
-        assert "Stored response: rejected" in displayed
-        assert "Physical feasibility: unavailable" in displayed
-        assert "Model response:" not in displayed
-        legend = controller.axes[(0, 1)].get_legend()
+        window = controller.window
+        assert window.response_label == "Stored response:"
+        assert window.response_field.text() == "rejected"
+        assert window.feasibility_field.text() == "unavailable"
+        legend = controller.legend_axes.get_legend()
         assert legend is not None
         labels = [artist.get_text() for artist in legend.get_texts()]
         assert "rejected row" in labels
@@ -111,7 +111,7 @@ def test_stored_optimization_reports_evidence_limits() -> None:
         controller.optimize()
         assert controller.last_error is None
         assert controller.ready
-        displayed = " ".join(artist.get_text() for artist in controller.figure.texts)
+        displayed = displayed_text(controller)
         assert "No new design was evaluated" in displayed
         assert "a region without rows is untested" in displayed
     finally:
@@ -148,9 +148,7 @@ def test_window_source_change_rejects_edits_until_a_new_controller_opens() -> No
         assert replacement.last_error is None
         assert runtime.source_mode == "model"
         assert runtime.projection_result is not previous_result
-        assert not any(
-            artist.get_text().startswith("Data points:") for artist in replacement.figure.texts
-        )
+        assert replacement.window.data_points_label is None
     finally:
         if replacement is not None:
             replacement.close()

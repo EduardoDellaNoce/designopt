@@ -15,13 +15,13 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from matplotlib.backend_bases import KeyEvent
 from numpy.testing import assert_allclose
 from PIL import Image
 from xray_domains import (
     RadialDeficits,
     constant_measure_domain,
     editing_controller,
+    finish_field_edit,
     metadata_variables,
 )
 
@@ -237,7 +237,11 @@ def test_figure_that_cannot_show_the_retained_projections_blocks_saving(
         if failure == "artist option":
             controller.domain.configure(plot_options_valid={"invalid_artist_option": 1})
         elif failure == "math text":
-            controller.domain.configure(plot_options_valid={"label": r"$\unknowncommand$"})
+            # A class without samples has no legend entry, so both classes receive the label.
+            label = r"$\unknowncommand$"
+            controller.domain.configure(
+                plot_options_valid={"label": label}, plot_options_bad={"label": label}
+            )
         else:
             controller.domain.set_plot_desired_pairs(((1, 2),))
         controller.refresh(evaluate=failure == "pair edit")
@@ -274,22 +278,13 @@ def test_gui_discard_recovers_combined_save_and_preserves_manual_geometry(tmp_pa
     domain.configure(optimization_options=BoxSsoOptions(maximum_iterations=1, number_samples=2))
     controller = create_xray_gui(domain, show=False)
     try:
-        controller.figure.canvas.callbacks.process(
-            "key_press_event", KeyEvent("key_press_event", controller.figure.canvas, "o")
-        )
+        controller.window.buttons["optimize"].click()
         _finish(controller)
         assert controller.runtime.optimization is not None
-        controller.open_editor("Design")
-        controller.editors["Design:0:box_lower"].set_val("0.3")
-        controller.editors["Design:0:box_upper"].set_val("0.7")
-        canvas = controller.editor_figure.canvas
-        canvas.callbacks.process(
-            "key_press_event", KeyEvent("key_press_event", canvas, "ctrl+enter")
-        )
+        finish_field_edit(controller.window.box_fields[0][0], "0.3")
+        finish_field_edit(controller.window.box_fields[0][1], "0.7")
         assert not controller.ready
-        controller.figure.canvas.callbacks.process(
-            "key_press_event", KeyEvent("key_press_event", controller.figure.canvas, "u")
-        )
+        controller.window.buttons["update"].click()
         _finish(controller)
         assert controller.ready
         assert controller.save_safely(tmp_path) is None

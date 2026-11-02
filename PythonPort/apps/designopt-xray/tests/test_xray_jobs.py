@@ -14,7 +14,6 @@ from threading import Event, Thread
 
 import numpy as np
 import pytest
-from matplotlib.backend_bases import KeyEvent
 
 from designopt.core import DesignEvaluation, DesignEvaluator
 from designopt.sso import BoxSsoOptions, LeannessPolicy
@@ -586,9 +585,7 @@ def test_controller_commits_worker_result_only_during_owner_thread_poll() -> Non
     try:
         prior = [projection.samples.copy() for projection in session.projections]
         prior_result = session.projection_result
-        controller.figure.canvas.callbacks.process(
-            "key_press_event", KeyEvent("key_press_event", controller.figure.canvas, "u")
-        )
+        controller.window.buttons["update"].click()
         handle = controller.active_job
         assert handle is not None
         assert evaluator.started.wait(5)
@@ -662,9 +659,7 @@ def test_public_model_work_waits_for_the_active_background_job() -> None:
     session = _session(evaluator, dimensions=2)
     controller = create_xray_gui(session.domain, session, show=False)
     try:
-        controller.figure.canvas.callbacks.process(
-            "key_press_event", KeyEvent("key_press_event", controller.figure.canvas, "u")
-        )
+        controller.window.buttons["update"].click()
         handle = controller.active_job
         assert handle is not None
         assert evaluator.started.wait(5)
@@ -718,9 +713,7 @@ def test_controller_optimization_handoff_chains_a_projection_job() -> None:
     )
     controller = create_xray_gui(session.domain, session, show=False)
     try:
-        controller.figure.canvas.callbacks.process(
-            "key_press_event", KeyEvent("key_press_event", controller.figure.canvas, "o")
-        )
+        controller.window.buttons["optimize"].click()
         optimization_handle = controller.active_job
         assert optimization_handle is not None
         assert controller.job_service.wait(optimization_handle, 10)
@@ -759,9 +752,7 @@ def test_controller_close_cancels_and_joins_its_active_worker() -> None:
     controller = create_xray_gui(session.domain, session, show=False)
     release: Thread | None = None
     try:
-        controller.figure.canvas.callbacks.process(
-            "key_press_event", KeyEvent("key_press_event", controller.figure.canvas, "u")
-        )
+        controller.window.buttons["update"].click()
         handle = controller.active_job
         assert handle is not None
         assert evaluator.started.wait(5)

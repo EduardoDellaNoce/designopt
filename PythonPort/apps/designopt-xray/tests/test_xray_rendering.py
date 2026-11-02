@@ -20,7 +20,7 @@ from xray_domains import (
 from designopt.core import DesignEvaluation
 from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain
 from designopt.xray import XRayRenderPolicy, create_xray_gui
-from designopt.xray.gui import wrap_text_to_limit
+from designopt.xray.gui import _axis_label, wrap_text_to_limit
 
 
 def test_wrap_text_to_limit_preserves_word_boundaries() -> None:
@@ -82,7 +82,7 @@ def test_color_and_label_options_reach_rendered_artists() -> None:
         controller.close()
 
 
-def test_marker_size_keys_reach_the_bound_lines_and_sample_markers() -> None:
+def test_marker_size_keys_reach_the_box_outline_and_sample_markers() -> None:
     """MarkerSize 4 is a marker diameter in points.
 
     No inputs.
@@ -94,8 +94,8 @@ def test_marker_size_keys_reach_the_bound_lines_and_sample_markers() -> None:
 
     Notes
     -----
-    The bound lines keep the diameter 4. The sample scatter markers get the area 4**2 = 16,
-    because a scatter marker size is an area. The controller builds with both options.
+    The solid box outline keeps the diameter 4. The sample scatter markers get the area
+    4**2 = 16, because a scatter marker size is an area. The controller builds with both options.
 
     Regression: A marker diameter being passed as scatter area without squaring.
     """
@@ -104,9 +104,9 @@ def test_marker_size_keys_reach_the_bound_lines_and_sample_markers() -> None:
     controller = create_xray_gui(domain, show=False)
     try:
         axes = controller.axes[(0, 1)]
-        lines = axes.get_lines()
-        assert lines
-        assert all(line.get_markersize() == pytest.approx(4) for line in lines)
+        outlines = [line for line in axes.get_lines() if len(line.get_xdata()) == 5]
+        assert len(outlines) == 1
+        assert outlines[0].get_markersize() == pytest.approx(4)
         sizes = [item.get_sizes() for item in axes.collections if len(item.get_offsets())]
         assert sizes
         for size in sizes:
@@ -207,3 +207,28 @@ def test_render_plan_counts_the_red_green_blue_alpha_canvas_buffer() -> None:
         assert pixels.nbytes <= plan.raster_bytes
     finally:
         controller.close()
+
+
+def test_axis_label_renders_scripts_only_where_they_read_as_scripts() -> None:
+    """Short scripts render, and a separating underscore stays literal.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    TeX reads ``energy_balance`` as ``energy`` with the subscript ``b``, which is not what the name
+    means. The label keeps such a name literal.
+
+    Regression: a label that reads ``energy`` with a subscript ``b``.
+    """
+    assert _axis_label("d_{1c}", "m") == r"$\mathrm{d_{1c}}$ [m]"
+    assert _axis_label("F_1", "m/s^2") == r"$\mathrm{F_1}$ [$\mathrm{m/s^2}$]"
+    assert _axis_label("energy_balance", "") == "energy_balance"
+    assert _axis_label("a_", "") == "a_"
+    assert _axis_label("_b", "") == "_b"
+    assert _axis_label("a_b_c", "") == "a_b_c"

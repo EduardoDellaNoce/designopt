@@ -1,37 +1,54 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check X-Ray sliders, checkboxes, bound dragging, and programmatic record setters.
+"""Check X-Ray sliders, text fields, checkboxes, bound dragging, and programmatic record setters.
 
 Each control edits the domain records. A rejected edit must leave every record unchanged, and
-a control must edit only the record that it shows. Mouse gestures use canvas events at data
-coordinates, so the tests do not depend on pixel positions.
+a control must edit only the record that it shows. Input edits leave projections historical until
+Update Plot; display-only edits, such as a color or a save path, keep the current numeric evidence.
+Mouse gestures use canvas events at data coordinates, so the tests do not depend on pixel positions.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+from threading import Event, get_ident
 
 import numpy as np
 import pytest
-from matplotlib.backend_bases import MouseEvent
+from matplotlib.backend_bases import MouseEvent, ResizeEvent
 from matplotlib.patches import Rectangle
 from numpy.testing import assert_allclose
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
 from xray_domains import (
     RadialDeficits,
+    constant_measure_domain,
+    displayed_text,
     editing_controller,
+    finish_field_edit,
     metadata_variables,
     mixed_unit_domain,
     parameter_domain,
+    press_mouse_sequence,
     zero_measure_domain,
 )
 
-from designopt.sso.xray import QuantityOfInterest, XRayDomain, XRaySession
+from designopt.core import DesignEvaluation
+from designopt.sso.xray import (
+    DesignParameter,
+    DesignVariable,
+    QuantityOfInterest,
+    XRayDomain,
+    XRaySampleData,
+    XRaySession,
+)
 from designopt.xray import XRayRenderPolicy, create_xray_gui
+from designopt.xray._widgets import RangeSlider
 
 
-def test_controller_widgets_attach_to_its_owned_figure(tmp_path: Path) -> None:
-    """Bounds controls belong to the controller figure and show the current solution box.
+def test_sliders_show_the_current_solution_box(tmp_path: Path) -> None:
+    """Each slider shows the design space and the solution box of its variable.
 
     Parameters
     ----------
@@ -45,17 +62,17 @@ def test_controller_widgets_attach_to_its_owned_figure(tmp_path: Path) -> None:
 
     Notes
     -----
-    Each slider represents its domain variable's current solution interval. Figure ownership
-    keeps independent controllers from sharing controls.
+    Each slider represents its domain variable's current solution interval.
 
-    Regression: bounds controls attaching to another figure or showing stale box values.
+    Regression: bounds controls showing stale box values.
     """
     controller = editing_controller(tmp_path)
     try:
         assert (0, 1) in controller.axes
-        for slider, variable in zip(controller.sliders, controller.domain.variables, strict=True):
-            assert slider.ax.figure is controller.figure
-            assert_allclose(slider.val, [variable.box_lower, variable.box_upper], atol=1e-12)
+        sliders = controller.window.sliders
+        for slider, variable in zip(sliders, controller.domain.variables, strict=True):
+            assert slider.limits() == (variable.lower, variable.upper)
+            assert slider.values() == (variable.box_lower, variable.box_upper)
     finally:
         controller.close()
 
@@ -82,14 +99,14 @@ def test_slider_edit_requires_refresh_before_sample_selection(tmp_path: Path) ->
     """
     controller = editing_controller(tmp_path)
     try:
-        controller.sliders[0].set_val((3, 7))
+        controller.window.sliders[0].values_changed.emit(3.0, 7.0)
         assert_allclose(controller.domain.solution_box.as_array()[:, 0], [3, 7], atol=1e-12)
-        displayed = " ".join(artist.get_text() for artist in controller.figure.texts)
+        displayed = displayed_text(controller)
         assert "Inputs changed since the last plot update" in displayed
-        assert "Press Update plot to evaluate them" in displayed
+        assert "Press Update Plot to evaluate them" in displayed
         assert controller.select_nearest((0, 1), 0, 0) is None
         controller.refresh()
-        displayed = " ".join(artist.get_text() for artist in controller.figure.texts)
+        displayed = displayed_text(controller)
         assert "Inputs unchanged since the last plot update" in displayed
         selected = controller.select_nearest((0, 1), 0, 0)
         assert selected is not None
@@ -114,15 +131,15 @@ def test_discard_without_optimization_reports_a_warning_and_keeps_current_sample
         controller.discard_optimization()
         assert controller.runtime.projection_result is retained
         assert controller.ready
-        displayed = " ".join(artist.get_text() for artist in controller.figure.texts)
+        displayed = displayed_text(controller)
         assert "Warning: Nothing discarded" in displayed
         assert "Inputs unchanged since the last plot update" in displayed
     finally:
         controller.close()
 
 
-def test_rebuilt_controls_use_updated_design_space_and_qoi_state(tmp_path: Path) -> None:
-    """Rebuilt controls accept expanded bounds and update the active requirement.
+def test_controls_use_updated_design_space_and_qoi_state(tmp_path: Path) -> None:
+    """Controls accept expanded bounds and update the active requirement.
 
     Parameters
     ----------
@@ -139,7 +156,7 @@ def test_rebuilt_controls_use_updated_design_space_and_qoi_state(tmp_path: Path)
     Slider endpoints come from the current design space. Requirement checkboxes must remain
     bound to the current domain records.
 
-    Regression: rebuilt sliders retaining old ranges or checkboxes editing stale requirement state.
+    Regression: sliders retaining old ranges or checkboxes editing stale requirement state.
     """
 
     domain = XRayDomain(
@@ -158,13 +175,11 @@ def test_rebuilt_controls_use_updated_design_space_and_qoi_state(tmp_path: Path)
     try:
         first = domain.variables[0]
         controller.set_design_space(0, first.lower - 0.5, first.upper + 0.5)
-        slider = controller.sliders[0]
-        assert slider.valmin == pytest.approx(first.lower - 0.5)
-        assert slider.valmax == pytest.approx(first.upper + 0.5)
-        slider.set_val((first.box_lower, first.upper + 0.25))
+        slider = controller.window.sliders[0]
+        assert_allclose(slider.limits(), [first.lower - 0.5, first.upper + 0.5], atol=1e-12)
+        slider.values_changed.emit(first.box_lower, first.upper + 0.25)
         assert domain.variables[0].box_upper == pytest.approx(first.upper + 0.25)
-        assert controller.qoi_checkboxes is not None
-        controller.qoi_checkboxes.set_active(0)
+        controller.window.active_checkboxes[0].setChecked(False)
         assert not domain.quantities_of_interest[0].active
         controller.figure.canvas.draw()
     finally:
@@ -194,32 +209,53 @@ def test_controller_drag_events_update_only_the_selected_box_bound(tmp_path: Pat
     controller = editing_controller(tmp_path)
     domain, runtime = controller.domain, controller.runtime
     try:
-        axes = next(iter(controller.axes.values()))
         pair = next(iter(controller.axes))
-        canvas = controller.figure.canvas
-        far_x, far_y = axes.transData.transform((0.0, 0.0))
-        canvas.callbacks.process(
-            "button_press_event", MouseEvent("button_press_event", canvas, far_x, far_y, button=1)
-        )
-        assert runtime.selected_values is not None
         lower = domain.variables[pair[0]].box_lower
-        press_x, press_y = axes.transData.transform((lower, 0.0))
-        move_x, move_y = axes.transData.transform((lower + 0.25, 0.0))
-        canvas.callbacks.process(
-            "button_press_event",
-            MouseEvent("button_press_event", canvas, press_x, press_y, button=1),
+        press_mouse_sequence(controller, pair, [(lower, 0.0), (lower + 0.25, 0.0)])
+        # Matplotlib reports whole pixels, so the coordinate holds up to one pixel of rounding.
+        one_pixel = (
+            1.5 * np.ptp(controller.axes[pair].get_xlim()) / controller.axes[pair].bbox.width
         )
-        canvas.callbacks.process(
-            "motion_notify_event",
-            MouseEvent("motion_notify_event", canvas, move_x, move_y, button=1),
-        )
-        canvas.callbacks.process(
-            "button_release_event",
-            MouseEvent("button_release_event", canvas, move_x, move_y, button=1),
-        )
-        assert domain.variables[pair[0]].box_lower == pytest.approx(lower + 0.25)
+        moved = domain.variables[pair[0]].box_lower
+        assert moved == pytest.approx(lower + 0.25, abs=one_pixel)
         assert controller.active_job is None
         assert not runtime.is_current("projection")
+        assert float(controller.window.box_fields[pair[0]][0].text()) == moved
+    finally:
+        controller.close()
+
+
+def test_press_selects_only_on_the_values_tab_and_never_drags_there(tmp_path: Path) -> None:
+    """The Values from Plot tab turns every press into a selection, also on a bound line.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    One tab decides the meaning of a press, so a press near a bound cannot be read two ways.
+
+    Regression: a selection gesture moving a bound, or a drag gesture changing the selection.
+    """
+    controller = editing_controller(tmp_path)
+    domain, runtime = controller.domain, controller.runtime
+    try:
+        pair = next(iter(controller.axes))
+        lower = domain.variables[pair[0]].box_lower
+        press_mouse_sequence(controller, pair, [(0.0, 0.0)])
+        assert runtime.selected_values is None
+        controller.window.tabs.setCurrentWidget(controller.window.values_page)
+        press_mouse_sequence(controller, pair, [(lower, 0.0), (lower + 0.25, 0.0)])
+        assert runtime.selected_values is not None
+        assert controller.window.selected_fields[0].text() != "N/A"
+        assert domain.variables[pair[0]].box_lower == lower
     finally:
         controller.close()
 
@@ -278,28 +314,16 @@ def test_boundary_patches_honor_domain_patch_configuration(tmp_path: Path) -> No
         # A press just inside the wide (20%) patch, well beyond the old
         # hard-coded 1.5% tolerance, must still start a drag.
         span = domain.variables[pair[0]].upper - domain.variables[pair[0]].lower
-        canvas = controller.figure.canvas
-        press_x, press_y = axes.transData.transform((lower + 0.1 * span, 0.0))
-        move_x, move_y = axes.transData.transform((lower + 0.2 * span, 0.0))
-        canvas.callbacks.process(
-            "button_press_event",
-            MouseEvent("button_press_event", canvas, press_x, press_y, button=1),
-        )
-        canvas.callbacks.process(
-            "motion_notify_event",
-            MouseEvent("motion_notify_event", canvas, move_x, move_y, button=1),
-        )
-        canvas.callbacks.process(
-            "button_release_event",
-            MouseEvent("button_release_event", canvas, move_x, move_y, button=1),
+        press_mouse_sequence(
+            controller, pair, [(lower + 0.1 * span, 0.0), (lower + 0.2 * span, 0.0)]
         )
         assert domain.variables[pair[0]].box_lower == pytest.approx(lower + 0.2 * span)
     finally:
         controller.close()
 
 
-def test_cross_axes_motion_preserves_origin_interval() -> None:
-    """A y-coordinate in different units cannot edit an x boundary.
+def test_drag_over_another_projection_converts_with_the_axes_of_the_press() -> None:
+    """A pointer over another projection moves the bound to its limit, in its own units.
 
     No inputs.
 
@@ -310,8 +334,9 @@ def test_cross_axes_motion_preserves_origin_interval() -> None:
 
     Notes
     -----
-    The panels use different variable scales. A drag started on one axis cannot interpret
-    another panel's coordinates as its bound.
+    The panels use different variable scales. The second panel lies to the right of the first,
+    so the lower x bound stops at the upper x bound 0.5. A data coordinate of the second panel
+    would read about 150.
 
     Regression: cross-panel drag motion applying coordinates with unrelated physical units.
     """
@@ -327,7 +352,7 @@ def test_cross_axes_motion_preserves_origin_interval() -> None:
             x, y = axes.transData.transform(point)
             canvas.callbacks.process(name, MouseEvent(name, canvas, x, y, button=1))
         np.testing.assert_allclose(
-            controller.domain.solution_box.as_array()[:, 0], [-0.5, 0.5], atol=1e-12
+            controller.domain.solution_box.as_array()[:, 0], [0.5, 0.5], atol=1e-12
         )
     finally:
         controller.close()
@@ -358,16 +383,7 @@ def test_render_failure_preserves_valid_drag_controls_and_recovers() -> None:
         controller.domain.configure({"plot_options_valid": {}})
         controller.refresh()
         assert controller.ready
-        axes = controller.axes[(0, 1)]
-        canvas = controller.figure.canvas
-        canvas.draw()
-        for name, point in (
-            ("button_press_event", (-0.5, 150)),
-            ("motion_notify_event", (-0.4, 150)),
-            ("button_release_event", (-0.4, 150)),
-        ):
-            x, y = axes.transData.transform(point)
-            canvas.callbacks.process(name, MouseEvent(name, canvas, x, y, button=1))
+        press_mouse_sequence(controller, (0, 1), [(-0.5, 150), (-0.4, 150)])
         np.testing.assert_allclose(
             controller.domain.solution_box.as_array()[:, 0], [-0.4, 0.5], atol=1e-12
         )
@@ -395,8 +411,7 @@ def test_setter_then_other_checkbox_preserves_both_model_edits() -> None:
     controller = create_xray_gui(mixed_unit_domain(), show=False)
     try:
         controller.set_qoi_active(0, False)
-        assert controller.qoi_checkboxes is not None
-        controller.qoi_checkboxes.set_active(1)
+        controller.window.active_checkboxes[1].setChecked(False)
         assert [item.active for item in controller.domain.quantities_of_interest] == [
             False,
             False,
@@ -455,8 +470,7 @@ def test_duplicate_qoi_labels_toggle_the_clicked_requirement() -> None:
     controller = create_xray_gui(domain, show=False)
     try:
         retained = controller.runtime.projection_result
-        assert controller.qoi_checkboxes is not None
-        controller.qoi_checkboxes.set_active(1)
+        controller.window.active_checkboxes[1].setChecked(False)
         assert [item.active for item in domain.quantities_of_interest] == [True, False]
         assert controller.active_job is None
         assert controller.runtime.projection_result is retained
@@ -596,5 +610,562 @@ def test_public_record_setters_reject_invalid_indices_without_changing_state(
         assert controller.domain.quantities_of_interest[0].active
         assert controller.domain.revision == revision
         assert controller.ready
+    finally:
+        controller.close()
+
+
+def test_range_slider_handles_stop_at_each_other_and_at_the_limits() -> None:
+    """A pointer gesture moves the nearer handle and keeps the interval ordered.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The widget reports each new interval, and it keeps the lower value at or below the upper value.
+
+    Regression: a handle crossing the other handle, leaving the track, or staying silent.
+    """
+    slider = RangeSlider(0.0, 10.0, 4.0, 6.0)
+    slider.resize(244, 50)
+    reported: list[tuple[float, float]] = []
+    slider.values_changed.connect(lambda lower, upper: reported.append((lower, upper)))
+    y = 12
+    left = 22
+    track = 200
+    QTest.mousePress(slider, Qt.MouseButton.LeftButton, pos=QPoint(left + int(0.3 * track), y))
+    QTest.mouseMove(slider, QPoint(left + int(0.9 * track), y))
+    QTest.mouseRelease(slider, Qt.MouseButton.LeftButton, pos=QPoint(left + track, y))
+    assert_allclose(slider.values(), [6.0, 6.0], atol=1e-12)
+    assert reported[-1] == slider.values()
+    QTest.mousePress(slider, Qt.MouseButton.LeftButton, pos=QPoint(left + track, y))
+    QTest.mouseMove(slider, QPoint(left + 5 * track, y))
+    QTest.mouseRelease(slider, Qt.MouseButton.LeftButton, pos=QPoint(left + 5 * track, y))
+    assert_allclose(slider.values(), [6.0, 10.0], atol=1e-12)
+    slider.deleteLater()
+
+
+def test_box_field_moves_a_bound_and_clips_it_with_a_warning(tmp_path: Path) -> None:
+    """A typed box bound applies at once, and a value outside its interval moves to the end.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The upper bound is the end of the allowed interval of the lower bound. The status warns,
+    because the box then differs from the typed value.
+
+    Regression: an out-of-range box bound being rejected silently or stored unclipped.
+    """
+    controller = editing_controller(tmp_path)
+    domain = controller.domain
+    try:
+        window = controller.window
+        upper = domain.variables[0].box_upper
+        finish_field_edit(window.box_fields[0][0], str(upper - 0.5))
+        assert domain.variables[0].box_lower == pytest.approx(upper - 0.5)
+        assert window.sliders[0].values()[0] == pytest.approx(upper - 0.5)
+        finish_field_edit(window.box_fields[0][0], str(upper + 100.0))
+        assert domain.variables[0].box_lower == pytest.approx(upper)
+        assert float(window.box_fields[0][0].text()) == pytest.approx(upper)
+        assert "Warning: Input adjusted" in displayed_text(controller)
+    finally:
+        controller.close()
+
+
+def test_space_field_moves_a_box_bound_that_the_new_space_excludes() -> None:
+    """A narrowed design space keeps the solution box inside it, as one validated edit.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The box [-0.5, 0.5] lies in the space [-1, 1]. The new upper space bound 0 cuts the box. A
+    crossing value keeps the accepted bound.
+
+    Regression: a space edit leaving the box outside the space, or a crossing bound being stored.
+    """
+    controller = create_xray_gui(mixed_unit_domain(), show=False)
+    try:
+        window = controller.window
+        finish_field_edit(window.space_fields[0][1], "0")
+        variable = controller.domain.variables[0]
+        assert (variable.upper, variable.box_lower, variable.box_upper) == (0.0, -0.5, 0.0)
+        assert window.sliders[0].limits() == (-1.0, 0.0)
+        finish_field_edit(window.space_fields[0][1], "-5")
+        assert controller.domain.variables[0].upper == 0.0
+        assert window.space_fields[0][1].text() == "0"
+        assert "Error: Invalid Input" in displayed_text(controller)
+    finally:
+        controller.close()
+
+
+def test_rejected_text_restores_the_accepted_value_and_equal_text_changes_nothing() -> None:
+    """Invalid text returns to the accepted value, and an unchanged field keeps samples current.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Qt reports a finished edit also when the field only loses the focus. Such a report must not
+    change the domain revision, because a changed revision marks the samples as historical.
+
+    Regression: invalid field text staying visible, or a focus change invalidating the samples.
+    """
+    controller = create_xray_gui(mixed_unit_domain(), show=False)
+    try:
+        window = controller.window
+        field = window.box_fields[0][1]
+        finish_field_edit(field, "not a number")
+        assert field.text() == "0.5"
+        assert isinstance(controller.last_error, ValueError)
+        finish_field_edit(field, "nan")
+        assert field.text() == "0.5"
+        finish_field_edit(field, "0.5")
+        finish_field_edit(window.space_fields[0][0], "-1")
+        finish_field_edit(window.limit_fields[0][1], "1")
+        window.active_checkboxes[0].setChecked(True)
+        assert controller.ready
+    finally:
+        controller.close()
+
+
+class _NormalizedDeficits:
+    """Return zero normalized deficits, so the evaluator itself defines acceptance."""
+
+    def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+        """Return one satisfied deficit per design and zero physical feasibility deficit columns.
+
+        Parameters
+        ----------
+        samples : np.ndarray
+            Finite real design matrix with one sample per row and the enclosing controlled
+            domain's coordinate width.
+
+        Returns
+        -------
+        DesignEvaluation
+            One zero performance column and a zero-column physical feasibility deficit array.
+
+        Notes
+        -----
+        Zero lies on the inclusive acceptance boundary, and raw quantity limits cannot
+        redefine this normalized evaluator.
+        """
+        return DesignEvaluation(np.zeros((len(samples), 1)), np.empty((len(samples), 0)))
+
+
+def test_normalized_evaluator_disables_limit_fields_and_keeps_color_edits() -> None:
+    """Normalized deficits define acceptance; display colors remain independent.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The evaluator already defines normalized acceptance. Colors affect display only, so the
+    current samples stay current after a color edit.
+
+    Regression: normalized windows offering measure limits or rejecting color edits.
+    """
+    domain = XRayDomain(
+        _NormalizedDeficits(),
+        (DesignVariable("x", 0, 1, 0.2, 0.8), DesignVariable("y", 0, 1, 0.2, 0.8)),
+        (QuantityOfInterest("q", upper=0.5),),
+        number_samples_per_plot=2,
+    )
+    controller = create_xray_gui(domain, show=False)
+    try:
+        window = controller.window
+        assert not window.limit_fields[0][0].isEnabled()
+        assert not window.limit_fields[0][1].isEnabled()
+        window.color_edited.emit(0, (0.0, 1.0, 0.0))
+        assert controller.last_error is None
+        assert_allclose(domain.quantities_of_interest[0].violation_color, [0, 1, 0], atol=1e-12)
+        assert window.color_swatches[0].color() == (0.0, 1.0, 0.0)
+        assert controller.ready
+    finally:
+        controller.close()
+
+
+def test_sample_count_edit_waits_for_update_before_worker_evaluation() -> None:
+    """A count edit changes inputs without evaluation; Update Plot starts cancellable worker work.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The blocking callback identifies the worker thread only after Update Plot.
+
+    Regression: a field edit evaluating before Update Plot, or that update disabling cancellation.
+    """
+    started, release, block = Event(), Event(), Event()
+    threads = []
+    domain = constant_measure_domain()
+
+    def mapping(samples: np.ndarray) -> np.ndarray:
+        """Expose controlled execution while supplying a known valid measure.
+
+        Parameters
+        ----------
+        samples : np.ndarray
+            Finite real design matrix with one sample per row and the enclosing controlled
+            domain's coordinate width.
+
+        Returns
+        -------
+        np.ndarray
+            One constant raw-measure column for each input row.
+
+        Notes
+        -----
+        Captured events permit the owner thread to cancel while the callback waits up to
+        five seconds for release.
+        """
+        if block.is_set():
+            threads.append(get_ident())
+            started.set()
+            if not release.wait(5):
+                raise RuntimeError("test evaluator was not released")
+        return np.full((len(samples), 1), 0.25)
+
+    domain.evaluator = mapping
+    controller = create_xray_gui(domain, show=False)
+    try:
+        block.set()
+        window = controller.window
+        assert window.samples_field is not None
+        finish_field_edit(window.samples_field, "3")
+        assert not started.is_set()
+        assert controller.active_job is None
+        assert not controller.runtime.is_current("projection")
+        assert domain.number_samples_per_plot == 3
+        window.buttons["update"].click()
+        assert started.wait(5)
+        assert threads and all(identifier != get_ident() for identifier in threads)
+        assert controller.active_job is not None
+        assert window.buttons["cancel"].isEnabled()
+        assert not window.buttons["update"].isEnabled()
+        assert not window.tabs.isEnabled()
+        assert controller.cancel_background_job()
+    finally:
+        release.set()
+        controller.close()
+
+
+def test_save_path_edit_preserves_current_evidence_without_model_work(tmp_path: Path) -> None:
+    """Changing only the save path neither submits a job nor invalidates projections.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The path changes where evidence is saved. It changes no sampled design, parameter, or
+    requirement input.
+
+    Regression: save-path edits triggering evaluations or invalidating current projections.
+    """
+    calls = []
+    domain = constant_measure_domain()
+
+    def mapping(samples: np.ndarray) -> np.ndarray:
+        """Record a model invocation without depending on internal call counts.
+
+        Parameters
+        ----------
+        samples : np.ndarray
+            Finite real design matrix with one sample per row and the enclosing controlled
+            domain's coordinate width.
+
+        Returns
+        -------
+        np.ndarray
+            One raw-measure column equal to 0.25, with one row per sample.
+
+        Notes
+        -----
+        The call list detects any evaluation caused by a save-path edit without depending on
+        startup call counts.
+        """
+        calls.append(True)
+        return np.full((len(samples), 1), 0.25)
+
+    domain.evaluator = mapping
+    controller = create_xray_gui(domain, show=False)
+    try:
+        calls.clear()
+        finish_field_edit(controller.window.save_path_field, str(tmp_path))
+        assert not calls
+        assert controller.active_job is None
+        assert controller.ready
+        assert controller.runtime.save_directory == tmp_path
+    finally:
+        controller.close()
+
+
+def test_close_releases_the_window_and_keeps_engine_evidence() -> None:
+    """Closing the controller releases its window while the session keeps its evidence.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The controller owns the window. The engine session owns retained projection evidence
+    independently of the window lifecycle.
+
+    Regression: closing retaining controls or destroying reusable engine evidence.
+    """
+    controller = create_xray_gui(constant_measure_domain(), show=False)
+    try:
+        assert controller.runtime.session_record()["projection_status"] == "current"
+    finally:
+        controller.close()
+    assert not controller.axes
+    assert controller.legend_axes is None
+    with pytest.raises(RuntimeError, match="window"):
+        _ = controller.window
+    assert controller.runtime.projections
+
+
+def test_resized_canvas_is_not_ready_until_a_draw_finishes() -> None:
+    """A canvas resize suspends readiness, and a finished draw restores it.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Qt redraws after a resize at the next idle event, and Matplotlib only prints an error of that
+    draw. A failed draw must therefore leave ``ready`` False.
+
+    Regression: a failed resize draw leaving a figure reported as ready.
+    """
+    controller = create_xray_gui(mixed_unit_domain(), show=False)
+    try:
+        canvas = controller.figure.canvas
+        canvas.callbacks.process("resize_event", ResizeEvent("resize_event", canvas))
+        assert not controller.ready
+        canvas.draw()
+        assert controller.ready
+    finally:
+        controller.close()
+
+
+def test_evaluator_change_updates_the_meaning_of_limit_fields() -> None:
+    """A direct evaluator change disables limit fields that can no longer change results.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    An evaluator with an ``evaluate`` method computes deficits from its own limits, so a limit
+    field that stays enabled would accept a value without an effect.
+
+    Regression: equal record counts preserving controls with obsolete meanings.
+    """
+    domain = zero_measure_domain()
+    controller = create_xray_gui(domain, show=False)
+    try:
+        assert controller.window.limit_fields[0][1].isEnabled()
+        domain.evaluator = _NormalizedDeficits()
+        controller.refresh(evaluate=False)
+        assert not controller.window.limit_fields[0][1].isEnabled()
+        before = domain.quantities_of_interest[0].upper
+        controller.window.limit_edited.emit(0, 1, "123")
+        assert domain.quantities_of_interest[0].upper == before
+        assert "Error: Invalid Input" in displayed_text(controller)
+    finally:
+        controller.close()
+
+
+def test_unchanged_edit_keeps_tabs_and_selected_values_with_hidden_parameters() -> None:
+    """Parameters without a field do not rebuild the tabs at each edit.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A model object with an ``evaluate`` method receives no parameter vector, so its window shows
+    no parameter field although the domain holds a parameter.
+
+    Regression: an unchanged field edit replacing the selected values with ``N/A``.
+    """
+    domain = XRayDomain(
+        _NormalizedDeficits(),
+        (DesignVariable("x", 0, 1, 0.2, 0.8), DesignVariable("y", 0, 1, 0.2, 0.8)),
+        (QuantityOfInterest("q", upper=0.5),),
+        (DesignParameter("p", 0.25),),
+        number_samples_per_plot=2,
+    )
+    controller = create_xray_gui(domain, show=False)
+    try:
+        window = controller.window
+        field = window.box_fields[0][0]
+        assert controller.select_nearest((0, 1), 0.5, 0.5) is not None
+        shown = window.selected_fields[0].text()
+        assert shown != "N/A"
+        finish_field_edit(field, field.text())
+        assert window.box_fields[0][0] is field
+        assert window.selected_fields[0].text() == shown
+        assert controller.ready
+    finally:
+        controller.close()
+
+
+def test_drag_against_the_design_space_edge_keeps_samples_current() -> None:
+    """A bound that cannot move further changes nothing, so the samples stay current.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The lower x bound starts at the lower design-space bound. A drag outward clamps to the same
+    value, so the domain revision must stay.
+
+    Regression: a clamped drag making unchanged evidence historical.
+    """
+    domain = mixed_unit_domain()
+    domain.set_solution_box(domain.design_space)
+    controller = create_xray_gui(domain, show=False)
+    try:
+        revision = domain.revision
+        press_mouse_sequence(controller, (0, 1), [(-1.0, 150), (-1.0, 150)])
+        assert domain.revision == revision
+        assert controller.ready
+    finally:
+        controller.close()
+
+
+def test_rejected_source_mode_leaves_the_color_unchanged() -> None:
+    """A window that rejects a changed source mode does not store a new color.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A window keeps the source mode that it opened with, so it rejects every later edit.
+
+    Regression: a color edit changing the domain and then reporting a rejection.
+    """
+    domain = zero_measure_domain()
+    controller = create_xray_gui(domain, show=False)
+    try:
+        before = domain.quantities_of_interest[0].violation_color
+        controller.domain.configure(
+            evaluator=None,
+            sample_data=XRaySampleData(
+                np.array([[0.5, 0.5]]),
+                np.array([[0.0]]),
+                variable_names=tuple(item.name for item in domain.variables),
+                quantity_names=tuple(item.name for item in domain.quantities_of_interest),
+            ),
+        )
+        controller.window.color_edited.emit(0, (0.0, 1.0, 0.0))
+        assert domain.quantities_of_interest[0].violation_color == before
+        assert isinstance(controller.last_error, ValueError)
+    finally:
+        controller.close()
+
+
+def test_record_change_rebuilds_tabs_without_old_selected_values() -> None:
+    """A changed QoI list rebuilds its controls and shows no value of the old records.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Selected values have positions, so a value of a removed record would otherwise appear under
+    the label of the next record. Separate groups in the tab signature detect a QoI that replaces
+    a parameter with the same display text.
+
+    Regression: a selected value under the wrong label, or missing controls for a new QoI.
+    """
+    domain = parameter_domain()
+    controller = create_xray_gui(domain, show=False)
+    try:
+        assert controller.select_nearest((0, 1), 0.25, 0.25) is not None
+        assert controller.window.selected_fields[0].text() != "N/A"
+        domain.set_system_parameters(())
+        domain.evaluator = constant_measure_domain().evaluator
+        domain.set_quantities_of_interest(
+            (*domain.quantities_of_interest, QuantityOfInterest("p", upper=1))
+        )
+        controller.refresh(evaluate=False)
+        window = controller.window
+        assert len(window.limit_fields) == 2
+        assert {field.text() for field in window.selected_fields} == {"N/A"}
     finally:
         controller.close()

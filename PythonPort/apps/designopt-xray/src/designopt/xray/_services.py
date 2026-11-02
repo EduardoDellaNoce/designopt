@@ -3,7 +3,7 @@
 
 """Validate record indices, export filenames, and evaluator imports for the X-Ray application.
 
-These services operate without Matplotlib widgets. Filename filtering keeps a variable name within
+These services operate without Qt widgets. Filename filtering keeps a variable name within
 one path component.
 """
 

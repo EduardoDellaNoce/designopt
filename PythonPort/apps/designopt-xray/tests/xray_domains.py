@@ -11,9 +11,12 @@ deficits instead.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
+from matplotlib.backend_bases import MouseEvent
+from PySide6.QtWidgets import QLineEdit
 
 from designopt.core import DesignEvaluation
 from designopt.core.geometry import Box
@@ -339,4 +342,84 @@ def mixed_unit_domain() -> XRayDomain:
         (QuantityOfInterest("q0", upper=1), QuantityOfInterest("q1", upper=1)),
         desired_pairs=((0, 1), (1, 2)),
         number_samples_per_plot=2,
+    )
+
+
+def displayed_text(controller: XRayController) -> str:
+    """Return the text of the status field, the input-change notice, and the data-points label.
+
+    Parameters
+    ----------
+    controller : XRayController
+        Open controller whose window shows the text.
+
+    Returns
+    -------
+    str
+        The shown texts joined with spaces.
+
+    Notes
+    -----
+    The helper reads what the user reads, so the tests do not depend on the widget layout.
+    """
+    window = controller.window
+    texts = [window.status_field.toPlainText(), window.freshness_label.text()]
+    if window.data_points_label is not None:
+        texts.append(window.data_points_label.text())
+    return " ".join(texts)
+
+
+def finish_field_edit(field: QLineEdit, text: str) -> None:
+    """Type text into a field and finish the edit, as Enter or a focus change does.
+
+    Parameters
+    ----------
+    field : QLineEdit
+        Field that the test edits.
+    text : str
+        Text that the user types.
+
+    Returns
+    -------
+    None
+        No value is returned. The observers of the field run before the function returns.
+    """
+    field.setText(text)
+    field.editingFinished.emit()
+
+
+def press_mouse_sequence(
+    controller: XRayController,
+    pair: tuple[int, int],
+    points: Sequence[tuple[float, float]],
+) -> None:
+    """Press at the first data point of one projection, move through the others, and release.
+
+    Parameters
+    ----------
+    controller : XRayController
+        Open controller whose canvas receives the events.
+    pair : tuple[int, int]
+        Design-variable pair of the projection whose data coordinates the points use.
+    points : Sequence[tuple[float, float]]
+        At least one data coordinate.
+
+    Returns
+    -------
+    None
+        No value is returned. The controller callbacks run before the function returns.
+
+    Notes
+    -----
+    Data coordinates define the gesture, so the expected motion is independent of pixel resolution.
+    """
+    canvas = controller.figure.canvas
+    axes = controller.axes[pair]
+    pixels = [axes.transData.transform(point) for point in points]
+    names = ["button_press_event", *["motion_notify_event"] * (len(points) - 1)]
+    for name, (x, y) in zip(names, pixels, strict=True):
+        canvas.callbacks.process(name, MouseEvent(name, canvas, x, y, button=1))
+    x, y = pixels[-1]
+    canvas.callbacks.process(
+        "button_release_event", MouseEvent("button_release_event", canvas, x, y, button=1)
     )

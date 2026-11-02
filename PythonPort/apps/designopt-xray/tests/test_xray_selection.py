@@ -11,13 +11,13 @@ suppressed while the displayed samples are stale or being replaced.
 
 from __future__ import annotations
 
-import re
 from dataclasses import replace
 from threading import Event
 
 import numpy as np
 import pytest
-from matplotlib.backend_bases import KeyEvent, MouseEvent
+from matplotlib.backend_bases import MouseEvent
+from PySide6.QtWidgets import QLabel
 from xray_domains import (
     mixed_unit_domain,
     parameter_domain,
@@ -73,16 +73,16 @@ def test_selection_separates_model_response_from_physical_feasibility(
     controller = create_xray_gui(domain, show=False, render_policy=XRayRenderPolicy(render_dpi=40))
     try:
         assert controller.select_nearest((1, 2), 12.5, 125) is not None
-        displayed = " ".join(artist.get_text() for artist in controller.figure.texts)
-        expected_response = "rejected" if rejected else "available"
-        assert f"Model response: {expected_response}" in displayed
-        assert f"Physical feasibility: {expected_physical}" in displayed
+        window = controller.window
+        assert window.response_label == "Model response:"
+        assert window.response_field.text() == ("rejected" if rejected else "available")
+        assert window.feasibility_field.text() == expected_physical
         controller.refresh()
         assert controller.runtime.selected_values is None
         assert not controller.runtime.selected_quantities
-        displayed = " ".join(artist.get_text() for artist in controller.figure.texts)
-        assert "Model response:" not in displayed
-        assert "Physical feasibility:" not in displayed
+        assert window.response_field.text() == "unavailable"
+        assert window.feasibility_field.text() == "unavailable"
+        assert {field.text() for field in window.selected_fields} == {"N/A"}
     finally:
         controller.close()
 
@@ -213,37 +213,8 @@ def _selection_domain(*, normalized: bool = False) -> XRayDomain:
     )
 
 
-def _displayed_selection_value(text: str, name: str) -> float:
-    """Read the numerical value associated with a named field in rendered selection text.
-
-    Parameters
-    ----------
-    text : str
-        Rendered selection status containing the requested named numeric field.
-    name : str
-        Displayed field label whose numeric value is required, such as Chord or Mass.
-
-    Returns
-    -------
-    float
-        The parsed finite-format decimal or scientific-notation value for name.
-
-    Notes
-    -----
-    Allow ordinary or scientific notation and optional unit metadata between the label and
-    value. Tests compare numerical meaning without requiring one complete display-format
-    string.
-
-    The regular expression allows intervening unit metadata and rejects an absent field with
-    an assertion.
-    """
-    match = re.search(rf"\b{re.escape(name)}\b[^=]*=\s*([-+0-9.eE]+)", text)
-    assert match is not None, f"missing displayed selection value for {name}"
-    return float(match.group(1))
-
-
-def test_later_projection_selection_shows_clicked_coordinates_and_named_raw_units() -> None:
-    """A click on dimensions (1, 2) shows their coordinates and physical quantity units.
+def test_later_projection_selection_shows_full_design_and_raw_quantities() -> None:
+    """A click on dimensions (1, 2) fills each field with its own coordinate and raw quantity.
 
     No inputs.
 
@@ -255,10 +226,9 @@ def test_later_projection_selection_shows_clicked_coordinates_and_named_raw_unit
     Notes
     -----
     The nearest literal row is [0.25, 12.5, 125]. Its three raw quantities are [2, 25, 25].
-    The status shows two coordinates and two quantities, while the session retains all
-    columns.
+    The fields follow the order of the design variables, not the order of the clicked pair.
 
-    Regression: selection displaying the wrong projection coordinates or raw units.
+    Regression: selection displaying the wrong projection coordinates or raw quantities.
     """
     controller = create_xray_gui(
         _selection_domain(), show=False, render_policy=XRayRenderPolicy(render_dpi=40)
@@ -266,23 +236,8 @@ def test_later_projection_selection_shows_clicked_coordinates_and_named_raw_unit
     try:
         selected = controller.select_nearest((1, 2), 12.5, 125)
         assert selected is not None
-        displayed = " ".join(artist.get_text() for artist in controller.figure.texts)
-        assert displayed.index("Chord") < displayed.index("Height") < displayed.index("Mass")
-        assert "Width" not in displayed
-        assert "Reserve" not in displayed
-        assert "cm" in displayed and "mm" in displayed
-        assert "kg" in displayed and "K" in displayed
-        np.testing.assert_allclose(
-            [_displayed_selection_value(displayed, name) for name in ("Chord", "Height")],
-            [12.5, 125],
-            atol=1e-12,
-        )
-        np.testing.assert_allclose(
-            [_displayed_selection_value(displayed, name) for name in ("Mass", "Temperature")],
-            [2, 25],
-            atol=1e-12,
-        )
-        assert re.search(r"\b1\s+quantit", displayed)
+        shown = [float(field.text()) for field in controller.window.selected_fields]
+        np.testing.assert_allclose(shown, [0.25, 12.5, 125, 2, 25, 25], atol=1e-12)
         np.testing.assert_allclose(selected, [0.25, 12.5, 125], atol=1e-12)
         np.testing.assert_allclose(
             controller.runtime.selected_quantities["performance_measure"], [2, 25, 25], atol=1e-12
@@ -305,7 +260,7 @@ def test_normalized_selection_shows_dimensionless_deficits_and_retains_all_colum
     -----
     Each first-candidate coordinate lies one-quarter interval below the midpoint boundary.
     Dividing by the half interval width gives deficits -0.5. There is no raw measure
-    metadata, so the status must identify the dimensionless convention.
+    metadata, so each quantity field must identify the dimensionless convention.
 
     Regression: normalized deficits being labeled with physical units or losing retained columns.
     """
@@ -317,16 +272,11 @@ def test_normalized_selection_shows_dimensionless_deficits_and_retains_all_colum
     try:
         selected = controller.select_nearest((1, 2), 12.5, 125)
         assert selected is not None
-        displayed = " ".join(artist.get_text() for artist in controller.figure.texts)
-        assert "dimensionless" in displayed and "deficit" in displayed
-        assert "kg" not in displayed and "K" not in displayed
-        assert "Mass" in displayed and "Temperature" in displayed
-        np.testing.assert_allclose(
-            [_displayed_selection_value(displayed, name) for name in ("Mass", "Temperature")],
-            [-0.5, -0.5],
-            atol=1e-12,
-        )
-        assert re.search(r"\b1\s+quantit", displayed)
+        fields = controller.window.selected_fields
+        assert [field.text() for field in fields[3:]] == ["Deficit (dimensionless): -0.5"] * 3
+        labels = [label.text() for label in controller.window.values_page.findChildren(QLabel)]
+        assert any(label.startswith("Mass") for label in labels)
+        assert not any("kg" in label or "[K]" in label for label in labels)
         assert controller.runtime.selected_quantities["performance_measure"] is None
         np.testing.assert_allclose(
             controller.runtime.selected_quantities["performance_deficit"],
@@ -477,6 +427,7 @@ def test_canvas_selection_rejects_stale_samples_and_refresh_clears_previous_quan
     observed: list[np.ndarray] = []
     controller.selection_callbacks.append(observed.append)
     try:
+        controller.window.tabs.setCurrentWidget(controller.window.values_page)
         controller.figure.canvas.draw()
         x, y = controller.axes[(0, 1)].transData.transform((0.25, 0.25))
         event = MouseEvent("button_press_event", controller.figure.canvas, x, y, button=1)
@@ -560,8 +511,7 @@ def test_public_selection_is_suppressed_while_update_job_is_active() -> None:
         assert controller.select_nearest((0, 1), 0.25, 0.25) is not None
         observed.clear()
         blocked = True
-        event = KeyEvent("key_press_event", controller.figure.canvas, key="u")
-        controller.figure.canvas.callbacks.process("key_press_event", event)
+        controller.window.buttons["update"].click()
         assert started.wait(5)
         handle = controller.active_job
         assert handle is not None
