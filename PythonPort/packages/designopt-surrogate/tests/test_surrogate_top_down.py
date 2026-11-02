@@ -402,7 +402,7 @@ def test_top_down_matches_individual_limit_and_supplemental_exploration_cadence(
         (CandidateMode.EXPLORATION, 0.2, None),
     } <= requested_regions
     # Round 2 finds only known designs; it keeps its record and the run continues.
-    assert result.stop_reason == "iterations_completed"
+    assert result.stop_reason == "iterations-completed"
 
 
 def test_top_down_skips_rounds_without_a_scheduled_request() -> None:
@@ -455,7 +455,7 @@ def test_top_down_skips_rounds_without_a_scheduled_request() -> None:
         snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.CHECKPOINTS, cadence=10),
     )
     assert [record.iteration for record in result.iterations] == [3, 6]
-    assert result.stop_reason == "iterations_completed"
+    assert result.stop_reason == "iterations-completed"
     assert result.completed_rounds == 2
     assert result.evaluated_rows == 5
     assert result.final_checkpoint is not None
@@ -573,7 +573,7 @@ def test_top_down_reports_the_progress_of_each_requesting_round() -> None:
         "No candidate request scheduled. Skipping iteration 1.",
         "Starting iteration 2...",
         "Done with iteration 2!",
-        "Completed 1 rounds; iterations_completed",
+        "Completed 1 rounds; iterations-completed",
     ]
 
 
@@ -1536,7 +1536,7 @@ def test_point_prediction_route_with_its_default_model_fits_the_limit_contour() 
     )
     angles = np.linspace(0.0, 2.0 * np.pi, 16, endpoint=False)
     circle = np.sqrt(0.5) * np.column_stack((np.cos(angles), np.sin(angles)))
-    assert result.stop_reason == "iterations_completed"
+    assert result.stop_reason == "iterations-completed"
     assert_allclose(result.model.predict(circle).mean, 0.5, atol=0.05)
 
 

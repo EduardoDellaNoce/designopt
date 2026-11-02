@@ -4,10 +4,14 @@
 """Minimize a bounded scalar objective with population difference directions.
 
 The solver fills the initial population, generates one trial design per population row, and keeps
-strict scalar improvements. It returns the best design, initial and final populations, status,
+strict improvements. It returns the best design, initial and final populations, status,
 counts, and retained generations. The default convergence test compares the largest and smallest
 current population objectives; the population has at least four members, so this range is
-meaningful.
+meaningful. A population with an infeasible member does not converge. A fixed box stops after the
+initial evaluation, with success and zero generations.
+
+Selection compares designs by the default ``constraint_selection="feasible-first"`` rule of
+:mod:`designopt.point.methods.population`, or by the scalar merit under ``"scalar-merit"``.
 
 Each generation applies the canonical DE/rand/1/bin scheme of Storn and Price to every population
 row i, called the target row x_i:
@@ -17,27 +21,31 @@ row i, called the target row x_i:
    donor onto the design domain: it clips each coordinate that leaves the box to its nearest
    bound, and rounds each integer coordinate to an integer inside its bounds.
 2. Binomial recombination: the solver builds the trial vector u_i coordinate by coordinate. It
-   takes u_ij = v_ij when a uniform draw is at most the crossover constant CR, or when j is the
-   one forced coordinate j_rand drawn for row i. Otherwise it keeps u_ij = x_ij.
+   takes u_ij = v_ij when a uniform draw in [0, 1) is below the crossover constant CR, or when j
+   is the one forced coordinate j_rand drawn for row i. Otherwise it keeps u_ij = x_ij.
 3. Evaluation: the solver evaluates each trial that differs from its target. A trial equal to
    its target reuses the known target value.
-4. Selection: the solver replaces the target only when its trial objective is strictly smaller.
+4. Selection: the solver replaces the target only when its trial ranks strictly before it. A
+   feasible trial ranks before an infeasible target. Feasible pairs compare the objective.
+   Infeasible pairs compare the largest constraint excess, then the objective.
 
 Theory. The difference x_r2 - x_r3 scales with the population spread, so the step size adapts as
 the population contracts. Excluding the target row from r1, r2, r3 keeps every donor independent
 of its own target, as the canonical scheme requires.
 
 Binomial crossover mixes target and donor per coordinate. The forced coordinate j_rand guarantees
-that every trial takes at least one coordinate from its donor, so CR=0 still varies one
-coordinate per row and CR=1 copies the whole donor.
+that every trial takes at least one coordinate from its donor. The strict test draw < CR makes
+each coordinate come from the donor with probability exactly CR, so CR=0 varies only the forced
+coordinate and CR=1 copies the whole donor.
 
 Per-coordinate clipping is the Euclidean projection onto the box: a row on one bound keeps moving
 in its other coordinates. Rounding is the Euclidean projection onto the integers inside the
 bounds. The donor is projected before crossover and every target already lies in the domain, so
 every trial lies in the domain. A trial can still equal its target, for example when clipping
 returns a donor coordinate to the bound that the target already holds. Reusing the known value
-then saves a callback row and changes no deterministic result. Strict improvement makes each row
-objective nonincreasing. Population differences do not prove a global minimum.
+then saves a callback row and changes no deterministic result. Strict improvement makes the rank
+of each row nonincreasing, and among feasible rows its objective nonincreasing. Population
+differences do not prove a global minimum.
 
 Each retained DifferentialEvolutionIteration stores the source population, donor indices and
 vectors, the coordinate recombination mask with its forced coordinates, trial vectors, and the
@@ -81,10 +89,14 @@ from designopt.point.evaluation import ObjectiveEvaluator
 from designopt.point.methods.population import (
     PopulationConvergence,
     PopulationSampler,
+    _best_index,
     _denied_initial_population_result,
+    _fixed_domain_status,
     _initialize_population,
     _population_has_converged,
     _population_result,
+    _ranks_before,
+    _selection_excess,
 )
 from designopt.point.options import PopulationOptions
 from designopt.point.problem import OptimizationProblem, _normalize_real_fields
@@ -115,7 +127,7 @@ class DifferentialEvolutionOptions(PopulationOptions):
         Crossover constant CR in [0, 1], default 0.5: the probability that one trial coordinate
         comes from the donor vector. The forced coordinate j_rand comes from the donor in every
         case, so CR=0 takes exactly one coordinate from the donor and CR=1 copies the whole
-        donor. A trial replaces its target only after strict scalar improvement.
+        donor. A trial replaces its target only when it ranks strictly before the target.
     """
 
     mutation_factor: float = 0.8
@@ -183,7 +195,7 @@ class DifferentialEvolutionIteration(PopulationIteration):
         Zero-based forced coordinate j_rand of each target, shape (n_population,). The mask is
         ``True`` at this coordinate in every row.
     accepted : BoolArray
-        Per-target mask of strict scalar improvements accepted into the population.
+        Per-target mask of strict rank improvements accepted into the population.
     """
 
     donor_indices: IntArray
@@ -209,7 +221,7 @@ def differential_evolution(
     The function uses finite bounds and fills missing initial rows with the selected sampler.
     Three distinct rows other than the target define each donor. Binomial crossover with one forced
     coordinate builds each trial, and only trials that differ from their target are evaluated.
-    Strict improvement makes each target objective nonincreasing across accepted generations. The
+    Strict improvement makes each target rank nonincreasing across accepted generations. The
     module docstring lists the four steps of a generation and their theory.
 
     Parameters
@@ -258,9 +270,10 @@ def differential_evolution(
     This function has the attribute ``supports_infinite_objective = True``.
     :func:`penalty_barrier` reads it to accept this solver in barrier mode.
     A barrier subproblem gives positive infinity for a design outside the feasible region.
-    Selection only compares a trial value with its target value, so an infinite trial never
-    replaces a finite target. The default objective range is not finite while a member has an
-    infinite value, so such a population does not report convergence.
+    A barrier subproblem has no constraints, so selection only compares a trial value with its
+    target value, and an infinite trial never replaces a finite target. The default objective
+    range is not finite while a member has an infinite value, so such a population does not
+    report convergence.
     """
 
     options = DifferentialEvolutionOptions() if options is None else options
@@ -277,23 +290,27 @@ def differential_evolution(
     )
     initial_population = population.copy()
     try:
-        values = evaluator.values(population)
+        values, constraints = evaluator.values_and_constraints(population)
     except EvaluationBudgetExceededError as error:
         return _denied_initial_population_result(
             problem, initial_population, error, evaluator, initial_rng_state
         )
+    excess = _selection_excess(constraints, options.constraint_selection)
     initial_values = values.copy()
-    best_index = int(np.argmin(values))
+    best_index = _best_index(values, excess)
     best_point, best_objective_value = population[best_index].copy(), float(values[best_index])
     initial_point, initial_objective_value = best_point.copy(), best_objective_value
     history: list[DifferentialEvolutionIteration] = []
-    status = OptimizationStatus.MAX_ITERATIONS
+    # No generation can change a design of a fixed domain.
+    fixed_status = _fixed_domain_status(problem, best_objective_value)
+    status = OptimizationStatus.MAX_ITERATIONS if fixed_status is None else fixed_status
+    generations = options.max_iterations if fixed_status is None else 0
     # Declare the extents as int; ndarray.shape is typed as a tuple of Any.
     size: int
     dimension: int
     size, dimension = population.shape
     rows = np.arange(size)
-    for iteration in range(1, options.max_iterations + 1):
+    for iteration in range(1, generations + 1):
         previous_population = population.copy()
         previous_values = values.copy()
         previous_best_point = best_point.copy()
@@ -311,8 +328,8 @@ def differential_evolution(
         donors = problem.project(base + options.mutation_factor * difference)
 
         # Step 2: Binomial recombination. Coordinate j comes from the donor when its draw is
-        # at most CR or when j is the forced coordinate j_rand of the row.
-        use_donor = generator.random((size, dimension)) <= options.crossover_probability
+        # below CR or when j is the forced coordinate j_rand of the row.
+        use_donor = generator.random((size, dimension)) < options.crossover_probability
         forced_coordinates = generator.integers(dimension, size=size)
         use_donor[rows, forced_coordinates] = True
         trials = np.where(use_donor, donors, population)
@@ -320,19 +337,26 @@ def differential_evolution(
         # Step 3: Evaluation. A trial equal to its target keeps the known target value.
         is_new = np.any(trials != population, axis=1)
         trial_values = values.copy()
+        trial_excess = excess.copy()
         if np.any(is_new):
             try:
-                trial_values[is_new] = evaluator.values(trials[is_new])
+                trial_values[is_new], trial_constraints = evaluator.values_and_constraints(
+                    trials[is_new]
+                )
+                trial_excess[is_new] = _selection_excess(
+                    trial_constraints, options.constraint_selection
+                )
             except EvaluationBudgetExceededError:
                 # The denied generation leaves the evaluated population unchanged.
                 status = OptimizationStatus.MAX_EVALUATIONS
                 break
 
-        # Step 4: Selection. Replace a target only after strict improvement.
-        accepted = trial_values < values
+        # Step 4: Selection. Replace a target only when its trial ranks strictly before it.
+        accepted = _ranks_before(trial_values, trial_excess, values, excess)
         population[accepted] = trials[accepted]
         values[accepted] = trial_values[accepted]
-        best_index = int(np.argmin(values))
+        excess[accepted] = trial_excess[accepted]
+        best_index = _best_index(values, excess)
         best_point, best_objective_value = population[best_index].copy(), float(values[best_index])
         history.append(
             DifferentialEvolutionIteration(
@@ -342,6 +366,7 @@ def differential_evolution(
                 objective_value=best_objective_value,
                 population=population,
                 population_objectives=values,
+                population_constraint_excess=excess,
                 donor_indices=donor_indices,
                 donor_vectors=donors,
                 trial_vectors=trials,
@@ -367,6 +392,7 @@ def differential_evolution(
             population=population,
             population_previous=previous_population,
             objective_value_population_previous=previous_values,
+            constraint_excess=excess,
         ):
             status = OptimizationStatus.CONVERGED
             break

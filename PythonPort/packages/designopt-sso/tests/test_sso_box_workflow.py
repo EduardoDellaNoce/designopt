@@ -428,7 +428,7 @@ def test_box_rejects_expanding_trim_result() -> None:
 
     with pytest.raises(ValueError, match="trimmer"):
         optimize_box(
-            lambda x: DesignEvaluation(-np.ones((len(x), 1)), np.empty((len(x), 0))),
+            lambda x: DesignEvaluation(np.array([[-1.0], [1.0]]), np.empty((len(x), 0))),
             Box([0], [1]),
             Box([0], [1]),
             options=BoxSsoOptions(
@@ -506,7 +506,7 @@ def test_capped_custom_trimmer_must_report_its_completed_passes() -> None:
 
     with pytest.raises(ValueError, match="passes_completed"):
         optimize_box(
-            _constant,
+            lambda x: DesignEvaluation(np.array([[-1.0], [1.0]]), np.empty((len(x), 0))),
             Box([0], [1]),
             Box([0], [1]),
             options=BoxSsoOptions(
@@ -1856,3 +1856,128 @@ def test_box_warning_is_silenced_by_the_logging_level(caplog: pytest.LogCaptureF
             rng=np.random.default_rng(0),
         )
     assert not [record for record in caplog.records if record.name == "designopt.sso.box"]
+
+
+def test_box_batch_without_a_rejected_row_makes_no_trimmer_call() -> None:
+    """A fully acceptable batch keeps the grown box and reports zero passes.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents a custom trimmer call without a row to exclude, and a false pass count.
+    """
+
+    def trimmer(*args: object, **kwargs: object) -> Never:
+        """Fail if the workflow calls the trimmer.
+
+        Parameters
+        ----------
+        *args, **kwargs : object
+            Trimmer inputs; unused.
+
+        Returns
+        -------
+        Never
+            This function always raises.
+        """
+        raise AssertionError("a batch without a rejected row needs no trimmer")
+
+    result = optimize_box(
+        _constant,
+        Box([0.4], [0.6]),
+        Box([0.0], [1.0]),
+        options=BoxSsoOptions(
+            maximum_exploration_iterations=1,
+            maximum_consolidation_iterations=0,
+            number_samples=2,
+            growth_rate=0.1,
+            adaptive_growth=False,
+            trimmer=trimmer,
+            apply_leanness=LeannessPolicy.NEVER,
+            save_candidate_box_before_trim=True,
+            save_candidate_box_after_trim=True,
+        ),
+        rng=1,
+    )
+    record = result.iterations[0]
+    assert record.trimming_passes_completed == 0
+    assert record.trimming_search_complete is True
+    assert record.box_before_trim is not None and record.box_after_trim is not None
+    np.testing.assert_array_equal(
+        record.box_after_trim.as_array(), record.box_before_trim.as_array()
+    )
+
+
+def test_leanness_order_is_independent_of_the_trimming_order() -> None:
+    """A custom trimming order runs for trimming only; leanness has its own order.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents a custom trimming order from changing leanness.
+    """
+    calls: dict[str, list[object]] = {"trim": [], "lean": []}
+
+    def recorder(name: str) -> Callable[..., np.ndarray]:
+        """Return an order function that records its mode.
+
+        Parameters
+        ----------
+        name : str
+            Key of the record.
+
+        Returns
+        -------
+        callable
+            Order function with the default rule.
+        """
+
+        def order(is_exclude: ArrayLike, score: ArrayLike, **keywords: object) -> np.ndarray:
+            """Record the mode and return the default order.
+
+            Parameters
+            ----------
+            is_exclude, score : array-like
+                Inputs of :func:`~designopt.sso.trimming_order`.
+            **keywords : object
+                Keywords of :func:`~designopt.sso.trimming_order`.
+
+            Returns
+            -------
+            numpy.ndarray
+                Default order.
+            """
+            calls[name].append(keywords["mode"])
+            return trimming_order(is_exclude, score, **keywords)  # type: ignore[arg-type]
+
+        return order
+
+    optimize_box(
+        lambda x: DesignEvaluation(x[:, :1] - 0.5, np.empty((len(x), 0))),
+        Box([0.3], [0.7]),
+        Box([0.0], [1.0]),
+        options=BoxSsoOptions(
+            maximum_exploration_iterations=1,
+            maximum_consolidation_iterations=0,
+            number_samples=8,
+            trimming_order=TrimmingOrderMode.SCORE_DESCENDING,
+            trimming_orderer=recorder("trim"),
+            leanness_orderer=recorder("lean"),
+            adaptive_growth=False,
+        ),
+        rng=1,
+    )
+    assert calls["trim"] == [TrimmingOrderMode.SCORE_DESCENDING]
+    assert calls["lean"] == [TrimmingOrderMode.SCORE_ASCENDING] * 2

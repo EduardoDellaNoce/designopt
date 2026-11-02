@@ -11,7 +11,7 @@ removed row toward the kept rows.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import FrozenInstanceError, replace
+from dataclasses import FrozenInstanceError
 
 import numpy as np
 import pytest
@@ -74,13 +74,12 @@ def test_planar_settings_reject_invalid_proposal_values(
     [
         ({"corners_to_test": "unsupported"}, "corners_to_test"),
         ({"trimming_slack": np.inf}, "trimming_slack"),
-        ({"maximum_candidates": 0}, "maximum_candidates"),
     ],
 )
 def test_corner_settings_reject_invalid_proposal_values(
     settings: dict[str, str | float | int], parameter: str
 ) -> None:
-    """Invalid corner selectors and explicit enumeration budgets fail early.
+    """Invalid corner selectors and slack values fail early.
 
     Parameters
     ----------
@@ -96,7 +95,7 @@ def test_corner_settings_reject_invalid_proposal_values(
 
     Notes
     -----
-    Regression: Prevents invalid corner modes and candidate budgets from reaching enumeration.
+    Regression: Prevents invalid corner modes and slack values from reaching enumeration.
     """
     with pytest.raises(ValueError, match=parameter):
         CornerTrimmingOptions(**settings)
@@ -239,36 +238,6 @@ def test_corner_settings_survive_lifecycle_and_control_enumeration() -> None:
     assert grown.trimming_options.corners_to_test == "away"
     assert grown.trimming_options.trimming_slack == pytest.approx(0.25)
     assert region.definition is None
-
-
-def test_corner_candidate_budget_applies_before_geometry_enumeration() -> None:
-    """Region settings limit corner-direction combinations before geometry construction.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents corner enumeration from exceeding its configured candidate budget.
-    """
-    bounds = Box(np.zeros(3), np.ones(3))
-    region = CornerRemovalRegion(
-        bounds,
-        trimming_options=CornerTrimmingOptions(maximum_candidates=4),
-    )
-    with pytest.raises(ValueError, match="maximum_candidates"):
-        region.propose_trimming([[0.1, 0.1, 0.1], [0.9, 0.9, 0.9]], 0, [False, True])
-    away = replace(
-        region, trimming_options=CornerTrimmingOptions(corners_to_test="away", maximum_candidates=4)
-    )
-    removal, _ = away.propose_trimming([[0.1, 0.1, 0.1], [0.9, 0.9, 0.9]], 0, [False, True])
-    np.testing.assert_array_equal(removal, [[True], [False]])
 
 
 def test_all_references_can_define_a_plane_toward_nonkept_evidence() -> None:
@@ -501,28 +470,6 @@ def test_away_corner_proposal_removes_only_the_target(vectorized: bool) -> None:
     )
     assert masks[0, 0] and not np.any(masks[1:])
     assert cuts
-
-
-def test_planar_proposals_expose_a_preflight_candidate_budget() -> None:
-    """A caller can bound proposal column work without replacing the generator.
-
-    No call-time inputs.
-
-    No parameters.
-
-    Returns
-    -------
-    None
-        No return value. Assertions report a failure through pytest.
-
-    Notes
-    -----
-    Regression: Prevents planar proposal enumeration from ignoring a caller's candidate cap.
-    """
-    with pytest.raises(ValueError, match="maximum_candidates"):
-        planar_trimming_candidates([[0], [0.5], [1]], 0, [0, 1, 1], maximum_candidates=1)
-    masks, _ = planar_trimming_candidates([[0], [0.5], [1]], 0, [0, 1, 1])
-    assert np.all(masks[0]) and not np.any(masks[1:])
 
 
 def test_planar_reference_choices_apply_keep_only_slack() -> None:

@@ -260,7 +260,7 @@ def test_stored_trimming_order_receives_configured_scores() -> None:
 
     result = XRaySession(domain).optimize(
         options=BoxSsoOptions(
-            performance_scoring=DeficitScoringPolicy(deficit_weight=3, score_bad="max"),
+            performance_scoring=DeficitScoringPolicy(deficit_weight=3, score_bad="worst-case"),
             trimming_orderer=orderer,
             trimming_passes=TrimmingPasses.SINGLE,
         )

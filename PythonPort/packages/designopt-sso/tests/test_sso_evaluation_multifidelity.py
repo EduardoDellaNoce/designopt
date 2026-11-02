@@ -795,7 +795,7 @@ def test_threshold_decision_uses_the_configured_channel_scoring(channel: str) ->
     samples = np.zeros((1, 1))
     assert not score_threshold_decision(samples, evaluation, **band)[0]
     assert score_threshold_decision(
-        samples, evaluation, **band, **{f"{channel}_scoring": DeficitScoringPolicy(score_bad="max")}
+        samples, evaluation, **band, **{f"{channel}_scoring": DeficitScoringPolicy(score_bad="worst-case")}
     )[0]
 
 

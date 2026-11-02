@@ -473,7 +473,8 @@ class MeasureEstimate:
     cases. Neither value proves feasibility or gives a guaranteed error bound. ``evaluations`` is
     zero on a cache hit. ``sample_count`` describes the estimate actually returned.
 
-    A region without cuts is exactly its envelope box, so its measure is exact. The estimate
+    A region without cuts is exactly its envelope box, so its measure is exact. A corner region
+    whose anchor-coordinate cells fit their cap also has an exact measure. The estimate
     then draws no sample. ``sample_count`` and ``evaluations`` are zero, ``standard_error`` is
     zero, ``accepted_count`` is ``None``, and both intervals have zero width.
 
@@ -501,7 +502,8 @@ class MeasureEstimate:
         Coverage requested for the intervals, strictly between zero and one.
     fraction_interval : tuple of float or None
         Wilson score interval ``(lower, upper)`` of the inside fraction, within ``[0, 1]``.
-        It is ``(1.0, 1.0)`` for an exact measure and ``None`` for undefined geometry.
+        An exact measure has one value, its measure divided by the proposal-box volume, or
+        ``1.0`` for a zero-volume box. It is ``None`` for undefined geometry.
     measure_interval : tuple of float or None
         ``fraction_interval`` multiplied by the proposal-box volume, in measure units;
         ``None`` for undefined geometry.
@@ -571,6 +573,7 @@ def _estimate_measure(
     seed: int,
     confidence_level: float,
     refresh: bool,
+    exact_measure: float | None = None,
 ) -> MeasureEstimate:
     """Estimate one read-only region without changing caller random number generator (RNG) state.
 
@@ -592,6 +595,8 @@ def _estimate_measure(
         Coverage of the Wilson intervals, strictly between zero and one.
     refresh : bool
         Recompute even when the count and seed already have a cached estimate.
+    exact_measure : float or None, default=None
+        Exact measure that the region computed, or ``None`` to draw the samples.
 
     Returns
     -------
@@ -599,7 +604,8 @@ def _estimate_measure(
         Value, inside count, standard error, and Wilson intervals. A region without evidence
         and without an envelope (``definition`` and ``sampling_bounds`` both ``None``) is
         undefined: it returns ``None`` fields and zero work. A region without cuts returns the
-        exact envelope measure with zero work and zero-width intervals.
+        exact envelope measure with zero work and zero-width intervals. A supplied
+        ``exact_measure`` has the same form.
 
     Raises
     ------
@@ -633,13 +639,26 @@ def _estimate_measure(
     )
     if region.definition is None and region.sampling_bounds is None:
         return MeasureEstimate(None, 0, 0, seed, False, None, None, confidence_level, None, None)
-    box = region.sampling_box
-    if not region.cuts:
+    if exact_measure is None and not region.cuts:
         # Without cuts, membership is the whole envelope box, so its measure is exact.
-        exact = box.measure
+        exact_measure = region.sampling_box.measure
+    if exact_measure is not None:
+        # A zero-volume proposal box has no fraction to resolve, and its measure is zero.
+        box_measure = region.sampling_box.measure
+        fraction = min(exact_measure / box_measure, 1.0) if box_measure > 0.0 else 1.0
         return MeasureEstimate(
-            exact, 0, 0, seed, False, 0.0, None, confidence_level, (1.0, 1.0), (exact, exact)
+            exact_measure,
+            0,
+            0,
+            seed,
+            False,
+            0.0,
+            None,
+            confidence_level,
+            (fraction, fraction),
+            (exact_measure, exact_measure),
         )
+    box = region.sampling_box
     cache = region._estimate_cache
     key = (count, seed)
     cache_hit = not refresh and key in cache
@@ -1077,9 +1096,11 @@ class TrimmableCandidateRegion(CandidateRegion, Protocol):
         information : sequence of object
             Selected descriptions returned by this region's proposal method.
         trial : bool, default=False
-            If true, the result only ranks this proposal. The region can then skip work that
-            changes membership at most within its own redundancy tolerance. Component trimming
-            applies the selected proposal again with ``trial=False``.
+            If true, the result is a temporary copy that only ranks or measures a proposal. The
+            region can then skip work that changes membership at most within its own redundancy
+            tolerance. Component trimming keeps only a result of ``trial=False``. For a region
+            with exact proposal masks, that is one update with all accepted cuts of the
+            selected pass.
 
         Returns
         -------

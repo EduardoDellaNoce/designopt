@@ -318,12 +318,14 @@ def _sampling_options(
     return dict(options)
 
 
-def _batch_padding(points: FloatArray, inside: BoolArray, room: int | None) -> FloatArray:
-    """Return the rejected proposals of one batch that padding keeps.
+def _needed_prefix(
+    points: FloatArray, inside: BoolArray, need: int
+) -> tuple[FloatArray, BoolArray]:
+    """Return the proposals of one batch up to the last accepted row that the sample needs.
 
-    Padding keeps the rejected rows drawn before the last accepted row of the batch.
-    A batch without an accepted row contributes all its rejected rows. ``room`` caps the
-    returned row count; ``None`` sets no cap.
+    A batch that does not fill the sample keeps every row. A batch that fills the sample
+    stops at its ``need``-th accepted row. The rows after that row are unused: they are
+    neither accepted rows nor padding, although their membership tests were charged.
 
     Parameters
     ----------
@@ -331,18 +333,24 @@ def _batch_padding(points: FloatArray, inside: BoolArray, room: int | None) -> F
         Proposal rows of one batch, in drawing order.
     inside : BoolArray
         Membership label of each proposal row.
-    room : int or None
-        Nonnegative number of padding rows that the caller can still keep.
+    need : int
+        Positive number of accepted rows that the sample still needs.
 
     Returns
     -------
-    FloatArray
-        Rejected rows in drawing order, possibly with zero rows.
+    tuple[FloatArray, BoolArray]
+        The kept proposal rows and their labels.
+
+    Notes
+    -----
+    The accepted rows and the padding are therefore both a prefix of the proposal stream.
+    The padding count of a stream does not depend on how the stream is divided into batches.
     """
     accepted = np.flatnonzero(inside)
-    cutoff = int(accepted[-1]) + 1 if accepted.size else points.shape[0]
-    rejected = points[:cutoff][~inside[:cutoff]]
-    return rejected if room is None else rejected[:room]
+    if accepted.size < need:
+        return points, inside
+    cutoff = int(accepted[need - 1]) + 1
+    return points[:cutoff], inside[:cutoff]
 
 
 def _sample_from_method(
@@ -433,8 +441,8 @@ def sample_all_feasible(
         complete-design proposal. Refills use only the remaining needed rows and the remaining
         allowance; a remaining allowance below ``k`` admits no further proposal.
         ``maximum_padding`` caps the rejected complete designs retained as padding. ``None``
-        keeps all rejected rows encountered before the last accepted row. Retained padding
-        memory grows with the number of rejected proposals.
+        keeps every rejected row of the proposal stream up to the last needed accepted row.
+        Retained padding memory grows with the number of rejected proposals.
     maximum_batches : int, default=1000
         Hard proposal-batch limit.
     sample_design_space : bool, default=False
@@ -518,14 +526,13 @@ def sample_all_feasible(
         inside = np.ones(batch_size, dtype=bool)
         for region, indices in zip(regions, layout.indices, strict=True):
             inside &= region.classify(points[:, indices]).is_inside
-        take = int(np.count_nonzero(inside))
+        kept, kept_inside = _needed_prefix(points, inside, need)
+        take = int(np.count_nonzero(kept_inside))
         if take:
-            accepted.append(points[inside])
-        padding_rows = _batch_padding(
-            points,
-            inside,
-            None if maximum_padding is None else max(maximum_padding - rejected_count, 0),
-        )
+            accepted.append(kept[kept_inside])
+        padding_rows = kept[~kept_inside]
+        if maximum_padding is not None:
+            padding_rows = padding_rows[: max(maximum_padding - rejected_count, 0)]
         if padding_rows.size:
             rejected.append(padding_rows)
             rejected_count += padding_rows.shape[0]
@@ -555,6 +562,7 @@ def sample_individual_feasible(
     controls: SamplingControls = _DEFAULT_SAMPLING_CONTROLS,
     maximum_batches: int = 1_000,
     maximum_evaluations_per_component: int | None = None,
+    maximum_refill_batch_size: int | None = None,
     sample_design_space: bool = False,
     sampler: SamplingMethod | None = None,
     sampling_method_options: Mapping[str, object] | None = None,
@@ -573,6 +581,14 @@ def sample_individual_feasible(
     Each component accepts proposals only when they lie inside its region. This is rejection
     sampling, applied separately before assembling complete designs.
 
+    Each batch of a component holds ``number_samples`` proposals, limited by
+    ``maximum_refill_batch_size`` and the remaining allowances. The batch size stays constant
+    while a component fills, so 1000 batches tolerate an acceptance rate near ``1/1000``. A
+    batch of only the rows still needed would exhaust near ``ln(number_samples)/1000``. The
+    tradeoff is more membership tests per filled sample at high acceptance, because the rows
+    after the last needed accepted row are tested and not used. The accepted rows and the
+    padding are both a prefix of the proposal stream.
+
     Parameters
     ----------
     regions : Sequence[CandidateRegion]
@@ -589,12 +605,16 @@ def sample_individual_feasible(
         all components and padding completion. Each local proposal is one membership test of
         its component region; each fresh padding filler counts one unit per component row.
         ``maximum_padding`` caps the retained padding rows. ``None`` retains every rejected
-        row before the last accepted row of each component. Retained padding memory grows
-        with the number of rejected proposals.
+        row of each component's proposal stream up to its last needed accepted row. Retained
+        padding memory grows with the number of rejected proposals.
     maximum_batches : int
         Maximum proposal batches permitted for each component.
     maximum_evaluations_per_component : int | None
         Additional optional proposal cap for each component, in the same unit.
+    maximum_refill_batch_size : int | None
+        Optional positive cap on the proposals of one batch. A smaller cap saves membership
+        tests at high acceptance and needs more batches at low acceptance. ``None`` sets no
+        cap, so one batch holds ``number_samples`` proposals.
     sample_design_space : bool
         Sample each outer design box instead of its current proposal box. Region membership still
         determines accepted rows.
@@ -616,11 +636,12 @@ def sample_individual_feasible(
     ------
     TypeError
         ``number_samples`` or ``maximum_batches`` is not an integer, or
-        ``maximum_evaluations_per_component`` is neither an integer nor None.
+        ``maximum_evaluations_per_component`` or ``maximum_refill_batch_size`` is neither an
+        integer nor None.
     ValueError
-        ``number_samples`` is negative, ``maximum_batches`` or
-        ``maximum_evaluations_per_component`` is below one, or the regions do not match the
-        layout.
+        ``number_samples`` is negative, ``maximum_batches``,
+        ``maximum_evaluations_per_component``, or ``maximum_refill_batch_size`` is below one,
+        or the regions do not match the layout.
     SamplingLimitError
         A component reaches ``maximum_evaluations``, ``maximum_evaluations_per_component``, or
         ``maximum_batches`` before it accepts ``number_samples`` rows. The error keeps the
@@ -646,6 +667,10 @@ def sample_individual_feasible(
     number_samples, maximum_batches, maximum_evaluations_per_component = _validate_sampling_limits(
         number_samples, maximum_batches, maximum_evaluations_per_component
     )
+    if maximum_refill_batch_size is not None:
+        maximum_refill_batch_size = validate_integer(
+            maximum_refill_batch_size, "maximum_refill_batch_size", minimum=1
+        )
     if cancellation is not None and not callable(cancellation):
         raise TypeError("cancellation must be callable or None")
     base_sampler = _sample_uniform if sampler is None else sampler
@@ -657,6 +682,11 @@ def sample_individual_feasible(
         empty = np.empty((0, layout.dimension), dtype=float)
         return SamplingResult(empty, empty.copy(), 0, 0)
 
+    requested_batch_size = (
+        number_samples
+        if maximum_refill_batch_size is None
+        else min(number_samples, maximum_refill_batch_size)
+    )
     samples = np.full((number_samples, layout.dimension), np.nan, dtype=float)
     padding_components: list[FloatArray] = []
     attempted_total = 0
@@ -671,7 +701,7 @@ def sample_individual_feasible(
         rejected_count = 0
         limit = "maximum_batches"
         while need and batches < maximum_batches:
-            batch_size = need
+            batch_size = requested_batch_size
             if maximum_evaluations is not None:
                 batch_size = min(batch_size, maximum_evaluations - attempted_total - attempted)
                 if batch_size <= 0:
@@ -692,14 +722,13 @@ def sample_individual_feasible(
                 sampler_options,
             )
             inside = region.classify(points).is_inside
-            take = int(np.count_nonzero(inside))
+            kept, kept_inside = _needed_prefix(points, inside, need)
+            take = int(np.count_nonzero(kept_inside))
             if take:
-                accepted.append(points[inside])
-            padding_rows = _batch_padding(
-                points,
-                inside,
-                None if maximum_padding is None else max(maximum_padding - rejected_count, 0),
-            )
+                accepted.append(kept[kept_inside])
+            padding_rows = kept[~kept_inside]
+            if maximum_padding is not None:
+                padding_rows = padding_rows[: max(maximum_padding - rejected_count, 0)]
             if padding_rows.size:
                 rejected.append(padding_rows)
                 rejected_count += padding_rows.shape[0]

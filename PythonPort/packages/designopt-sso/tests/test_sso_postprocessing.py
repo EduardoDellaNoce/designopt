@@ -14,6 +14,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from designopt.core import DesignEvaluation
 from designopt.core.geometry import Box
 from designopt.sso import (
     BoxSsoOptions,
@@ -431,3 +432,33 @@ def test_optimizer_trace_can_be_postprocessed() -> None:
     metrics = postprocess_box(result)
     np.testing.assert_array_equal(metrics.cumulative_evaluations, [4, 8])
     assert not metrics.is_using_requirement_spaces
+
+
+def test_non_finite_domain_measure_keeps_the_completed_run() -> None:
+    """A design-space measure above the float64 range makes the normalization unavailable.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents a summary failure from discarding a completed search.
+    """
+    result = optimize_box(
+        lambda x: DesignEvaluation(-np.ones((len(x), 1)), np.empty((len(x), 0))),
+        Box([0.4, 0.4], [0.6, 0.6]),
+        Box([0.0, 0.0], [1.0, 1.0]),
+        options=BoxSsoOptions(
+            maximum_exploration_iterations=1, maximum_consolidation_iterations=0, number_samples=2
+        ),
+        rng=1,
+    )
+    huge = Box([0.0, 0.0], [1e200, 1e200])
+    metrics = postprocess_box(replace(result, design_space=huge))
+    assert metrics.normalized_measure is None
+    assert metrics.normalized_measure_before_trim is None
+    assert metrics.measure_after_trim.size == 1

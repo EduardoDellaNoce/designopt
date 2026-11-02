@@ -17,11 +17,20 @@ crossover combines parents, and mutation changes selected coordinates. Rows prod
 or mutation are new proposals. A new proposal that exactly repeats a current population row, for
 example the unmutated copy of its better parent after heuristic crossover, reuses that row's known
 objective value; only the other new proposals are evaluated. A proposal replaces its corresponding
-member if its objective improves or the member age exceeds maximum_population_age. The function
+member if it ranks before the member or the member age exceeds maximum_population_age. The function
 tracks the best design separately, so an age replacement cannot lose the reported incumbent (best
 candidate so far). The default criterion compares the current population's objective range (one
 member: the change of the best objective). Small population spread can occur before the relevant
-region is explored and does not certify global optimality.
+region is explored and does not certify global optimality. A population with an infeasible member
+does not converge. A fixed box stops after the initial evaluation, with zero generations.
+
+Selection compares designs by the default ``constraint_selection="feasible-first"`` rule of
+:mod:`designopt.point.methods.population`, or by the scalar merit under ``"scalar-merit"``. A
+feasible design ranks before an infeasible one. Feasible pairs compare the objective. Infeasible
+pairs compare the largest constraint excess, then the objective. While a member is infeasible,
+the default fitness uses rank weights: the best of n members weighs n and the worst weighs 1.
+These weights need no penalty factor, which would mix constraint and objective units. Age
+replacement cannot turn a feasible member into an infeasible one.
 
 Age rule. Every member age grows by one in each generation. A replacement by a new proposal resets
 the age to one; a replacement by an unchanged row keeps the grown age. Thus an expired member that
@@ -92,10 +101,14 @@ from designopt.point.methods.population import (
     IndexArray,
     PopulationConvergence,
     PopulationSampler,
+    _best_index,
     _denied_initial_population_result,
+    _fixed_domain_status,
     _initialize_population,
     _population_has_converged,
     _population_result,
+    _ranks_before,
+    _selection_excess,
 )
 from designopt.point.options import PopulationOptions
 from designopt.point.problem import OptimizationProblem, _as_real_scalar, _normalize_real_fields
@@ -116,7 +129,7 @@ class GeneticAlgorithmOptions(PopulationOptions):
     selects individual rows for mutation. maximum_population_age=10 allows forced replacement after
     the member age exceeds ten. Inherited PopulationOptions supplies 40 members, 100 generations,
     population_tolerance=1e-5, evaluation policy, random generator ``rng``, and retention controls.
-    Rates choose attempted variation; objective and age comparisons decide which candidates survive.
+    Rates choose attempted variation; rank and age comparisons decide which candidates survive.
 
     Attributes
     ----------
@@ -128,7 +141,8 @@ class GeneticAlgorithmOptions(PopulationOptions):
     maximum_population_age : int
         Maximum number of generations a member may survive unchanged, default 10. A nonnegative
         integer. Each generation adds one to every age. A member whose age exceeds this limit
-        accepts the proposal of its row whatever its objective. Acceptance of a new crossover or
+        accepts the proposal of its row whatever its objective, unless the member is feasible and
+        the proposal is not. Acceptance of a new crossover or
         mutation row resets the age to one; acceptance of an unchanged row keeps the grown age,
         so the member stays expired until a new proposal replaces it.
     """
@@ -490,7 +504,7 @@ def genetic_algorithm(
 
     The function uses valid initial rows, samples only missing population rows, and projects
     designs to the problem domain. Each generation runs fitness, parent selection, crossover,
-    mutation, and age and objective survivor comparisons. The function calls mutation_function
+    mutation, and age and rank survivor comparisons. The function calls mutation_function
     only when at least one row is selected for mutation, as it calls crossover_function only for
     selected pairs. The default operators draw no random values for an empty selection, so this
     guard leaves their random stream unchanged. The function returns the best observed design,
@@ -507,7 +521,10 @@ def genetic_algorithm(
         :class:`GeneticAlgorithmOptions` defaults.
     fitness_function : FitnessFunction
         Callback that converts the current objective vector into one fitness
-        value per individual. It receives ``fitness_options`` as keywords.
+        value per individual. It receives ``fitness_options`` as keywords. The default
+        :func:`normalized_fitness` applies while every member is feasible; rank weights replace
+        it, and its ``fitness_options``, while a member is infeasible. A supplied function always
+        applies and receives only the objectives.
     selection_function : SelectionFunction
         Callback that receives the fitness vector, the run's random generator ``rng``, and
         ``selection_options`` and returns zero-based (first index is 0) parent-index pairs.
@@ -574,9 +591,10 @@ def genetic_algorithm(
     -----
     This function has the attribute ``supports_infinite_objective = True``.
     :func:`penalty_barrier` reads it to accept this solver in barrier mode. The default fitness
-    gives a positive-infinity member zero selection weight. Survivor selection compares a
-    proposal value with its member value, so an infinite proposal never replaces a finite member
-    by objective. A custom ``fitness_function`` must accept positive infinity to keep this
+    gives a positive-infinity member zero selection weight. A barrier subproblem has no
+    constraints, so survivor selection compares a proposal value with its member value, and an
+    infinite proposal never replaces a finite member by objective. A custom ``fitness_function``
+    must accept positive infinity to keep this
     capability.
     """
 
@@ -600,21 +618,26 @@ def genetic_algorithm(
     )
     initial_population = population.copy()
     try:
-        values = evaluator.values(population)
+        values, constraints = evaluator.values_and_constraints(population)
     except EvaluationBudgetExceededError as error:
         return _denied_initial_population_result(
             problem, initial_population, error, evaluator, initial_rng_state
         )
+    excess = _selection_excess(constraints, options.constraint_selection)
     initial_values = values.copy()
     ages = np.ones(options.population_size, dtype=np.int64)
-    best_index = int(np.argmin(values))
+    best_index = _best_index(values, excess)
     best_point = population[best_index].copy()
     best_objective_value = float(values[best_index])
+    best_excess = float(excess[best_index])
     initial_point = best_point.copy()
     initial_objective_value = best_objective_value
     history: list[GeneticIteration] = []
-    status = OptimizationStatus.MAX_ITERATIONS
-    for iteration in range(1, options.max_iterations + 1):
+    # No generation can change a design of a fixed domain.
+    fixed_status = _fixed_domain_status(problem, best_objective_value)
+    status = OptimizationStatus.MAX_ITERATIONS if fixed_status is None else fixed_status
+    generations = options.max_iterations if fixed_status is None else 0
+    for iteration in range(1, generations + 1):
         # A fully rejected population cannot supply finite selection weights. The status names
         # this stop reason; the incumbent can still hold a finite value of an earlier generation.
         if not np.any(np.isfinite(values)):
@@ -624,9 +647,16 @@ def genetic_algorithm(
         previous_values = values.copy()
         previous_best_point = best_point.copy()
         previous_best_objective_value = best_objective_value
-        fitness = as_float_array(
-            fitness_function(values, **fitness_arguments), name="fitness_function"
-        )
+        # While a member is infeasible, rank weights replace the default fitness. They need no
+        # penalty factor, which would mix constraint and objective units. A supplied fitness
+        # function always applies.
+        if fitness_function is normalized_fitness and np.any(excess > 0.0):
+            fitness = np.empty(options.population_size)
+            fitness[np.lexsort((values, excess))] = np.arange(options.population_size, 0, -1)
+        else:
+            fitness = as_float_array(
+                fitness_function(values, **fitness_arguments), name="fitness_function"
+            )
         if fitness.shape != (options.population_size,) or not np.all(np.isfinite(fitness)):
             raise ValueError("fitness_function must return one finite value per population row.")
         raw_parent_indices = as_float_array(
@@ -707,26 +737,43 @@ def genetic_algorithm(
         is_evaluated = changed & ~is_known
         candidate_values = values.copy()
         candidate_values[is_reused] = values[known_row[is_reused]]
+        candidate_excess = excess.copy()
+        candidate_excess[is_reused] = excess[known_row[is_reused]]
         if np.any(is_evaluated):
             try:
-                candidate_values[is_evaluated] = evaluator.values(mutated[is_evaluated])
+                candidate_values[is_evaluated], candidate_constraints = (
+                    evaluator.values_and_constraints(mutated[is_evaluated])
+                )
+                candidate_excess[is_evaluated] = _selection_excess(
+                    candidate_constraints, options.constraint_selection
+                )
             except EvaluationBudgetExceededError:
                 # The denied generation leaves the evaluated population unchanged.
                 status = OptimizationStatus.MAX_EVALUATIONS
                 break
 
         # Age rule: every age grows by one. A new row would start at age one; an unchanged row
-        # keeps its grown age. Replace a member when its proposal improves the objective or its
-        # age exceeds maximum_population_age.
+        # keeps its grown age. Replace a member when its proposal ranks before it or its age
+        # exceeds maximum_population_age. Age alone cannot replace a feasible member with an
+        # infeasible proposal.
         ages += 1
         proposed_ages = np.where(changed, 1, ages)
-        use_new = (candidate_values < values) | (ages > options.maximum_population_age)
+        age_replacement = (ages > options.maximum_population_age) & (
+            (candidate_excess == 0.0) | (excess > 0.0)
+        )
+        use_new = (
+            _ranks_before(candidate_values, candidate_excess, values, excess) | age_replacement
+        )
         population[use_new] = mutated[use_new]
         values[use_new] = candidate_values[use_new]
+        excess[use_new] = candidate_excess[use_new]
         ages[use_new] = proposed_ages[use_new]
-        generation_best = int(np.argmin(values))
-        if values[generation_best] < best_objective_value:
+        generation_best = _best_index(values, excess)
+        if _ranks_before(
+            values[generation_best], excess[generation_best], best_objective_value, best_excess
+        ):
             best_objective_value = float(values[generation_best])
+            best_excess = float(excess[generation_best])
             best_point = population[generation_best].copy()
         history.append(
             GeneticIteration(
@@ -747,6 +794,7 @@ def genetic_algorithm(
                 population_age=ages,
                 population=population,
                 population_objectives=values,
+                population_constraint_excess=excess,
             )
         )
         _retain_history(history, options.history_stride, options.history_limit)
@@ -766,6 +814,7 @@ def genetic_algorithm(
             population=population,
             population_previous=previous_population,
             objective_value_population_previous=previous_values,
+            constraint_excess=excess,
         ):
             status = OptimizationStatus.CONVERGED
             break

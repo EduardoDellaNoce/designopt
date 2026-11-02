@@ -223,7 +223,7 @@ def test_workflow_retained_scores_use_the_same_scoring_policy(component: bool) -
         save_is_good_performance=True,
         apply_leanness=LeannessPolicy.NEVER,
         adaptive_growth=False,
-        performance_scoring=DeficitScoringPolicy(score_bad="max"),
+        performance_scoring=DeficitScoringPolicy(score_bad="worst-case"),
     )
     domain = Box([0], [1])
     if component:

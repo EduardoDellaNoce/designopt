@@ -12,6 +12,7 @@ Here, feasible means that the configured optimization constraints are satisfied.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Literal
 
 import numpy as np
 from numpy.random import Generator
@@ -23,6 +24,8 @@ from designopt.point.evaluation import EvaluationOptions
 from designopt.point.line_search import GoldenSectionOptions
 from designopt.point.problem import EvaluationBudget, _normalize_real_fields
 from designopt.point.results import StopCallback
+
+type ConstraintSelection = Literal["feasible-first", "scalar-merit"]
 
 
 def _positive_coordinate_control(value: object, name: str) -> float | FloatArray:
@@ -96,6 +99,56 @@ def _validate_rng(value: object, name: str = "rng") -> None:
         raise TypeError(f"{name} must be a numpy.random.Generator, an integer seed, or None.")
     if value < 0:
         raise ValueError(f"{name} integer seed must be nonnegative.")
+
+
+def _validate_constraint_selection(selection: object, evaluation: EvaluationOptions) -> None:
+    """Validate a population constraint-selection mode against the merit terms of its policy.
+
+    Feasible-first selection ranks designs by their constraint excess, so it never reads a merit
+    term. A penalty, barrier, multiplier, or merit weight would then have no effect. The function
+    rejects that combination, so no option is silently ignored.
+
+    Parameters
+    ----------
+    selection : object
+        Candidate mode, compared exactly: ``"feasible-first"`` or ``"scalar-merit"``.
+    evaluation : EvaluationOptions
+        Scalarization and merit policy of the same options record.
+
+    Returns
+    -------
+    None
+        The function returns normally for an accepted combination.
+
+    Raises
+    ------
+    ValueError
+        The mode is another value, or ``"feasible-first"`` is combined with a merit term.
+    """
+    if selection not in ("feasible-first", "scalar-merit"):
+        raise ValueError("constraint_selection must be 'feasible-first' or 'scalar-merit'.")
+    if selection == "scalar-merit":
+        return
+    merit_terms = [
+        name
+        for name in ("inequality_penalty", "equality_penalty", "inequality_barrier")
+        if getattr(evaluation, name) is not None
+    ] + [
+        name
+        for name in (
+            "penalty_constant",
+            "inequality_lagrange",
+            "equality_lagrange",
+            "inequality_merit_weight",
+            "equality_merit_weight",
+        )
+        if np.any(np.asarray(getattr(evaluation, name)) != 0.0)
+    ]
+    if merit_terms:
+        raise ValueError(
+            f"constraint_selection='feasible-first' does not read {merit_terms}; "
+            "use constraint_selection='scalar-merit' or remove these terms."
+        )
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -340,6 +393,17 @@ class PopulationOptions(ImmutableArrayRecord):
     The options control population size, random sampling, stopping rules, and retained
     generations. A population maintains several candidate designs rather than one local iterate.
 
+    ``constraint_selection`` selects how constraints enter the comparison of two designs. The
+    default ``"feasible-first"`` compares a feasible design before an infeasible one. Feasible
+    pairs compare the objective. Infeasible pairs compare the largest tolerance-adjusted excess,
+    then the objective. Thus no penalty factor must balance two units, and the result is the best
+    feasible design when one was observed. ``"scalar-merit"`` compares only the scalar merit of
+    ``evaluation``. A problem without constraints gives the same run in both modes.
+
+    Tradeoff of the default: results on a directly constrained problem differ from a scalar
+    comparison, and a run can use more evaluations, because the default convergence test cannot
+    stop a population that holds an infeasible member.
+
     The random number generator (RNG) stores the random state used for sampling and variation.
     The solver converts ``rng`` with ``numpy.random.default_rng`` and records the state of the
     converted generator before its first draw in ``initial_rng_state`` of the result.
@@ -367,7 +431,11 @@ class PopulationOptions(ImmutableArrayRecord):
         objectives differ by at most 1e-6. ``convergence_options={"tolerance": value}`` also
         changes that tolerance.
     evaluation : EvaluationOptions
-        Scalarization, constraint penalties, barriers, and merit weights.
+        Scalarization, and under ``constraint_selection="scalar-merit"`` the constraint
+        penalties, barriers, multipliers, and merit weights. Setting a merit term under
+        ``"feasible-first"`` raises ValueError, because that mode would not read it.
+    constraint_selection : {"feasible-first", "scalar-merit"}
+        Comparison of two designs, compared exactly; default ``"feasible-first"``. See above.
     rng : Generator | int | None
         Random generator of the initial sampling and the variation steps: a NumPy Generator,
         a nonnegative integer seed, or None for fresh operating-system entropy.
@@ -383,6 +451,7 @@ class PopulationOptions(ImmutableArrayRecord):
     evaluation: EvaluationOptions = field(default_factory=EvaluationOptions)
     rng: Generator | int | None = None
     stop_callback: StopCallback | None = None
+    constraint_selection: ConstraintSelection = "feasible-first"
 
     def __post_init__(self) -> None:
         """Validate population size, work limits, stopping controls, and the random generator.
@@ -410,6 +479,7 @@ class PopulationOptions(ImmutableArrayRecord):
             raise ValueError("population_tolerance must be finite and nonnegative.")
         if not isinstance(self.evaluation, EvaluationOptions):
             raise TypeError("evaluation must be EvaluationOptions.")
+        _validate_constraint_selection(self.constraint_selection, self.evaluation)
         _validate_rng(self.rng)
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")

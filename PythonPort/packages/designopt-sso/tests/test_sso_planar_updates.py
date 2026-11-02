@@ -131,6 +131,66 @@ def test_updated_and_grown_bounds_match_independent_reconstruction(
         )
 
 
+def test_stored_optimum_stays_when_it_satisfies_the_cuts_added_since_its_solve(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A new cut that excludes no stored optimum needs no linear program.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Replaces the solver with a function that fails, and restores it after the test.
+
+    Returns
+    -------
+    None
+        Assertions compare the bounds of the updated region with the stored bounds.
+
+    Notes
+    -----
+    A stored optimum usually lies on an earlier plane, where a test against all cuts can fail by
+    rounding. Only a new cut can exclude it, so the test reads only the new cuts.
+
+    Regression: Prevents repeated programs and rounding changes of unchanged sampling bounds.
+    """
+    domain = Box([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
+    normals = (
+        [0.1257302210933933, -0.1321048632913019, 0.6404226504432821],
+        [0.10490011715303971, -0.535669373161111, 0.36159505490948474],
+        [1.3040000451301372, 0.9470809631292422, -0.7037352358069926],
+    )
+    anchors = (
+        [0.6740289695151073, 0.6263414216486128, 0.30109540006805924],
+        [0.6429617106350277, 0.31343423012218574, 0.5918621785719775],
+        [0.3702622482410236, 0.6452715689399546, 0.5165844880996366],
+    )
+    cuts = tuple(
+        PlanarCut(anchor, normal, np.ones(3))
+        for anchor, normal in zip(anchors, normals, strict=True)
+    )
+    region = PlanarRegion(domain, cuts=cuts, sampling_bounds=domain)
+    solved = region.sampling_box.as_array()
+
+    def no_solve(*args: object, **kwargs: object) -> None:
+        """Fail if the update solves a linear program.
+
+        Parameters
+        ----------
+        *args, **kwargs : object
+            Solver inputs; unused.
+
+        Returns
+        -------
+        None
+            This function always raises.
+        """
+        raise AssertionError("a stored optimum that satisfies the new cut needs no solve")
+
+    monkeypatch.setattr("designopt.sso.regions.planar.linprog", no_solve)
+    updated = region.updated((PlanarCut([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0], np.ones(3)),))
+    np.testing.assert_array_equal(updated.sampling_box.as_array(), solved)
+
+
 @pytest.mark.parametrize("scale", [1e-200, 1.0, 1e200])
 @pytest.mark.parametrize("membership_tolerance", [None, 0.0, 1e-8])
 def test_shifted_proposal_masks_equal_installed_plane_membership(

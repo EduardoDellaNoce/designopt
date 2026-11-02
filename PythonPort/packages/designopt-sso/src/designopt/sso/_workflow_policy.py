@@ -14,6 +14,8 @@ outcomes take precedence over the general evaluation and iteration limits.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import numpy as np
 
 from .models import CommonSsoOptions, GrowthRateUpdate, SsoTerminationReason
@@ -379,10 +381,10 @@ def _classify_termination(
        scheduled batch.
     9. ``ITERATION_LIMIT``: no other reason applies.
 
-    An unavailable final convergence comparison adds ``GEOMETRY_INCOMPLETE`` after the other
-    reasons. When only ``ITERATION_LIMIT`` applies, ``GEOMETRY_INCOMPLETE`` precedes it. The
-    first entry therefore remains the primary status. An omitted comparison, or a comparison
-    requested only as a diagnostic under fixed iterations, does not set this reason.
+    An unavailable final convergence comparison appends ``GEOMETRY_INCOMPLETE`` after the other
+    reasons. :func:`_primary_termination` computes the run status from these reasons. An omitted
+    comparison, or a comparison requested only as a diagnostic under fixed iterations, does not
+    set this reason.
 
     A primary status names the fact that ended the run, so each reason is valid only in
     the phase that it can stop. The order follows these rules:
@@ -438,8 +440,7 @@ def _classify_termination(
     Returns
     -------
     tuple[SsoTerminationReason, ...]
-        Every triggered reason in priority order, never empty. The first entry is the run
-        status.
+        Every triggered reason in priority order, never empty.
     """
     total_evaluations = exploration_evaluations + consolidation_evaluations
     not_run = total_evaluations == 0
@@ -475,8 +476,35 @@ def _classify_termination(
     if not reasons:
         reasons.append(SsoTerminationReason.ITERATION_LIMIT)
     if geometry_incomplete:
-        if reasons == [SsoTerminationReason.ITERATION_LIMIT]:
-            reasons.insert(0, SsoTerminationReason.GEOMETRY_INCOMPLETE)
-        else:
-            reasons.append(SsoTerminationReason.GEOMETRY_INCOMPLETE)
+        reasons.append(SsoTerminationReason.GEOMETRY_INCOMPLETE)
     return tuple(reasons)
+
+
+def _primary_termination(reasons: Sequence[SsoTerminationReason]) -> SsoTerminationReason:
+    """Return the run status of classified stopping reasons.
+
+    The status is the first reason, with one exception: ``GEOMETRY_INCOMPLETE`` replaces a bare
+    ``ITERATION_LIMIT``.
+
+    Parameters
+    ----------
+    reasons : sequence of SsoTerminationReason
+        Nonempty result of :func:`_classify_termination`.
+
+    Returns
+    -------
+    SsoTerminationReason
+        Run status.
+
+    Notes
+    -----
+    An iteration limit only says that the schedule ended. An unavailable final convergence
+    comparison is more specific, because it says why the run could not establish convergence.
+    Every other reason names what ended the run or what the run established, so it stays first.
+    """
+    if (
+        reasons[0] is SsoTerminationReason.ITERATION_LIMIT
+        and SsoTerminationReason.GEOMETRY_INCOMPLETE in reasons
+    ):
+        return SsoTerminationReason.GEOMETRY_INCOMPLETE
+    return reasons[0]

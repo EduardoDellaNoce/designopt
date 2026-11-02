@@ -1550,7 +1550,7 @@ def train_top_down(
         keeps it, and the model fit or update leaves that row out.
     initial_designs : ndarray of shape (n_initial, n_dimensions)
         Initial bounded designs, ignored when ``initial_model`` is supplied. An empty
-        ``(0, n_dimensions)`` matrix returns model None with ``no_novel_designs``.
+        ``(0, n_dimensions)`` matrix returns model None with ``no-novel-designs``.
     design_space : Box
         Bounds for initial and actively selected designs.
     lower_limits, upper_limits : array_like, optional

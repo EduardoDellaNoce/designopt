@@ -879,9 +879,11 @@ def optimize_performance_score(
     fixed_variables : object | None
         Boolean mask with one entry per design variable; true entries stay at their initial values.
         None leaves every coordinate free. At least one coordinate must remain free.
-    score_good, score_bad : callable or {"worst-case", "max"}, optional
-        Custom scoring rule forwarded to :func:`designopt.core.evaluation.deficit_to_label_score`
-        for satisfying and violating performance rows. The default score is the
+    score_good, score_bad : callable or str, optional
+        Scoring rule forwarded to :func:`designopt.core.evaluation.deficit_to_label_score` for
+        satisfying and violating performance rows. ``score_good`` names ``"geometric-mean"`` or
+        ``"worst-case"``, and ``score_bad`` names ``"euclidean-norm"`` or ``"worst-case"``, compared
+        exactly. A callable is a custom rule. The default score is the
         negative weighted geometric mean of margins for satisfying rows and the weighted
         Euclidean norm of violations for violating rows.
     score_good_options, score_bad_options : sequence or mapping, optional

@@ -2012,9 +2012,12 @@ def _metric_series(metrics: object, name: str) -> FloatArray | None:
     Returns
     -------
     FloatArray | None
-        The series, or ``None`` for an empty series (not recorded).
+        The series, or ``None`` for an empty series (not recorded) or an unavailable metric.
     """
-    array = np.asarray(getattr(metrics, name), dtype=float)
+    values = getattr(metrics, name)
+    if values is None:
+        return None
+    array = np.asarray(values, dtype=float)
     return array if array.size else None
 
 
@@ -2065,6 +2068,8 @@ def _normalized_before_trim(metrics: BoxRunMetrics) -> FloatArray | None:
     if explicit is not None:
         return explicit
     after = np.asarray(metrics.measure_after_trim, dtype=float)
+    if metrics.normalized_measure is None:
+        return None
     normalized = np.asarray(metrics.normalized_measure, dtype=float)
     if after.shape != normalized.shape:
         return None
@@ -2248,10 +2253,16 @@ def _metric_views(
         finish("TotalMeasure", figure, axis)
 
         normalized_before = _normalized_before_trim(metrics)
+        # An unavailable normalization leaves the axes empty; NaN entries draw nothing.
+        normalized_after = (
+            np.full(steps.size, np.nan)
+            if metrics.normalized_measure is None
+            else metrics.normalized_measure
+        )
         figure, axis = start(normalized_label)
         if normalized_before is not None:
             axis.plot(steps, normalized_before, label="before trimming operation", **options)
-        axis.plot(steps, metrics.normalized_measure, label="after trimming operation", **options)
+        axis.plot(steps, normalized_after, label="after trimming operation", **options)
         finish("TotalMeasureNormalized", figure, axis)
 
         if component:
@@ -2320,7 +2331,7 @@ def _metric_views(
         figure, axis = start(normalized_label, xlabel="sample purity")
         axis.plot(
             metrics.purity,
-            metrics.normalized_measure if normalized_before is None else normalized_before,
+            normalized_after if normalized_before is None else normalized_before,
             **{"linestyle": "-", "marker": ".", **options},
         )
         finish("NormalizedMeasureSample", figure, axis, phase_marker=False)
@@ -2331,7 +2342,7 @@ def _metric_views(
         axes_3d.plot(
             metrics.cumulative_evaluations,
             metrics.purity,
-            metrics.normalized_measure if normalized_before is None else normalized_before,
+            normalized_after if normalized_before is None else normalized_before,
             **{"linestyle": "-", "marker": ".", **options},
         )
         axes_3d.set(

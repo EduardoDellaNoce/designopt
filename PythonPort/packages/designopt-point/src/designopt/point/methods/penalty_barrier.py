@@ -35,6 +35,13 @@ default update halves factor, so penalties become stronger and the barrier becom
 transformed objectives guide each inner search; final checks use the original constraint residuals.
 The repeatable example uses steepest descent in place of the default inner method.
 
+Random generator of the default inner method. ``PenaltyOptions.rng`` has the default seed 0. The
+outer invocation makes one generator from it and gives this generator to every inner
+differential-evolution solve. A rerun therefore repeats its results, and successive subproblems
+still draw different populations, because the generator advances across them. A seed bound once to
+the inner options would repeat one stream in every subproblem. A supplied ``base_optimizer`` other
+than :func:`differential_evolution` owns its randomness; this option does not reach it.
+
 Stopping rule
 -------------
 The first previous objective is positive infinity, so one subproblem cannot establish convergence.
@@ -97,11 +104,13 @@ Here, feasible means that the configured optimization constraints are satisfied.
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from functools import partial
 
 import numpy as np
+from numpy.random import Generator
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designopt.core.validation import validate_integer
@@ -126,7 +135,11 @@ from designopt.point.methods.constrained import (
     _constrained_result,
     _required_constraints,
 )
-from designopt.point.methods.differential_evolution import differential_evolution
+from designopt.point.methods.differential_evolution import (
+    DifferentialEvolutionOptions,
+    differential_evolution,
+)
+from designopt.point.options import _validate_rng
 from designopt.point.problem import (
     OptimizationProblem,
     PenalizedObjectiveValues,
@@ -193,6 +206,11 @@ class PenaltyOptions(ImmutableArrayRecord):
         ``(n_samples, n_constraints)`` and returns values with the same shape: finite for
         strictly negative residuals and positive infinity outside the interior. The default is
         :func:`logarithmic_barrier`; :func:`inverse_barrier` is the other provided barrier.
+    rng : Generator | int | None
+        Random generator of the default inner :func:`differential_evolution`: a NumPy Generator,
+        a nonnegative integer seed, or None for fresh operating-system entropy. Default 0, so a
+        rerun repeats its results. One outer invocation makes one generator, which advances across
+        its inner solves. Another ``base_optimizer`` does not read this option.
     update : Callable[[float, float, int], float] | None
         Custom function computing the next penalty factor from
         ``(initial_factor, current_factor, iteration)``, used in place
@@ -211,6 +229,7 @@ class PenaltyOptions(ImmutableArrayRecord):
     barrier_function: PenaltyFunction = logarithmic_barrier
     update: Callable[[float, float, int], float] | None = None
     stop_callback: StopCallback | None = None
+    rng: Generator | int | None = 0
     derivative_policy: DerivativePolicy = field(default_factory=DerivativePolicy)
     stationarity: StationarityOptions = field(default_factory=StationarityOptions)
 
@@ -259,6 +278,7 @@ class PenaltyOptions(ImmutableArrayRecord):
             raise TypeError("update must be callable when supplied.")
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
+        _validate_rng(self.rng)
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -482,7 +502,8 @@ def penalty_barrier(
         bounds.
     options : PenaltyOptions | None
         Initial penalty factor, outer budget, tolerances, penalty and barrier functions, factor
-        update, and stop callback. If omitted, the method uses :class:`PenaltyOptions` defaults.
+        update, stop callback, and the random generator of the default inner method. If omitted,
+        the method uses :class:`PenaltyOptions` defaults.
     barrier : bool
         When true, the method uses ``options.barrier_function`` for the inequalities (natural-log
         barrier by default) with squared equality penalties. Otherwise it uses
@@ -564,6 +585,16 @@ def penalty_barrier(
             original_evaluator,
         )
     current, current_objective_value = initial.copy(), initial_objective_value
+    # One generator of this invocation advances across the default inner solves. A seed bound to
+    # the inner options would repeat one stream in every subproblem.
+    inner_optimizer = base_optimizer
+    initial_rng_state = None
+    if base_optimizer is differential_evolution:
+        generator = np.random.default_rng(options.rng)
+        initial_rng_state = copy.deepcopy(generator.bit_generator.state)
+        inner_optimizer = partial(
+            differential_evolution, options=DifferentialEvolutionOptions(rng=generator)
+        )
     # No subproblem was solved before the first one, so its objective change is infinite.
     previous_objective_value = np.inf
     factor = options.initial_penalty_factor
@@ -595,7 +626,7 @@ def penalty_barrier(
                 name="penalized_subproblem",
             )
             original_evaluator.subproblem_evaluations += 1
-            subresult = base_optimizer(subproblem)
+            subresult = inner_optimizer(subproblem)
             if not isinstance(subresult, OptimizationResult):
                 raise TypeError("base_optimizer must return OptimizationResult")
             if subresult.counts.gradient is None:
@@ -712,4 +743,5 @@ def penalty_barrier(
             gradient=None if gradient_unavailable else result.counts.gradient,
             hessian=None if hessian_unavailable else result.counts.hessian,
         ),
+        initial_rng_state=initial_rng_state,
     )

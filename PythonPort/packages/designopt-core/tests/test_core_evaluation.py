@@ -439,7 +439,7 @@ def test_active_zero_margin_sets_geometric_score_to_zero() -> None:
     assert_allclose(scores, [0.0], rtol=0.0, atol=1e-14)
 
 
-@pytest.mark.parametrize("mode", [None, "worst-case", "max"])
+@pytest.mark.parametrize("mode", [None, "worst-case"])
 @pytest.mark.parametrize("deficits", [np.full((2, 2), -np.inf), np.empty((2, 0))])
 def test_all_inactive_built_in_modes_use_satisfying_sentinel(
     mode: str | None, deficits: np.ndarray
@@ -1002,7 +1002,7 @@ def test_weighted_worst_case_satisfying_score_follows_the_deficit_sign_rule() ->
     Regression: Worst-case scoring must use opposite weight rules for margins and violations.
     """
     labels, score = deficit_to_label_score(
-        [[-0.5, -1.0], [3.0, -1.0]], [2.0, 1.0], score_good="worst-case", score_bad="max"
+        [[-0.5, -1.0], [3.0, -1.0]], [2.0, 1.0], score_good="worst-case", score_bad="worst-case"
     )
     assert_array_equal(labels, [True, False])
     assert_allclose(score, [-0.25, 6.0], rtol=1e-12)
@@ -1288,3 +1288,31 @@ def test_design_evaluator_protocol_is_checked_at_run_time() -> None:
 
     assert isinstance(Evaluator(), DesignEvaluator)
     assert not isinstance(object(), DesignEvaluator)
+
+
+def test_scoring_rule_names_are_exact_and_belong_to_their_group() -> None:
+    """Each named rule selects the rule that it names, and no other spelling is accepted.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Regression: ``max`` and letter-case variants were accepted, and the default rules had no name.
+    """
+    deficits = [[-1.0, -4.0], [3.0, 4.0]]
+    _, default = deficit_to_label_score(deficits)
+    _, named = deficit_to_label_score(
+        deficits, score_good="geometric-mean", score_bad="euclidean-norm"
+    )
+    assert_array_equal(named, default)
+    for scorer in ("score_good", "score_bad"):
+        for name in ("max", "WORST-CASE"):
+            with pytest.raises(ValueError, match=scorer):
+                deficit_to_label_score(deficits, **{scorer: name})
+    with pytest.raises(ValueError, match="score_good"):
+        deficit_to_label_score(deficits, score_good="euclidean-norm")
+    with pytest.raises(ValueError, match="score_bad"):
+        deficit_to_label_score(deficits, score_bad="geometric-mean")

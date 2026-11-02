@@ -541,11 +541,16 @@ class PopulationIteration(IterationRecord):
         Population after selection or movement, shape (n_population, n_variables).
     population_objectives : FloatArray
         Evaluator scalar values aligned with the recorded population.
+    population_constraint_excess : FloatArray | None
+        Largest tolerance-adjusted constraint excess that selection used for each recorded row,
+        shape (n_population,). It explains a survivor with a worse objective. Under
+        ``constraint_selection="scalar-merit"`` selection ignores the excess, so it is all zeros.
     """
 
     starting_population: FloatArray | None = None
     population: FloatArray
     population_objectives: FloatArray
+    population_constraint_excess: FloatArray | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)

@@ -953,11 +953,9 @@ class GaussianProcessSurrogate:
         True, ``"all"``, or ``"auto"`` fits every continuous setting.
         False, ``"none"``, or ``"off"`` disables continuous optimization; the fit then
         keeps the initial values. A single name or a sequence selects any of
-        ``"length_scale"``, ``"signal"``, ``"noise"``, and ``"shape"``.
-        ``"kernelscale"`` and ``"sigma"`` are aliases of ``"length_scale"`` and
-        ``"noise"``. ``"sigma"`` selects the noise standard deviation.
-        Names ignore case, underscores, and hyphens. An empty sequence disables all.
-        Other names raise ``ValueError``. This includes the names
+        ``"length_scale"``, ``"signal"``, ``"noise"``, and ``"shape"``. ``"noise"`` selects the
+        noise standard deviation. Names are compared exactly and have no aliases. An empty
+        sequence disables all. Other names raise ``ValueError``. This includes the names
         ``"basisfunction"`` and ``"kernelfunction"``. These are discrete choices.
         Select them with ``basis_candidates`` and ``kernel_candidates``. ``"signal"``
         applies only to native kernels and ``"shape"`` only to the rational-quadratic
@@ -1788,15 +1786,14 @@ class GaussianProcessSurrogate:
         if isinstance(self.optimize_hyperparameters, bool):
             return _OptimizedSettings(*(self.optimize_hyperparameters,) * 4)
         if isinstance(self.optimize_hyperparameters, str):
-            normalized = self.optimize_hyperparameters.casefold().replace("_", "").replace("-", "")
-            if normalized in {"all", "auto"}:
+            if self.optimize_hyperparameters in {"all", "auto"}:
                 return _OptimizedSettings(True, True, True, True)
-            if normalized in {"none", "off"}:
+            if self.optimize_hyperparameters in {"none", "off"}:
                 return _OptimizedSettings(False, False, False, False)
             requested: Sequence[str] = (self.optimize_hyperparameters,)
         else:
             requested = self.optimize_hyperparameters
-        names = {str(name).casefold().replace("_", "").replace("-", "") for name in requested}
+        names = {str(name) for name in requested}
         discrete = names & {"basisfunction", "kernelfunction"}
         if discrete:
             raise ValueError(
@@ -1804,13 +1801,13 @@ class GaussianProcessSurrogate:
                 "changes only length_scale, signal, noise, and shape. Use basis_candidates "
                 "or kernel_candidates for discrete selection"
             )
-        unknown = names - {"kernelscale", "lengthscale", "signal", "sigma", "noise", "shape"}
+        unknown = names - {"length_scale", "signal", "noise", "shape"}
         if unknown:
             raise ValueError(f"unrecognized hyperparameters: {sorted(unknown)}")
         return _OptimizedSettings(
-            length_scale=bool(names & {"kernelscale", "lengthscale"}),
+            length_scale="length_scale" in names,
             signal="signal" in names,
-            noise=bool(names & {"sigma", "noise"}),
+            noise="noise" in names,
             shape="shape" in names,
         )
 

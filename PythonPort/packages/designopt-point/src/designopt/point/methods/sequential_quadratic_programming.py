@@ -41,6 +41,12 @@ objective_value remains the evaluator scalar rather than the merit. Local models
 accuracy limit the convergence conclusions. The algorithm follows Nocedal and Wright, Numerical
 Optimization, and Boggs and Tolle (1995).
 
+The merit search receives the design bounds and the known merit of the current design. The known
+merit saves one objective row and one row per constraint callback in each search. The bounds keep
+every trial inside the callback domain: rounding of ``x + t * d`` cannot leave the box. A QP step
+that passes a bound by the QP tolerance is first clipped to that bound. Otherwise its rounding-level
+outward component would limit the line to step zero and reject a useful step.
+
 A rejected merit search keeps the current design and stops with NO_FEASIBLE_STEP. A move that does
 not decrease the merit is no longer a descent step of the method. Only a rejected zero step whose
 stopping rule passes can converge.
@@ -133,7 +139,12 @@ from designopt.point.methods.constrained import (
     _objective_evaluator,
     _required_constraints,
 )
-from designopt.point.problem import Bounds, OptimizationProblem, _normalize_real_fields
+from designopt.point.problem import (
+    Bounds,
+    ConstraintValues,
+    OptimizationProblem,
+    _normalize_real_fields,
+)
 from designopt.point.program_models import QuadraticProgram
 from designopt.point.results import (
     ConstrainedIteration,
@@ -664,7 +675,9 @@ def sequential_quadratic_programming(
                 )
                 subproblem_failure = qp_result
                 break
-            step = qp_result.point
+            # The QP checks its bounds within its tolerance. A rounding-level outward component
+            # would limit the merit search to step zero, so clip the step to the box first.
+            step = np.clip(qp_result.point, qp.bounds.lower, qp.bounds.upper)
 
             # Read the multipliers of the explicit constraints and set the merit weights. An exact
             # penalty needs weights strictly above the multipliers; the margin max(1, |lambda|)
@@ -719,6 +732,13 @@ def sequential_quadratic_programming(
                         direction,
                         maximum,
                         options=options.line_search_options,
+                        starting_value=_merit_from_values(
+                            current_objective_value,
+                            current_constraints,
+                            inequality_weights,
+                            equality_weights,
+                        ),
+                        bounds=problem.bounds,
                     )
                     if line_search_function is None
                     else line_search_function(merit, current, direction, maximum)
@@ -919,8 +939,36 @@ def _merit_value(
         L1 merit value; it is at least f when the weights are nonnegative.
     """
 
-    value = evaluator.scalar(point)
-    residuals = constraints(point)
+    return _merit_from_values(
+        evaluator.scalar(point), constraints(point), inequality_weights, equality_weights
+    )
+
+
+def _merit_from_values(
+    value: float,
+    residuals: ConstraintValues,
+    inequality_weights: FloatArray,
+    equality_weights: FloatArray,
+) -> float:
+    """Return the L1 merit ``f + w @ max(c, 0) + v @ abs(h)`` from values already observed.
+
+    This form needs no callback, so a line search can start from the known merit of a design.
+
+    Parameters
+    ----------
+    value : float
+        Evaluator scalar f of the design.
+    residuals : ConstraintValues
+        One-row inequality residuals c and equality residuals h of the design.
+    inequality_weights, equality_weights : FloatArray
+        Nonnegative merit weights w and v, one per residual.
+
+    Returns
+    -------
+    float
+        L1 merit value; it is at least f when the weights are nonnegative.
+    """
+
     inequality = np.maximum(residuals.inequality.reshape(-1), 0.0)
     equality = np.abs(residuals.equality.reshape(-1))
     return float(

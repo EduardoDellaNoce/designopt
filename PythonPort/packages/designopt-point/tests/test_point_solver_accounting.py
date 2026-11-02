@@ -425,9 +425,13 @@ def test_final_feasibility_uses_both_configured_channels(
     result = solver(problem, options=controls(max_iterations=1))
     assert result.feasible is expected
     assert result.success is expected
-    assert result.status is (
-        OptimizationStatus.CONVERGED if expected else OptimizationStatus.INFEASIBLE
+    # An infeasible population cannot converge, so it reaches its iteration limit instead.
+    infeasible_status = (
+        OptimizationStatus.MAX_ITERATIONS
+        if solver is differential_evolution
+        else OptimizationStatus.INFEASIBLE
     )
+    assert result.status is (OptimizationStatus.CONVERGED if expected else infeasible_status)
 
 
 @pytest.mark.parametrize(
@@ -842,9 +846,11 @@ def test_conflicting_equal_population_observations_leave_feasibility_unavailable
     assert result.counts.objective == 4
     assert result.counts.constraints == 4
     assert_allclose(result.point, [0.0], atol=0.0)
-    assert result.objective_value == pytest.approx(0.0, abs=0.0)
+    # Feasible-first selection takes the observation with the satisfied constraint row.
+    assert result.objective_value == pytest.approx(2.0, abs=0.0)
     assert result.status is OptimizationStatus.MAX_EVALUATIONS
-    assert result.solver_status is OptimizationStatus.CONVERGED
+    # Three members violate the constraint, so objective agreement cannot converge.
+    assert result.solver_status is OptimizationStatus.MAX_ITERATIONS
     assert result.feasible is None
     assert not result.success
 

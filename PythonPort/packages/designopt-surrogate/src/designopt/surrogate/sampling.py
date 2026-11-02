@@ -899,23 +899,33 @@ def _excluded_rows(
 
 
 def _novel(designs: FloatArray, known: FloatArray | None) -> NDArray[np.bool_]:
-    """Mark rows absent from ``known`` by exact coordinates.
+    """Mark the first occurrence of each row that is absent from ``known``, by exact coordinates.
+
+    A repeated row inside ``designs`` would spend a second expensive evaluation on one design, as
+    a row in ``known`` would. The mask therefore keeps only the first occurrence and the proposal
+    order. Exact equality defines a repeat, because a distance tolerance could suppress real
+    changes.
 
     Parameters
     ----------
     designs : ndarray of shape (n_designs, n_dimensions)
         Proposed designs.
     known : ndarray of shape (n_known, n_dimensions) or None
-        Rows to exclude. None means repeats are allowed.
+        Rows to exclude. None means repeats are allowed, also inside ``designs``.
 
     Returns
     -------
     ndarray of bool, shape (n_designs,)
-        True for rows not in ``known``. With ``known=None``, every row is True.
+        True for each first occurrence of a row not in ``known``. With ``known=None``, every
+        row is True.
     """
     if known is None:
         return np.ones(designs.shape[0], dtype=bool)
-    return ~_existing_rows(designs, known)
+    novel = ~_existing_rows(designs, known)
+    repeated = np.ones(designs.shape[0], dtype=bool)
+    repeated[np.unique(designs, axis=0, return_index=True)[1]] = False
+    novel[repeated] = False
+    return novel
 
 
 def sample_limit_random(

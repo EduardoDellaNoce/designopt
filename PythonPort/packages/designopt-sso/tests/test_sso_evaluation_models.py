@@ -121,7 +121,7 @@ def test_custom_score_reverses_ranking_without_changing_labels() -> None:
     """
     evaluation = DesignEvaluation([[4, 0], [3, 3], [-1, -1]], np.empty((3, 0)))
     ordinary = label_evaluation(evaluation)
-    custom = label_evaluation(evaluation, performance_scoring=DeficitScoringPolicy(score_bad="max"))
+    custom = label_evaluation(evaluation, performance_scoring=DeficitScoringPolicy(score_bad="worst-case"))
     assert ordinary.score[0] < ordinary.score[1]
     assert custom.score[0] > custom.score[1]
     np.testing.assert_array_equal(custom.is_good_performance, [False, False, True])

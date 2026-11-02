@@ -6,6 +6,13 @@ First-release summary. No version of `designopt-surrogate` has been released yet
 This distribution provides surrogate models, classifiers, validation metrics, plots, and active learning.
 A surrogate predicts expensive response measures from evaluated designs. Import it through `designopt.surrogate`.
 
+- Learning stop reasons are `iterations-completed`, `evaluation-budget`, and `no-novel-designs`.
+- `optimize_hyperparameters` of `GaussianProcessSurrogate` selects `length_scale`, `signal`, `noise`, and `shape`, compared exactly.
+  The aliases `kernelscale` and `sigma` and the normalization of case and separators are removed.
+- Novelty filtering with `allow_repeated_evaluations=False` also removes repeats inside one proposal batch.
+  A proposal batch can therefore hold fewer rows than before, and each row is a new expensive design.
+- `neural_network_surrogate` defaults to 10 hyperbolic-tangent units, `alpha=0`, L-BFGS, and 1000 iterations, with standardized inputs and outputs.
+  An untuned comparison on four smooth responses favored this base in 10 of 12 cases. Tradeoff: a smaller full-batch fit costs less and has less capacity than the previous 100 Adam units, so fitted values move.
 - `gaussian_straddle_acquisition` replaces `gaussian_misclassification_acquisition`.
   The score is an uncertainty bonus minus the distance to a response limit, rather than a probability.
 - Learning records name mapping diagnostics `response_metadata`; the top-down result uses `initial_response_metadata`.

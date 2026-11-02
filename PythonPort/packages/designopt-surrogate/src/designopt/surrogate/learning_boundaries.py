@@ -36,7 +36,7 @@ class LearningStopReason(StrEnum):
 
     Every learning result reports one of these values in ``stop_reason``. The first rule
     that applies stops the run. A string enumeration (``StrEnum``) is a fixed set of named
-    values that are also strings, so ``result.stop_reason == "evaluation_budget"`` holds
+    values that are also strings, so ``result.stop_reason == "evaluation-budget"`` holds
     and logs show the plain value.
 
     Attributes
@@ -61,9 +61,9 @@ class LearningStopReason(StrEnum):
     ``NO_NOVEL_DESIGNS`` only for an empty initial design matrix.
     """
 
-    ITERATIONS_COMPLETED = "iterations_completed"
-    EVALUATION_BUDGET = "evaluation_budget"
-    NO_NOVEL_DESIGNS = "no_novel_designs"
+    ITERATIONS_COMPLETED = "iterations-completed"
+    EVALUATION_BUDGET = "evaluation-budget"
+    NO_NOVEL_DESIGNS = "no-novel-designs"
 
 
 class BoxSamplingFunction(Protocol):

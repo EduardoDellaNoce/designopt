@@ -697,7 +697,7 @@ def test_off_cadence_budget_stop_retains_actual_preupdate_state(
         snapshot_policy=snapshot_policy(mode, retain_final=retain_final),
         logging_level="off",
     )
-    assert result.stop_reason == "evaluation_budget"
+    assert result.stop_reason == "evaluation-budget"
     assert_allclose(snapshot_designs(result.iterations[0], mode), [[0.25]], atol=1e-12)
     saved = snapshot_designs(result.iterations[-1], mode)
     if retain_final:
@@ -746,7 +746,7 @@ def test_rounds_without_an_update_keep_no_snapshot(route: str, mode: SnapshotMod
             snapshot_policy=snapshot_policy(mode),
             logging_level="off",
         )
-        expected_stop, expected_rounds = "no_novel_designs", 1
+        expected_stop, expected_rounds = "no-novel-designs", 1
     else:
         result = train_top_down(
             ResponseModel,
@@ -761,14 +761,14 @@ def test_rounds_without_an_update_keep_no_snapshot(route: str, mode: SnapshotMod
             snapshot_policy=snapshot_policy(mode),
             logging_level=None,
         )
-        expected_stop, expected_rounds = "iterations_completed", 4
+        expected_stop, expected_rounds = "iterations-completed", 4
     assert result.stop_reason == expected_stop
     assert len(result.iterations) == expected_rounds
     assert all(snapshot_designs(record, mode) is None for record in result.iterations)
     assert result.final_checkpoint is None
 
 
-@pytest.mark.parametrize("stop", ["evaluation_budget", "no_novel_designs"])
+@pytest.mark.parametrize("stop", ["evaluation-budget", "no-novel-designs"])
 @pytest.mark.parametrize("mode", [SnapshotMode.PARAMETERS, SnapshotMode.CHECKPOINTS])
 def test_classifier_sparse_final_snapshot_follows_the_last_refit(
     stop: str, mode: SnapshotMode
@@ -778,7 +778,7 @@ def test_classifier_sparse_final_snapshot_follows_the_last_refit(
     Parameters
     ----------
     stop : str
-        Case value: ``'evaluation_budget'``, ``'no_novel_designs'``.
+        Case value: ``'evaluation-budget'``, ``'no-novel-designs'``.
     mode : SnapshotMode
         Case value: ``SnapshotMode.PARAMETERS``, ``SnapshotMode.CHECKPOINTS``.
 
@@ -808,15 +808,15 @@ def test_classifier_sparse_final_snapshot_follows_the_last_refit(
         iterations=4,
         candidate_count=2,
         sampling_function=paired_sampler,
-        max_evaluations=1 if stop == "evaluation_budget" else None,
+        max_evaluations=1 if stop == "evaluation-budget" else None,
         snapshot_policy=snapshot_policy(mode),
         logging_level="off",
     )
     assert result.stop_reason == stop
-    assert len(result.iterations) == (1 if stop == "evaluation_budget" else 2)
+    assert len(result.iterations) == (1 if stop == "evaluation-budget" else 2)
     assert result.final_checkpoint is not None
     assert_allclose(snapshot_designs(result.final_checkpoint, mode), [[0.25]], atol=1e-12)
-    if stop == "no_novel_designs":
+    if stop == "no-novel-designs":
         assert snapshot_designs(result.iterations[-1], mode) is None
 
 
@@ -937,7 +937,7 @@ def test_top_down_empty_final_round_keeps_a_record_without_a_checkpoint() -> Non
         limit_strategy=lambda request: CandidateSelection(np.empty((0, 1))),
         snapshot_policy=ActiveLearningSnapshotPolicy(SnapshotMode.CHECKPOINTS, cadence=3),
     )
-    assert result.stop_reason == "iterations_completed"
+    assert result.stop_reason == "iterations-completed"
     assert len(result.iterations) == 1
     assert result.iterations[-1].model_before_update is None
     assert result.final_checkpoint is None
@@ -997,7 +997,7 @@ def test_modes_without_model_copies_accept_noncopyable_models(
     )
     events: list[Record] = []
     result = uneven_budget_run(route, policy, events, retain_trace=False, copyable=False)
-    assert result.stop_reason == "evaluation_budget"
+    assert result.stop_reason == "evaluation-budget"
     assert result.final_checkpoint is None
     assert [event.iteration for event in events] == [1, 2]
     assert snapshot_rows == ([1] if mode is SnapshotMode.PARAMETERS else [])
@@ -1041,7 +1041,7 @@ def test_uneven_evaluation_budget_ends_with_a_short_final_round_that_keeps_its_s
     result = uneven_budget_run(
         route, snapshot_policy(mode, cadence=10), events, retain_trace=retain_trace
     )
-    assert result.stop_reason == "evaluation_budget"
+    assert result.stop_reason == "evaluation-budget"
     # Round one evaluates two designs and round two one design: 2 + 1 = 3 = budget.
     assert result.evaluated_rows == 3
     assert result.completed_rounds == 2

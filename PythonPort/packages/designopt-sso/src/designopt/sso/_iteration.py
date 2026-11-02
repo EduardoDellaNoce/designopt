@@ -163,21 +163,22 @@ def _stage_times(records: Sequence[SsoIterationRecord], stage: str) -> FloatArra
 
 def _common_metric_fields(
     records: Sequence[SsoIterationRecord],
-    full_measure: float,
+    full_measure: float | None,
 ) -> dict[str, Any]:
     """Assemble phase, count, measure, and timing series shared by both solvers.
 
     ``full_measure`` is the caller's domain measure. Zero-measure domains
-    normalize to NaN. Each change ratio starts with ``inf`` for a positive first measure and
-    NaN for a zero first measure; see :func:`_change_ratio`.
+    normalize to NaN. An unavailable domain measure makes the normalized series ``None``, so a
+    summary failure does not discard a completed run. Each change ratio starts with ``inf`` for a
+    positive first measure and NaN for a zero first measure; see :func:`_change_ratio`.
     Geometry-specific and padding series remain with the caller.
 
     Parameters
     ----------
     records : Sequence[SsoIterationRecord]
         Chronological iteration records of one run.
-    full_measure : float
-        Nonnegative measure of the design space.
+    full_measure : float or None
+        Finite nonnegative measure of the design space, or ``None`` when it is unavailable.
 
     Returns
     -------
@@ -203,11 +204,19 @@ def _common_metric_fields(
         purity=np.asarray([item.purity for item in records], dtype=float),
         measure_before_trim=before,
         measure_after_trim=after,
-        normalized_measure=np.divide(
-            after, full_measure, out=np.full_like(after, np.nan), where=full_measure != 0
+        normalized_measure=(
+            None
+            if full_measure is None
+            else np.divide(
+                after, full_measure, out=np.full_like(after, np.nan), where=full_measure != 0
+            )
         ),
-        normalized_measure_before_trim=np.divide(
-            before, full_measure, out=np.full_like(before, np.nan), where=full_measure != 0
+        normalized_measure_before_trim=(
+            None
+            if full_measure is None
+            else np.divide(
+                before, full_measure, out=np.full_like(before, np.nan), where=full_measure != 0
+            )
         ),
         growth_rate=np.asarray([item.growth_rate for item in records], dtype=float),
         cumulative_time=np.cumsum(times),

@@ -48,10 +48,9 @@ from designopt.sso import (
     optimize_components,
     postprocess_components,
     sample_individual_feasible,
+    trimming_order,
 )
-from designopt.sso.batch import (
-    sso_stochastic_options,
-)
+from designopt.sso.batch import _build_options
 from designopt.sso.models import ComponentSamplingStrategy, SsoTerminationReason
 from designopt.sso.regions import GeometryUnavailableError
 from designopt.sso.regions.base import TrimmingGeometryUnavailableError
@@ -1266,7 +1265,7 @@ def _left_half_acceptable(samples: FloatArray) -> DesignEvaluation:
 @pytest.mark.parametrize(
     ("tolerance", "geometry_work", "iterations", "reason"),
     [
-        (1e9, GeometryWorkPolicy(), 1, SsoTerminationReason.EXPLORATION_CONVERGED),
+        (1e9, GeometryWorkPolicy(), 2, SsoTerminationReason.EXPLORATION_CONVERGED),
         (1e-12, GeometryWorkPolicy(), 3, SsoTerminationReason.ITERATION_LIMIT),
         (
             1e9,
@@ -1304,9 +1303,11 @@ def test_component_exploration_converges_only_within_its_geometry_tolerance(
     -----
     Each trim moves the first component boundary, so a near-zero tolerance never converges. A
     one-cell, one-combination geometry work cap leaves the change unavailable, so it cannot
-    certify convergence. Both of those runs use all three iterations.
+    certify convergence. Both of those runs use all three iterations. The numeric seed defines no
+    earlier regions, so a large tolerance converges in the second batch, not the first.
 
-    Regression: Purity alone or unavailable geometry change certifying exploration convergence.
+    Regression: Purity alone, unavailable geometry change, or an unevaluated numeric seed
+    certifying exploration convergence.
     """
     result = optimize_components(
         _left_half_acceptable,
@@ -1688,10 +1689,11 @@ def test_optimizer_retains_region_and_reports_unavailable_boundary_work(
         """
         return DesignEvaluation(samples[:, :1] - 0.5, -np.ones((samples.shape[0], 1)))
 
+    domain = Box([0, 0], [1, 1])
     result = optimize_components(
         evaluator,
-        Box([0, 0], [1, 1]),
-        Box([0, 0], [1, 1]),
+        (PlanarRegion(domain).initialize_from_box(domain),),
+        domain,
         ComponentLayout(([0, 1],), 2),
         options=ComponentSsoOptions(
             maximum_exploration_iterations=1,
@@ -1720,14 +1722,14 @@ def test_optimizer_retains_region_and_reports_unavailable_boundary_work(
     expected = (
         (primary_limit,)
         if fixed_iterations
-        else (
-            (SsoTerminationReason.GEOMETRY_INCOMPLETE, primary_limit)
-            if evaluation_cap is None
-            else (primary_limit, SsoTerminationReason.GEOMETRY_INCOMPLETE)
-        )
+        else (primary_limit, SsoTerminationReason.GEOMETRY_INCOMPLETE)
     )
     assert result.termination_reasons == expected
-    assert result.termination_reason is result.termination_reasons[0]
+    assert result.termination_reason is (
+        SsoTerminationReason.GEOMETRY_INCOMPLETE
+        if not fixed_iterations and evaluation_cap is None
+        else primary_limit
+    )
     assert result.candidate_regions[0].classify(points[:2]).is_inside.all()
     assert result.final_measure is not None and result.final_measure > 0
     assert any(not item.complete and item.change is None for item in result.final_geometry_evidence)
@@ -2124,10 +2126,10 @@ def test_sampler_exhaustion_ends_the_run_with_work_limit_and_keeps_completed_rec
             candidate_sampler=partial(sample_individual_feasible, sampler=inside_then_rejected),
         )
     else:
-        config = sso_stochastic_options(
-            "component",
+        config = _build_options(
+            ComponentSsoOptions,
             options,
-            candidate_space_sampling_options={"sampler": inside_then_rejected},
+            {"candidate_sampler_options": {"sampler": inside_then_rejected}},
         )
     result = optimize_components(
         accepted,
@@ -2953,3 +2955,167 @@ def test_component_progress_measure_matches_the_accepted_iteration_state(
     assert result.candidate_regions[0].measure == pytest.approx(expected, abs=1e-12)
     # Progress uses six significant digits; allow its documented display precision.
     np.testing.assert_allclose(measures, record.measure_after_trim, rtol=1e-6, atol=1e-6)
+
+
+def test_custom_geometry_change_controls_component_convergence() -> None:
+    """A custom metric replaces the comparison, and an invalid value raises an error.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The metric runs from the second batch, because a numeric seed defines no earlier regions.
+
+    Regression: Prevents component SSO from lacking the convergence metric of box SSO.
+    """
+    calls: list[tuple[int, int]] = []
+
+    def metric(
+        previous: tuple[CandidateRegion, ...], current: tuple[CandidateRegion, ...]
+    ) -> float:
+        """Record the two region counts and report no change.
+
+        Parameters
+        ----------
+        previous, current : tuple of CandidateRegion
+            Accepted regions before and after one batch.
+
+        Returns
+        -------
+        float
+            Zero, which is below every tolerance.
+        """
+        calls.append((len(previous), len(current)))
+        return 0.0
+
+    settings = dict(
+        maximum_exploration_iterations=4,
+        maximum_consolidation_iterations=0,
+        fixed_exploration_iterations=False,
+        exploration_geometry_tolerance=0.0,
+        exploration_purity=0.5,
+        number_samples=2,
+        candidate_sampler=_interval_quarter_rows,
+        use_padding=False,
+        use_shape_samples_exploration=False,
+        apply_leanness=LeannessPolicy.NEVER,
+    )
+    result = optimize_components(
+        _left_half_acceptable,
+        _UNIT_SQUARE,
+        _UNIT_SQUARE,
+        _TWO_COMPONENTS,
+        options=ComponentSsoOptions(**settings, geometry_change=metric),
+    )
+    assert result.termination_reason is SsoTerminationReason.EXPLORATION_CONVERGED
+    assert len(result.iterations) == 2
+    assert calls == [(2, 2)]
+    with pytest.raises(ValueError, match="geometry_change"):
+        optimize_components(
+            _left_half_acceptable,
+            _UNIT_SQUARE,
+            _UNIT_SQUARE,
+            _TWO_COMPONENTS,
+            options=ComponentSsoOptions(
+                **settings, geometry_change=lambda previous, current: float("nan")
+            ),
+        )
+    with pytest.raises(TypeError, match="geometry_change"):
+        ComponentSsoOptions(geometry_change=0.01)  # type: ignore[arg-type]
+
+
+def test_a_dropped_proposal_blocks_convergence_and_keeps_iteration_leanness() -> None:
+    """A dropped proposal sets the search incomplete, and iteration leanness still runs.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The custom leanness order counts the passes: one iteration pass and one final pass.
+
+    Regression: Prevents a dropped proposal from skipping leanness. The regions and the evidence
+    stay valid, so only a trim that kept its regions skips it.
+    """
+
+    @dataclass(frozen=True, slots=True, eq=False)
+    class DroppedProposalRegion(PlanarRegion):
+        """Planar region whose proposals are always unavailable."""
+
+        def propose_trimming(
+            self, samples: ArrayLike, remove_index: int, is_keep: ArrayLike
+        ) -> tuple[np.ndarray, tuple[PlanarCut, ...]]:
+            """Report unavailable proposal geometry.
+
+            Parameters
+            ----------
+            samples, remove_index, is_keep
+                Proposal inputs; unused.
+
+            Returns
+            -------
+            tuple
+                Never returns.
+
+            Raises
+            ------
+            GeometryUnavailableError
+                Always, with the status ``arithmetic-unavailable``.
+            """
+            raise GeometryUnavailableError("controlled", status="arithmetic-unavailable")
+
+    lean_calls: list[int] = []
+
+    def counted_order(is_exclude: ArrayLike, score: ArrayLike, **keywords: object) -> np.ndarray:
+        """Count one leanness pass and return the default order.
+
+        Parameters
+        ----------
+        is_exclude, score : array-like
+            Inputs of :func:`~designopt.sso.trimming_order`.
+        **keywords : object
+            Keywords of :func:`~designopt.sso.trimming_order`.
+
+        Returns
+        -------
+        numpy.ndarray
+            Default order.
+        """
+        lean_calls.append(1)
+        return trimming_order(is_exclude, score, **keywords)  # type: ignore[arg-type]
+
+    domain = Box([0.0, 0.0], [1.0, 1.0])
+    result = optimize_components(
+        _left_half_acceptable,
+        (DroppedProposalRegion(domain).initialize_from_box(domain),),
+        domain,
+        ComponentLayout(([0, 1],), 2),
+        options=ComponentSsoOptions(
+            maximum_exploration_iterations=1,
+            maximum_consolidation_iterations=0,
+            fixed_exploration_iterations=False,
+            exploration_geometry_tolerance=1.0,
+            exploration_purity=0.0,
+            growth_rate=0.0,
+            adaptive_growth=False,
+            number_samples=4,
+            use_padding=False,
+            use_shape_samples_exploration=False,
+            apply_leanness=LeannessPolicy.ALWAYS,
+            leanness_orderer=counted_order,
+        ),
+        rng=3,
+    )
+    assert len(lean_calls) == 2
+    assert result.iterations[0].trimming_search_complete is False
+    assert SsoTerminationReason.EXPLORATION_CONVERGED not in result.termination_reasons
+    assert SsoTerminationReason.GEOMETRY_UNAVAILABLE in result.termination_reasons

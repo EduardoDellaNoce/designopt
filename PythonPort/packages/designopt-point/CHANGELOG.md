@@ -5,6 +5,20 @@
 First-release summary. No version of `designopt-point` has been released yet.
 This distribution provides point optimization: the search for one best design. Import it through `designopt.point`.
 
+- Differential evolution, particle swarm, the genetic algorithm, and CMA-ES select feasible first by default, through `constraint_selection`.
+  A feasible design beats an infeasible one, feasible pairs compare the objective, and infeasible pairs compare the largest tolerance-adjusted excess, then the objective.
+  Objective agreement cannot stop a population with an infeasible member.
+  `constraint_selection="scalar-merit"` keeps the scalar comparison. A merit term in `EvaluationOptions` has an effect only there, and setting one with `"feasible-first"` raises `ValueError`.
+  Tradeoff: directly constrained population results move, and a run can use more evaluations. Problems without constraints do not change.
+- Population iteration records keep `population_constraint_excess`, the excess that selection used.
+- A population method on a fixed box stops at initialization with `CONVERGED` and zero generations.
+- Differential evolution takes a donor coordinate when its draw is below `CR`, so `CR=0` takes only the forced coordinate.
+- `PenaltyOptions.rng` (default seed `0`) makes the default inner differential evolution of `penalty_barrier` repeatable: one generator per outer invocation advances across the inner solves.
+- Pattern search reports `NO_REPRESENTABLE_PROGRESS` without a poll direction unless every coordinate is fixed. Mesh convergence needs an unsuccessful complete poll at the mesh tolerance.
+- SQP passes the design bounds and the known merit to its default line search. Each search spends one row fewer per callback, and rounding cannot leave the box.
+- MMA reports `NO_REPRESENTABLE_PROGRESS` for a rounded pole or move-bound collision, checked before the reciprocal divisions.
+- Active-set stationarity allows a rounding floor of `8*n*eps` of the largest scale for the residual and the Newton correction.
+- The score names of `score_good` and `score_bad` are `geometric-mean`, `euclidean-norm`, and `worst-case`, compared exactly. `max` is removed.
 - The dashboard's constraint callback is named `constraint_function` instead of `constraints`.
   `EvaluationBudgetExceededError.callback_kind` names the denied callback, replacing `channel`.
   Point-optimization help defines feasible as satisfying the configured optimization constraints.

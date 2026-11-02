@@ -1628,7 +1628,7 @@ def train_svm_active(
     the retry pool within an estimated 512 MiB (``67_108_864`` doubles at ``3 * d + 8``
     doubles per row) and never below the first pool. If the retry pool also holds no
     novel design, the round keeps its record and the run stops with
-    ``no_novel_designs``. The run drops duplicate initial rows before physical
+    ``no-novel-designs``. The run drops duplicate initial rows before physical
     evaluation. Dropped coordinates consume no evaluation budget.
 
     Labels from one feasibility rule mixed with labels from another would make the

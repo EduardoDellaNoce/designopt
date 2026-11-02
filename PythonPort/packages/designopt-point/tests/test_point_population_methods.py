@@ -46,6 +46,10 @@ from designopt.point import (
     uniform_mutation,
     variable_exchange_crossover,
 )
+from designopt.point.methods.covariance_matrix_adaptation import (
+    CovarianceMatrixAdaptationOptions,
+    covariance_matrix_adaptation,
+)
 from designopt.point.methods.differential_evolution import DifferentialEvolutionIteration
 from designopt.point.methods.genetic_algorithm import GeneticIteration
 from designopt.point.methods.particle_swarm import ParticleSwarmIteration
@@ -2183,6 +2187,7 @@ def test_genetic_algorithm_reports_no_finite_candidate_for_a_rejected_population
             population_size=4,
             max_iterations=3,
             rng=5,
+            constraint_selection="scalar-merit",
             evaluation=EvaluationOptions(
                 penalty_constant=1.0, inequality_barrier=logarithmic_barrier
             ),
@@ -2231,6 +2236,7 @@ def test_genetic_algorithm_age_replacement_to_an_infinite_population_keeps_the_i
             mutation_rate=1.0,
             maximum_population_age=0,
             rng=5,
+            constraint_selection="scalar-merit",
             evaluation=EvaluationOptions(
                 penalty_constant=1.0, inequality_barrier=logarithmic_barrier
             ),
@@ -2276,3 +2282,199 @@ def test_default_population_criterion_receives_convergence_options() -> None:
     assert result.n_iterations == 1
     with pytest.raises(TypeError, match="tolerance"):
         genetic_algorithm(problem, options=options, convergence_options={"limit": 100.0})
+
+
+def _feasible_first_problem() -> OptimizationProblem:
+    """Return min x**2 on [-1, 1] subject to x >= 0.5, whose optimum is x = 0.5.
+
+    Returns
+    -------
+    OptimizationProblem
+        One-variable problem whose unconstrained minimum x = 0 is infeasible.
+    """
+    return OptimizationProblem.from_bounds(
+        lambda points: points[:, 0] ** 2,
+        [[0.0]],
+        [-1.0],
+        [1.0],
+        constraints=NonlinearConstraints(inequality=lambda points: 0.5 - points[:, 0]),
+    )
+
+
+@pytest.mark.parametrize(
+    ("method", "controls"),
+    [
+        (differential_evolution, DifferentialEvolutionOptions),
+        (particle_swarm, ParticleSwarmOptions),
+        (genetic_algorithm, GeneticAlgorithmOptions),
+        (covariance_matrix_adaptation, CovarianceMatrixAdaptationOptions),
+    ],
+)
+def test_feasible_first_selection_returns_the_constrained_optimum_and_scalar_merit_does_not(
+    method: Callable[..., OptimizationResult], controls: Callable[..., object]
+) -> None:
+    """Each method solves the stated constrained problem by default, without a penalty factor.
+
+    Parameters
+    ----------
+    method : Callable[..., OptimizationResult]
+        Population method under test.
+    controls : Callable[..., object]
+        Options constructor of ``method``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Regression: Selection that compares only the scalar objective returns the infeasible
+    unconstrained minimum x = 0 of a directly constrained problem.
+    """
+    problem = _feasible_first_problem()
+    selected = method(problem, options=controls(rng=3, max_iterations=60))
+    scalar = method(problem, options=controls(rng=3, constraint_selection="scalar-merit"))
+    assert selected.feasible is True
+    assert selected.point[0] == pytest.approx(0.5, abs=0.05)
+    assert scalar.feasible is False
+
+
+def test_infeasible_population_does_not_converge_on_objective_agreement() -> None:
+    """A constant objective with an unsatisfiable constraint stops at the iteration limit.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Every objective is equal, so the objective range is zero in the first generation. The
+    default criterion must still not claim convergence.
+
+    Regression: Objective agreement among infeasible designs stopped the run as a convergence.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: np.zeros(points.shape[0]),
+        [[0.0]],
+        [-1.0],
+        [1.0],
+        constraints=NonlinearConstraints(inequality=lambda points: np.ones(points.shape[0])),
+    )
+    result = differential_evolution(
+        problem, options=DifferentialEvolutionOptions(population_size=4, max_iterations=3, rng=1)
+    )
+    assert result.status is OptimizationStatus.MAX_ITERATIONS
+    assert result.n_iterations == 3
+    assert result.feasible is False
+
+
+def test_feasible_first_rejects_a_merit_term_that_it_would_not_read() -> None:
+    """A penalty term is accepted only by the scalar-merit mode.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Regression: A penalty option was silently ignored by a mode that never reads the merit.
+    """
+    evaluation = EvaluationOptions(penalty_constant=1.0)
+    with pytest.raises(ValueError, match="scalar-merit"):
+        DifferentialEvolutionOptions(evaluation=evaluation)
+    with pytest.raises(ValueError, match="scalar-merit"):
+        CovarianceMatrixAdaptationOptions(evaluation=evaluation)
+    DifferentialEvolutionOptions(evaluation=evaluation, constraint_selection="scalar-merit")
+
+
+@pytest.mark.parametrize(
+    ("method", "controls"),
+    [
+        (differential_evolution, DifferentialEvolutionOptions),
+        (particle_swarm, ParticleSwarmOptions),
+        (genetic_algorithm, GeneticAlgorithmOptions),
+    ],
+)
+def test_fixed_box_stops_at_initialization_with_success(
+    method: Callable[..., OptimizationResult], controls: Callable[..., object]
+) -> None:
+    """A box with one design runs no generation, also with an iteration limit of zero.
+
+    Parameters
+    ----------
+    method : Callable[..., OptimizationResult]
+        Population method under test.
+    controls : Callable[..., object]
+        Options constructor of ``method``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Regression: A fixed box ran one generation, and an iteration limit of zero reported
+    MAX_ITERATIONS, although no generation can change the design.
+    """
+    problem = OptimizationProblem.from_bounds(lambda points: points[:, 0], [[1.0]], [1.0], [1.0])
+    for limit in (5, 0):
+        result = method(problem, options=controls(population_size=4, max_iterations=limit, rng=2))
+        assert result.status is OptimizationStatus.CONVERGED
+        assert result.success
+        assert result.n_iterations == 0
+
+
+def test_binomial_crossover_with_zero_rate_takes_only_the_forced_coordinate() -> None:
+    """A draw of exactly zero is not below CR = 0, so only j_rand comes from the donor.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Regression: The test ``draw <= CR`` took a second donor coordinate at CR = 0.
+    """
+
+    class ZeroDraws(np.random.Generator):
+        """Generator whose uniform ``random`` draws are all zero.
+
+        The other draws of the base class stay unchanged.
+        """
+
+        def random(self, size: object = None, *args: object, **kwargs: object) -> FloatArray:
+            """Return zeros with the requested shape.
+
+            Parameters
+            ----------
+            size : object
+                Requested shape.
+            *args, **kwargs : object
+                Ignored arguments of the base method.
+
+            Returns
+            -------
+            FloatArray
+                Zeros of shape ``size``.
+            """
+            del args, kwargs
+            return np.zeros(size)
+
+    problem = OptimizationProblem.from_bounds(
+        lambda points: np.sum(points**2, axis=1), np.zeros((0, 3)), [-1.0] * 3, [1.0] * 3
+    )
+    result = differential_evolution(
+        problem,
+        options=DifferentialEvolutionOptions(
+            population_size=5,
+            max_iterations=1,
+            crossover_probability=0.0,
+            rng=ZeroDraws(np.random.PCG64(4)),
+        ),
+    )
+    assert np.all(np.sum(result.history[0].recombination_mask, axis=1) == 1)

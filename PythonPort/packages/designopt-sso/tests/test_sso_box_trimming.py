@@ -682,14 +682,10 @@ def test_custom_order_receives_and_handles_explicit_rejection_scores() -> None:
     np.testing.assert_array_equal(ordered, [[2], [0]])
 
 
-@pytest.mark.parametrize("invalid", [np.nan, -np.inf])
-def test_undefined_ordinary_scores_still_raise(invalid: float) -> None:
-    """Unavailable or invalid ordinary scores cannot enter a trimming order.
+def test_score_order_rejects_nan_and_sorts_negative_infinity_first() -> None:
+    """NaN cannot enter a trimming order; negative infinity sorts before finite scores.
 
-    Parameters
-    ----------
-    invalid : float
-        Invalid ordinary score: NaN or negative infinity.
+    No inputs.
 
     Returns
     -------
@@ -698,10 +694,53 @@ def test_undefined_ordinary_scores_still_raise(invalid: float) -> None:
 
     Notes
     -----
-    Only finite ordinary scores and the explicit positive-infinity rejection signal have defined
-    ordering semantics.
+    Infinite scores have a defined sort position. NaN has none.
 
-    Regression: Reject NaN and negative infinity as ordinary trimming scores.
+    Regression: Rejects an undefined score, and keeps a score of negative infinity from raising.
     """
     with pytest.raises(ValueError, match="score"):
-        trimming_order([True], [invalid], mode=TrimmingOrderMode.SCORE_ASCENDING)
+        trimming_order([True], [np.nan], mode=TrimmingOrderMode.SCORE_ASCENDING)
+    ordered = trimming_order(
+        [True, True, True], [1.0, -np.inf, np.inf], mode=TrimmingOrderMode.SCORE_ASCENDING
+    )
+    np.testing.assert_array_equal(ordered, [[1], [0], [2]])
+
+
+def test_make_box_lean_returns_the_box_when_every_inside_row_is_kept() -> None:
+    """No inside row can justify a face move when every inside row is kept.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Slack one would otherwise move the faces to the rows of the removal order.
+
+    Regression: Prevents a direct call whose order holds kept rows from shrinking the box.
+    """
+    box = Box([0.0], [1.0])
+    lean = make_box_lean([[0.2], [0.4]], [True, True], [0, 1], box, slack=1.0)
+    np.testing.assert_array_equal(lean.as_array(), box.as_array())
+
+
+def test_default_measure_of_an_unavailable_fraction_is_unweighted() -> None:
+    """A fraction of None differs from zero: the default measure is the plain volume.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents a lean box without rows from reporting the measure of an empty box.
+    """
+    box = Box([0.0, 0.0], [2.0, 3.0])
+    assert box_measure_volume(box, None) == pytest.approx(6.0)
+    assert box_measure_volume(box, 0.0) == 0.0

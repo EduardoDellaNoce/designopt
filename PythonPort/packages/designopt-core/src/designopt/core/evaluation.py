@@ -511,10 +511,12 @@ class DeficitScoringPolicy(ImmutableArrayRecord):
     deficit_weight : array_like, default=1.0
         Positive finite scalar or per-requirement ranking weights.
     score_good, score_bad : callable, str or None, optional
-        Custom scorer or ``"worst-case"``/``"max"``. None retains geometric good scores and
-        Euclidean violation scores. Supplied function objects retain their identity. The named
-        modes return the largest weighted active deficit: a positive deficit is multiplied by
-        its weight and a non-positive margin is divided by it, as in
+        Custom scorer or a rule name, compared exactly. ``score_good`` accepts
+        ``"geometric-mean"`` and ``"worst-case"``. ``score_bad`` accepts ``"euclidean-norm"`` and
+        ``"worst-case"``. None selects the default rule: ``"geometric-mean"`` for good rows and
+        ``"euclidean-norm"`` for bad rows. Supplied function objects retain their identity.
+        ``"worst-case"`` returns the largest weighted active deficit: a positive deficit is
+        multiplied by its weight and a non-positive margin is divided by it, as in
         :func:`measure_to_deficit`. For example, margins ``[-0.5, -1]`` with weights
         ``[2, 1]`` give ``-0.25``.
     score_good_options, score_bad_options : sequence, mapping or None, optional
@@ -526,8 +528,8 @@ class DeficitScoringPolicy(ImmutableArrayRecord):
     TypeError
         If scorer options are neither a mapping, a non-string sequence, nor None.
     ValueError
-        If a scorer is neither callable, None, ``"worst-case"``, nor ``"max"``, or a weight
-        is not positive and finite.
+        If a scorer is neither callable, None, nor a rule name of its group, or a weight is
+        not positive and finite.
     """
 
     deficit_weight: ArrayLike = 1.0
@@ -1133,12 +1135,14 @@ def deficit_to_label_score(
         requirement group.
     deficit_weight : array_like, default=1.0
         Positive finite scalar or one positive finite weight per requirement.
-    score_good, score_bad : callable or {"worst-case", "max"}, optional
-        Function or callable object for satisfying and violating rows. Without supplied
-        functions, good rows use a negative weighted geometric mean of margins and bad rows
-        use the weighted Euclidean norm of violations. Custom good scorers receive signed
-        deficits with NaN at inactive requirements. Custom bad scorers receive nonnegative
-        violations with zero at inactive or satisfied requirements.
+    score_good : callable or {"geometric-mean", "worst-case"}, optional
+        Function, callable object, or rule name for satisfying rows, compared exactly. None
+        selects ``"geometric-mean"``: the negative weighted geometric mean of margins. A custom
+        good scorer receives signed deficits with NaN at inactive requirements.
+    score_bad : callable or {"euclidean-norm", "worst-case"}, optional
+        Function, callable object, or rule name for violating rows, compared exactly. None
+        selects ``"euclidean-norm"``: the weighted Euclidean norm of violations. A custom bad
+        scorer receives nonnegative violations with zero at inactive or satisfied requirements.
     score_good_options, score_bad_options : sequence or mapping, optional
         Extra scorer arguments. An ordered sequence supplies positional arguments. A
         dictionary-like mapping supplies arguments by keyword name.
@@ -1176,8 +1180,8 @@ def deficit_to_label_score(
     The default good score is ``-prod(|d_i| ** e_i)`` over the active requirements of a row,
     a negative weighted geometric mean of the margins ``|d_i|``. The exponents ``e_i`` are the
     active weights divided by their row sum, so they sum to one. A row with an active zero
-    deficit scores zero: it lies on a requirement limit. The ``"worst-case"`` and ``"max"``
-    scorers return the largest weighted active deficit of the row. They weight deficits with
+    deficit scores zero: it lies on a requirement limit. The ``"worst-case"`` scorer returns the
+    largest weighted active deficit of the row. It weights deficits with
     the sign rule of :func:`measure_to_deficit`: a positive deficit is multiplied by its weight
     and a non-positive margin is divided by it. A heavier requirement therefore looks closer to
     violation on both sides of its limit. For example, the satisfying margins ``[-0.5, -1]``
@@ -1187,7 +1191,7 @@ def deficit_to_label_score(
     """
 
     # Validate both scorer configurations and the supplied weights once, before any data branch.
-    # Every scorer is then None, a callable, or one of the names "worst-case" and "max".
+    # Every scorer is then None, a callable, or a rule name of its group.
     _validate_scoring_configuration(score_good, score_good_options, "score_good")
     _validate_scoring_configuration(score_bad, score_bad_options, "score_bad")
     _validate_positive_weights(deficit_weight, "deficit_weight")
@@ -1205,7 +1209,7 @@ def deficit_to_label_score(
 
     bad = ~label & ~rejected
     if np.any(bad):
-        if score_bad is None:
+        if score_bad is None or score_bad == "euclidean-norm":
             # The Euclidean norm uses hypot reductions.
             with np.errstate(over="ignore"):
                 score[bad] = np.hypot.reduce(violated[bad] * weights, axis=1)
@@ -1215,13 +1219,13 @@ def deficit_to_label_score(
                 int(np.sum(bad)),
             )
         else:
-            # "worst-case" or "max": the largest sign-weighted deficit of the row. A violating
+            # "worst-case": the largest sign-weighted deficit of the row. A violating
             # row always holds a positive deficit, so the maximum is a deficit times its weight.
             with np.errstate(over="ignore"):
                 score[bad] = np.nanmax(_weighted_deficit(deficits[bad], weights), axis=1)
 
     if np.any(label):
-        if score_good is None:
+        if score_good is None or score_good == "geometric-mean":
             good = deficits[label]
             active = ~np.isnan(good)
             active_weights = np.where(active, weights, 0.0)
@@ -1241,7 +1245,7 @@ def deficit_to_label_score(
                 int(np.sum(label)),
             )
         else:
-            # "worst-case" or "max": the largest sign-weighted active deficit of the row. A
+            # "worst-case": the largest sign-weighted active deficit of the row. A
             # satisfying margin is divided by its weight, so a heavier requirement scores
             # closer to its limit. Inactive NaN entries are ignored; all-inactive rows get -1.
             with np.errstate(over="ignore"):
@@ -1315,6 +1319,13 @@ def _validate_custom_score(value: object, expected_size: int) -> FloatArray:
     return result
 
 
+# Named scoring rules of each deficit group. The first name of a group is its default rule.
+_SCORING_RULES = {
+    "score_good": ("geometric-mean", "worst-case"),
+    "score_bad": ("euclidean-norm", "worst-case"),
+}
+
+
 def _validate_scoring_configuration(
     scorer: ScoreFunction | str | None,
     options: ScoreOptions,
@@ -1325,8 +1336,8 @@ def _validate_scoring_configuration(
     Parameters
     ----------
     scorer : callable, str, or None
-        Custom scorer, ``"worst-case"`` or ``"max"`` (any letter case), or None for the
-        default scorer.
+        Custom scorer, a rule name of the group that ``name`` selects (compared exactly), or
+        None for the default scorer.
     options : sequence, mapping, or None
         Extra scorer arguments.
     name : str
@@ -1352,9 +1363,9 @@ def _validate_scoring_configuration(
     if (
         scorer is not None
         and not callable(scorer)
-        and (not isinstance(scorer, str) or scorer.casefold() not in {"worst-case", "max"})
+        and (not isinstance(scorer, str) or scorer not in _SCORING_RULES[name])
     ):
-        raise ValueError(f"invalid {name} value")
+        raise ValueError(f"{name} must be callable, None, or one of {_SCORING_RULES[name]}")
     if (
         options is not None
         and not isinstance(options, Mapping)

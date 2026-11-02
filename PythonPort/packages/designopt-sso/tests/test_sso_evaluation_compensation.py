@@ -2950,3 +2950,102 @@ def test_compensation_scaled_metric_singularity_requires_an_explicit_metric() ->
         save_a_space_path_distance=True,
     ).evaluate(samples)
     np.testing.assert_allclose(result.metadata.a_space_path_distance, [0, 0], atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("valid", "limit", "reason", "refinements", "skipped_refinements"),
+    [
+        (True, None, "valid_start", 0, 2),
+        (False, 1, "refinement_limit", 1, 1),
+        (False, None, "starts_exhausted", 2, 0),
+    ],
+)
+def test_compensation_rows_report_termination_and_work_counts(
+    valid: bool, limit: int | None, reason: str, refinements: int, skipped_refinements: int
+) -> None:
+    """Each A-space row reports why its search ended, with attempted and skipped counts.
+
+    Parameters
+    ----------
+    valid : bool
+        Whether every evaluated design is valid.
+    limit : int or None
+        ``maximum_optimizations`` of the case.
+    reason : str
+        Expected termination.
+    refinements, skipped_refinements : int
+        Expected attempted and skipped refinements.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents a bounded miss from looking like an exhausted search in the diagnostics.
+    """
+
+    def base(samples: np.ndarray) -> DesignEvaluation:
+        """Return one constant deficit per row.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Full design rows.
+
+        Returns
+        -------
+        DesignEvaluation
+            Satisfied deficits when ``valid`` is true, otherwise violated deficits.
+        """
+        value = -1.0 if valid else 1.0
+        return DesignEvaluation(np.full((len(samples), 1), value), np.empty((len(samples), 0)))
+
+    def optimizer(
+        evaluate: Callable[[FloatArray], DesignEvaluation],
+        design: FloatArray,
+        lower: FloatArray,
+        upper: FloatArray,
+        *,
+        scoring: CompensationScoring,
+        noisy_repeats: bool,
+    ) -> CompensationOptimizationStep:
+        """Return the start, as a refinement that finds nothing better.
+
+        Parameters
+        ----------
+        evaluate : callable
+            B-space evaluation of the row.
+        design : FloatArray
+            Start design.
+        lower, upper : FloatArray
+            B-space bounds; unused.
+        scoring : CompensationScoring
+            Scoring rule.
+        noisy_repeats : bool
+            Repeat policy; unused.
+
+        Returns
+        -------
+        CompensationOptimizationStep
+            Step at the start design.
+        """
+        del lower, upper, noisy_repeats
+        evaluation = evaluate(design)
+        return CompensationOptimizationStep(design, evaluation, scoring.score(evaluation))
+
+    evaluator = _compensation(
+        base,
+        additional_initial_designs=np.array([[0.7]]),
+        use_additional_initial=True,
+        optimizer=optimizer,
+        maximum_optimizations=limit,
+    )
+    metadata = evaluator.evaluate(np.array([[0.5]])).metadata
+    assert isinstance(metadata, CompensationEvaluationMetadata)
+    assert metadata.termination == (reason,)
+    assert metadata.attempted_starts.tolist() == [1 if valid else 2]
+    assert metadata.skipped_starts.tolist() == [1 if valid else 0]
+    assert metadata.attempted_refinements.tolist() == [refinements]
+    assert metadata.skipped_refinements.tolist() == [skipped_refinements]

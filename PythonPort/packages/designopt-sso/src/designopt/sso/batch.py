@@ -5,15 +5,16 @@
 
 Batch tables use exact ``ID`` and ``ReferenceID`` columns to identify cases. Every remaining cell is
 an option.
-Python snake-case names and public CamelCase names map to typed solution space optimization
-(SSO) options.
+An SSO batch table has one schema: the public CamelCase option names, compared exactly. One
+translation maps these columns to the fields of the typed solution space optimization (SSO)
+options, and an unknown column raises an error. Cases
+and fixed options that Python code constructs use the Python field names.
 Every case receives a separate full copy of one starting random generator, built from the batch
 ``rng``. Giving compared cases the same random stream is called common random numbers; matched
 starts therefore support controlled comparisons. Matching initial states does not ensure
 identical later draws when cases consume randomness differently. The SSO options hold no random
 state, so a case cannot set its own generator.
-Snake-case names join lowercase words with underscores. CamelCase names join words with capital
-letters.
+CamelCase names join words with capital letters.
 A typed options object stores validated named fields instead of unrestricted option keys.
 """
 
@@ -93,11 +94,15 @@ class BatchCase(ImmutableArrayRecord):
     options : Mapping[str, object]
         Case option names and parsed values, not yet validated. A ``None`` value is a blank
         cell and inherits the fixed option.
+    from_table : bool
+        True when :func:`read_batch_cases` parsed this case. Its option names are then table
+        columns, and the batch runner translates them. False means Python option fields.
     """
 
     id: str
     reference_id: str
     options: Mapping[str, object]
+    from_table: bool = False
 
     def __post_init__(self) -> None:
         """Validate constructor fields, normalize their values, and copy changeable data.
@@ -442,7 +447,8 @@ def _workbook_rows(
     worksheet_info = preflight_workbook_worksheets(path, limits)
     workbook = load_workbook(path, read_only=True, data_only=True)
     try:
-        worksheet = workbook.active
+        # A saved window state must not choose the study cases, so the first sheet is read.
+        worksheet = workbook.worksheets[0]
         info = next((item for item in worksheet_info if item.title == worksheet.title), None)
         values = iter(iter_bounded_worksheet_rows(worksheet, limits=limits, info=info))
         try:
@@ -543,6 +549,7 @@ def read_batch_cases(
                     name: _parse_value(row.get(name), limits=resource_limits)
                     for name in option_names
                 },
+                from_table=True,
             )
         )
     return tuple(cases)
@@ -714,7 +721,9 @@ def batch_sso_stochastic_analysis(
     Parameters
     ----------
     cases : sequence of BatchCase or path-like
-        Constructed cases or a batch table accepted by :func:`read_batch_cases`.
+        Constructed cases or a batch table accepted by :func:`read_batch_cases`. A table uses
+        the public CamelCase column names, and an unknown column raises ``ValueError``. Constructed
+        cases and ``fixed_options`` use the Python option field names.
     evaluator : DesignEvaluator
         Shared evaluator; ``evaluator_factory`` can create isolated instances.
     initial_design : object
@@ -868,82 +877,119 @@ def run_batch(
     )
 
 
-_OPTION_NAME_ALIASES = {
-    "requirement_spaces_type": "requirement_space",
-    "number_samples_per_iteration": "number_samples",
-    "number_samples_per_iteration_exploration": "exploration_samples",
-    "number_samples_per_iteration_consolidation": "consolidation_samples",
-    "use_adaptive_growth_rate": "adaptive_growth",
-    "do_not_adapt_growth_rate_on_full_purity": "do_not_adapt_on_full_purity",
-    "minimum_growth_purity": "minimum_purity_for_adaptation",
-    "maximum_growth_purity": "maximum_purity_for_adaptation",
-    "minimum_growth_adaptation_factor": "minimum_growth_factor",
-    "maximum_growth_adaptation_factor": "maximum_growth_factor",
-    "target_accepted_ratio_exploration": "target_accepted_fraction",
-    "tolerance_geometry_change_exploration": "exploration_geometry_tolerance",
-    "tolerance_purity_exploration": "exploration_purity",
-    "max_function_evaluations_exploration": "maximum_exploration_evaluations",
-    "max_function_evaluations_consolidation": "maximum_consolidation_evaluations",
-    "maximum_trimming_passes": "maximum_trimming_passes",
-    "tolerance_purity_consolidation": "consolidation_purity",
-    "max_iter": "maximum_iterations",
-    "max_function_evaluations": "maximum_function_evaluations",
-    "max_iter_exploration": "maximum_exploration_iterations",
-    "max_iter_consolidation": "maximum_consolidation_iterations",
-    "fix_iter_number_exploration": "fixed_exploration_iterations",
-    "fix_iter_number_consolidation": "fixed_consolidation_iterations",
-    "passes_criterion": "trimming_passes",
-    "minimum_number_padding_samples": "minimum_padding",
-    "maximum_number_padding_samples": "maximum_padding",
-    "use_padding_samples_in_trimming": "use_padding",
-    "use_previous_evaluated_samples_consolidation": "reuse_previous_samples",
-    "save_iteration_evaluated_design_samples_data": "save_evaluated_samples",
-    "save_iteration_evaluation_metadata_data": "save_evaluation_metadata",
-    "save_iteration_design_score_data": "save_design_score",
-    "save_iteration_is_good_performance_data": "save_is_good_performance",
-    "save_iteration_is_physically_feasible_data": "save_is_physically_feasible",
-    "save_iteration_is_acceptable_data": "save_is_acceptable",
-    "save_iteration_is_useful_data": "save_is_useful",
-    "save_iteration_candidate_box_before_trim_data": "save_candidate_box_before_trim",
-    "save_iteration_candidate_box_after_trim_data": "save_candidate_box_after_trim",
-    "save_iteration_padding_samples_used_data": "save_padding_samples",
-    "save_iteration_sampling_box_before_trim_data": "save_sampling_box_before_trim",
-    "save_iteration_sampling_box_after_trim_data": "save_sampling_box_after_trim",
-    "save_iteration_candidate_spaces_before_trim_data": "save_candidate_regions_before_trim",
-    "save_iteration_candidate_spaces_after_trim_data": "save_candidate_regions_after_trim",
-    "save_iteration_all_data": "save_all",
-    "sampling_method_function": "sampler",
-    "growth_adaptation_factor_function": "growth_adaptation",
-    "trimming_order_function": "trimming_orderer",
-    "trimming_operation_function": "trimmer",
-    "measure_function": "measure",
-    "candidate_space_sampling_function": "candidate_sampler",
-    "trimming_cost_function": "cut_cost",
-    "trimming_component_choice_function": "component_choice",
-    "trimming_optimal_choice_function": "optimal_choice",
-    "candidate_space_factories": "candidate_factories",
-    "shape_type": "shape_type",
-    "shape_type_exploration": "shape_type_exploration",
-    "shape_type_consolidation": "shape_type_consolidation",
+# One translation from the public batch-table columns to the Python option names. The column
+# names are the public CamelCase option names. A name that ends
+# with "_options" holds keywords that bind to the configured function of that field.
+_TABLE_COLUMNS: Mapping[str, str] = {
+    "RequirementSpacesType": "requirement_space",
+    "ApplyLeanness": "apply_leanness",
+    "NumberSamplesPerIteration": "number_samples",
+    "NumberSamplesPerIterationExploration": "exploration_samples",
+    "NumberSamplesPerIterationConsolidation": "consolidation_samples",
+    "GrowthRate": "growth_rate",
+    "UseAdaptiveGrowthRate": "adaptive_growth",
+    "DoNotAdaptGrowthRateOnFullPurity": "do_not_adapt_on_full_purity",
+    "MinimumGrowthRate": "minimum_growth_rate",
+    "MaximumGrowthRate": "maximum_growth_rate",
+    "MinimumGrowthPurity": "minimum_purity_for_adaptation",
+    "MaximumGrowthPurity": "maximum_purity_for_adaptation",
+    "MinimumGrowthAdaptationFactor": "minimum_growth_factor",
+    "MaximumGrowthAdaptationFactor": "maximum_growth_factor",
+    "TargetAcceptedRatioExploration": "target_accepted_fraction",
+    "MinimumPurityReset": "minimum_purity_reset",
+    "ToleranceGeometryChangeExploration": "exploration_geometry_tolerance",
+    "TolerancePurityExploration": "exploration_purity",
+    "TolerancePurityConsolidation": "consolidation_purity",
+    "MaxIter": "maximum_iterations",
+    "MaxIterExploration": "maximum_exploration_iterations",
+    "MaxIterConsolidation": "maximum_consolidation_iterations",
+    "MaxEvaluations": "maximum_function_evaluations",
+    "MaxEvaluationsExploration": "maximum_exploration_evaluations",
+    "MaxEvaluationsConsolidation": "maximum_consolidation_evaluations",
+    "FixIterNumberExploration": "fixed_exploration_iterations",
+    "FixIterNumberConsolidation": "fixed_consolidation_iterations",
+    "LoggingLevel": "logging_level",
+    "MinimumNumberPaddingSamples": "minimum_padding",
+    "MaximumNumberPaddingSamples": "maximum_padding",
+    "UsePaddingSamplesInTrimming": "use_padding",
+    "UseShapeSamplesExploration": "use_shape_samples_exploration",
+    "UseShapeSamplesConsolidation": "use_shape_samples_consolidation",
+    "ShapeSamplesUsefulExploration": "shape_samples_useful_exploration",
+    "ShapeSamplesUsefulConsolidation": "shape_samples_useful_consolidation",
+    "UsePreviousEvaluatedSamplesConsolidation": "reuse_previous_samples",
+    "ShapeType": "shape_type",
+    "ShapeTypeExploration": "shape_type_exploration",
+    "ShapeTypeConsolidation": "shape_type_consolidation",
+    "SamplingMethodFunction": "sampler",
+    "SamplingMethodOptions": "sampler_options",
+    "GrowthAdaptationFactorFunction": "growth_adaptation",
+    "GrowthAdaptationFactorOptions": "growth_adaptation_options",
+    "GeometryChangeFunction": "geometry_change",
+    "GeometryChangeOptions": "geometry_change_options",
+    "TrimmingOrderFunction": "trimming_orderer",
+    "TrimmingOrderOptions": "trimming_orderer_options",
+    "LeannessOrderFunction": "leanness_orderer",
+    "LeannessOrderOptions": "leanness_orderer_options",
+    "TrimmingOperationFunction": "trimmer",
+    "TrimmingOperationOptions": "trimmer_options",
+    "MeasureFunction": "measure",
+    "MeasureOptions": "measure_options",
+    "CandidateSpaceSamplingFunction": "candidate_sampler",
+    "CandidateSpaceSamplingOptions": "candidate_sampler_options",
+    "TrimmingCostFunction": "cut_cost",
+    "TrimmingCostOptions": "cut_cost_options",
+    "TrimmingComponentChoiceFunction": "component_choice",
+    "TrimmingComponentChoiceOptions": "component_choice_options",
+    "TrimmingOptimalChoiceFunction": "optimal_choice",
+    "TrimmingOptimalChoiceOptions": "optimal_choice_options",
+    "CandidateSpaceFactories": "candidate_factories",
 }
 
-_CONFIGURED_FUNCTION_OPTIONS = {
-    "sampling_method_options": "sampler",
-    "growth_adaptation_factor_options": "growth_adaptation",
-    "trimming_order_options": "trimming_orderer",
-    "trimming_operation_options": "trimmer",
-    "measure_options": "measure",
-    "candidate_space_sampling_options": "candidate_sampler",
-    "trimming_cost_options": "cut_cost",
-    "trimming_component_choice_options": "component_choice",
-    "trimming_optimal_choice_options": "optimal_choice",
+# Names of the SaveIterationData column, in lower case because the column ignores letter case.
+_SAVED_ITERATION_DATA: Mapping[str, tuple[str, ...]] = {
+    "evaluateddesignsamples": ("save_evaluated_samples",),
+    "evaluationmetadata": ("save_evaluation_metadata",),
+    "performancedeficit": ("save_evaluation",),
+    "physicalfeasibilitydeficit": ("save_evaluation",),
+    "designscore": ("save_design_score",),
+    "isgoodperformance": ("save_is_good_performance",),
+    "isphysicallyfeasible": ("save_is_physically_feasible",),
+    "isacceptable": ("save_is_acceptable",),
+    "isuseful": ("save_is_useful",),
+    "geometrychange": ("save_geometry_change",),
+    "candidateboxbeforetrim": ("save_candidate_box_before_trim",),
+    "candidateboxaftertrim": ("save_candidate_box_after_trim",),
+    "paddingsamplesused": ("save_padding_samples",),
+    "samplingboxbeforetrim": ("save_sampling_box_before_trim",),
+    "samplingboxaftertrim": ("save_sampling_box_after_trim",),
+    "candidatespacesbeforetrim": ("save_candidate_regions_before_trim",),
+    "candidatespacesaftertrim": ("save_candidate_regions_after_trim",),
 }
+
+# Configured-function fields that accept bound keywords through "<field>_options".
+_CONFIGURED_FUNCTIONS = frozenset(
+    {
+        "sampler",
+        "padding_sampler",
+        "growth_adaptation",
+        "geometry_change",
+        "trimming_orderer",
+        "leanness_orderer",
+        "trimmer",
+        "measure",
+        "candidate_sampler",
+        "cut_cost",
+        "component_choice",
+        "optimal_choice",
+    }
+)
 
 
 _DEFAULT_BOX_CALLBACKS: Mapping[str, object] = {
     "sampler": sample_box,
     "growth_adaptation": growth_rate_adaptation_volume,
     "trimming_orderer": trimming_order,
+    "leanness_orderer": trimming_order,
     "trimmer": trim_box,
     "measure": box_measure_volume,
 }
@@ -952,6 +998,7 @@ _DEFAULT_COMPONENT_CALLBACKS: Mapping[str, object] = {
     "padding_sampler": sample_box,
     "growth_adaptation": growth_rate_adaptation_volume,
     "trimming_orderer": trimming_order,
+    "leanness_orderer": trimming_order,
     "trimmer": trim_components,
     "candidate_sampler": sample_individual_feasible,
     "cut_cost": preserve_viable_cut_cost,
@@ -992,6 +1039,13 @@ _WORKFLOW_CALLBACK_VALUES: Mapping[str, str] = {
 
 _CALLBACK_OPTION_ALIASES = {
     "trimming_passes": "passes",
+    "passes_criterion": "passes",
+    "sampling_method_function": "sampler",
+    "measure_function": "measure",
+    "candidate_space_sampling_function": "candidate_sampler",
+    "trimming_cost_function": "cut_cost",
+    "trimming_component_choice_function": "component_choice",
+    "trimming_optimal_choice_function": "optimal_choice",
     "random_stream": "rng",
     "use3_d_operations": "use_3d_operations",
     "max_number_padding_samples": "maximum_padding",
@@ -1007,35 +1061,163 @@ _CALLBACK_OPTION_ALIASES = {
 }
 
 
-def _snake_case(name: str) -> str:
-    """Normalize Python and CamelCase option spellings and apply public aliases.
+def _callback_keyword_name(name: str) -> str:
+    """Return the Python keyword of one option inside a configured-function options value.
+
+    Such a value is an option list of one table cell. Its names follow the configured function:
+    the CamelCase option name or the Python keyword.
 
     Parameters
     ----------
     name : str
-        Option name in snake case or CamelCase, such as ``"UseAdaptiveGrowthRate"``.
+        Option name, such as ``"PassesCriterion"`` or ``"passes"``.
 
     Returns
     -------
     str
-        Lower-case snake-case name, replaced by its Python option name when the given
-        name differs, such as ``"adaptive_growth"``.
+        Lower-case snake-case keyword, replaced by its Python keyword when the name differs.
     """
     normalized = re.sub(r"(?<!^)(?=[A-Z])", "_", name).casefold()
-    return _OPTION_NAME_ALIASES.get(normalized, normalized)
+    return _CALLBACK_OPTION_ALIASES.get(normalized, normalized)
+
+
+def _options_from_table[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
+    columns: Mapping[str, object],
+    option_type: type[OptionsT],
+    *,
+    accept_python_names: bool = False,
+) -> dict[str, object]:
+    """Translate batch-table columns to Python option names.
+
+    A batch table has one schema: the CamelCase option names, compared exactly.
+    ``SaveIterationData`` holds ``"all"`` or a list of array names
+    and becomes the retention flags of the option record. ``"all"`` selects every array of the
+    selected workflow except ``GeometryChange``, which requests extra comparison work.
+
+    Parameters
+    ----------
+    columns : mapping
+        Column names and cell values. A ``None`` value is a blank cell.
+    option_type : type[BoxSsoOptions] | type[ComponentSsoOptions]
+        Option record that the values configure.
+    accept_python_names : bool, default=False
+        Also pass Python field names through. An X-Ray domain option mapping can be written in
+        either form. A batch table cannot.
+
+    Returns
+    -------
+    dict[str, object]
+        Python option names and values for :func:`_build_options`.
+
+    Raises
+    ------
+    ValueError
+        If a column is unknown, or ``SaveIterationData`` holds an unknown name.
+    TypeError
+        If ``SaveIterationData`` is neither text nor a sequence of text.
+    """
+    accepted = {field.name for field in fields(option_type) if field.init}
+    translated: dict[str, object] = {}
+    unknown: list[str] = []
+    for column, value in columns.items():
+        if column == "SaveIterationData":
+            if value is not None:
+                translated.update(dict.fromkeys(_saved_data_fields(value, accepted), True))
+        elif column in _TABLE_COLUMNS:
+            name = _TABLE_COLUMNS[column]
+            translated[name] = value if name.endswith("_options") else _table_number(value)
+        elif accept_python_names:
+            translated[column] = value
+        else:
+            unknown.append(column)
+    if unknown:
+        raise ValueError(f"unknown batch table columns: {sorted(unknown)}")
+    return translated
+
+
+def _table_number(value: object) -> object:
+    """Return integer-valued numbers of one table cell as integers.
+
+    The spreadsheet parser reads every number as a float. An iteration limit or a sample count
+    needs an integer, and an integer is also valid for a real-valued option.
+
+    Parameters
+    ----------
+    value : object
+        Parsed cell value.
+
+    Returns
+    -------
+    object
+        An ``int`` for a finite integer-valued float, a tuple of ``int`` for an array or a
+        sequence of such floats, and ``value`` unchanged otherwise.
+    """
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else value
+    if isinstance(value, (list, tuple, np.ndarray)):
+        entries = np.asarray(value)
+        if (
+            entries.ndim == 1
+            and entries.dtype.kind == "f"
+            and np.all(np.isfinite(entries))
+            and np.all(entries == np.floor(entries))
+        ):
+            return tuple(int(entry) for entry in entries)
+    return value
+
+
+def _saved_data_fields(value: object, accepted: set[str]) -> tuple[str, ...]:
+    """Return the retention flags that one ``SaveIterationData`` value selects.
+
+    Parameters
+    ----------
+    value : object
+        ``"all"``, one array name, or a sequence of array names, in any letter case.
+    accepted : set of str
+        Field names of the selected option record.
+
+    Returns
+    -------
+    tuple of str
+        Retention flags of the record. A flag of the other workflow selects nothing.
+
+    Raises
+    ------
+    ValueError
+        If a name is unknown.
+    TypeError
+        If the value is neither text nor a sequence of text.
+    """
+    names = (value,) if isinstance(value, str) else value
+    if not isinstance(names, Sequence) or not all(isinstance(name, str) for name in names):
+        raise TypeError("SaveIterationData must be 'all' or a sequence of array names")
+    selected: list[str] = []
+    for name in cast(Sequence[str], names):
+        key = name.casefold()
+        if key == "all":
+            selected.extend(
+                flag
+                for array_name, flags in _SAVED_ITERATION_DATA.items()
+                if array_name != "geometrychange"
+                for flag in flags
+            )
+        elif key in _SAVED_ITERATION_DATA:
+            selected.extend(_SAVED_ITERATION_DATA[key])
+        else:
+            raise ValueError(f"unknown SaveIterationData name: {name!r}")
+    return tuple(flag for flag in selected if flag in accepted)
 
 
 def _enum_value(name: str, value: object) -> object:
     """Coerce spreadsheet-style option values to the typed values of the option records.
 
     An infinite evaluation or pass limit becomes ``None``, which means "no limit" in the
-    option records. Known text values become their enumeration members. Hyphens are read as
-    underscores, except in trimming orders, whose values contain hyphens.
+    option records. Known text values become their enumeration members, in any letter case.
 
     Parameters
     ----------
     name : str
-        Normalized snake-case option name.
+        Python option name.
     value : object
         Raw option value.
 
@@ -1065,9 +1247,9 @@ def _enum_value(name: str, value: object) -> object:
     if name == "requirement_space" and isinstance(value, str):
         return RequirementSpace.parse(value)
     if name == "apply_leanness" and isinstance(value, str):
-        return LeannessPolicy(value.casefold().replace("-", "_"))
+        return LeannessPolicy(value.casefold())
     if name == "trimming_passes" and isinstance(value, str):
-        return TrimmingPasses(value.casefold().replace("-", "_"))
+        return TrimmingPasses(value.casefold())
     if name == "trimming_order" and isinstance(value, str):
         return TrimmingOrderMode(value.casefold())
     return value
@@ -1080,12 +1262,14 @@ def _build_options[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
 ) -> OptionsT:
     """Merge, normalize, bind configured functions, and validate one typed option object.
 
-    A case value replaces the fixed value of the same normalized name. A blank (``None``) case
-    value keeps the fixed value, or the option default when no fixed value exists. ``SaveAll``
-    turns on every retention flag of the selected workflow. A ``...Options`` entry binds its
+    The names are the Python option names, plus ``<field>_options`` for keywords of a configured
+    function. :func:`_options_from_table` translates table columns to them. A case value
+    replaces the fixed value of the same name. A blank (``None``) case
+    value keeps the fixed value, or the option default when no fixed value exists. A
+    ``<field>_options`` entry binds its
     keywords to the configured function (sampler, trimmer, or factory) with
     :func:`_configure_callback`; a component padding sampler is also bound into the default
-    candidate sampler.
+    candidate sampler. On a component record, ``sampler`` names ``padding_sampler``.
 
     Parameters
     ----------
@@ -1112,34 +1296,25 @@ def _build_options[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
         depending on the option and the value.
     """
     accepted = {field.name for field in fields(option_type) if field.init}
-    inherited_names = {_snake_case(name) for name in fixed}
     combined = {
         **fixed,
         **{
             name: value
             for name, value in specific.items()
-            if value is not None or _snake_case(name) not in inherited_names
+            if value is not None or name not in fixed
         },
     }
     values: dict[str, object] = {}
     unknown: list[str] = []
     callback_options: dict[str, object] = {}
     candidate_inherits_padding = False
-    save_all = False
-    save_padding = False
     for original, value in combined.items():
-        name = _snake_case(original)
-        if name in _CONFIGURED_FUNCTION_OPTIONS:
-            callback_name = _CONFIGURED_FUNCTION_OPTIONS[name]
+        name = original
+        if name.endswith("_options") and name.removesuffix("_options") in _CONFIGURED_FUNCTIONS:
+            callback_name = name.removesuffix("_options")
             if option_type is ComponentSsoOptions and callback_name == "sampler":
                 callback_name = "padding_sampler"
             callback_options[callback_name] = value
-            continue
-        if name == "save_all":
-            save_all = bool(value)
-            continue
-        if name == "save_padding_samples":
-            save_padding = bool(value)
             continue
         if option_type is ComponentSsoOptions and name == "sampler":
             name = "padding_sampler"
@@ -1154,7 +1329,7 @@ def _build_options[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
         else _DEFAULT_BOX_CALLBACKS
     )
     for callback_name in callback_options:
-        if callback_name in accepted:
+        if callback_name in accepted and callback_name in defaults:
             values.setdefault(callback_name, defaults[callback_name])
     if option_type is ComponentSsoOptions and "candidate_sampler" in callback_options:
         values.setdefault("candidate_sampler", sample_individual_feasible)
@@ -1188,6 +1363,11 @@ def _build_options[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
             continue
         callback = values.get(callback_name)
         if callback is None:
+            if raw_options:
+                raise ValueError(
+                    f"{callback_name}_options needs its configured function: Python has no "
+                    "built-in function that takes these options"
+                )
             continue
         if (
             callback_name == "candidate_sampler"
@@ -1200,34 +1380,6 @@ def _build_options[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
             raw_options,
             callback_name=callback_name,
         )
-    if save_all:
-        # save_all keeps the values that the run computes anyway. save_geometry_change
-        # requests extra comparisons, so it stays separate.
-        values.update(
-            save_evaluated_samples=True,
-            save_evaluation_metadata=True,
-            save_design_score=True,
-            save_is_good_performance=True,
-            save_is_physically_feasible=True,
-            save_is_acceptable=True,
-            save_is_useful=True,
-            save_evaluation=True,
-        )
-        if option_type is BoxSsoOptions:
-            values.update(
-                save_candidate_box_before_trim=True,
-                save_candidate_box_after_trim=True,
-            )
-        else:
-            values.update(
-                save_sampling_box_before_trim=True,
-                save_sampling_box_after_trim=True,
-                save_candidate_regions_before_trim=True,
-                save_candidate_regions_after_trim=True,
-            )
-            save_padding = True
-    if save_padding and option_type is ComponentSsoOptions:
-        values["save_padding_samples"] = True
     if unknown:
         raise ValueError(f"unsupported batch SSO options: {sorted(unknown)}")
     return option_type(**cast(dict[str, Any], values))
@@ -1240,7 +1392,9 @@ def sso_stochastic_options(
 ) -> BoxSsoOptions | ComponentSsoOptions:
     """Build validated solution space optimization (SSO) options from batch-table names.
 
-    Python field names and public CamelCase names are both accepted.
+    The names are the columns of a batch table: the CamelCase option names, compared exactly.
+    An unknown name raises an error. Python code can construct :class:`BoxSsoOptions` or
+    :class:`ComponentSsoOptions` directly, with their field names.
     Configured function ``...Options`` values are saved in closures, keeping the
     algorithm interface consistent with Python calling conventions and avoiding ignored option
     cells.
@@ -1282,9 +1436,11 @@ def sso_stochastic_options(
     supplied = {**dict(options or {}), **keywords}
     mode = solution_space_type.casefold()
     if mode == "box":
-        return _build_options(BoxSsoOptions, {}, supplied)
+        return _build_options(BoxSsoOptions, {}, _options_from_table(supplied, BoxSsoOptions))
     if mode == "component":
-        return _build_options(ComponentSsoOptions, {}, supplied)
+        return _build_options(
+            ComponentSsoOptions, {}, _options_from_table(supplied, ComponentSsoOptions)
+        )
     raise ValueError("solution_space_type must be 'box' or 'component'")
 
 
@@ -1337,8 +1493,7 @@ def _callback_keywords(
         ValueError
             If the normalized name is a value that the workflow passes.
         """
-        normalized = _snake_case(str(name))
-        normalized = _CALLBACK_OPTION_ALIASES.get(normalized, normalized)
+        normalized = _callback_keyword_name(str(name))
         if callback_name == "trimmer" and normalized == "trimming_slack":
             normalized = "slack"
         if normalized in _WORKFLOW_CALLBACK_VALUES:
@@ -1697,7 +1852,9 @@ def iter_batch_sso_stochastic_analysis(
     Parameters
     ----------
     cases : sequence of BatchCase or path-like
-        Constructed cases or a batch table accepted by :func:`read_batch_cases`.
+        Constructed cases or a batch table accepted by :func:`read_batch_cases`. A table uses
+        the public CamelCase column names, and an unknown column raises ``ValueError``. Constructed
+        cases and ``fixed_options`` use the Python option field names.
     evaluator : DesignEvaluator
         Shared evaluator; ``evaluator_factory`` can create isolated instances.
     initial_design : object
@@ -1794,14 +1951,27 @@ def iter_batch_sso_stochastic_analysis(
         np.asarray(design_space_lower, dtype=float),
         np.asarray(design_space_upper, dtype=float),
     )
-    prepared_options = []
+    prepared_options: list[BoxSsoOptions | ComponentSsoOptions] = []
     for case in processed:
         try:
-            prepared = (
-                _build_options(BoxSsoOptions, fixed, case.options)
-                if component_layout is None
-                else _build_options(ComponentSsoOptions, fixed, case.options)
-            )
+            # A table has the public column names. Constructed cases keep Python names.
+            prepared: BoxSsoOptions | ComponentSsoOptions
+            if component_layout is None:
+                prepared = _build_options(
+                    BoxSsoOptions,
+                    fixed,
+                    _options_from_table(case.options, BoxSsoOptions)
+                    if case.from_table
+                    else case.options,
+                )
+            else:
+                prepared = _build_options(
+                    ComponentSsoOptions,
+                    fixed,
+                    _options_from_table(case.options, ComponentSsoOptions)
+                    if case.from_table
+                    else case.options,
+                )
         except (TypeError, ValueError) as error:
             error.add_note(f"batch case ID: {case.id}")
             raise

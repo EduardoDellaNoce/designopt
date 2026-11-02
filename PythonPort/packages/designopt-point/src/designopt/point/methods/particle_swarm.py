@@ -4,10 +4,14 @@
 """Minimize a bounded scalar objective with particle motion and remembered best designs.
 
 The solver fills the initial population, moves every particle, and evaluates the resulting designs.
-It updates personal bests only after strict scalar improvements. It returns the best remembered
+It updates personal bests only after strict improvements. It returns the best remembered
 design, initial and final populations, status, counts, and retained generations. The default
 convergence test measures the current population objective range (one particle: the change of the
-best objective).
+best objective). A population with an infeasible member does not converge. A fixed box stops after
+the initial evaluation, with success and zero generations.
+
+Selection compares designs by the default ``constraint_selection="feasible-first"`` rule of
+:mod:`designopt.point.methods.population`, or by the scalar merit under ``"scalar-merit"``.
 
 Each particle i has a position x_i, a velocity v_i, and its best observed position p_i. The swarm
 best position g is the best p_i. The initial velocities are uniform inside the velocity limits by
@@ -22,8 +26,10 @@ Each iteration applies the canonical inertia-weight update:
 3. Motion: x_i = x_i + v_i. The solver clips each coordinate that leaves the box to its bound
    and sets that velocity coordinate to zero (an absorbing bound). It rounds each integer
    coordinate of the new position to an integer inside its bounds.
-4. Evaluation and memory: the solver evaluates the new positions. It updates p_i after a strict
-   decrease of its objective, and g as the best p_i.
+4. Evaluation and memory: the solver evaluates the new positions. It updates p_i when the new
+   position ranks strictly before it, and g as the best p_i. A feasible position ranks before an
+   infeasible one. Feasible pairs compare the objective. Infeasible pairs compare the largest
+   constraint excess, then the objective.
 
 Theory. The inertia term keeps a particle moving. The cognitive and social terms pull it toward
 the best positions observed so far. Independent uniform factors per coordinate make each pull a
@@ -85,10 +91,14 @@ from designopt.point.evaluation import ObjectiveEvaluator
 from designopt.point.methods.population import (
     PopulationConvergence,
     PopulationSampler,
+    _best_index,
     _denied_initial_population_result,
+    _fixed_domain_status,
     _initialize_population,
     _population_has_converged,
     _population_result,
+    _ranks_before,
+    _selection_excess,
 )
 from designopt.point.options import PopulationOptions
 from designopt.point.problem import OptimizationProblem, _normalize_real_fields
@@ -185,8 +195,8 @@ class ParticleSwarmIteration(PopulationIteration):
     """Particle-swarm velocity and personal-best trace.
 
     The record describes movement from starting_population to population. Starting memories explain
-    the cognitive and social terms. Updated memories retain earlier designs when the new scalar
-    value does not strictly improve them.
+    the cognitive and social terms. Updated memories retain earlier designs when the new design
+    does not rank strictly before them.
 
     Attributes
     ----------
@@ -203,7 +213,9 @@ class ParticleSwarmIteration(PopulationIteration):
     personal_best : FloatArray
         Best design remembered by each particle after evaluating this movement.
     personal_best_objectives : FloatArray
-        Scalar objective for each updated personal best, shape (n_population,).
+        Scalar objective for each updated personal best, shape (n_population,). Under
+        feasible-first selection, the best personal memory has the best rank, which need not be
+        the lowest objective.
     improved : BoolArray
         Per-particle mask indicating a strict improvement to its personal best.
     """
@@ -269,8 +281,8 @@ def particle_swarm(
         units. The callback returns finite rows of shape (population_size, n_variables) inside
         those limits, for example zero velocities or a Latin-hypercube sample. None (default)
         draws uniform velocities inside the limits. Position and velocity sampling are
-        independent. The callback runs only when ``max_iterations`` is positive, because no
-        update uses the velocities otherwise.
+        independent. The callback runs only when a generation can run: ``max_iterations`` is
+        positive and the domain is not fixed. No update uses the velocities otherwise.
     velocity_sampling_options : Mapping[str, object] | None
         Dictionary-like option names and values passed as the fourth argument of
         ``velocity_sampling_function``; omitted means an empty mapping.
@@ -334,24 +346,29 @@ def particle_swarm(
     # costs no callback rows.
     velocity_lower, velocity_upper = _velocity_bounds(options.velocity_bounds, problem)
     try:
-        values = evaluator.values(population)
+        values, constraints = evaluator.values_and_constraints(population)
     except EvaluationBudgetExceededError as error:
         return _denied_initial_population_result(
             problem, initial_population, error, evaluator, initial_rng_state
         )
+    excess = _selection_excess(constraints, options.constraint_selection)
     initial_values = values.copy()
     personal_best = population.copy()
     personal_values = values.copy()
-    best_index = int(np.argmin(personal_values))
+    personal_excess = excess.copy()
+    best_index = _best_index(personal_values, personal_excess)
     best_point, best_objective_value = (
         personal_best[best_index].copy(),
         float(personal_values[best_index]),
     )
     initial_point, initial_objective_value = best_point.copy(), best_objective_value
+    # No generation can change a design of a fixed domain.
+    fixed_status = _fixed_domain_status(problem, best_objective_value)
+    generations = options.max_iterations if fixed_status is None else 0
     # Initial velocities inside the velocity limits: uniform by default, or the supplied
     # sampler. They are drawn only when an update follows.
     velocities = np.zeros(population.shape)
-    if options.max_iterations > 0:
+    if generations > 0:
         if velocity_sampling_function is None:
             velocities = generator.uniform(velocity_lower, velocity_upper, size=population.shape)
         else:
@@ -375,9 +392,9 @@ def particle_swarm(
                     "the velocity limits."
                 )
     history: list[ParticleSwarmIteration] = []
-    status = OptimizationStatus.MAX_ITERATIONS
+    status = OptimizationStatus.MAX_ITERATIONS if fixed_status is None else fixed_status
     lower, upper = problem.bounds.lower, problem.bounds.upper
-    for iteration in range(1, options.max_iterations + 1):
+    for iteration in range(1, generations + 1):
         previous_personal_best = personal_best.copy()
         previous_population = population.copy()
         previous_values = values.copy()
@@ -409,15 +426,17 @@ def particle_swarm(
         # Step 4: Evaluate the new positions. A denied batch ends the run, and the swarm keeps
         # its last evaluated positions and memories.
         try:
-            values = evaluator.values(moved)
+            values, constraints = evaluator.values_and_constraints(moved)
         except EvaluationBudgetExceededError:
             status = OptimizationStatus.MAX_EVALUATIONS
             break
+        excess = _selection_excess(constraints, options.constraint_selection)
         population = moved
-        improved = values < personal_values
+        improved = _ranks_before(values, excess, personal_values, personal_excess)
         personal_best[improved] = population[improved]
         personal_values[improved] = values[improved]
-        best_index = int(np.argmin(personal_values))
+        personal_excess[improved] = excess[improved]
+        best_index = _best_index(personal_values, personal_excess)
         best_point, best_objective_value = (
             personal_best[best_index].copy(),
             float(personal_values[best_index]),
@@ -430,6 +449,7 @@ def particle_swarm(
                 objective_value=best_objective_value,
                 population=population,
                 population_objectives=values,
+                population_constraint_excess=excess,
                 starting_personal_best_positions=previous_personal_best,
                 starting_global_best_position=previous_best_point,
                 velocities=displacement,
@@ -455,6 +475,7 @@ def particle_swarm(
             population=population,
             population_previous=previous_population,
             objective_value_population_previous=previous_values,
+            constraint_excess=excess,
         ):
             status = OptimizationStatus.CONVERGED
             break

@@ -779,7 +779,7 @@ def train_active(
     The trace is the sequence of completed-round records. A trace sink receives each
     record as it completes.
     An all-known pool consumes a proposal round, produces no selected-design record or
-    model fit, and stops the run with ``no_novel_designs``. The next pool would come from
+    model fit, and stops the run with ``no-novel-designs``. The next pool would come from
     the same sampler and the same model, so it is unlikely to hold a novel design. This
     preserves the basic trainer's accepted-design trace meaning.
     """
@@ -1288,7 +1288,7 @@ def train_bayesian_uncertainty(
     chooses eligible bounded proposals. It evaluates the selected bottom-up measures and
     updates the model with actual observations. The run retains round counts even when
     model snapshots or iteration records are omitted. The first round without a novel
-    proposal stops the run with ``no_novel_designs``. An update is final when the
+    proposal stops the run with ``no-novel-designs``. An update is final when the
     iteration count or the evaluation budget forbids the next round. The snapshot
     policy uses this decision to keep the final pre-update state.
     A rejected design, whose selected response is infinite, gives no regression

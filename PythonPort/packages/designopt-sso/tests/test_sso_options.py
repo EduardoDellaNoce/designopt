@@ -415,7 +415,7 @@ def test_option_spellings_normalize_to_behavioral_enums() -> None:
     """
 
     compatible = BoxSsoOptions(
-        apply_leanness="end_only",  # type: ignore[arg-type]
+        apply_leanness="end-only",  # type: ignore[arg-type]
         trimming_order="score-ascending",  # type: ignore[arg-type]
     )
     assert compatible.apply_leanness is LeannessPolicy.END_ONLY

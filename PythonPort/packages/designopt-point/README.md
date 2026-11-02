@@ -99,7 +99,7 @@ This selection is dispatch. Each bundled solver has one name. Case and underscor
 | `slp`, `sqp` | Finite or outward infinite; SLP absolute move limits need a finite box | Linear and nonlinear | No | Scalar or scalarized | Subproblems and constraint linearizations |
 | `mma` | Finite box | Linear and nonlinear | No | Scalar or scalarized | Subproblems and constraint linearizations |
 | `gauss-newton`, `levenberg-marquardt` | Finite or outward infinite (`LeastSquaresProblem.bounds`) | Rejected by the problem type | No | Half sum of squared residuals | Linearizations, trials, damping |
-| `genetic-algorithm`, `differential-evolution`, `particle-swarm` | Finite box | Merit or penalty terms; final feasibility checked | Yes | Scalar or scalarized | Population per iteration |
+| `genetic-algorithm`, `differential-evolution`, `particle-swarm` | Finite box | Feasible-first selection by default, or merit terms under `constraint_selection="scalar-merit"`; final feasibility checked | Yes | Scalar or scalarized | Population per iteration |
 | `pattern-search` | Finite box | Feasibility-aware polling | No | Scalar | Polls and accepted iterations |
 | `sampling` with generated points | Finite box | Best feasible sample | Yes | Scalar or scalarized | Batches and evaluated rows |
 | `sampling` with explicit `points` | In-box by default; explicit outside sweep (outside rows infeasible) | Best feasible sample | Yes, projected | Scalar or scalarized | Every evaluated row, at most `max_evaluations` |
@@ -294,10 +294,11 @@ Constraints and bounds:
 
 - Both methods require finite box bounds and remove fixed coordinates from the search.
 - They accept linear and nonlinear constraints.
-  The penalty, barrier, and merit-weight terms of `options.evaluation` enter the merit that the simplex or the ranking compares.
   The accounting boundary classifies the returned design with the constraint rows observed at its evaluation.
-- The default `penalty_constant=0` adds no term, so the search itself is unconstrained and only the final verdict uses the constraints.
+- Nelder-Mead compares the merit of `options.evaluation`: its penalty, barrier, and merit-weight terms.
+  The default `penalty_constant=0` adds no term, so the search itself is unconstrained and only the final verdict uses the constraints.
   A converged infeasible design reports `INFEASIBLE`.
+- CMA-ES ranks feasible first by default, as the other population methods. `constraint_selection="scalar-merit"` ranks by the merit of `options.evaluation` instead.
 - `max_evaluations` counts the objective rows plus the nonlinear constraint callback rows.
   Each design therefore costs `1 + callback_count` rows, and the final check costs none.
 
@@ -307,6 +308,8 @@ Related methods:
 - The linear programming (LP) method named `simplex` instead pivots a coefficient model between feasible bases.
   A basis selects variables determined by the constraint equations. A pivot exchanges one selected variable.
 - Pattern search polls coordinate directions on an adaptive mesh. It retains every poll, mesh size, objective, and violation.
+  It converges when a complete unsuccessful poll reduces the mesh to `mesh_tolerance`. A fixed box converges without a poll.
+  When rounding makes every poll step of a free box vanish, it reports `NO_REPRESENTABLE_PROGRESS`, because this does not prove stationarity.
 
 ### Augmented Lagrangian and penalty/barrier
 
@@ -336,6 +339,8 @@ Augmented Lagrangian checks:
   `differential_evolution` and `genetic_algorithm` set this attribute. A wrapper, such as `functools.partial`, must set it itself.
 - `PenaltyOptions.penalty_function` (default `squared_inequality_penalty`) and `PenaltyOptions.barrier_function` (default `logarithmic_barrier`; `inverse_barrier` is the other provided barrier) select the inequality term. Equalities keep the squared penalty in both modes.
 - `penalty_barrier` builds each subproblem objective with this evaluator, `EvaluationOptions(penalty_constant=factor, ...)`.
+- `PenaltyOptions.rng` (default seed `0`) makes one generator per outer invocation for the default inner `differential_evolution`.
+  A rerun therefore repeats, and successive subproblems still draw different populations. Another `base_optimizer` owns its randomness.
 
 Penalties and barriers:
 
@@ -402,6 +407,7 @@ Records and move limits:
 SQP merit and line search:
 
 - The merit weights are `|lambda| + max(1, |lambda|)` from the QP multipliers lambda at the first iteration, and `max(w_new, (w_old + w_new) / 2)` later. Both rules keep the weights strictly above the multipliers.
+- The merit search receives the design bounds and the known merit of the current design. This saves one row per callback in each search, and a rounded trial cannot leave the box.
 - A rejected merit search keeps the current design and stops with `NO_FEASIBLE_STEP`.
   The exception is a rejected zero step where the stopping rule passes at the unchanged feasible design.
 
@@ -452,6 +458,7 @@ Asymptote controls:
 - Asymptote distances stay within `asymptote_distance_bounds=(0.01, 10)` design widths.
 - `asymptote_update` (default 0.7) lies in `(0, 1]`. The value 1 keeps the asymptote distances fixed (no adaptation), so a run can cycle until `max_iterations`.
 - `asymptote_relaxation_exponent` (default 0.5) is finite and nonnegative. The value 0 contracts after oscillation and never relaxes.
+- A rounded pole or move-bound collision leaves no representable reciprocal subproblem. The run then stops with `NO_REPRESENTABLE_PROGRESS` at the last accepted design, before any division.
 
 Fixed coordinates and records:
 
@@ -468,11 +475,23 @@ Actual objective and residual evaluations and the final stationarity check decid
 
 The population methods use the canonical update rules.
 
+Constraint selection:
+
+- `differential_evolution`, `particle_swarm`, `genetic_algorithm`, and `covariance_matrix_adaptation` have `constraint_selection`, default `"feasible-first"`.
+- A feasible design ranks before an infeasible one. Feasible pairs compare the objective. Infeasible pairs compare the largest tolerance-adjusted excess, then the objective.
+- The result is the best feasible design when one was observed, and `feasible` stays the final verdict of the accounting boundary.
+- The default convergence test cannot stop a population with an infeasible member.
+- `"scalar-merit"` compares the scalar merit of `options.evaluation` only. A penalty, barrier, multiplier, or merit weight has an effect only in this mode, and setting one with `"feasible-first"` raises `ValueError`.
+- A problem without constraints gives the same run in both modes. This includes the subproblems of `penalty_barrier`.
+- Tradeoff: results on a directly constrained problem differ from a scalar comparison, and a run can use more evaluations, because infeasible convergence is blocked.
+- Each iteration record keeps the excess that selection used in `population_constraint_excess`.
+- A fixed box stops after the initial evaluation, with `CONVERGED` and zero generations.
+
 Differential evolution:
 
 - `differential_evolution` applies DE/rand/1/bin (Storn and Price).
 - Each target row gets a donor from three other distinct rows: `x_r1 + F * (x_r2 - x_r3)` with `0 < F <= 2` (`mutation_factor`, default 0.8).
-- Binomial crossover takes each trial coordinate from the donor with probability `CR` (`crossover_probability`, default 0.5), plus one forced coordinate per row.
+- Binomial crossover takes each trial coordinate from the donor when a draw in `[0, 1)` is below `CR` (`crossover_probability`, default 0.5), plus one forced coordinate per row.
 - `DifferentialEvolutionIteration.recombination_mask` is the coordinate mask, and `forced_coordinates` holds each forced coordinate.
 - The population needs at least four rows. A trial equal to its target reuses the known value and costs no callback row.
 
@@ -851,6 +870,7 @@ Start repair:
 Stationarity and certificate:
 
 - A working-set point is stationary when the gradient-balance residual and the Newton correction are small relative to their own arithmetic terms.
+  Each test also allows a rounding floor of `8*n*eps` of the largest term, because the orthogonal solves have errors relative to the whole vector.
 - The multiplier-sign test then compares each negative multiplier contribution with `lagrange_tolerance` (positive, default `1e-10`) times those terms. It releases the row with the largest scaled violation.
 - Before it reports `OPTIMAL`, the solver checks primal feasibility and the convex gap `-lambda @ r - mu @ e - m`.
   Here `r` and `e` are the residuals, and `m` bounds the remaining model decrease.
@@ -1184,6 +1204,7 @@ These methods are:
 - differential evolution, the genetic algorithm, and particle swarm;
 - covariance matrix adaptation, Bayesian optimization, and Pareto search;
 - pattern search with `randomize_poll=True`, and sampling optimization with generated points;
+- `penalty_barrier`, for its default inner differential evolution, with the default seed `0`;
 - SciPy differential evolution.
 
 How `rng` is used:
@@ -1229,7 +1250,7 @@ A deterministic method records `None`. A nested result, such as `inner_result`, 
 | `INFEASIBLE` | The run returned no feasible design. Only the LP and QP solvers certify mathematical infeasibility. The other uses are listed below. |
 | `UNBOUNDED` | The objective decreases without bound. |
 | `NO_FEASIBLE_STEP` | The method found no acceptable step before stationarity. Nonlinear infeasibility is not proved. The uses are listed below. |
-| `NO_REPRESENTABLE_PROGRESS` | An accepted step could not change the represented coordinates. |
+| `NO_REPRESENTABLE_PROGRESS` | An accepted step could not change the represented coordinates. Pattern search: every poll step of a free box rounds to the current design. MMA: a rounded pole or move bound leaves no reciprocal subproblem. |
 | `STALLED` | A stop rule fired, but a stationarity check failed. The design is not certified stationary. The uses are listed below. |
 | `NUMERICAL_ERROR` | A numerical operation failed. SQP and MMA: the step subproblem failed. SQP keeps the failed QP result in `subproblem_failure`. |
 | `STOPPED` | A stop callback requested termination after a completed iteration. The request takes priority over the stop tests of that iteration, so it is never a success. |

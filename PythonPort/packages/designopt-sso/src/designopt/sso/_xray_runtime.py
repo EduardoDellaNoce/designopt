@@ -1018,7 +1018,7 @@ class XRaySession:
         -------
         BoxSsoOptions
             ``options`` when given. Otherwise the domain ``BoxSsoOptions``, the domain
-            mapping translated by :func:`designopt.sso.batch.sso_stochastic_options`, or the
+            mapping with public batch-table names or Python field names, or the
             defaults. Stored searches use reduced passes and a 200-pass cap when no explicit
             typed options set another policy. Mapping values replace these stored defaults.
 
@@ -1035,14 +1035,17 @@ class XRaySession:
         if isinstance(configured, BoxSsoOptions):
             return configured
         if isinstance(configured, Mapping):
-            from .batch import _build_options
+            from .batch import _build_options, _options_from_table
 
             defaults: Mapping[str, object] = (
                 {"trimming_passes": TrimmingPasses.REDUCED, "maximum_trimming_passes": 200}
                 if self.domain.sample_data is not None
                 else {}
             )
-            return _build_options(BoxSsoOptions, defaults, configured)
+            # A workbook mapping has the public column names. An in-code mapping can have
+            # Python field names.
+            translated = _options_from_table(configured, BoxSsoOptions, accept_python_names=True)
+            return _build_options(BoxSsoOptions, defaults, translated)
         if self.domain.sample_data is not None:
             return BoxSsoOptions(
                 trimming_passes=TrimmingPasses.REDUCED, maximum_trimming_passes=200

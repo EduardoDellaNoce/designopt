@@ -7,6 +7,8 @@ This distribution is the shared foundation of the DesignOpt family. Import it th
 
 - Requirements and deficits: `measure_to_deficit` converts raw measures into normalized, weighted deficits.
   A nonpositive deficit satisfies a requirement. `deficit_to_label_score` returns labels and ranking scores.
+  `score_good` names `geometric-mean` or `worst-case`, and `score_bad` names `euclidean-norm` or `worst-case`, compared exactly.
+  `max` and letter-case variants are removed. None still selects the default rule.
 - One result contract for every package: `DesignEvaluator`, `DesignEvaluation`, `MappingResult`,
   `coerce_evaluation`, and `coerce_mapping_result`.
 - Mapping adapters: `CallableMapping`, `FixedVariableMapping`, `ContinuousVariableMapping` for functional variables,

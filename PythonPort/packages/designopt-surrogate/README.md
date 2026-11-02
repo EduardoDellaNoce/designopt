@@ -385,7 +385,7 @@ The SVM route needs explicit limits:
 - If a round's pool contains no eligible design, a retry draws `max(C, min(10 * C, 2_000_000, floor(67_108_864 / (3 * d + 8))))` candidates for `C = candidate_count`.
   This keeps the retry pool within an estimated 512 MiB.
   The effective options of the result record the retry count.
-- If the retry pool also holds no novel design, the run stops with `no_novel_designs`.
+- If the retry pool also holds no novel design, the run stops with `no-novel-designs`.
 
 The result's `predicate`, a `ClassificationPredicate`, records the selected measures and the normalized limits that labeled the data.
 A resumed run with `initial_model` requires `resume_predicate`, usually the earlier `predicate`.
@@ -421,7 +421,7 @@ Regional samplers:
 
 Initialization drops duplicate rows of its batch unless repeats are allowed. A new run starts without known designs, so at least one row remains.
 Only `train_top_down` with an empty `(0, n_dimensions)` initial matrix returns `model=None`, empty observations,
-zero physical rows and fits, and `stop_reason="no_novel_designs"`.
+zero physical rows and fits, and `stop_reason="no-novel-designs"`.
 No responses, labels, or model fits are fabricated.
 
 ### Budgets and stop reasons
@@ -430,12 +430,12 @@ Two budgets and one fixed rule stop a learning run:
 
 | Rule | Unit | Stop reason |
 | --- | --- | --- |
-| `iterations` | requested rounds | `iterations_completed` |
-| `max_evaluations` | new expensive evaluations, including initialization | `evaluation_budget` |
-| first round without a novel design (Bayesian, SVM, and `train_active` only) | rounds | `no_novel_designs` |
+| `iterations` | requested rounds | `iterations-completed` |
+| `max_evaluations` | new expensive evaluations, including initialization | `evaluation-budget` |
+| first round without a novel design (Bayesian, SVM, and `train_active` only) | rounds | `no-novel-designs` |
 
 `stop_reason` is a `LearningStopReason`, a string enumeration whose values are the strings in this table.
-`no_novel_designs` also reports a `train_top_down` initialization without a design.
+`no-novel-designs` also reports a `train_top_down` initialization without a design.
 
 Rounds without a novel design:
 
@@ -698,7 +698,9 @@ A candidate setting whose fit fails then stops the search with its error.
 scikit-learn's own default (`error_score=nan`) only warns and returns a fitted model, which hides an invalid setting.
 Increasing `n_iter` adds fitting work and can improve selection, but cannot guarantee a better fit.
 See the [scikit-learn randomized-search reference](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.RandomizedSearchCV.html) for sampling details.
-The neural-network wrapper supplies one hidden layer of 100 units, at most 1000 training iterations, and `random_state=0`.
+The neural-network wrapper supplies one hidden layer of 10 hyperbolic-tangent units, `alpha=0`, the L-BFGS solver, and at most 1000 iterations.
+It also supplies standardized inputs and outputs and `random_state=0`. An untuned comparison on four smooth responses favored this base in 10 of 12 cases.
+Tradeoff: this smaller full-batch fit costs less per candidate than the scikit-learn defaults (100 units and Adam), with less capacity for an untuned fit.
 Override these through estimator keyword options. Wider layers add capacity and work; larger iteration caps permit more optimization.
 Neither change guarantees lower validation error, and an iteration cap alone does not establish convergence.
 The ensemble-tree wrapper supplies 100 trees and `random_state=0`. More trees add work and can reduce averaging variability.

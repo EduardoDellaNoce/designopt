@@ -2516,3 +2516,36 @@ def test_requested_unsupported_fitting_metadata_raises_at_backend() -> None:
             [1.0, 3.0],
             fit_metadata=FitMetadataPolicy(static_options={"unsupported_payload": True}),
         )
+
+
+def test_network_factory_base_standardizes_inputs_and_outputs() -> None:
+    """The factory base has 10 tanh units, no L2 penalty, L-BFGS, and standardized outputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Regression: The unexamined scikit-learn defaults of 100 units, ReLU, and the Adam solver
+    defined the base network, which fits smooth responses worse than this base.
+    """
+    target = neural_network_surrogate(parameter_space=None).estimator
+    pipeline = target.regressor
+    settings = pipeline.named_steps["mlpregressor"].get_params()
+    assert settings["hidden_layer_sizes"] == (10,)
+    assert settings["activation"] == "tanh"
+    assert settings["alpha"] == 0.0
+    assert settings["solver"] == "lbfgs"
+    assert settings["max_iter"] == 1000
+    assert "standardscaler" in pipeline.named_steps
+    assert target.transformer is not None
+    # The fitted prediction returns to physical output units.
+    x = np.linspace(0.0, 1.0, 40)[:, None]
+    y = 1e4 * np.sin(5.0 * x)
+    fitted = neural_network_surrogate(parameter_space=None).fit(x, y)
+    error = np.ravel(fitted.predict(x).mean) - y[:, 0]
+    assert np.sqrt(np.mean(error**2)) < 0.05 * np.std(y)
+    # Observation weights reach the network through the target wrapper.
+    neural_network_surrogate(parameter_space=None).fit(x, y, sample_weight=np.ones(x.shape[0]))

@@ -605,7 +605,7 @@ def test_bayesian_ledger_remembers_rows_discarded_by_model_updates() -> None:
         logging_level="off",
     )
     assert_allclose(np.vstack(mapping.observed), [[0], [1], [0.5]], atol=1e-12)
-    assert result.stop_reason == "no_novel_designs"
+    assert result.stop_reason == "no-novel-designs"
     assert_allclose(result.evaluation_ledger, [[0], [1], [0.5]], atol=1e-12)
 
 
@@ -806,7 +806,7 @@ def test_expensive_evaluation_budget_caps_initialization_at_three(route: str) ->
         )
     assert sum(batch.shape[0] for batch in evaluated) == 3
     assert result.evaluated_rows == 3
-    assert result.stop_reason == "evaluation_budget"
+    assert result.stop_reason == "evaluation-budget"
 
 
 @pytest.mark.parametrize("repeat", [False, True])
@@ -845,7 +845,7 @@ def test_bayesian_resume_charges_only_actual_new_or_opted_in_noisy_rows(repeat: 
     )
     assert sum(batch.shape[0] for batch in evaluated) == (3 if repeat else 0)
     assert result.evaluated_rows == (3 if repeat else 0)
-    assert result.stop_reason == ("evaluation_budget" if repeat else "no_novel_designs")
+    assert result.stop_reason == ("evaluation-budget" if repeat else "no-novel-designs")
 
 
 @pytest.mark.parametrize("repeat", [False, True])
@@ -937,7 +937,7 @@ def test_basic_learning_stops_at_the_first_all_known_pool() -> None:
         candidate_count=1,
         sampling_function=lambda *_: np.array([[0.0]]),
     )
-    assert result.stop_reason == "no_novel_designs"
+    assert result.stop_reason == "no-novel-designs"
     assert result.proposal_rounds == 1
     assert result.evaluated_rows == 1
     assert result.completed_rounds == 0
@@ -945,7 +945,7 @@ def test_basic_learning_stops_at_the_first_all_known_pool() -> None:
 
 @pytest.mark.parametrize("route", ["bayesian", "svm"])
 def test_empty_round_stops_bayesian_and_svm_learning(route: str) -> None:
-    """A round that finds only the known design 0.5 stops with no_novel_designs.
+    """A round that finds only the known design 0.5 stops with no-novel-designs.
 
     Parameters
     ----------
@@ -1033,7 +1033,7 @@ def test_top_down_continues_after_a_round_without_novel_designs() -> None:
         limit_strategy=lambda request: CandidateSelection(next(proposals)),
         logging_level=None,
     )
-    assert result.stop_reason == "iterations_completed"
+    assert result.stop_reason == "iterations-completed"
     assert [record.selected_designs.shape[0] for record in result.iterations] == [0, 1]
     assert result.completed_rounds == 1
     assert result.evaluated_rows == 1

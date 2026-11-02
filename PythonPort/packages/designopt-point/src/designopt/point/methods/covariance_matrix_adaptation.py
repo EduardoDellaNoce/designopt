@@ -20,14 +20,24 @@ Convergence requires both a small normalized sampling scale and a small objectiv
 checks do not certify stationarity or a global optimum. Stationarity requires no first-order
 objective decrease in a feasible direction.
 
-Constraints enter the ranking only through the merit of ``options.evaluation``: its penalty,
-barrier, merit-weight, and multiplier terms. The default ``penalty_constant=0`` adds no term, so the
-search itself is unconstrained. The incumbent keeps the constraint values observed in the same
+Constraints enter the ranking through ``options.constraint_selection``. The default
+``"feasible-first"`` ranks each offspring by the pair (largest tolerance-adjusted constraint excess,
+objective), so a feasible offspring ranks before an infeasible one, and the incumbent is the best
+feasible design when one was observed. Convergence also requires a population without an infeasible
+member. ``"scalar-merit"`` ranks by the merit of ``options.evaluation``: its penalty, barrier,
+merit-weight, and multiplier terms. There ``penalty_constant=0`` adds no term, so the search itself
+is unconstrained, and the penalty merit gives no feasibility guarantee.
+
+Tradeoff of the default: results on a directly constrained problem differ from a scalar ranking,
+and a run can use more evaluations, because objective agreement cannot stop an infeasible
+population.
+
+The incumbent keeps the constraint values observed in the same
 callback batch as its accepted objective value (its constraint witness). The result returns this
 witness in ``final_constraints``, and the accounting boundary classifies the incumbent with it.
 Thus the final check needs no new callback row and stays inside ``max_evaluations``, and the
 verdict never comes from another observation with equal coordinates. A converged infeasible
-design reports INFEASIBLE. The penalty merit gives no feasibility guarantee.
+design reports INFEASIBLE.
 
 The solver samples m + sigma*C**(1/2)*z from a Gaussian distribution and ranks its observed
 objectives. It recombines the best half with positive logarithmic weights. Cumulative step-size
@@ -75,7 +85,12 @@ from designopt.core.arrays import FloatArray, ImmutableArrayRecord, IntArray
 from designopt.core.validation import validate_integer
 from designopt.point._accounting import account_evaluations, with_row_cap
 from designopt.point.evaluation import EvaluationOptions, ObjectiveEvaluator
-from designopt.point.options import _validate_rng
+from designopt.point.methods.population import _ranks_before, _selection_excess
+from designopt.point.options import (
+    ConstraintSelection,
+    _validate_constraint_selection,
+    _validate_rng,
+)
 from designopt.point.problem import ConstraintValues, OptimizationProblem, _normalize_real_fields
 from designopt.point.results import (
     EvaluationBudgetExceededError,
@@ -110,8 +125,11 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
     rng is the random generator of the normal draws: a NumPy Generator, a nonnegative integer
     seed, or None for fresh operating-system entropy. The solver converts it with
     ``numpy.random.default_rng`` and records the state before the first draw in
-    ``initial_rng_state`` of the result. evaluation configures objective scalarization and the
-    constraint merit terms; its default ``penalty_constant=0`` leaves the search unconstrained.
+    ``initial_rng_state`` of the result. constraint_selection selects the ranking, compared
+    exactly: ``"feasible-first"`` (default) ranks by constraint excess and then the objective, and
+    ``"scalar-merit"`` ranks by the merit of evaluation. evaluation configures objective
+    scalarization, and under ``"scalar-merit"`` the constraint merit terms; a merit term under
+    ``"feasible-first"`` raises ValueError, because that mode would not read it.
     These sampling-spread checks measure a contracted search distribution rather than checking
     whether any feasible first-order objective decrease remains.
     """
@@ -127,6 +145,7 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
     evaluation: EvaluationOptions = field(default_factory=EvaluationOptions)
     rng: Generator | int | None = None
     stop_callback: StopCallback | None = None
+    constraint_selection: ConstraintSelection = "feasible-first"
 
     def __post_init__(self) -> None:
         """Validate sampling controls and freeze the configuration before objective work.
@@ -164,6 +183,7 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
                 raise ValueError(f"{name} must be finite and nonnegative.")
         if not isinstance(self.evaluation, EvaluationOptions):
             raise TypeError("evaluation must be EvaluationOptions.")
+        _validate_constraint_selection(self.constraint_selection, self.evaluation)
         _validate_rng(self.rng)
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable.")
@@ -213,11 +233,11 @@ def covariance_matrix_adaptation(
     Evolution paths accumulate successive mean changes to guide covariance and step-size updates.
     Mirroring reflects an outside coordinate back through a box face.
 
-    Constraints act on the ranking only through the merit terms of ``options.evaluation``; the
-    default ``penalty_constant=0`` leaves the search unconstrained. The incumbent keeps the
-    constraint values observed with its accepted objective value (its constraint witness). The
-    accounting boundary classifies the returned design with that witness, not with another
-    observation of equal coordinates. ``max_evaluations`` caps the objective rows plus the
+    Constraints act on the ranking through ``options.constraint_selection``: feasible first by
+    default, or the merit terms of ``options.evaluation`` under ``"scalar-merit"``. The incumbent
+    keeps the constraint values observed with its accepted objective value (its constraint
+    witness). The accounting boundary classifies the returned design with that witness, not with
+    another observation of equal coordinates. ``max_evaluations`` caps the objective rows plus the
     nonlinear constraint callback rows, the final feasibility check included. The solver therefore
     runs on a copy of ``problem`` whose ``evaluation_budget`` holds the smaller of
     ``max_evaluations`` and the problem budget (:func:`~designopt.point._accounting.with_row_cap`);
@@ -318,7 +338,7 @@ def _bounded_covariance_matrix_adaptation(
             unevaluated_message = (
                 f"Evaluation budget denied the initial {error.callback_kind} batch."
             )
-    if initial_values is None:
+    if initial_values is None or initial_witness is None:
         # No design has a value: the row cap admits none, or the problem budget denied it.
         unavailable = np.array([np.nan])
         return PopulationOptimizationResult(
@@ -345,6 +365,7 @@ def _bounded_covariance_matrix_adaptation(
     # The incumbent (best design so far) moves together with its value and its witness, the
     # constraint values observed in the same callback batch.
     best_point, best_value, best_witness = initial_point.copy(), initial_value, initial_witness
+    best_excess = float(_selection_excess(best_witness, options.constraint_selection)[0])
     initial_population = initial_point.reshape(1, -1)
     population, values = initial_population.copy(), initial_values.copy()
     history: list[CovarianceMatrixAdaptationIteration] = []
@@ -413,9 +434,11 @@ def _bounded_covariance_matrix_adaptation(
                 message = f"Evaluation budget denied a {error.callback_kind} batch."
                 break
             population, values = offspring, offspring_values
-            ordering = np.argsort(values, kind="stable")
-            if values[ordering[0]] < best_value:
+            excess = _selection_excess(offspring_constraints, options.constraint_selection)
+            ordering = np.lexsort((values, excess))
+            if _ranks_before(values[ordering[0]], excess[ordering[0]], best_value, best_excess):
                 best_point, best_value = population[ordering[0]].copy(), float(values[ordering[0]])
+                best_excess = float(excess[ordering[0]])
                 best_witness = offspring_constraints.row(int(ordering[0]))
             selected = ordering[:parent_count]
             selected_steps = (normalized_population[selected] - mean) / step_size
@@ -461,6 +484,7 @@ def _bounded_covariance_matrix_adaptation(
                     objective_value=best_value,
                     population=population,
                     population_objectives=values,
+                    population_constraint_excess=excess,
                     free_indices=free,
                     starting_mean=starting_mean,
                     mean=physical_mean,
@@ -483,6 +507,7 @@ def _bounded_covariance_matrix_adaptation(
             if (
                 sampling_scale <= options.point_tolerance
                 and np.ptp(values) <= options.objective_tolerance
+                and not np.any(excess > 0.0)
             ):
                 status, message = (
                     OptimizationStatus.CONVERGED,

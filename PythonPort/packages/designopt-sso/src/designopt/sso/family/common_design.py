@@ -276,7 +276,14 @@ def _region_classification(
     TypeError
         ``classify`` does not return a :class:`RegionClassification`.
     ValueError
-        The arrays are misaligned or a score is NaN.
+        The arrays are misaligned, a score is NaN, or the region accepts a row outside its
+        declared ``membership_box``.
+
+    Notes
+    -----
+    ``membership_box`` is a certificate: :func:`common_bounds` reports an empty intersection of
+    such boxes as certified infeasibility. A region that breaks its certificate can therefore
+    cause a false emptiness claim, so the contradiction fails at once.
     """
     result = region.classify(designs)
     if not isinstance(result, RegionClassification):
@@ -287,6 +294,9 @@ def _region_classification(
         raise ValueError("candidate region returned invalid classification arrays")
     if np.any(np.isnan(score)):
         raise ValueError("region score must not contain NaN")
+    declared_box = region.membership_box
+    if declared_box is not None and np.any(inside & ~declared_box.contains(designs)):
+        raise ValueError("region membership contradicts its declared membership_box")
     score = np.where(~inside & (score <= 0.0), np.inf, score)
     return inside & ~np.isposinf(score), score
 
@@ -597,7 +607,9 @@ class CommonDesignOptions(ImmutableArrayRecord):
     cancellation : callable | None
         Predicate checked before each scoring step: the batch of known and retained rows, and
         every row that the solver or the verification scores. A stopped search keeps its
-        verified retained witness or returns a search miss.
+        verified retained witness or returns a search miss. Its reason is ``"cancelled"``.
+        :func:`~designopt.sso.family.clique_compatible_groups` then ends with a cancelled
+        result, because the stop is not evidence about the subset.
 
     Raises
     ------
@@ -1160,6 +1172,9 @@ class _SubsetSearch:
         Maximum number of actual common-design searches in this call, or ``None``.
     cancellation : callable | None
         Optional predicate checked before every query and search.
+    stop_on_inner_cancellation : bool
+        Whether a search that reports ``"cancelled"`` stops the whole workflow. The result of
+        such a search is not evidence about the subset. Grouping sets this flag.
     pattern_checks, common_design_evaluations : int
         Subset queries (including stored answers) and actual searches in this call.
     """
@@ -1170,6 +1185,7 @@ class _SubsetSearch:
     finder: CommonDesignFinder | None
     evaluation_budget: int | None = None
     cancellation: Callable[[], bool] | None = None
+    stop_on_inner_cancellation: bool = False
     pattern_checks: int = 0
     common_design_evaluations: int = 0
 
@@ -1267,7 +1283,8 @@ class _SubsetSearch:
         Raises
         ------
         GroupingLimitReachedError
-            The evaluation budget or cancellation stops the query before work starts.
+            The evaluation budget or cancellation stops the query before work starts, or the
+            search itself reports ``"cancelled"`` under ``stop_on_inner_cancellation``.
         ValueError
             A claimed witness fails the bound, membership, constraint, or score check.
         """
@@ -1298,6 +1315,8 @@ class _SubsetSearch:
             result = self.finder(selected)
         memo.diagnostics.common_design_evaluations += 1
         memo.diagnostics.design_point_evaluations += result.evaluations
+        if self.stop_on_inner_cancellation and result.reason == "cancelled":
+            raise GroupingLimitReachedError("cancelled")
         if result.feasible:
             result = self._verified_witness(selected, result)
         memo.store_common_design(members, result)

@@ -61,7 +61,7 @@ from .models import (
 
 _LOGGER = logging.getLogger(__name__)
 
-BoxMeasure = Callable[[Box, float], float]
+BoxMeasure = Callable[[Box, float | None], float]
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,7 +145,37 @@ class BoxTrimmingControls:
 _DEFAULT_BOX_TRIMMING_CONTROLS = BoxTrimmingControls()
 
 
-def _measure_value(measure: BoxMeasure, box: Box, fraction: float) -> float:
+def _available_measure(measure: BoxMeasure, box: Box) -> float | None:
+    """Return the unweighted measure of a box, or None when it is not finite.
+
+    A completed run keeps its result when a summary measure overflows. The metric is then
+    unavailable. A result of another type or a negative value still raises an error, because
+    it breaks the measure contract.
+
+    Parameters
+    ----------
+    measure : BoxMeasure
+        Measure function called as ``measure(box, 1.0)``.
+    box : Box
+        Box to measure.
+
+    Returns
+    -------
+    float or None
+        Finite nonnegative measure, or ``None`` for an infinite or NaN value.
+
+    Raises
+    ------
+    ValueError
+        If the result is not a real scalar or is negative.
+    """
+    raw = np.asarray(measure(box, 1.0))
+    if raw.ndim != 0 or raw.dtype.kind not in "buif" or raw < 0:
+        raise ValueError("measure must return a finite nonnegative real scalar")
+    return float(raw) if np.isfinite(raw) else None
+
+
+def _measure_value(measure: BoxMeasure, box: Box, fraction: float | None) -> float:
     """Validate every measure function result at the public boundary.
 
     Parameters
@@ -154,8 +184,9 @@ def _measure_value(measure: BoxMeasure, box: Box, fraction: float) -> float:
         Measure function called as ``measure(box, fraction)``.
     box : Box
         Box to measure.
-    fraction : float
-        Useful fraction in ``[0, 1]`` passed to ``measure``.
+    fraction : float or None
+        Useful fraction in ``[0, 1]`` passed to ``measure``. ``None`` means that no sampled row
+        gives a fraction.
 
     Returns
     -------
@@ -208,7 +239,7 @@ def _normalized_geometric_volume(box: Box, domain: Box) -> float:
 
 def box_measure_volume(
     box: Box,
-    fraction_useful: float = 1.0,
+    fraction_useful: float | None = 1.0,
     *,
     weight: float | ArrayLike = 1.0,
     reference_box: Box | None = None,
@@ -223,9 +254,10 @@ def box_measure_volume(
     ----------
     box : Box
         Hyperrectangle to measure.
-    fraction_useful : float, default=1.0
+    fraction_useful : float or None, default=1.0
         Fraction of sampled points considered useful.  The geometric volume
-        is multiplied by this value.
+        is multiplied by this value. ``None`` means that no sampled row gives a fraction, which
+        differs from a zero fraction. The volume is then unweighted.
     weight : array-like, default=1.0
         Per-dimension exponents, broadcast to ``(box.dimension,)``.
     reference_box : Box or None, default=None
@@ -258,18 +290,17 @@ def box_measure_volume(
     weighted volume at about 1e-15 relative to the plain power.
     """
 
-    if not np.isfinite(fraction_useful) or not 0 <= fraction_useful <= 1:
+    fraction = 1.0 if fraction_useful is None else fraction_useful
+    if not np.isfinite(fraction) or not 0 <= fraction <= 1:
         raise ValueError("fraction_useful must lie in [0, 1]")
     # box_measure validates the weights and the reference box. Box trimming calls this
     # measure once per candidate cut, so the weights are not validated twice.
-    return box_measure(
-        box, factor=float(fraction_useful), weights=weight, reference_box=reference_box
-    )
+    return box_measure(box, factor=float(fraction), weights=weight, reference_box=reference_box)
 
 
 def box_measure_minimum_length(
     box: Box,
-    fraction_useful: float = 1.0,
+    fraction_useful: float | None = 1.0,
     *,
     weight: ArrayLike = 1.0,
 ) -> float:
@@ -282,7 +313,7 @@ def box_measure_minimum_length(
     ----------
     box : Box
         Hyperrectangle to measure.
-    fraction_useful : float, default=1.0
+    fraction_useful : float or None, default=1.0
         Ignored; part of the common measure-function interface.
     weight : array-like, default=1.0
         Positive per-dimension divisors, broadcast to the box dimension.
@@ -353,6 +384,7 @@ def trimming_order(
     score : array-like of float, shape (n_samples,)
         Ranking score aligned with ``is_exclude``. Positive infinity represents
         explicit requirement rejection and sorts after finite scores ascending.
+        Negative infinity sorts before finite scores ascending.
     mode : TrimmingOrderMode, default=TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING
         Ascending, descending, both, or random ordering policy. Ascending and
         descending orders use independent stable sorts. Equal scores preserve
@@ -377,17 +409,18 @@ def trimming_order(
     ------
     ValueError
         If masks and scores are not aligned one-dimensional arrays, or a score
-        contains NaN or negative infinity.
+        contains NaN.
+
+    Notes
+    -----
+    Infinite scores have a defined sort position, so they give a complete order. A NaN score has
+    no position.
     """
 
     exclude = np.asarray(is_exclude, dtype=bool)
     scores = np.asarray(score, dtype=float)
-    if (
-        exclude.ndim != 1
-        or scores.shape != exclude.shape
-        or np.any(np.isnan(scores) | np.isneginf(scores))
-    ):
-        raise ValueError("is_exclude and score must be aligned; score cannot contain NaN or -Inf")
+    if exclude.ndim != 1 or scores.shape != exclude.shape or np.any(np.isnan(scores)):
+        raise ValueError("is_exclude and score must be aligned; score cannot contain NaN")
     indices = np.flatnonzero(exclude)
     if indices.size == 0:
         return np.empty((0, 0), dtype=int)
@@ -938,6 +971,9 @@ def make_box_lean(
     lean = candidate_box if candidate_box is not None else bounding_boxes(points, keep)[1]
     inside = lean.contains(points)
     keep_reference = inside & keep
+    # Every inside row is kept, so no row can justify a move of a face.
+    if np.array_equal(keep_reference, inside):
+        return lean
     for remove_index in removal:
         if not inside[remove_index]:
             continue
@@ -1097,12 +1133,16 @@ def _trim_box_candidate(
     measure: BoxMeasure,
     orderer: Callable[..., np.ndarray],
     trimmer: Callable[..., tuple[Box, float] | BoxTrimResult],
+    measure_before: float,
+    lean_orderer: Callable[..., np.ndarray],
 ) -> tuple[BoxTrimResult, _BoxTrimTimes]:
     """Apply configured trimming and optional per-iteration leanness.
 
     A rollback keeps the current box without trimming. Otherwise the function orders the
     nonacceptable samples for removal, calls the trimmer on the grown box, and checks that
-    the trimmed box lies inside it. With ``LeannessPolicy.ALWAYS``, it then removes
+    the trimmed box lies inside it. A batch without a nonacceptable sample needs no trimming:
+    the function makes no trimmer call, keeps the grown box and its measure, and reports zero
+    passes. With ``LeannessPolicy.ALWAYS``, it then removes
     boundaries that no useful sample supports and measures the lean box with its useful
     fraction.
 
@@ -1130,6 +1170,10 @@ def _trim_box_candidate(
         Trimming-order function.
     trimmer : callable
         Trimming function that returns a ``BoxTrimResult`` or ``(box, measure)``.
+    measure_before : float
+        Measure of ``before``, kept when the batch has no row to exclude.
+    lean_orderer : callable
+        Removal-order function of the leanness pass.
 
     Returns
     -------
@@ -1161,16 +1205,20 @@ def _trim_box_candidate(
     _, _, order = _trim_inputs(
         samples, labels.is_acceptable_and_useful, order, before.dimension, "is_viable"
     )
-    raw_result = trimmer(
-        samples,
-        labels.is_acceptable_and_useful,
-        order,
-        before,
-        measure=measure,
-        slack=options.trimming_slack,
-        passes=options.trimming_passes,
-        controls=BoxTrimmingControls(options.maximum_trimming_passes),
-    )
+    raw_result: tuple[Box, float] | BoxTrimResult
+    if np.all(labels.is_acceptable):
+        raw_result = BoxTrimResult(before, measure_before, 0, True, 0)
+    else:
+        raw_result = trimmer(
+            samples,
+            labels.is_acceptable_and_useful,
+            order,
+            before,
+            measure=measure,
+            slack=options.trimming_slack,
+            passes=options.trimming_passes,
+            controls=BoxTrimmingControls(options.maximum_trimming_passes),
+        )
     _validate_trimming_work(raw_result, options.maximum_trimming_passes)
     if isinstance(raw_result, BoxTrimResult):
         after, measure_after = raw_result.candidate_box, raw_result.measure
@@ -1199,7 +1247,7 @@ def _trim_box_candidate(
     if options.apply_leanness is not LeannessPolicy.ALWAYS:
         return diagnostics, _BoxTrimTimes(order_time, trim_time)
     after, lean_measure, lean_times = _apply_box_leanness(
-        samples, labels, after, options, rng, measure, orderer
+        samples, labels, after, options, rng, measure, lean_orderer
     )
     lean_result = BoxTrimResult(
         after,
@@ -1224,7 +1272,9 @@ def _apply_box_leanness(
 
     The function orders the rows that are not useful from low to high score. It removes the
     boundaries that no acceptable and useful row supports (:func:`make_box_lean`). It then
-    measures the lean box with the useful fraction of the rows still inside it. Both the
+    measures the lean box with the useful fraction of the rows still inside it. A lean box
+    without a row has no fraction, so the measure receives ``None``: no rows give no
+    information, and a zero would state an empty box. Both the
     trimming path and a consolidation batch that meets ``consolidation_purity`` call this
     function under ``LeannessPolicy.ALWAYS``, so purity skips trimming, not leanness.
 
@@ -1243,7 +1293,7 @@ def _apply_box_leanness(
     measure : BoxMeasure
         Measure function.
     orderer : callable
-        Trimming-order function.
+        Removal-order function of leanness.
 
     Returns
     -------
@@ -1276,7 +1326,7 @@ def _apply_box_leanness(
     inside = lean.contains(samples)
     inside_count = int(np.count_nonzero(inside))
     useful_fraction = (
-        np.count_nonzero(inside & labels.is_useful) / inside_count if inside_count else 0.0
+        np.count_nonzero(inside & labels.is_useful) / inside_count if inside_count else None
     )
     lean_measure = _measure_value(measure, lean, useful_fraction)
     return lean, lean_measure, _BoxTrimTimes(leanness=leanness_time, measure=perf_counter() - start)
@@ -1405,7 +1455,7 @@ def _end_box_leanness(
     rng : numpy.random.Generator
         Generator passed to the order function.
     orderer : callable
-        Trimming-order function.
+        Removal-order function of leanness.
 
     Returns
     -------
@@ -1523,6 +1573,7 @@ def optimize_box(
     measure_fn = box_measure_volume if config.measure is None else config.measure
     sampler = sample_box if config.sampler is None else config.sampler
     orderer = trimming_order if config.trimming_orderer is None else config.trimming_orderer
+    lean_orderer = trimming_order if config.leanness_orderer is None else config.leanness_orderer
     trimmer = trim_box if config.trimmer is None else config.trimmer
     current = initial
     current_measure = _measure_value(measure_fn, current, 1.0)
@@ -1694,7 +1745,7 @@ def optimize_box(
                 after, measure_after = current, measure_before
                 if config.apply_leanness is LeannessPolicy.ALWAYS:
                     after, measure_after, trim_times = _apply_box_leanness(
-                        samples, labels, current, config, generator, measure_fn, orderer
+                        samples, labels, current, config, generator, measure_fn, lean_orderer
                     )
             else:
                 trimming_result, trim_times = _trim_box_candidate(
@@ -1709,6 +1760,8 @@ def optimize_box(
                     measure_fn,
                     orderer,
                     trimmer,
+                    measure_before,
+                    lean_orderer,
                 )
                 after = trimming_result.candidate_box
                 measure_after = trimming_result.measure
@@ -1791,7 +1844,7 @@ def optimize_box(
         last_leanness_data,
         config,
         generator,
-        orderer,
+        lean_orderer,
     )
     # Retained-evidence check: a witness is an acceptable and useful row of the latest
     # accepted batch inside the returned box. It is sampled evidence, not a proof of
@@ -1841,7 +1894,7 @@ def optimize_box(
         candidate_box=current,
         termination_reason=termination_reason,
         termination_reasons=termination_reasons,
-        final_measure=_measure_value(measure_fn, current, 1.0),
+        final_measure=_available_measure(measure_fn, current),
     )
 
 
@@ -1858,8 +1911,9 @@ def postprocess_box(result: BoxOptimizationResult) -> BoxRunMetrics:
     BoxRunMetrics
         Series aligned by iteration.  Measures are normalized by the design
         space evaluated with the configured measure function; a zero-measure
-        design space yields unavailable ``NaN`` values. Interval sizes are normalized by the
-        design-space side lengths.  Times are in seconds.
+        design space yields unavailable ``NaN`` values. A non-finite design-space measure makes
+        the normalized measures ``None``, and the completed run stays available. Interval sizes
+        are normalized by the design-space side lengths.  Times are in seconds.
 
     Notes
     -----
@@ -1877,7 +1931,7 @@ def postprocess_box(result: BoxOptimizationResult) -> BoxRunMetrics:
     options = result.options
     configured = options.measure if isinstance(options, BoxSsoOptions) else None
     measure_fn = box_measure_volume if configured is None else configured
-    full = _measure_value(measure_fn, result.design_space, 1.0)
+    full = _available_measure(measure_fn, result.design_space)
     design_space_intervals = result.design_space.lengths
     dimension = design_space_intervals.size
     interval_before = (

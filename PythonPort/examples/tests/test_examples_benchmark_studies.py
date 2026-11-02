@@ -268,7 +268,7 @@ def _stopped_learner(
 
     Notes
     -----
-    The no_novel_designs stop reason reports that no additional observation was acquired.
+    The no-novel-designs stop reason reports that no additional observation was acquired.
     """
     values = np.asarray(function(initial)).reshape(len(initial), -1)
     return ActiveLearningResult(
@@ -276,7 +276,7 @@ def _stopped_learner(
         design_samples=initial,
         measures=values,
         iterations=(),
-        stop_reason="no_novel_designs",
+        stop_reason="no-novel-designs",
     )
 
 
@@ -306,7 +306,7 @@ def _unavailable_learner(
     -------
     ActiveLearningResult
         An ActiveLearningResult with no model, empty design and response arrays, and
-        no_novel_designs as its reason.
+        no-novel-designs as its reason.
 
     Notes
     -----
@@ -318,7 +318,7 @@ def _unavailable_learner(
         design_samples=np.empty((0, initial.shape[1])),
         measures=np.empty((0, 1)),
         iterations=(),
-        stop_reason="no_novel_designs",
+        stop_reason="no-novel-designs",
     )
 
 
@@ -369,7 +369,7 @@ def test_unavailable_learning_model_reports_reason_before_fitting_empty_data() -
 
     Regression: missing learner models being replaced by misleading empty-data fit errors.
     """
-    with pytest.raises(ValueError, match="no_novel_designs"):
+    with pytest.raises(ValueError, match="no-novel-designs"):
         run_surrogate_sweep(
             benchmark_keys=("Booth",),
             budgets=(2,),
@@ -580,7 +580,7 @@ def test_surrogate_progress_is_live_and_preserves_checkpoint_results(
             )
         learner_running = False
         return ActiveLearningResult(
-            model, designs, measures, (), stop_reason="iterations_completed"
+            model, designs, measures, (), stop_reason="iterations-completed"
         )
 
     settings = dict(benchmark_keys=("Booth",), budgets=(2, 3), n_test_samples=8)

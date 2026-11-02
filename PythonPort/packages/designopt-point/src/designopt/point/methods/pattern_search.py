@@ -14,6 +14,12 @@ complete unsuccessful poll. The search stops on mesh tolerance, no remaining bou
 callback, or an evaluation or iteration budget. An infeasible endpoint cannot report convergence
 success.
 
+Mesh convergence needs evidence: an unsuccessful complete poll that reduces the mesh to
+mesh_tolerance. A small start mesh or an accepted poll is no such evidence. A poll without a
+direction reports CONVERGED only when every coordinate is fixed, because no design motion exists.
+In every other case rounding made each poll step vanish. The search then reports
+NO_REPRESENTABLE_PROGRESS, because the rounding collapse does not prove stationarity.
+
 The method polls positive and negative coordinate steps scaled by mesh_size and design-bound
 widths. This comparison requires no derivatives. A small mesh describes limited explored motion
 and does not prove global optimality. PatternSearchIteration stores only evaluated polls and
@@ -95,7 +101,8 @@ class PatternSearchOptions(ImmutableArrayRecord):
         Factor by which the mesh size shrinks after a complete unsuccessful poll.
         Strictly between zero and one.
     mesh_tolerance : float
-        Mesh size below which the search is considered converged. Finite and positive.
+        The search converges when a complete unsuccessful poll reduces the mesh size to this
+        value or below. Finite and positive.
     objective_tolerance : float
         Required objective decrease for a feasible candidate; this is not a separate convergence
         check. Finite and nonnegative.
@@ -253,7 +260,9 @@ def pattern_search(
     -------
     PatternSearchResult
         Final design, objective, constraint residuals, status, and evaluation counts.
-        The result includes retained mesh and poll records.
+        The result includes retained mesh and poll records. A fixed box gives CONVERGED without
+        a poll. A free box whose poll steps all round to the current design gives
+        NO_REPRESENTABLE_PROGRESS.
     """
 
     options = PatternSearchOptions() if options is None else options
@@ -289,8 +298,13 @@ def pattern_search(
             break
         poll_points = _poll_points(problem, current, mesh_size)
         if poll_points.shape[0] == 0:
-            status = OptimizationStatus.CONVERGED
-            message = "No nonzero bounded poll direction remains."
+            # Only a fixed box has no motion to test. Rounding collapse proves nothing.
+            if np.all(problem.bounds.width == 0.0):
+                status = OptimizationStatus.CONVERGED
+                message = "Every coordinate is fixed, so no bounded design motion exists."
+            else:
+                status = OptimizationStatus.NO_REPRESENTABLE_PROGRESS
+                message = "No different bounded poll point is representable."
             break
         if options.randomize_poll:
             poll_points = poll_points[generator.permutation(poll_points.shape[0])]
@@ -362,9 +376,9 @@ def pattern_search(
             status = OptimizationStatus.MAX_EVALUATIONS
             message = "Maximum objective evaluations reached before completing the poll."
             break
-        if mesh_size <= options.mesh_tolerance:
+        if accepted_index is None and mesh_size <= options.mesh_tolerance:
             status = OptimizationStatus.CONVERGED
-            message = "Mesh size is within tolerance."
+            message = "A complete unsuccessful poll reduced the mesh to its tolerance."
             break
         if evaluator.objective_evaluations >= options.max_evaluations:
             status = OptimizationStatus.MAX_EVALUATIONS

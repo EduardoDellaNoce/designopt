@@ -626,7 +626,6 @@ class BoundingBoxRegion(ImmutableArrayRecord):
             consider_only_keep_in_slack=self.trimming_options.consider_only_keep_in_slack,
             normalize_variables=self.trimming_options.normalize_variables,
             tolerance=self.trimming_options.tolerance,
-            maximum_candidates=self.trimming_options.maximum_candidates,
         )
 
     def apply_trimming(

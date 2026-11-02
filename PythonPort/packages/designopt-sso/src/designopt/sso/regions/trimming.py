@@ -29,7 +29,7 @@ from .base import _binary_labels
 class PlanarTrimmingOptions:
     """Validated settings used by planar, box, and hull removal proposals.
 
-    These settings choose reference rows, displacement limits, and the proposal-count budget.
+    These settings choose reference rows and displacement limits.
     Each reference direction can define a different retained half-space.
     The keep labels supply preferred evidence, not a guarantee that every row survives.
     Inspect the returned removal masks before selecting a proposal.
@@ -61,9 +61,6 @@ class PlanarTrimmingOptions:
         None selects the pairwise rounding allowance of the planar membership test. The
         tolerance selects references only; it does not move anchors or change removal masks,
         which replay the membership test of the region.
-    maximum_candidates : int | None
-        Proposal-count budget, checked before reference arrays are built. None
-        permits any proposal count.
     """
 
     reference_designs: str = "keep"
@@ -71,18 +68,17 @@ class PlanarTrimmingOptions:
     consider_only_keep_in_slack: bool = True
     normalize_variables: bool = True
     tolerance: float | None = None
-    maximum_candidates: int | None = None
 
     def __post_init__(self) -> None:
         """Normalize the reference selector and reject invalid proposal settings.
 
         No call-time inputs.
 
-        The method reads ``reference_designs``, ``trimming_slack``, ``maximum_candidates``,
-        Boolean proposal flags, and optional tolerance. It normalizes the selector to a
-        documented reference mode. Slack lies in [0, 1], a supplied candidate cap is
-        positive, and a supplied tolerance is finite and nonnegative. These settings select
-        proposals; construction does not evaluate their retained-region measures.
+        The method reads ``reference_designs``, ``trimming_slack``, Boolean proposal flags,
+        and optional tolerance. It normalizes the selector to a documented reference mode.
+        Slack lies in [0, 1], and a supplied tolerance is finite and nonnegative. These
+        settings select proposals; construction does not evaluate their retained-region
+        measures.
 
         Returns
         -------
@@ -96,12 +92,6 @@ class PlanarTrimmingOptions:
             raise ValueError("reference_designs has an unsupported value")
         object.__setattr__(self, "reference_designs", mode)
         _validate_slack(self.trimming_slack)
-        if self.maximum_candidates is not None:
-            object.__setattr__(
-                self,
-                "maximum_candidates",
-                validate_integer(self.maximum_candidates, "maximum_candidates", minimum=1),
-            )
         for name in ("consider_only_keep_in_slack", "normalize_variables"):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be bool")
@@ -117,8 +107,7 @@ class PlanarTrimmingOptions:
 class CornerTrimmingOptions:
     """Validated settings used by corner-removal proposals.
 
-    These settings choose corner directions, displacement limits, and the orthant enumeration
-    budget.
+    These settings choose corner directions and displacement limits.
     An orthant extends from an anchor in one selected direction on every coordinate axis.
     The centroid is the coordinate-wise mean of the kept samples.
 
@@ -145,8 +134,6 @@ class CornerTrimmingOptions:
         Both give the same masks and cuts and retain sample-by-corner distances and removal
         masks. The direct :func:`~designopt.sso.regions.corner.corner_removal_candidates`
         helper has the same default.
-    maximum_candidates : int | None
-        Optional orthant enumeration cap; None permits any candidate count.
     """
 
     corners_to_test: str = "all"
@@ -154,16 +141,14 @@ class CornerTrimmingOptions:
     consider_only_keep_in_slack: bool = True
     normalize_variables: bool = True
     use_vectorized_operations: bool = False
-    maximum_candidates: int | None = None
 
     def __post_init__(self) -> None:
         """Normalize the corner selector and reject invalid proposal settings.
 
         No call-time inputs.
 
-        The method reads ``corners_to_test``, ``trimming_slack``, optional
-        ``maximum_candidates``, and Boolean proposal flags. It normalizes the selector to all
-        or away. Slack lies in [0, 1] and a supplied candidate cap is positive. The controls
+        The method reads ``corners_to_test``, ``trimming_slack``, and Boolean proposal flags.
+        It normalizes the selector to all or away. Slack lies in [0, 1]. The controls
         define which corner cuts to consider without changing membership evidence.
 
         Returns
@@ -178,12 +163,6 @@ class CornerTrimmingOptions:
             raise ValueError("corners_to_test must be all or away")
         object.__setattr__(self, "corners_to_test", mode)
         _validate_slack(self.trimming_slack)
-        if self.maximum_candidates is not None:
-            object.__setattr__(
-                self,
-                "maximum_candidates",
-                validate_integer(self.maximum_candidates, "maximum_candidates", minimum=1),
-            )
         for name in (
             "consider_only_keep_in_slack",
             "normalize_variables",

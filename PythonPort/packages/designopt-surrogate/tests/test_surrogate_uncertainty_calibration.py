@@ -760,7 +760,7 @@ def test_uncertainty_threshold_encloses_every_observed_error(
         [[0.0], [1.0]],
         [-1.0, 1.0],
         upper_limits=0.0,
-        scoring_policy=DeficitScoringPolicy(deficit_weight=scoring_weight, score_good="max"),
+        scoring_policy=DeficitScoringPolicy(deficit_weight=scoring_weight, score_good="worst-case"),
     )
     assert result.threshold == pytest.approx(expected)
     assert np.all(np.abs(result.predicted_score[result.is_misclassified]) <= result.threshold)

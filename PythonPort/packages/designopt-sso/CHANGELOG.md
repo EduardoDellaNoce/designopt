@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- One update per trim: planar and corner passes rank from masks and only record their accepted cuts. The selected pass applies them once per region with `trial=False`, so one trim adds one to the redundancy count, and no redundancy program runs for a discarded pass. An update that disagrees with the masks raises `ValueError`, and an unavailable update keeps its region and sets the search incomplete. Retained diagnostics and custom pass choosers read temporary copies. Seeded component runs change, and the default cadence of 5 now means every fifth trim.
+- `sample_individual_feasible` batches hold `number_samples` proposals, limited by the new `maximum_refill_batch_size` and the budgets. Tradeoff: more membership tests per filled sample at high acceptance, and tolerance of acceptance near `1/1000` instead of `ln(N)/1000`.
+- Padding is a prefix of the proposal stream: every rejected row of earlier batches stays, and the final batch stops at its last needed accepted row. The padding count no longer depends on the batch size. Seeded runs that refill change.
+- A dropped proposal still blocks convergence, but iteration leanness now runs. Only a trim that kept its regions skips leanness.
+- Corner measure is exact when the anchor-coordinate cells fit the new `measure_maximum_cells`, default 100000, and their arithmetic is representable. Otherwise it stays the Monte Carlo estimate. Tradeoff: reported measures and growth inputs shift slightly, with no sampling error for small cell counts.
+- A stored planar optimum stays when it satisfies the cuts added since its solve, so an optimum on an earlier plane solves no new program. Sampling boxes can change by rounding.
+- A lean box without rows has fraction `None`. The default measure is then unweighted, where it was zero. A custom measure receives `None`.
+- A numeric seed cannot converge in its first accepted batch. Only runs with `fixed_exploration_iterations=False` change.
+- Add `leanness_orderer`, independent of `trimming_orderer`, with the default ascending order. A custom trimming order no longer changes leanness.
+- Growth moves the cuts of a region without evidence, and its anchors become evidence.
+- Cheap planar pruning has only the equal-normal rule, and the stronger cut keeps its own position. A cut that retains or excludes the domain gets no special rule. Membership does not change.
+- Corner growth uses the domain width and a scaled unit vector, without an absolute floor on a width or a norm. A zero vector stays zero.
+- `PlanarCut` rejects a normalization entry at or below zero.
+- A box batch without a rejected row makes no trimmer call and reports zero passes.
+- `trimming_order` accepts a score of negative infinity. NaN stays an error.
+- `make_box_lean` returns early when every inside row is kept.
+- Remove `maximum_candidates` from `PlanarTrimmingOptions`, `CornerTrimmingOptions`, and the proposal functions. The `convex_hull` combination cap stays.
+- `LeannessPolicy.END_ONLY` has the value `end-only`.
+- `geometry-incomplete` is appended to `termination_reasons`, and it replaces only a lone `iteration-limit` as `termination_reason`.
+- Compensation metadata reports `termination`, `attempted_starts`, `attempted_refinements`, `skipped_starts`, and `skipped_refinements` per row.
+- Add `ComponentSsoOptions.geometry_change`, as in box mode.
+- A family proposal that is not finite records `invalid-design` and keeps the verified start.
+- A cancelled inner common-design search ends `clique_compatible_groups` with `stop_reason="cancelled"`. It is not evidence about a subset.
+- Every family classification checks a declared `membership_box`, and a contradiction raises `ValueError`.
+- A workbook batch table without a named sheet uses its first sheet, not the saved active sheet.
+- SSO batch tables and `sso_stochastic_options` have one schema: the public CamelCase option names, compared exactly. The snake-case and earlier table names are removed, including `TrimmingOrder`, `PassesCriterion`, `MaxFunctionEvaluations`, and `SaveIteration...Data`. Use `SaveIterationData`. An unknown column is an error. Python code keeps the option field names.
+- A non-finite final or design-space measure in postprocessing keeps the completed run. `final_measure` and the matching normalized series are `None`.
 - Planar growth moves every cut before the deletion test, and an analytical region without a score function reports the box score, or NaN without a box.
 - Component leanness uses evaluated rows only, so padding and shape rows cannot change a cut. Seeded component runs can change.
 - `trial_membership` shortcuts are checked against the applied membership, and box-volume factors are validated before broadcasting.

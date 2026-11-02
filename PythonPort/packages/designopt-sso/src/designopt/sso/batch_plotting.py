@@ -1071,9 +1071,26 @@ def plot_sso_comparison_box_component_metrics(
             save_style,
         )
 
+    def normalized_series(item: BoxRunMetrics) -> np.ndarray:
+        """Return the normalized measures, with NaN entries for an unavailable normalization.
+
+        Parameters
+        ----------
+        item : BoxRunMetrics
+            Metrics of one run.
+
+        Returns
+        -------
+        numpy.ndarray
+            One value per iteration. NaN entries draw nothing.
+        """
+        if item.normalized_measure is None:
+            return np.full(item.purity.size, np.nan)
+        return item.normalized_measure
+
     iteration_views: tuple[tuple[str, str, Callable[[BoxRunMetrics], np.ndarray]], ...] = (
         ("Measure", "measure", lambda item: item.measure_before_trim),
-        ("NormalizedMeasure", "normalized measure", lambda item: item.normalized_measure),
+        ("NormalizedMeasure", "normalized measure", normalized_series),
         ("GrowthRate", "growth rate", lambda item: item.growth_rate),
         ("NumberSamples", "number of sampled points", lambda item: item.evaluations),
         ("TotalTime", "total elapsed time", lambda item: item.cumulative_time),
@@ -1119,7 +1136,7 @@ def plot_sso_comparison_box_component_metrics(
     figures.append(figure)
     axes = figure.subplots()
     for item, style in series:
-        axes.plot(item.purity, item.normalized_measure, **style)
+        axes.plot(item.purity, normalized_series(item), **style)
     axes.set(xlabel="purity", ylabel="normalized measure")
     finish(figure, axes, "PurityNormalizedMeasure")
 
@@ -1130,7 +1147,7 @@ def plot_sso_comparison_box_component_metrics(
         axes_3d.plot(
             item.cumulative_evaluations,
             item.purity,
-            item.normalized_measure,
+            normalized_series(item),
             **style,
         )
     axes_3d.set(

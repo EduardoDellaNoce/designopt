@@ -738,14 +738,14 @@ def test_gp_rejects_undocumented_kernel_and_basis_names(option: dict[str, str]) 
         GaussianProcessSurrogate(**option)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("value", ["basisfunction", "KernelFunction", ("noise", "basis_function")])
+@pytest.mark.parametrize("value", ["basisfunction", "kernelfunction", ("noise", "basisfunction")])
 def test_optimization_rejects_discrete_choice_names(value: str | tuple[str, str]) -> None:
     """Likelihood optimization changes only length scales, signal, noise, and shape.
 
     Parameters
     ----------
     value : str | tuple[str, str]
-        Case value: ``'basisfunction'``, ``'KernelFunction'``, ``('noise', 'basis_function')``.
+        Case value: ``'basisfunction'``, ``'kernelfunction'``, ``('noise', 'basisfunction')``.
 
     Returns
     -------
@@ -1870,3 +1870,25 @@ def test_rational_quadratic_fit_optimizes_its_shape() -> None:
     ).fit(x, y)
     assert sizes == [4, 3]
     assert fixed_shape.fitted_rational_quadratic_alpha == (2.5,)
+
+
+@pytest.mark.parametrize("value", ["kernelscale", "sigma", "lengthscale", "Length-Scale", "NOISE"])
+def test_optimization_names_have_no_aliases(value: str) -> None:
+    """Only the exact names ``length_scale``, ``signal``, ``noise``, and ``shape`` are accepted.
+
+    Parameters
+    ----------
+    value : str
+        Former alias or spelling variant.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Regression: Case folding and the aliases ``kernelscale`` and ``sigma`` kept a second spelling.
+    """
+    with pytest.raises(ValueError, match="optimize_hyperparameters"):
+        GaussianProcessSurrogate(optimize_hyperparameters=value)

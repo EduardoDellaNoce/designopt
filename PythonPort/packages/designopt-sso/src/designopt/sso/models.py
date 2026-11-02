@@ -567,7 +567,7 @@ class LeannessPolicy(StrEnum):
     """Policy controlling when redundant candidate-space geometry is removed."""
 
     ALWAYS = "always"
-    END_ONLY = "end_only"
+    END_ONLY = "end-only"
     NEVER = "never"
 
 
@@ -1132,9 +1132,9 @@ class SsoTerminationReason(StrEnum):
     9. ``iteration-limit``: no other reason applies.
 
     ``geometry-incomplete`` records that the last attempted exploration convergence
-    comparison was unavailable. It follows the other reasons, except that it precedes a lone
-    ``iteration-limit``. Thus the first reason remains the primary status. A diagnostic-only
-    comparison under fixed iterations does not set this reason.
+    comparison was unavailable. It is appended after the other reasons. It also replaces
+    a lone ``iteration-limit`` as ``termination_reason``, because it says more than the end of a
+    schedule. A diagnostic-only comparison under fixed iterations does not set this reason.
 
     A phase admits a scheduled batch only when the whole batch fits every remaining cap.
     Therefore up to one batch minus one row of a cap can stay unused. The row count alone
@@ -1198,7 +1198,8 @@ class ComponentOptimizationResult(SsoOptimizationResult):
         Chronological read-only optimization iteration records.
     termination_reason : SsoTerminationReason
         Primary stopping condition, separate from sampled feasibility: the first entry of
-        ``termination_reasons``. ``GEOMETRY_UNAVAILABLE`` retains safe regions when grown or
+        ``termination_reasons``, or ``GEOMETRY_INCOMPLETE`` in place of a lone
+        ``ITERATION_LIMIT``. ``GEOMETRY_UNAVAILABLE`` retains safe regions when grown or
         trimmed geometry is unavailable. It cannot certify convergence or imply an
         exhausted work budget.
     termination_reasons : tuple[SsoTerminationReason, ...]
@@ -1293,6 +1294,14 @@ class CommonSsoOptions:
         design dimension, and estimated acceptable fraction of added volume.
         ``None`` selects volume-model adaptation. The function must return a finite nonnegative
         factor.
+    trimming_orderer : TrimmingOrderStrategy or None
+        Custom removal-order function of the trimming search. ``None`` selects
+        :func:`~designopt.sso.trimming_order`.
+    leanness_orderer : TrimmingOrderStrategy or None
+        Custom removal-order function of the iteration and final leanness passes, independent
+        of ``trimming_orderer``. A custom trimming order therefore does not change leanness.
+        The function receives ``mode=TrimmingOrderMode.SCORE_ASCENDING``. ``None`` selects
+        :func:`~designopt.sso.trimming_order`, so the default leanness order is ascending.
     maximum_iterations : int or None, default=None
         Optional total of the exploration and consolidation iteration limits. ``None``
         uses a total of 40. The total only allocates the phase limits that are not given:
@@ -1360,7 +1369,8 @@ class CommonSsoOptions:
         Box runs record it in ``BoxIterationRecord.geometry_change`` and component runs in
         ``ComponentIterationRecord.geometry_evidence``. It is a diagnostic: the extra
         comparisons change no decision. Component comparisons can solve linear programs or
-        build corner partitions, so they can cost time.
+        build corner partitions, so they can cost time. The first accepted batch of a numeric
+        component seed has no earlier regions, so it has no comparison.
     logging_level : int, str, or None, default="info"
         Lowest severity of the progress records that the run writes. The option accepts a
         standard :mod:`logging` severity, such as ``logging.INFO`` (20), or its
@@ -1482,6 +1492,7 @@ class CommonSsoOptions:
     trimming_order: TrimmingOrderMode = TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING
     growth_adaptation: GrowthAdaptationStrategy | None = None
     trimming_orderer: TrimmingOrderStrategy | None = None
+    leanness_orderer: TrimmingOrderStrategy | None = None
     # Retention controls; each one retains one iteration-record field.
     save_evaluated_samples: bool = False
     save_evaluation_metadata: bool = False
@@ -1728,12 +1739,15 @@ class BoxSsoOptions(CommonSsoOptions):
     trimming_passes : TrimmingPasses
         Removal-order and anchor search policy. See :class:`TrimmingPasses`
         for the distinct box/component shortcuts and work-versus-geometry tradeoff.
-    measure : Callable[[Box, float], float] | None
+    measure : Callable[[Box, float | None], float] | None
         Function that receives a candidate box and a fraction in [0, 1], then returns its
         finite nonnegative measure. Ordinary box measurement uses the useful fraction.
         Trimming ranks candidate cuts with the viable fraction: acceptable and useful rows
         among the rows inside each candidate. This ranking favored better trimmed boxes
-        in practical studies. Leanness remeasures with the useful fraction inside its box.
+        in practical studies. Leanness remeasures with the useful fraction inside its box. A
+        lean box without a row has no fraction, so the function receives ``None``. No rows give
+        no information, and a zero would state an empty box. The default measure is then
+        unweighted.
     sampler : Callable[[Box, int, np.random.Generator], FloatArray] | None
         Optional box sampler returning ``(n_samples, n_variables)`` designs;
         ``None`` selects uniform sampling.
@@ -1762,7 +1776,7 @@ class BoxSsoOptions(CommonSsoOptions):
 
     trimming_slack: float = 0.5
     trimming_passes: TrimmingPasses = TrimmingPasses.FULL
-    measure: Callable[[Box, float], float] | None = None
+    measure: Callable[[Box, float | None], float] | None = None
     sampler: Callable[[Box, int, np.random.Generator], FloatArray] | None = None
     trimmer: BoxTrimmingStrategy | None = None
     geometry_change: Callable[[Box, Box], float] | None = None
@@ -1892,6 +1906,15 @@ class ComponentSsoOptions(CommonSsoOptions):
     component_choice : ComponentChoiceStrategy | None
         Optional function that ranks the best cut proposed for each component; ``None``
         selects :func:`designopt.sso.balanced_component_choice`.
+    geometry_change : callable or None, default=None
+        Optional exploration convergence metric, called as ``geometry_change(previous,
+        current)`` with the accepted region tuples before and after one batch. It must return
+        a finite nonnegative real scalar; component SSO raises ``ValueError`` otherwise.
+        Exploration converges only when this value is at most
+        ``exploration_geometry_tolerance``. ``None`` compares each component with
+        :func:`~designopt.sso.regions.geometry_change_evidence`. A custom metric can state
+        convergence in problem terms and needs no comparison work. The metric runs only when
+        the batch can converge or ``save_geometry_change`` is true.
     geometry_work : GeometryWorkPolicy
         Scoped geometric comparison cell, planar-combination, and solve limits, and the
         comparison rounding precision, used for convergence, repeatable trimming ties, and
@@ -1929,6 +1952,9 @@ class ComponentSsoOptions(CommonSsoOptions):
     optimal_choice: OptimalComponentChoiceStrategy | None = None
     cut_cost: CutCostStrategy | None = None
     component_choice: ComponentChoiceStrategy | None = None
+    geometry_change: (
+        Callable[[tuple[CandidateRegion, ...], tuple[CandidateRegion, ...]], float] | None
+    ) = None
     geometry_work: GeometryWorkPolicy = field(default_factory=GeometryWorkPolicy)
     save_trimming_diagnostics: bool = False
 
@@ -1950,6 +1976,8 @@ class ComponentSsoOptions(CommonSsoOptions):
         super(ComponentSsoOptions, self).__post_init__()
         if not isinstance(self.geometry_work, GeometryWorkPolicy):
             raise TypeError("geometry_work must be GeometryWorkPolicy")
+        if self.geometry_change is not None and not callable(self.geometry_change):
+            raise TypeError("geometry_change must be callable or None")
         object.__setattr__(
             self,
             "trimming_passes",
@@ -2172,9 +2200,10 @@ class BoxRunMetrics(ImmutableArrayRecord):
         Candidate-box measure before trimming at each recorded iteration.
     measure_after_trim : FloatArray
         Candidate-box measure after trimming at each recorded iteration.
-    normalized_measure : FloatArray
+    normalized_measure : FloatArray or None
         Post-trim candidate-box measure normalized by the design-space
-        measure, both evaluated with the configured measure function.
+        measure, both evaluated with the configured measure function. ``None`` means that the
+        design-space measure is not finite, so the normalization is unavailable.
     growth_rate : FloatArray
         Growth rate applied at each recorded iteration.
     cumulative_time : FloatArray
@@ -2182,7 +2211,7 @@ class BoxRunMetrics(ImmutableArrayRecord):
     final_measure : float | None
         Measure of the returned geometry, evaluated after final leanness.
         This is separate from sampled iteration measures; ``None`` means
-        unavailable.
+        unavailable, also for a measure that is not finite.
     index_exploration_start : int | None
         Zero-based index of the first exploration iteration, or ``None``
         when the phase is absent.
@@ -2207,8 +2236,9 @@ class BoxRunMetrics(ImmutableArrayRecord):
         Number of useful rows at each recorded iteration.
     number_acceptable_and_useful_designs : IntArray
         Number of jointly acceptable and useful rows at each iteration.
-    normalized_measure_before_trim : FloatArray
-        Pre-trim candidate-box measure normalized by the design-space measure.
+    normalized_measure_before_trim : FloatArray or None
+        Pre-trim candidate-box measure normalized by the design-space measure. ``None`` as for
+        ``normalized_measure``.
     interval_size_before_trim : FloatArray
         Per-design-variable candidate-box side lengths before trimming.
     normalized_interval_size_before_trim : FloatArray
@@ -2254,7 +2284,7 @@ class BoxRunMetrics(ImmutableArrayRecord):
     purity: FloatArray
     measure_before_trim: FloatArray
     measure_after_trim: FloatArray
-    normalized_measure: FloatArray
+    normalized_measure: FloatArray | None
     growth_rate: FloatArray
     cumulative_time: FloatArray
     final_measure: float | None = None
@@ -2269,7 +2299,7 @@ class BoxRunMetrics(ImmutableArrayRecord):
     number_acceptable_designs: IntArray = field(default_factory=_empty_int_series)
     number_useful_designs: IntArray = field(default_factory=_empty_int_series)
     number_acceptable_and_useful_designs: IntArray = field(default_factory=_empty_int_series)
-    normalized_measure_before_trim: FloatArray = field(default_factory=_empty_float_series)
+    normalized_measure_before_trim: FloatArray | None = field(default_factory=_empty_float_series)
     interval_size_before_trim: FloatArray = field(default_factory=_empty_float_matrix)
     normalized_interval_size_before_trim: FloatArray = field(default_factory=_empty_float_matrix)
     interval_size_after_trim: FloatArray = field(default_factory=_empty_float_matrix)
@@ -2308,12 +2338,12 @@ class ComponentRunMetrics(BoxRunMetrics):
         Pre-trim component measures indexed by iteration and component.
     component_measure_after_trim : FloatArray
         Post-trim component measures indexed by iteration and component.
-    normalized_component_measure_before_trim : FloatArray
+    normalized_component_measure_before_trim : FloatArray or None
         ``component_measure_before_trim`` divided by the design-space volume
-        of the corresponding component.
-    normalized_component_measure_after_trim : FloatArray
+        of the corresponding component. ``None`` when such a volume is not finite.
+    normalized_component_measure_after_trim : FloatArray or None
         ``component_measure_after_trim`` divided by the design-space volume
-        of the corresponding component.
+        of the corresponding component. ``None`` when such a volume is not finite.
     ratio_component_measure_change_before_trim : FloatArray
         Iteration-over-iteration ratio of the pre-trim component measures.
     ratio_component_measure_change_after_trim : FloatArray
@@ -2341,10 +2371,12 @@ class ComponentRunMetrics(BoxRunMetrics):
     shape_samples: IntArray = field(default_factory=_empty_int_series)
     component_measure_before_trim: FloatArray = field(default_factory=_empty_float_matrix)
     component_measure_after_trim: FloatArray = field(default_factory=_empty_float_matrix)
-    normalized_component_measure_before_trim: FloatArray = field(
+    normalized_component_measure_before_trim: FloatArray | None = field(
         default_factory=_empty_float_matrix
     )
-    normalized_component_measure_after_trim: FloatArray = field(default_factory=_empty_float_matrix)
+    normalized_component_measure_after_trim: FloatArray | None = field(
+        default_factory=_empty_float_matrix
+    )
     ratio_component_measure_change_before_trim: FloatArray = field(
         default_factory=_empty_float_matrix
     )

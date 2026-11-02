@@ -18,7 +18,7 @@ from typing import NoReturn
 
 import numpy as np
 import pytest
-from numpy.testing import assert_allclose
+from numpy.testing import assert_allclose, assert_array_equal
 
 from designopt.core.arrays import FloatArray
 from designopt.point import StationarityOptions
@@ -2943,3 +2943,115 @@ def test_mma_reported_subproblem_failure_stops_with_numerical_error() -> None:
     assert not result.success
     assert result.n_iterations == 0
     np.testing.assert_allclose(result.point, [0.8], atol=0.0)
+
+
+def test_method_of_moving_asymptotes_reports_a_rounded_pole_collision() -> None:
+    """A pole that rounds onto the design stops the run before any reciprocal division.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    At x = 1e16 the float64 spacing is 2. The first asymptote x - 0.5 * width with width 2 rounds
+    back to x, so the reciprocal term has a zero denominator.
+
+    Regression: The collision gave infinite residuals and the status NUMERICAL_ERROR.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: points[:, 0],
+        [1e16],
+        [1e16],
+        [1e16 + 2.0],
+        constraints=NonlinearConstraints(inequality=lambda points: points[:, 0] - 2e16),
+    )
+    # Supplied derivatives, because no finite-difference probe is representable at this design.
+    result = method_of_moving_asymptotes(
+        problem,
+        gradient_function=lambda scalar, point: np.array([1.0]),
+        jacobian_function=lambda problem, point: (np.array([[1.0]]), np.empty((0, 1))),
+    )
+    assert result.status is OptimizationStatus.NO_REPRESENTABLE_PROGRESS
+    assert not result.success
+    assert result.n_iterations == 0
+
+
+def test_sqp_line_search_reuses_the_start_merit_and_stays_inside_the_bounds() -> None:
+    """The start design costs one objective row, and each evaluated row lies inside the box.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The minimum of (x - 2)**2 with x <= 1 lies on the bound. The BFGS start has no Hessian probes,
+    the gradient reuses the start value, and the merit search receives it, so no later row
+    repeats the start design.
+
+    Regression: Each merit search evaluated the start again and did not clip its trials.
+    """
+    rows: list[FloatArray] = []
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Record the rows and return (x - 2)**2.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_rows, 1).
+
+        Returns
+        -------
+        FloatArray
+            Objective per row, shape (n_rows,).
+        """
+        rows.extend(points.copy())
+        return (points[:, 0] - 2.0) ** 2
+
+    problem = OptimizationProblem.from_bounds(
+        objective,
+        [0.0],
+        [0.0],
+        [1.0],
+        constraints=NonlinearConstraints(inequality=lambda points: points[:, 0] - 5.0),
+    )
+    result = sequential_quadratic_programming(
+        problem, options=SqpOptions(max_iterations=1, use_bfgs=True)
+    )
+    assert sum(float(row[0]) == 0.0 for row in rows) == 1
+    assert all(0.0 <= float(row[0]) <= 1.0 for row in rows)
+    assert 0.0 < result.point[0] <= 1.0
+
+
+def test_default_penalty_inner_search_repeats_and_advances_one_generator() -> None:
+    """Two default runs agree, and successive subproblems draw different populations.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Regression: Each inner differential evolution drew fresh entropy, so a rerun differed. A seed
+    bound to the inner options would repeat one stream in every subproblem.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: np.sum(points**2, axis=1),
+        [1.0, 1.0],
+        [-2.0, -2.0],
+        [2.0, 2.0],
+        constraints=NonlinearConstraints(inequality=lambda points: 1.0 - np.sum(points, axis=1)),
+    )
+    options = PenaltyOptions(max_iterations=2)
+    first = penalty_barrier(problem, options=options)
+    second = penalty_barrier(problem, options=options)
+    assert_array_equal(first.point, second.point)
+    assert first.counts.objective == second.counts.objective
+    assert first.initial_rng_state == second.initial_rng_state
+    states = [record.inner_result.initial_rng_state for record in first.history]
+    assert states[0] != states[1]

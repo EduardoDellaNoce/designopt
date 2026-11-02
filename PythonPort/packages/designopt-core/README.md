@@ -57,8 +57,10 @@ It does not label every design as rejected by the model.
 A row is good when every deficit is at or below zero.
 By default, a good row scores the negative weighted geometric mean of its margins.
 A bad row scores the weighted Euclidean norm of its positive violations.
-The named `"worst-case"` and `"max"` scorers use the largest weighted active deficit.
-They weight like `measure_to_deficit`: a positive deficit is multiplied by its weight, and a non-positive margin is divided by it.
+The rule names are compared exactly: `score_good` accepts `"geometric-mean"` and `"worst-case"`, and `score_bad` accepts `"euclidean-norm"` and `"worst-case"`.
+None selects the default rule of the group.
+The `"worst-case"` scorer uses the largest weighted active deficit.
+It weights like `measure_to_deficit`: a positive deficit is multiplied by its weight, and a non-positive margin is divided by it.
 A heavier requirement therefore looks closer to violation on both sides of its limit.
 
 ```python

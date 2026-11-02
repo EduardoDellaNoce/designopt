@@ -252,6 +252,9 @@ def scipy_bounded_optimizer(
         jac=jacobian,
     )
     design = np.asarray(result.x, dtype=np.float64)
+    if not np.all(np.isfinite(design)):
+        # A failed solver result is a rejection reason, not an evaluation of a NaN design.
+        return SubproblemResult(None, np.inf, result)
     cost = float(objective(design))
     return SubproblemResult(design, cost, result)
 
@@ -464,15 +467,17 @@ def _check_point(
 ) -> SubproblemCheck:
     """Apply the verification checks to one point in a fixed order and record the result.
 
-    The checks stop at the first failure. They run in this order: a design exists, the exact
-    bounds, region membership, finite equality residuals, inequalities at most
+    The checks stop at the first failure. They run in this order: a finite design exists, the
+    exact bounds, region membership, finite equality residuals, inequalities at most
     ``feasibility_tolerance``, absolute equalities at most ``feasibility_tolerance``, and a
     finite recomputed cost. The objective runs only after every feasibility check.
 
     Parameters
     ----------
     design : FloatArray | None
-        Finite design of the bound width, or ``None`` when the solver proposed no design.
+        Design of the bound width, or ``None`` when the solver proposed no design. A non-finite
+        design records ``"invalid-design"``. NaN would otherwise pass both bound comparisons, and
+        a solver failure must stay a rejection reason so that the verified start survives.
     lower_bounds, upper_bounds : FloatArray, shape (n,)
         Inclusive bounds without tolerance.
     objective : ScalarObjective
@@ -494,7 +499,7 @@ def _check_point(
     ValueError
         If a residual is NaN or the objective does not return a real scalar.
     """
-    if design is None:
+    if design is None or not np.all(np.isfinite(design)):
         return SubproblemCheck(None, False, "invalid-design")
     if np.any(design < lower_bounds) or np.any(design > upper_bounds):
         return SubproblemCheck(design, False, "bounds")

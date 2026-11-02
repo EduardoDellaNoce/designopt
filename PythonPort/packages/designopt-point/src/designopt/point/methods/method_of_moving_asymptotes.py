@@ -44,6 +44,11 @@ Algorithm
    The move bounds alpha and beta lie ``move_limit_fraction`` of the way from each asymptote to
    the design, inside the design bounds. A large y_i makes every approximated constraint
    satisfiable, so the subproblem is always feasible, also from an infeasible design.
+   Rounding can make a pole or a move bound collide: an asymptote can reach the design, or a move
+   bound can reach an asymptote or the other move bound. The reciprocal subproblem then has no
+   representable form. The method checks this before any division and stops with
+   NO_REPRESENTABLE_PROGRESS at the last accepted design. This is a limit of the number format at
+   that design, not evidence about the optimum.
 6. If the subproblem solver reports failure, the run stops with NUMERICAL_ERROR at the last
    accepted design.
 7. The method evaluates the original model at the subproblem design and applies the stopping rule.
@@ -542,7 +547,8 @@ def method_of_moving_asymptotes(
         Final design, objective, constraint residuals, status, evaluation counts, and the
         retained :class:`MmaIteration` records. The status is CONVERGED when the stopping rule
         and feasibility hold and the final stationarity check passes. It is STALLED when that
-        check fails, and NUMERICAL_ERROR after a failed subproblem. It is INFEASIBLE or
+        check fails, NUMERICAL_ERROR after a failed subproblem, and NO_REPRESENTABLE_PROGRESS
+        after a rounded asymptote or move-bound collision. It is INFEASIBLE or
         NO_FEASIBLE_STEP when every coordinate is fixed (see the module docstring). The other
         statuses are STOPPED and MAX_ITERATIONS. MAX_EVALUATIONS means that the evaluation budget
         denied a batch, also one of the stationarity check. The subproblem is always feasible,
@@ -693,6 +699,21 @@ def method_of_moving_asymptotes(
                 + options.move_limit_fraction * current,
                 problem.bounds.upper,
             )
+
+            # A rounded pole or move-bound collision leaves no representable reciprocal
+            # subproblem. Check before the divisions, which would otherwise give infinite terms.
+            if not (
+                np.all(np.isfinite(lower_asymptote[free]))
+                and np.all(np.isfinite(upper_asymptote[free]))
+                and np.all(lower_asymptote[free] < current[free])
+                and np.all(upper_asymptote[free] > current[free])
+                and np.all(lower[free] > lower_asymptote[free])
+                and np.all(upper[free] < upper_asymptote[free])
+                and np.all(lower[free] < upper[free])
+            ):
+                status = OptimizationStatus.NO_REPRESENTABLE_PROGRESS
+                message = "A rounded asymptote or move bound leaves no reciprocal subproblem."
+                break
 
             # 3-4. Build the separable approximations and the linearized equality rows in the free
             # coordinates.

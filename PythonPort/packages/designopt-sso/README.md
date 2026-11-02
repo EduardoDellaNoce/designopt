@@ -170,6 +170,7 @@ Let F mean physical feasibility: every physical deficit is at or below zero. A g
 | Omega3 | G or not F | F |
 
 Acceptance controls purity and which rows cause trimming. Usefulness controls the useful fraction in the box measure.
+A lean box without a row has no useful fraction, so `BoxSsoOptions.measure` receives `None`, and the default measure is unweighted. No rows give no information, and a zero would state an empty box.
 Omega1 can reject a performance-good but physically infeasible row.
 Under Omega2, such a row counts toward purity but is not useful.
 Omega3 labels a physically infeasible row acceptable, so its performance cannot force trimming; the row stays not useful.
@@ -257,6 +258,8 @@ Custom optimizer:
 
 Logical SSO budgets count requested designs. A composite evaluator can evaluate several model rows for one requested design.
 `CompensationEvaluationMetadata.number_of_evaluations` records the base-evaluator rows used for each A-space design.
+`termination` records why each search ended: `valid_start`, `valid_refinement`, `refinement_limit`, or `starts_exhausted`. A bounded miss does not prove that compensation is impossible.
+`attempted_starts`, `attempted_refinements`, `skipped_starts`, and `skipped_refinements` record the work of each A-space row.
 `MultiFidelityEvaluationMetadata.is_uncertain` identifies the rows evaluated by the high-fidelity model.
 `save_evaluation_metadata=True` retains this metadata in each SSO iteration's `evaluation_metadata` field.
 These records support later cost analysis without a shared ledger or an underlying-model row cap.
@@ -286,8 +289,9 @@ For a fitted hull, the facet tolerance acts near a sharp vertex over a long dist
 The triangle (0, 0), (1, 0.01), (1, -0.01) with `classification_tolerance=1e-3` accepts (-0.05, 0), 50 times the tolerance outside its vertex box.
 Component SSO also requires the `TrimmableCandidateRegion` methods `initialize_from_box`, `propose_trimming`, and `apply_trimming`.
 `propose_trimming(samples, remove_index, is_keep)` returns a Boolean removal mask with one row per sample and one column per proposal.
-Each column has an opaque description. The optimizer applies each proposal to a trial copy with `apply_trimming(samples, is_inside, descriptions, trial=True)` and ranks the copies.
+Each column has an opaque description. Unless the region has exact proposal masks, the optimizer applies each proposal to a trial copy with `apply_trimming(samples, is_inside, descriptions, trial=True)` and ranks the copies.
 It then applies the selected proposal again with `trial=False`.
+A region with exact proposal masks is ranked from its masks, and the accepted cuts of the selected pass are applied in one update with `trial=False`.
 A trial copy can skip work that changes membership at most within the region's own tolerance:
 
 - Planar regions skip their detailed redundancy check.
@@ -426,8 +430,9 @@ Corner pruning:
 
 Planar pruning:
 
-- Planar pruning first keeps the strictest of the cuts whose unit normals in unit-domain coordinates are bitwise equal.
+- Planar pruning first keeps the strictest of the cuts whose unit normals in unit-domain coordinates are bitwise equal, in its own input position.
   It does not group nearly parallel cuts, because a narrow strip between them can be necessary.
+  This is the only cheap rule: a cut that retains or excludes the whole domain stays until the detailed check or growth removes it. Such a cut does not change membership.
 - Detailed pruning then keeps a cut unless the other cuts imply it with at least `redundancy_margin`, default 1e-6 domain fractions.
   A non-redundancy witness is a point of the bounds that satisfies every other cut and projects below this cut's threshold plus the margin.
 - Keeping a cut is always safe, so every tolerance lies on the keep side and pruning never changes the represented set.
@@ -465,7 +470,9 @@ Rejection sampling draws proposals and keeps only points inside the required reg
 
 Proposal limits:
 
-- Rejection samplers request only the remaining rows and unused proposal allowance.
+- `sample_all_feasible` requests only the remaining rows and unused proposal allowance.
+- Each `sample_individual_feasible` batch holds `number_samples` proposals, limited by the optional `maximum_refill_batch_size` and the unused allowance. This tolerates acceptance near `1/1000` with the default 1000 batches, instead of near `ln(number_samples)/1000`. The tradeoff is more membership tests per filled sample at high acceptance.
+- Accepted rows and padding are a prefix of the proposal stream: rows after the last needed accepted row are tested and not used. The padding count does not depend on the batch size.
 - For both samplers, `controls.maximum_evaluations` limits all generated proposals in the operation.
   `controls` is a `SamplingControls` record. See [Custom callbacks](#custom-callbacks).
 - One proposal unit is one component-region membership test.
@@ -498,7 +505,6 @@ Each region owns its proposal options and interprets its selected proposal descr
 
 - `PlanarTrimmingOptions` sets reference designs, `trimming_slack`, normalization, keep-only slack protection, and tolerance.
 - `CornerTrimmingOptions` sets `corners_to_test` (`"all"` or `"away"`), slack, normalization, keep-only protection, and `use_vectorized_operations`.
-- Both accept `maximum_candidates`, which rejects proposals above that count. Its default `None` sets no cap.
 - With `trimming_slack=1`, the new boundary can stay at the rejected target, so a proposal need not remove it.
 - Keep-row protection can also limit displacement. Inspect the removal mask before you treat a trim as an exclusion.
 - The planar proposal `tolerance` only selects the rows that may limit the displacement. The raw distance to the nearest such row places the anchor.
@@ -554,19 +560,25 @@ Ties and invalid scores:
 
 - An exact ranking tie keeps the first tied choice: the first proposal in the region's proposal order, the first component in layout order, and the incumbent pass.
 - Equal rankings mean equal observed sample consequences, so this first-tie rule needs no geometric reconstruction.
+- `trimming_orderer` sets the removal order of the trimming search only. `leanness_orderer` sets the order of the iteration and final leanness passes, with the default ascending order. A custom trimming order therefore does not change leanness.
+- A box batch without a rejected row makes no trimmer call and reports zero passes.
 - The proposal and pass orders are deterministic for given inputs, so the choice is repeatable.
 - Box trimming maximizes its configured finite measure, then prefers fewer retained requested exclusions and more viable rows.
   A remaining box tie keeps the box that the search found first.
 - Ascending and descending score orders preserve input order when scores are equal.
 - Positive-infinity requirement-rejection scores sort after finite scores ascending and before them descending.
-- NaN and negative-infinity ordinary ranking scores remain invalid.
+- Negative-infinity scores sort before finite scores ascending and after them descending.
+- NaN ordinary ranking scores remain invalid.
 
 Planar regions, and corner regions with `detach_tolerance=0`, have exact proposal masks (`exact_proposal_masks`).
 
 - Applying such a proposal removes from the current members exactly the rows of its mask, and the proposals do not depend on the cuts already applied.
-- Component trimming therefore ranks these proposals on their masks and applies only the selected cut.
-- A planar mask uses the same plane test as membership. The applied region keeps the envelope of the current region, so the mask equals the applied membership exactly.
-- If the selected cut cannot be applied, the next-ranked component competes.
+- Component trimming therefore ranks these proposals on their masks. A pass only records its accepted cuts.
+- The accepted cuts of the selected pass are applied once per region with `trial=False`. One trim adds one to the redundancy count, and no redundancy program runs for a discarded pass.
+- A planar mask uses the same plane test as membership. The applied region keeps the envelope of the current region, so the masks equal the applied membership exactly.
+- An update that differs from the masks raises `ValueError`, because the region breaks the contract of `exact_proposal_masks`.
+- An unavailable update states no membership. Its region stays unchanged, and the search is incomplete, as for a dropped proposal.
+- A retained cut diagnostic measures its cut on a temporary copy. A custom pass chooser reads temporary copies too. The copies are not stored, they do not count toward the redundancy cadence, and an unavailable copy gives `NaN` diagnostic measures.
 
 Trial copies for box and hull regions:
 
@@ -580,13 +592,13 @@ Cost of ranking:
 
 - A cut's region measures (`CutDiagnostics.component_measure` and `total_measure`) are computed only when a ranking reads them.
 - The default rankings use only sample counts, so mask ranking builds no trial region and computes no Monte Carlo measure.
-- A ranking that reads a measure builds the trial copy of that proposal.
+- A ranking that reads a measure builds the trial copy of that proposal, with the accepted cuts of the pass.
 - A planar trial copy skips the detailed redundancy check, so it can keep cuts that the check would remove as redundant by at least its margin.
   Such cuts exclude no point, so the trial copy has the same membership and ranks the proposal like a fully checked copy.
 - A box trial copy has the box of the full refit, so its membership and measure are exact.
-- Planar proposal bounds reuse stored optimal points. A new cut needs a new linear program only when it removes a bound's point.
-- The selected cut is applied with the detailed check that `check_redundancy_cadence` schedules.
-  The default `check_redundancy_cadence=5` runs that check every fifth update that adds cuts.
+- Planar proposal bounds reuse stored optimal points. A stored point is tested only against the cuts added since its solve, because only a new cut can exclude it. A new cut needs a new linear program only when it removes a bound's point.
+- The one update of a trim runs the detailed check that `check_redundancy_cadence` schedules.
+  The default `check_redundancy_cadence=5` runs that check every fifth update that adds cuts, so every fifth trim of a region.
   The check reuses the stored witnesses, so it usually solves linear programs only for the new cut and the cuts whose witness it excludes.
 - This cheaper policy can change later geometry and solution quality, because retained redundant cuts still move during growth.
   Set `check_redundancy_cadence=1` for the earlier, more thorough policy.
@@ -664,14 +676,16 @@ A complete comparison must show normalized geometry change no greater than `expl
 
 - Small geometry change alone does not establish convergence.
 - Component comparisons need complete geometry evidence for every component. Unavailable evidence cannot establish convergence.
+- A numeric seed cannot converge in its first accepted batch. It is not evidence for a solution space, and the first accepted regions have no earlier regions to compare. A supplied region sequence can converge at once.
+- `ComponentSsoOptions.geometry_change`, called as `geometry_change(previous, current)` with the accepted region tuples before and after a batch, replaces the component comparison. It has the same return rule as the box option below.
 - Box SSO measures the change as the largest endpoint change in unit coordinates of the design space.
 - `BoxSsoOptions.geometry_change`, called as `geometry_change(previous, current)` with the accepted boxes before and after a batch, replaces that metric.
   It must return a finite nonnegative real scalar. Otherwise box SSO raises `ValueError`. Bind extra settings with a closure or `functools.partial`.
   A custom metric can state convergence in problem terms, for example a relative volume change.
 - `BoxIterationRecord.geometry_change` keeps the value. It is `None` when no comparison ran (consolidation, a rolled-back batch, or `fixed_exploration_iterations=True`).
-- Component runs compare the geometry only for an accepted exploration batch that can converge: convergence enabled, a completed trim, and purity at least `exploration_purity`.
+- Component runs compare the geometry only for an accepted exploration batch that can converge: convergence enabled, earlier accepted or supplied regions, a completed trim, and purity at least `exploration_purity`.
   `ComponentIterationRecord.geometry_evidence` is empty for the other batches.
-- `save_geometry_change=True` computes and records the comparison of every accepted exploration batch, also under fixed iterations.
+- `save_geometry_change=True` computes and records the comparison of every accepted exploration batch with earlier regions, also under fixed iterations.
   It is a diagnostic that shows how the region settles and helps to choose `exploration_geometry_tolerance`. The extra comparisons change no decision.
   A component comparison can solve linear programs or build corner partitions, so the diagnostic can cost time. It defaults to `False`.
 
@@ -823,8 +837,8 @@ The priority is:
 6. `evaluation-limit`, `consolidation-evaluation-limit`, and `exploration-evaluation-limit`: the total cap and the phase caps (see [Convergence and stopping](#convergence-and-stopping)).
 7. `iteration-limit`: no other reason applies.
 
-If the final attempted convergence comparison is unavailable, component results also record `geometry-incomplete`.
-It replaces a lone `iteration-limit` as the first reason. Stronger stop facts keep priority.
+If the final attempted convergence comparison is unavailable, component results also append `geometry-incomplete` to `termination_reasons`.
+It replaces a lone `iteration-limit` as `termination_reason`. Stronger stop facts keep priority.
 Fixed-iteration runs do not claim an incomplete comparison merely because no convergence comparison was requested.
 
 A default run has no cap and fixed iterations.
@@ -850,6 +864,7 @@ Records and exports:
 Incomplete trimming and unavailable geometry:
 
 - `trimming_geometry_evidence` retains proposal or application failures that prevent a complete trimming search.
+- A dropped proposal sets the search incomplete and blocks convergence. Iteration leanness still runs, because the regions and the evidence stay valid. Only a trim that kept its regions, because a trimmed region was unavailable, skips leanness.
 - Evidence with any status except `work-limit` yields `GEOMETRY_UNAVAILABLE`. Exclusively budget-limited evidence yields `WORK_LIMIT`.
 - The unavailable cut could still improve the region, so `GEOMETRY_UNAVAILABLE` cannot certify convergence.
   The optimizer retains its safe current regions and does not label an incomplete trimming search converged.
@@ -873,7 +888,8 @@ They do not prove feasibility at unsampled designs.
 Final measure and unavailable values:
 
 - `final_measure` measures the returned geometry after final leanness, independently of the sampled before-and-after history.
-- Unknown final geometry remains unavailable.
+- Unknown final geometry remains unavailable. A measure that is not finite gives `None`.
+- A design-space measure that is not finite makes the normalized measures of `postprocess_box` and `postprocess_components` `None`. The completed run stays available.
 - `final_geometry_evidence` separately reports each returned component's boundary reconstruction status.
   An unavailable boundary reconstruction can coexist with an available Monte Carlo measure estimate.
 - Neither a missing comparison nor a missing measure is replaced by numeric zero.
@@ -886,7 +902,9 @@ Measure estimates:
   - the estimated standard error;
   - the inside count (`accepted_count`);
   - Wilson score intervals of the inside fraction and of the measure (`fraction_interval`, `measure_interval`) at `confidence_level`, default 0.95.
-- The methods sample the proposal box uniformly and scale its volume by the observed inside fraction. This is Monte Carlo estimation.
+- A corner region splits its envelope at every anchor coordinate. When these cells fit `measure_maximum_cells`, default 100000, and their arithmetic is representable, the measure is the exact sum of the cells that no cut removes.
+  The result then has the exact form below. Reported measures and growth inputs shift slightly from the Monte Carlo value, with no sampling error for small cell counts. `measure_maximum_cells=0` always selects the estimate.
+- Otherwise the methods sample the proposal box uniformly and scale its volume by the observed inside fraction. This is Monte Carlo estimation.
 - Each read-only geometry stores its own reusable estimates. Reusing an estimate for the same sample-count and seed key is memoization.
 - Changing the requested sample count or seed refines the estimate independently of the configured scalar `measure` property.
 - Estimates use a local random generator and have no sample cap: the requested count is the work. They leave the optimizer's or caller's generator unchanged.
@@ -895,7 +913,7 @@ Measure estimates:
 - The Wilson interval keeps a positive width there: with `n` samples and no hit, its upper end is `z**2 / (n + z**2)`.
 - A region without cuts, such as a pending region initialized from a box, is exactly its envelope box.
   Its `measure` property and `estimate_measure` return the exact box measure without sampling: `evaluations` is 0, `accepted_count` is `None`, and both intervals have zero width.
-- With cuts, the property draws `measure_samples` rows when set, or `measure_estimation_factor` rows per evidence row without an upper cap.
+- With cuts and without an exact measure, the property draws `measure_samples` rows when set, or `measure_estimation_factor` rows per evidence row without an upper cap.
   The property and `estimate_measure()` then give the same estimate.
 
 ### Independent purity estimate
@@ -957,7 +975,7 @@ The built-ins accept these caps only through `controls`. A custom strategy must 
 With a pass cap, a trimmer must also report `passes_completed` and `search_complete`.
 The orchestrator replaces a `controls` value bound with `functools.partial`, so set caps through the SSO options.
 Batch callback options, such as `CandidateSpaceSamplingOptions`, cannot set `controls`, a cap, `geometry_work`, `retain_diagnostics`, or `rng`.
-They raise `ValueError` that names the key and the SSO option or call argument to set.
+They raise `ValueError` that names the key and the SSO option or call argument to set. These options have no batch-table column, so set them with `fixed_options` in Python.
 Because the call does not depend on how a strategy is wrapped, the same configuration gives the same work limits.
 
 Before each candidate-sampler call, component SSO stops with `work-limit` when `number_samples * n_components` exceeds `maximum_evaluations`.
@@ -1019,11 +1037,17 @@ A reduced study is cheaper and can give lower-quality regions than the declared 
 `read_batch_cases` reads cases from comma-separated values (CSV), `XLSX`, or macro-enabled `XLSM` tables. Reading `XLSM` runs no macros.
 Workbook formats require the `io` extra.
 The table needs the exact headers `ID` and `ReferenceID`; other columns name options.
-An empty option cell inherits the fixed run option. An `Inf` cell selects no cap for an evaluation or trimming-pass limit.
+A workbook without a named sheet uses its first sheet, because a saved window state must not choose the study cases.
+An SSO batch study has one table schema: the public CamelCase option names, compared exactly, such as `NumberSamplesPerIteration`, `MaxEvaluations`, and `TrimmingOperationOptions`. The same table runs in Python and Rust. An unknown column raises `ValueError`.
+`SaveIterationData` holds `all` or a list of array names, such as `DesignScore`, and it sets the `save_*` fields. `all` omits `GeometryChange`, which requests extra comparison work.
+Names inside a `...Options` cell follow the configured function: its CamelCase name or its Python keyword.
+`GeometryChangeOptions` needs `GeometryChangeFunction` in Python, because the built-in comparison takes its limits from `geometry_work`.
+Cases and `fixed_options` that Python code constructs use the Python field names.
+An empty option cell inherits the fixed run option. An `Inf` cell selects no cap for an evaluation limit.
 `read_batch_cases(..., limits=...)` and the study functions' `input_limits=` take a core `InputLimits` object.
 The [core README](../designopt-core/README.md) describes these untrusted-input limits.
 `sso_stochastic_options("box" | "component", options)`, exported from `designopt.sso`, accepts the same table names.
-It returns a validated `BoxSsoOptions` or `ComponentSsoOptions`. New Python code can construct these classes directly.
+It returns a validated `BoxSsoOptions` or `ComponentSsoOptions`. Python code can construct these classes directly, with their field names.
 
 Sensitivity plots group cases by their `reference_id` and require the reference case to be present.
 Only finite numeric option values are plotted.
@@ -1047,6 +1071,8 @@ It intersects the declared bounds and the membership boxes of the regions (`comm
 A product's solution space lies inside its declared design space, and every accepted design lies in its region's membership box, so an empty intersection proves that no admissible witness exists.
 A region whose `membership_box` is `None` still contributes its declared bounds, so the search box is always finite.
 Family functions accept any `RegionQuery`: an object with a `Box` `bounds`, a `membership_box`, and `classify`, which returns a `RegionClassification`.
+Every family classification checks a declared `membership_box`. A region that accepts a row outside it raises `ValueError`, because a false certificate can cause a false emptiness claim.
+A solver proposal that is not finite records `invalid-design`, and the verified start stays.
 The built-in regions qualify, and so can a small adapter without sampling or trimming.
 The number of assignments of `n` variants is the Bell number `bell_number(n)`, for example 115,975 for ten variants.
 The example [`product_family_design.py`](../../examples/simple_examples/product_family_design.py) optimizes three interval variants and states the analytic optimum.
@@ -1168,6 +1194,7 @@ Budget and stop reasons:
 
 - `CliqueSearchOptions.evaluation_budget` limits the new common-design searches of the complete run. Reused answers are free.
 - `CliqueGroupingResult.stop_reason` is `"completed"` for a complete cover, and `"evaluation-budget"` or `"cancelled"` for a partial cover.
+  `CommonDesignOptions.cancellation`, or a finder result with the reason `"cancelled"`, also gives `"cancelled"`, because a cancelled search is not evidence about a subset.
 - A singleton is searched once. When its search finds no witness, `clique_compatible_groups` raises `ValueError` at once, also at an exhausted budget.
 - `SearchDiagnostics.singleton_fallbacks` counts completed clique-selection passes that query a singleton while several variants remain.
   It counts grouping decisions, not new physical evaluations.

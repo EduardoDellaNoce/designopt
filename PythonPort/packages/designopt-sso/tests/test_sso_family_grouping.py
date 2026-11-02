@@ -3311,3 +3311,122 @@ def test_oversized_sampler_is_rejected_before_region_classification(batch_kind: 
             options=RandomGroupingOptions(number_samples=1),
             sampler=lambda lower, upper, count, rng: batch,
         )
+
+
+def test_inner_cancellation_ends_the_grouping_as_cancelled() -> None:
+    """A cancelled inner search stops the grouping; it is not evidence about a subset.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Without this rule, every cancelled search is a miss, and the singleton error follows.
+
+    Regression: Prevents a cancelled search from reaching the grouping as a search miss.
+    """
+    region = AnalyticalRegion(Box([0.0], [1.0]))
+    result = clique_compatible_groups(
+        (region, region), common_design=CommonDesignOptions(cancellation=lambda: True)
+    )
+    assert result.stop_reason == "cancelled"
+    assert result.unresolved_variants == (0, 1)
+
+
+def test_classification_outside_a_declared_membership_box_raises() -> None:
+    """A region that accepts a row outside its declared membership box fails at once.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents a false certificate from causing a false emptiness claim.
+    """
+
+    @dataclass(frozen=True, slots=True, eq=False)
+    class FalseCertificateRegion(AnalyticalRegion):
+        """Analytical region whose declared box excludes rows that it accepts."""
+
+        @property
+        def membership_box(self) -> Box:
+            """Return a box that excludes accepted rows.
+
+            No call-time inputs.
+
+            Returns
+            -------
+            Box
+                The false certificate ``[0, 0.1]``.
+            """
+            return Box([0.0], [0.1])
+
+    region = FalseCertificateRegion(
+        Box([0.0], [1.0]), lambda points: points[:, 0] - 1.0, consider_sampling_box=False
+    )
+    with pytest.raises(ValueError, match="membership_box"):
+        find_common_design(
+            (region,),
+            CommonDesignOptions(known_designs=np.array([[0.5]]), check_score_optimization=False),
+        )
+
+
+def test_non_finite_proposal_records_invalid_design_and_keeps_the_start() -> None:
+    """A NaN proposal is a rejection reason, and the verified start survives.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents NaN from passing both bound comparisons and reaching ``classify``.
+    """
+
+    def nan_optimizer(
+        objective: object,
+        initial_design: FloatArray,
+        lower: FloatArray,
+        upper: FloatArray,
+        inequality: object,
+        equality: object,
+    ) -> SubproblemResult:
+        """Propose a design of NaN entries.
+
+        Parameters
+        ----------
+        objective, inequality, equality : object
+            Solver inputs; unused.
+        initial_design : FloatArray
+            Start design; gives the width.
+        lower, upper : FloatArray
+            Bounds; unused.
+
+        Returns
+        -------
+        SubproblemResult
+            Result with the NaN design.
+        """
+        del objective, lower, upper, inequality, equality
+        return SubproblemResult(np.full(initial_design.shape, np.nan), np.inf)
+
+    result = find_common_design(
+        (AnalyticalRegion(Box([0.0], [1.0])),),
+        CommonDesignOptions(score_optimizer=nan_optimizer),
+    )
+    assert result.feasible
+    assert result.evidence is not None
+    assert result.evidence.candidate is not None
+    assert result.evidence.candidate.rejection_reason == "invalid-design"
+    assert result.reason == "score-search-start"

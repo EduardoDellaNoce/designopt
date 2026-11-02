@@ -1083,3 +1083,121 @@ def test_hit_and_run_cancellation_stops_sampling() -> None:
             np.random.default_rng(1),
             cancellation=lambda: True,
         )
+
+
+def _proposal_stream(rows: list[float]) -> Callable[..., FloatArray]:
+    """Return a sampler that hands out fixed rows in order, for any batch size.
+
+    Parameters
+    ----------
+    rows : list of float
+        One-dimensional proposals in drawing order.
+
+    Returns
+    -------
+    callable
+        Sampler ``sampler(box, count, rng)`` with the next ``count`` rows of the stream.
+    """
+    remaining = list(rows)
+
+    def sampler(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
+        """Return the next rows of the stream.
+
+        Parameters
+        ----------
+        box : Box
+            Proposal box; unused.
+        count : int
+            Number of rows.
+        rng : numpy.random.Generator
+            Generator; unused.
+
+        Returns
+        -------
+        FloatArray
+            Rows with shape ``(count, 1)``. An exhausted stream repeats an outside row.
+        """
+        del box, rng
+        taken = [remaining.pop(0) if remaining else 0.9 for _ in range(count)]
+        return np.asarray(taken, dtype=float)[:, None]
+
+    return sampler
+
+
+def _lower_half() -> tuple[AnalyticalRegion, ...]:
+    """Return one region that accepts coordinates at or below 0.5.
+
+    No inputs.
+
+    Returns
+    -------
+    tuple of AnalyticalRegion
+        One analytical region on ``[0, 1]``.
+    """
+    return (
+        AnalyticalRegion(
+            Box([0.0], [1.0]), lambda points: points[:, 0] - 0.5, consider_sampling_box=False
+        ),
+    )
+
+
+def test_refill_batch_holds_the_requested_rows_and_keeps_a_proposal_prefix() -> None:
+    """A refill holds ``number_samples`` rows, and rows after the last needed row are unused.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents refills of only the rows still needed, which exhaust near acceptance
+    ``ln(N)/1000``, and prevents padding that drops rejected rows of earlier batches.
+    """
+    # Batch 1 is (in, out, out). Batch 2 holds three rows, in spite of two missing rows.
+    rows = [0.1, 0.7, 0.8, 0.2, 0.9, 0.3, 0.95]
+    layout = ComponentLayout((np.array([0]),), 1)
+    result = sample_individual_feasible(
+        _lower_half(),
+        layout,
+        3,
+        np.random.default_rng(0),
+        sampler=_proposal_stream(rows),
+    )
+    np.testing.assert_array_equal(result.samples[:, 0], [0.1, 0.2, 0.3])
+    np.testing.assert_array_equal(result.padding_samples[:, 0], [0.7, 0.8, 0.9])
+    assert result.attempted_count == 6
+    assert result.batches == 2
+
+
+@pytest.mark.parametrize("batch_size", [1, 2, 3, 7])
+def test_padding_count_does_not_depend_on_the_batch_size(batch_size: int) -> None:
+    """Every batch size keeps the same accepted rows and the same padding rows.
+
+    Parameters
+    ----------
+    batch_size : int
+        Cap on the proposals of one batch.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents padding that changes with the division of the stream into batches.
+    """
+    rows = [0.7, 0.1, 0.8, 0.9, 0.2, 0.3, 0.95, 0.4]
+    result = sample_individual_feasible(
+        _lower_half(),
+        ComponentLayout((np.array([0]),), 1),
+        3,
+        np.random.default_rng(0),
+        maximum_refill_batch_size=batch_size,
+        sampler=_proposal_stream(rows),
+    )
+    np.testing.assert_array_equal(result.samples[:, 0], [0.1, 0.2, 0.3])
+    np.testing.assert_array_equal(result.padding_samples[:, 0], [0.7, 0.8, 0.9])

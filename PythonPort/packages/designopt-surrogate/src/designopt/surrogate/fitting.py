@@ -184,13 +184,15 @@ class FitMetadataPolicy(ImmutableArrayRecord):
         -----
         A pipeline applies several processing steps before its final estimator.
         Routing names the final step in the weight keyword so that step receives the
-        observation weights.
+        observation weights. A target transformer forwards its fit options to its regressor,
+        so routing looks through it.
         """
         result = dict(self.static_options) | dict(self.row_metadata)
         if sample_weight is not None:
             name = self.sample_weight_parameter
             if name is None:
                 candidate = getattr(estimator, "estimator", estimator)
+                candidate = getattr(candidate, "regressor", candidate)
                 steps = getattr(candidate, "steps", None)
                 name = f"{steps[-1][0]}__sample_weight" if steps else "sample_weight"
             if name in result:

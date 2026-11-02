@@ -1115,7 +1115,9 @@ class CompensationScoring(ImmutableArrayRecord):
         Positive finite weights that scale physical feasibility constraints in the solver.
     score_good, score_bad : callable, str or None, optional
         Scoring functions for rows that meet or violate performance requirements.
-        The core ``DeficitScoringPolicy`` defines accepted functions and named modes.
+        The core ``DeficitScoringPolicy`` defines accepted functions and rule names:
+        ``"geometric-mean"`` or ``"worst-case"`` for good rows, and ``"euclidean-norm"`` or
+        ``"worst-case"`` for bad rows, compared exactly.
     score_good_options, score_bad_options : sequence, mapping or None, optional
         Positional or keyword arguments passed to the matching scoring function.
 
@@ -1342,6 +1344,18 @@ class CompensationEvaluationMetadata(ImmutableArrayRecord):
         Selected evidence source per A-space row. ``"initial"`` marks an evaluated start.
         ``"verified"`` marks a solver result that the evaluator qualified with its own
         base-evaluator evidence. Every source is an actual base-evaluator result.
+    termination : tuple[str, ...]
+        Why the search of each A-space row ended. ``"valid_start"``: early termination accepted a
+        valid start. ``"valid_refinement"``: a valid design remains after the refinement phase,
+        which can be a start when early termination is disabled. ``"refinement_limit"``: no valid
+        design, with fewer refinements than available starts. ``"starts_exhausted"``: no valid
+        design after one refinement per available start. A bounded miss does not prove that
+        compensation is impossible.
+    attempted_starts, attempted_refinements : IntArray
+        Starts evaluated and solver refinements executed per A-space row, always retained.
+    skipped_starts, skipped_refinements : IntArray
+        Available starts without an evaluation and without a refinement per A-space row, always
+        retained. Available starts follow the enabled sources and the duplicate policy.
     """
 
     a_space_path_order: IntArray | None = None
@@ -1356,6 +1370,11 @@ class CompensationEvaluationMetadata(ImmutableArrayRecord):
     number_initial_evaluations: IntArray | None = None
     number_of_evaluations: IntArray = field(default_factory=lambda: np.empty(0, dtype=int))
     final_evaluation_source: tuple[str, ...] = ()
+    termination: tuple[str, ...] = ()
+    attempted_starts: IntArray = field(default_factory=lambda: np.empty(0, dtype=int))
+    attempted_refinements: IntArray = field(default_factory=lambda: np.empty(0, dtype=int))
+    skipped_starts: IntArray = field(default_factory=lambda: np.empty(0, dtype=int))
+    skipped_refinements: IntArray = field(default_factory=lambda: np.empty(0, dtype=int))
 
     @property
     def samples(self) -> tuple[CompensationSampleResult, ...]:
@@ -2535,6 +2554,10 @@ class CompensationEvaluator:
         sample_results: list[CompensationSampleResult | None] = [None] * a_samples.shape[0]
         evaluation_counts = np.zeros(a_samples.shape[0], dtype=int)
         final_sources = ["initial"] * a_samples.shape[0]
+        terminations = [""] * a_samples.shape[0]
+        attempted_starts = np.zeros(a_samples.shape[0], dtype=int)
+        attempted_refinements = np.zeros(a_samples.shape[0], dtype=int)
+        available_starts = np.zeros(a_samples.shape[0], dtype=int)
         initial_cached = (
             np.empty((0, self.a_space_mask.size), dtype=float)
             if self.precomputed_optimal_sample is None
@@ -2656,6 +2679,7 @@ class CompensationEvaluator:
                 ):
                     fulfilling = candidate
                     break
+            valid_start = fulfilling is not None
 
             optimizer_outputs: list[object | None] = []
             optimization_base_records: list[CompensationBaseEvaluationRecord] = []
@@ -2747,6 +2771,17 @@ class CompensationEvaluator:
                 best.evaluation.metadata if self.save_base_evaluation_metadata_optimal else None,
             )
             successful = self._satisfying(best.evaluation) and self._feasible(best.evaluation)
+            available_starts[original_index] = len(unique_starts)
+            attempted_starts[original_index] = len(initial_candidates)
+            attempted_refinements[original_index] = len(optimized_candidates)
+            if valid_start:
+                terminations[original_index] = "valid_start"
+            elif successful:
+                terminations[original_index] = "valid_refinement"
+            elif len(optimized_candidates) < len(unique_starts):
+                terminations[original_index] = "refinement_limit"
+            else:
+                terminations[original_index] = "starts_exhausted"
             if successful or self.include_invalid_in_closest:
                 # The new witness stays available to the later A rows of this call.
                 cached_designs.append(self._full_design(a_current, best.design))
@@ -2824,5 +2859,10 @@ class CompensationEvaluator:
                 ),
                 number_of_evaluations=evaluation_counts,
                 final_evaluation_source=tuple(final_sources),
+                termination=tuple(terminations),
+                attempted_starts=attempted_starts,
+                attempted_refinements=attempted_refinements,
+                skipped_starts=available_starts - attempted_starts,
+                skipped_refinements=available_starts - attempted_refinements,
             ),
         )

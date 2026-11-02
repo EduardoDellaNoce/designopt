@@ -678,7 +678,9 @@ def test_penalty_merit_reaches_the_constrained_minimum_with_one_constraint_row_p
     )
     evaluation = EvaluationOptions(inequality_merit_weight=10.0)
     options = (
-        CovarianceMatrixAdaptationOptions(evaluation=evaluation, rng=np.random.default_rng(3))
+        CovarianceMatrixAdaptationOptions(
+            evaluation=evaluation, rng=np.random.default_rng(3), constraint_selection="scalar-merit"
+        )
         if method is covariance_matrix_adaptation
         else NelderMeadOptions(evaluation=evaluation)
     )
@@ -1638,3 +1640,39 @@ def test_sampling_budget_options_reject_invalid_domains() -> None:
     ):
         with pytest.raises((TypeError, ValueError)):
             invalid()
+
+
+def test_pattern_search_reports_rounding_collapse_and_needs_an_unsuccessful_poll_to_converge() -> (
+    None
+):
+    """Rounding collapse is not convergence, and a small start mesh does not end an improving run.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    With x = 1 and a relative mesh of 1e-300, every poll step rounds to the current design. A
+    fixed box has no motion to test, so it alone converges without a poll. A start mesh at the
+    tolerance with an improving poll must keep searching, and the search ends only after an
+    unsuccessful complete poll.
+
+    Regression: A collapsed poll and an accepted poll at a small mesh both reported CONVERGED.
+    """
+    free = OptimizationProblem.from_bounds(lambda x: (x[:, 0] - 3.0) ** 2, [1.0], [0.0], [2.0])
+    collapsed = pattern_search(free, options=PatternSearchOptions(initial_mesh_size=1e-300))
+    assert collapsed.status is OptimizationStatus.NO_REPRESENTABLE_PROGRESS
+    assert not collapsed.success
+    fixed = OptimizationProblem.from_bounds(lambda x: x[:, 0], [1.0], [1.0], [1.0])
+    assert pattern_search(fixed).status is OptimizationStatus.CONVERGED
+    tiny = pattern_search(
+        free,
+        options=PatternSearchOptions(
+            initial_mesh_size=1e-6, mesh_tolerance=1e-6, max_iterations=2000
+        ),
+    )
+    assert tiny.status is OptimizationStatus.CONVERGED
+    assert not np.any(tiny.history[-1].accepted)
+    assert tiny.point[0] == pytest.approx(2.0)

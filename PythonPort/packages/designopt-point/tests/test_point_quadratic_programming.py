@@ -22,6 +22,7 @@ from designopt.point.coefficients import ProgramCoefficients
 from designopt.point.methods.active_set import (
     ActiveSetOptions,
     _quadratic_optimality_message,
+    _satisfies_stationarity,
     solve_quadratic_program,
 )
 from designopt.point.problem import Bounds
@@ -1183,3 +1184,32 @@ def test_half_quadratic_conversion_rejects_a_lost_nonzero_coefficient(sign: floa
     )
     with pytest.raises(ValueError, match="quadratic"):
         QuadraticProgram.from_coefficients(coefficients, Bounds([-1e162, -1.0], [1e162, 1.0]))
+
+
+def test_active_set_stationarity_allows_the_rounding_floor_of_the_largest_scale() -> None:
+    """A correction at rounding level of the largest scale passes in a coordinate with no terms.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Coordinate 1 has local scale zero, so a relative test without a floor rejects any nonzero
+    correction there. The orthogonal solves have errors relative to the whole vector, so 1e-17
+    next to a scale of 2 is rounding. The floor is 8 * 2 * eps * 2, about 7e-15.
+
+    Regression: Rounding in a coordinate with a tiny local scale blocked a stationary point.
+    """
+    hessian = np.diag([1.0, 0.0])
+    linear = np.array([1.0, 0.0])
+    point = np.array([-1.0, 0.0])
+    empty = np.empty((0, 2))
+    no_multipliers = np.empty(0)
+    assert _satisfies_stationarity(
+        hessian, linear, point, np.array([0.0, 1e-17]), empty, no_multipliers, False, 1e-10
+    )
+    assert not _satisfies_stationarity(
+        hessian, linear, point, np.array([0.0, 1e-3]), empty, no_multipliers, False, 1e-10
+    )

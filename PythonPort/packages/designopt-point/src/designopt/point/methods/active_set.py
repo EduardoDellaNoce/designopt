@@ -37,9 +37,10 @@ scales each constraint row and its right-hand side by max(|row|, |rhs|). These s
 activity and feasibility unchanged when a caller rescales a row or a coordinate unit.
 
 Stationarity holds when the gradient-balance residual and the Newton correction are small
-relative to their own arithmetic terms. The stationary point then takes its final small Newton
-correction. An inactive row blocks the step when its ratio is finite and at most the step, even at
-the full step. The multiplier-sign test compares each negative multiplier's contribution with
+relative to their own arithmetic terms, plus a rounding floor of ``8 * n * eps`` of the largest
+such term. The stationary point then takes its final small Newton correction. An inactive row
+blocks the step when its ratio is finite and at most the step, even at the full step. The
+multiplier-sign test compares each negative multiplier's contribution with
 lagrange_tolerance times the gradient-balance terms. It releases the row with the largest scaled
 violation.
 
@@ -119,7 +120,8 @@ class ActiveSetOptions(ImmutableArrayRecord):
     tolerance : float
         Positive finite relative tolerance in scaled coordinates. It sets three accuracies. A
         row with scaled residual at least ``-tolerance`` starts active. The stationarity
-        residual and Newton correction must be small relative to their arithmetic terms. The
+        residual and Newton correction must be small relative to their arithmetic terms, plus
+        a rounding floor that does not depend on this tolerance. The
         final primal/dual gap must be at most ``tolerance * max(1, |objective|)``.
     lagrange_tolerance : float
         Positive finite multiplier-sign tolerance. An active inequality violates the sign test
@@ -704,9 +706,14 @@ def _satisfies_stationarity(
     constraints.T @ multipliers``. Each entry must be at most ``tolerance`` times its arithmetic
     terms ``|hessian| @ |point| + |linear| + |constraints.T| @ |multipliers|``. Each correction
     entry must be at most ``tolerance`` times ``|point_i|``, or times the curvature-scaled terms
-    ``residual_scale_i / hessian_ii`` when that diagonal entry is positive. Neither check adds a
-    unit floor, so both keep their meaning under positive rescaling of the objective and the
-    coordinates.
+    ``residual_scale_i / hessian_ii`` when that diagonal entry is positive.
+
+    Each check also allows a rounding floor of ``8 * n * eps`` times the largest entry of its
+    scale vector, for n variables and the float64 machine epsilon eps. The multiplier and tangent
+    solves are orthogonal, so their errors are relative to the whole vector. A coordinate with a
+    tiny local scale therefore cannot resolve its own terms below that level. Without the floor,
+    rounding alone can hold such a coordinate outside the test. Neither check adds a unit floor,
+    so both keep their meaning under positive rescaling of the objective and the coordinates.
 
     Parameters
     ----------
@@ -747,12 +754,20 @@ def _satisfies_stationarity(
         coordinate_scale[positive] = np.maximum(
             coordinate_scale[positive], residual_scale[positive] / diagonal[positive]
         )
-    return bool(
+    if not (
         np.all(np.isfinite(residual))
         and np.all(np.isfinite(residual_scale))
         and np.all(np.isfinite(coordinate_scale))
-        and np.all(np.abs(residual) <= tolerance * residual_scale)
-        and np.all(np.abs(direction) <= tolerance * coordinate_scale)
+    ):
+        return False
+    # The orthogonal solves have errors relative to the whole vector, so a tiny local scale cannot
+    # resolve its own terms below this rounding floor.
+    roundoff = 8.0 * point.size * np.finfo(np.float64).eps
+    return bool(
+        np.all(np.abs(residual) <= tolerance * residual_scale + roundoff * np.max(residual_scale))
+        and np.all(
+            np.abs(direction) <= tolerance * coordinate_scale + roundoff * np.max(coordinate_scale)
+        )
     )
 
 

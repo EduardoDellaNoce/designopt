@@ -15,7 +15,7 @@ from typing import Never
 
 import numpy as np
 import pytest
-from numpy.testing import assert_allclose
+from numpy.testing import assert_allclose, assert_array_equal
 from numpy.typing import NDArray
 
 from designopt.core.arrays import FloatArray
@@ -34,6 +34,7 @@ from designopt.surrogate import (
     sample_limit_optimal_acquisition,
     sample_limit_random,
 )
+from designopt.surrogate.sampling import _novel
 
 UNIT_BOX = Box(np.array([0.0]), np.array([1.0]))
 
@@ -1635,3 +1636,21 @@ def test_regional_line_sampling_signals_exhaustion_and_preserves_repeat_mode(
         assert_allclose(selected, [[0.5]], atol=1e-12)
     else:
         assert selected.shape == (0, 1)
+
+
+def test_novelty_filter_removes_repeats_inside_one_batch() -> None:
+    """Without repeats allowed, a batch keeps the first occurrence of each new row, in order.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Regression: Only rows of the ledger were removed, so one batch could spend two expensive
+    evaluations on one design.
+    """
+    batch = np.array([[2.0], [1.0], [2.0], [3.0], [1.0]])
+    assert_array_equal(_novel(batch, np.array([[3.0]])), [True, True, False, False, False])
+    assert_array_equal(_novel(batch, None), [True] * 5)

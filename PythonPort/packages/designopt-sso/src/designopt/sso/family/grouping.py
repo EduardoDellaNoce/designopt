@@ -309,7 +309,9 @@ def clique_compatible_groups(
         Cover with witnesses and bounds, diagnostics, ``stop_reason``, and the conclusive subset
         answers of this call (``subset_results``). A complete cover reports ``"completed"``. A
         budget stop (``"evaluation-budget"``) or cancellation (``"cancelled"``) returns a partial
-        cover that lists the unresolved variants.
+        cover that lists the unresolved variants. Cancellation also includes a cancelled search
+        through ``CommonDesignOptions.cancellation``, or a finder result with the reason
+        ``"cancelled"``.
 
     Raises
     ------
@@ -345,6 +347,8 @@ def clique_compatible_groups(
         return CliqueGroupingResult(AssignmentScheme(()), (), (), diagnostics.snapshot())
     search.evaluation_budget = settings.evaluation_budget
     search.cancellation = settings.cancellation
+    # An inner search that was cancelled is not evidence about its subset, so it ends the grouping.
+    search.stop_on_inner_cancellation = True
     method = settings.resolve(len(regions))
     groups = np.full(len(regions), -1, dtype=np.int64)
     designs: list[FloatArray] = []

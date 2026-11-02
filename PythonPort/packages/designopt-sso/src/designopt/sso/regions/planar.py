@@ -100,7 +100,7 @@ class PlanarCut(ImmutableArrayRecord):
 
     A point is inside when ``point @ direction >= threshold``, where
     ``direction = inward_normal / normalization``.  All vectors have shape
-    ``(dimension,)``; zero normalization entries are replaced by one.
+    ``(dimension,)``.
     A half-space includes a plane and all points on one side. Its normal is perpendicular to that
     plane.
 
@@ -109,18 +109,18 @@ class PlanarCut(ImmutableArrayRecord):
     anchor : FloatArray
         Point on the cutting plane with shape ``(dimension,)``.
     inward_normal : FloatArray
-        Finite, nonzero numerator of the scaled cut direction. Signed
-        normalization can reverse individual components of this vector.
+        Finite, nonzero numerator of the scaled cut direction.
     normalization : FloatArray
-        Finite per-dimension scale factors used when evaluating signed distances.
-        Negative entries are accepted. Zero entries use the value one.
+        Finite positive per-dimension scale factors used when evaluating signed distances.
+        A negative scale would silently reverse the kept side of the plane, and a zero scale
+        has no direction, so both raise an error.
 
     Raises
     ------
     ValueError
-        The arrays differ in shape, ``inward_normal`` is zero, or the ratio
-        ``inward_normal / normalization`` is not finite or is zero in every entry.
-        The supported domain is ordinary engineering magnitudes in double precision.
+        The arrays differ in shape, ``inward_normal`` is zero, a ``normalization`` entry is not
+        positive, or the ratio ``inward_normal / normalization`` is not finite or is zero in
+        every entry. The supported domain is ordinary engineering magnitudes in double precision.
     """
 
     anchor: FloatArray
@@ -133,9 +133,9 @@ class PlanarCut(ImmutableArrayRecord):
         No call-time inputs.
 
         The method reads ``anchor``, ``inward_normal``, and ``normalization`` from the cut.
-        All are equal-width nonempty finite vectors and the normal is nonzero. The method
-        replaces zero normalization entries by one. The scaled normal must remain finite and
-        nonzero, so the half-space direction remains representable in double precision.
+        All are equal-width nonempty finite vectors, the normal is nonzero, and every
+        normalization entry is positive. The scaled normal must remain finite and nonzero, so
+        the half-space direction remains representable in double precision.
 
         Returns
         -------
@@ -149,9 +149,10 @@ class PlanarCut(ImmutableArrayRecord):
             raise ValueError("planar cut arrays must be equal one-dimensional vectors")
         if not np.any(normal != 0.0):
             raise ValueError("inward_normal must be nonzero")
-        safe = np.where(normalization != 0, normalization, 1.0)
+        if np.any(normalization <= 0):
+            raise ValueError("normalization entries must be positive")
         with np.errstate(over="ignore", under="ignore"):
-            direction = normal / safe
+            direction = normal / normalization
         if not np.all(np.isfinite(direction)) or not np.any(direction != 0.0):
             raise ValueError(
                 "planar cut direction inward_normal / normalization is outside the "
@@ -159,7 +160,7 @@ class PlanarCut(ImmutableArrayRecord):
             )
         object.__setattr__(self, "anchor", anchor)
         object.__setattr__(self, "inward_normal", normal)
-        object.__setattr__(self, "normalization", safe)
+        object.__setattr__(self, "normalization", normalization)
         ImmutableArrayRecord.__post_init__(self)
 
     @classmethod
@@ -177,7 +178,7 @@ class PlanarCut(ImmutableArrayRecord):
         anchor, inward_normal : FloatArray
             Read-only finite vectors of equal length; the normal is nonzero.
         normalization : FloatArray
-            Read-only finite vector without zero entries, such that
+            Read-only finite vector of positive entries, such that
             ``inward_normal / normalization`` is finite and nonzero.
 
         Returns
@@ -232,7 +233,9 @@ def prune_planar_cuts(
     """Remove duplicate, dominated, and geometrically redundant half-spaces.
 
     First, half-spaces with exactly equal unit normals are compared directly: of such a
-    group, only the strictest one, with the largest threshold, stays. When ``detailed`` is true,
+    group, only the strictest one, with the largest threshold, stays, in its own input position.
+    This is the only cheap rule. A cut that retains the whole domain or excludes the whole
+    domain gets no special treatment. When ``detailed`` is true,
     each remaining half-space must then show that it is needed. This needs some point of the
     bounds that satisfies every other remaining half-space and has a projection below this
     one's threshold plus ``redundancy_margin``. A point with this property is a
@@ -262,7 +265,7 @@ def prune_planar_cuts(
     Returns
     -------
     cuts : tuple of PlanarCut
-        Nonzero, nondominated cuts in stable input-derived order.
+        Nondominated cuts, each in its input order.
     witnesses : tuple of FloatArray or None
         One entry per returned cut. After a detailed check, an array is a design point. It
         satisfies every other returned cut. Its projection on its own unit normal is
@@ -275,6 +278,8 @@ def prune_planar_cuts(
     ValueError
         ``redundancy_margin`` is negative or not finite, or ``witnesses`` does not have one
         entry per cut.
+    GeometryUnavailableError
+        A unit-box coefficient or threshold is outside the floating-point range.
 
     Notes
     -----
@@ -286,6 +291,12 @@ def prune_planar_cuts(
     linear program: two cuts with equal normals keep the set of the stricter one exactly.
     Nearly parallel cuts are not grouped, because a narrow strip between them can be a
     necessary part of the region.
+
+    A cut that retains the whole domain excludes no point, so keeping it does not change the
+    region. The detailed check or the next growth removes it. A cut that excludes the whole
+    domain already gives the empty set together with any other cuts. Neither case needs a
+    rule of its own, and the cut order stays the same whether or not such a cut is present. A
+    cut that is constant on a flat ``bounds`` has no unit normal, so it joins no group.
 
     A redundancy step must not change the represented set. Keeping a cut is always safe,
     because a redundant cut excludes no point. Every tolerance therefore lies on the keep side.
@@ -314,20 +325,24 @@ def prune_planar_cuts(
     active = np.flatnonzero(bounds.lower < bounds.upper)
     widths = bounds.upper - bounds.lower
     for cut, witness in zip(cuts, supplied, strict=True):
-        # This call proves box-wide redundancy and complete exclusion, and checks finiteness.
-        matrix, _, empty = normalized_halfspaces((cut,), bounds, bounds.lower, active, 0.0, bounds)
-        if empty:
-            # This cut alone excludes the entire bounded domain.
-            return (cut,), (None,)
-        if not matrix.shape[0]:
-            continue
         # Use the unscaled coefficients m = widths * w, so equal coefficients give a
         # bitwise-equal unit normal whatever the threshold.
-        coefficients = (widths * cut.direction)[active]
+        with np.errstate(over="ignore", invalid="ignore"):
+            coefficients = (widths * cut.direction)[active]
+            offset = float(np.sum((cut.anchor - bounds.lower) * cut.direction))
+        if not (np.all(np.isfinite(coefficients)) and np.isfinite(offset)):
+            raise GeometryUnavailableError(
+                "planar normalization is outside the floating-point range",
+                status="arithmetic-unavailable",
+            )
+        if not np.any(coefficients):
+            # A cut that is constant on a flat domain has no unit normal, so it joins no group.
+            retained.append((cut, coefficients, offset, witness))
+            continue
         scale = float(np.max(np.abs(coefficients)))
         norm = float(np.linalg.norm(coefficients / scale))
         unit = coefficients / scale / norm
-        threshold = float(np.sum((cut.anchor - bounds.lower) * cut.direction)) / scale / norm
+        threshold = offset / scale / norm
         parallel_index = next(
             (
                 index
@@ -339,7 +354,9 @@ def prune_planar_cuts(
         if parallel_index is None:
             retained.append((cut, unit, threshold, witness))
         elif threshold > retained[parallel_index][2]:
-            retained[parallel_index] = (cut, unit, threshold, witness)
+            # The weaker cut leaves. The stronger cut stays in its own input position.
+            del retained[parallel_index]
+            retained.append((cut, unit, threshold, witness))
     if not detailed or len(retained) <= 1:
         return tuple(item[0] for item in retained), tuple(item[3] for item in retained)
 
@@ -531,6 +548,10 @@ class PlanarRegion(ImmutableArrayRecord):
     # Optimal points certify unchanged coordinate bounds after a cut-adding update.
     _sampling_points: FloatArray | None = field(default=None, init=False, repr=False, compare=False)
     _sampling_previous_box: Box | None = field(default=None, init=False, repr=False, compare=False)
+    # Cuts added since the stored optima were solved. Only they can exclude a stored optimum.
+    _sampling_new_cuts: tuple[PlanarCut, ...] = field(
+        default=(), init=False, repr=False, compare=False
+    )
     _redundancy_witnesses: tuple[FloatArray | None, ...] = field(
         default=(), init=False, repr=False, compare=False
     )
@@ -664,7 +685,10 @@ class PlanarRegion(ImmutableArrayRecord):
 
         Each successful linear program also stores its optimal point. After new cuts arrive,
         a stored point that satisfies them still attains its coordinate bound. The new region
-        is a subset of the old one and contains that point. Only excluded optima need another
+        is a subset of the old one and contains that point. The stored point is tested only
+        against the cuts added since its solve, because only a new cut can exclude it. An
+        optimum usually lies on an earlier plane, where a test against all cuts would fail by
+        rounding and repeat a solve. Only excluded optima need another
         solve. Removing a cut with positive ``tolerance`` discards this proof state, since the
         accepted set can then enlarge. Lazy construction without prior optima solves every
         bound. This state affects the work and rounding of the bounds, not membership.
@@ -679,16 +703,31 @@ class PlanarRegion(ImmutableArrayRecord):
         if not self.cuts:
             return envelope
         cuts = self.cuts
+        new_cuts = self._sampling_new_cuts
         if self.tolerance is not None and self.tolerance > 0.0:
             tolerance = self.tolerance
-            cuts = tuple(
-                PlanarCut(
+
+            def shifted(cut: PlanarCut) -> PlanarCut:
+                """Return the half-space that a positive membership tolerance accepts.
+
+                Parameters
+                ----------
+                cut : PlanarCut
+                    Stored cut.
+
+                Returns
+                -------
+                PlanarCut
+                    The cut with its anchor moved by ``tolerance`` to the removed side.
+                """
+                return PlanarCut(
                     cut.anchor - tolerance * cut.direction / float(cut.direction @ cut.direction),
                     cut.inward_normal,
                     cut.normalization,
                 )
-                for cut in self.cuts
-            )
+
+            cuts = tuple(shifted(cut) for cut in self.cuts)
+            new_cuts = tuple(shifted(cut) for cut in new_cuts)
         if all(np.count_nonzero(cut.direction) == 1 for cut in cuts):
             lower, upper = envelope.lower.copy(), envelope.upper.copy()
             for cut in cuts:
@@ -727,7 +766,7 @@ class PlanarRegion(ImmutableArrayRecord):
         ):
             # Use the explicit program tolerance, rather than membership's rounding allowance.
             try:
-                reuse = np.all(planar_deficits(cuts, previous_points, 0.0) <= 0.0, axis=1)
+                reuse = np.all(planar_deficits(new_cuts, previous_points, 0.0) <= 0.0, axis=1)
             except GeometryUnavailableError:
                 # Normalized linear programs may remain representable when the raw
                 # projection does not. The ordinary complete solve remains available.
@@ -1221,6 +1260,7 @@ class PlanarRegion(ImmutableArrayRecord):
                 object.__setattr__(region, "_sampling_cache", self._sampling_cache)
             else:
                 object.__setattr__(region, "_sampling_previous_box", self._sampling_cache)
+                object.__setattr__(region, "_sampling_new_cuts", tuple(cuts))
             object.__setattr__(region, "_sampling_points", self._sampling_points)
         return region
 
@@ -1257,10 +1297,11 @@ class PlanarRegion(ImmutableArrayRecord):
         :meth:`propose_trimming` computes each mask with :func:`planar_deficits` and this
         region's ``tolerance``, the same test that membership applies to the new cut. The
         proposals use only the samples and the trimming options, not the cuts. Component
-        trimming therefore ranks planar proposals on their masks and builds only the selected
-        region. The applied region keeps the envelope of the current region, and redundancy
-        pruning removes only cuts that the other cuts imply. A current member therefore leaves
-        the applied region exactly when its mask entry is true.
+        trimming therefore ranks planar proposals on their masks and applies the accepted cuts
+        of the selected pass in one update. The applied region keeps the envelope of the
+        current region, and redundancy pruning removes only cuts that the other cuts imply. A
+        current member therefore leaves the applied region exactly when a mask entry of an
+        accepted cut is true. A difference raises an error in component trimming.
 
         Returns
         -------
@@ -1320,8 +1361,8 @@ class PlanarRegion(ImmutableArrayRecord):
             Geometry data returned by this region's previous proposal operation.
         trial : bool, default=False
             If true, skip the detailed redundancy linear programs (see :meth:`updated`).
-            Component trimming ranks each proposal on such a trial copy and then applies the
-            selected proposal again with ``trial=False``.
+            Component trimming uses such a temporary copy only to read a measure. It applies
+            all accepted cuts of the selected pass in one update with ``trial=False``.
 
         Returns
         -------
@@ -1399,17 +1440,21 @@ class PlanarRegion(ImmutableArrayRecord):
 
         The grown evidence keeps every earlier row, the moved copies of the in-domain rows, and
         the anchors of the grown cuts. Every row gets the label of the default membership of the
-        grown region. A pending region without evidence grows only its envelope. An
-        uninitialized region, without evidence and without ``sampling_bounds``, is the whole
-        domain and is returned unchanged, so its measure stays unavailable.
+        grown region. A pending region without evidence and cuts grows only its envelope. A
+        region with cuts and without evidence moves its cuts with the domain center as the
+        growth center, because a grown region must relax its cuts. Its anchors become its
+        evidence. An uninitialized region, without evidence, cuts, and ``sampling_bounds``, is
+        the whole domain and is returned unchanged, so its measure stays unavailable.
         """
         if not np.isfinite(growth_rate) or growth_rate < 0:
             raise ValueError("growth_rate must be nonnegative and finite")
-        if growth_rate == 0 or (self.definition is None and self.sampling_bounds is None):
+        if growth_rate == 0 or (
+            self.definition is None and self.sampling_bounds is None and not self.cuts
+        ):
             # An uninitialized region is the whole domain, which cannot grow.
             return self
         grown_envelope = grow_box(self.sampling_box, self.bounds, growth_rate)
-        if self.definition is None:
+        if self.definition is None and not self.cuts:
             # A pending box seed, also a point seed, grows its faces like a box region.
             return replace(self, sampling_bounds=grown_envelope)
         active = self.active_design
@@ -1463,8 +1508,16 @@ class PlanarRegion(ImmutableArrayRecord):
             # Growth applies only the exact equal-normal rule. The detailed proof and its
             # cadence wait for an update that adds cuts.
             grown, witnesses = prune_planar_cuts(grown, self.bounds, detailed=False)
+        earlier = (
+            np.empty((0, self.bounds.dimension), dtype=float)
+            if self.definition is None
+            else self.definition.samples
+        )
+        if not earlier.shape[0] and not grown:
+            # Every cut of a region without evidence now retains the domain.
+            return replace(self, cuts=(), sampling_bounds=grown_envelope)
         # Only rows in the domain start a bounded domain ray; outside rows stay unchanged.
-        movable = self.definition.samples[self.bounds.contains(self.definition.samples)]
+        movable = earlier[self.bounds.contains(earlier)]
         sample_unit = self.bounds.unit_coordinates(movable)
         unit = (
             unit_directions(sample_unit - center_unit)
@@ -1475,7 +1528,7 @@ class PlanarRegion(ImmutableArrayRecord):
         moved = self.bounds.interpolate(np.clip(sample_unit + steps[:, None] * unit, 0.0, 1.0))
         evidence = np.vstack(
             (
-                self.definition.samples,
+                earlier,
                 moved,
                 *(cut.anchor[None, :] for cut in grown),
             )
@@ -1800,7 +1853,6 @@ def planar_trimming_candidates(
     consider_only_keep_in_slack: bool = True,
     normalize_variables: bool = True,
     tolerance: float | None = None,
-    maximum_candidates: int | None = None,
     membership_tolerance: float | None = None,
 ) -> tuple[BoolArray, tuple[PlanarCut, ...]]:
     """Construct planar removal masks and cuts from labeled samples.
@@ -1841,9 +1893,6 @@ def planar_trimming_candidates(
         beyond the target plane is at most this value is an eligible limiting reference.
         ``None`` uses the pairwise rounding allowance of :func:`planar_deficits`. It selects
         references only; it never moves an anchor.
-    maximum_candidates : int | None
-        Optional proposal-count budget, checked before generating reference arrays.
-        None permits any proposal count.
     membership_tolerance : float | None
         Nonnegative membership tolerance used to replay the removal masks, as in
         :meth:`PlanarRegion.classify`. ``None``, the default, uses the pairwise rounding
@@ -1865,11 +1914,9 @@ def planar_trimming_candidates(
         A span, distance, projection, anchor, or cut direction is outside the
         floating-point range. Unavailable arithmetic never means an empty proposal.
     TypeError
-        A setting has the wrong type: a switch is not Boolean, or ``maximum_candidates`` is
-        neither an integer nor None.
+        A setting has the wrong type: a switch is not Boolean.
     ValueError
-        Samples or settings are invalid, ``membership_tolerance`` is negative or not finite,
-        or the proposal count exceeds ``maximum_candidates``.
+        Samples or settings are invalid, or ``membership_tolerance`` is negative or not finite.
 
     Notes
     -----
@@ -1920,7 +1967,6 @@ def planar_trimming_candidates(
         consider_only_keep_in_slack,
         normalize_variables,
         tolerance,
-        maximum_candidates,
     ).reference_designs
     if membership_tolerance is not None and (
         isinstance(membership_tolerance, bool)
@@ -1932,17 +1978,6 @@ def planar_trimming_candidates(
         # Without a keep reference no cut can be constructed. Zero proposals state that fact;
         # they are not a proposal that removes no rows.
         return np.empty((points.shape[0], 0), dtype=bool), ()
-    reference_count = (
-        points.shape[0] - 1
-        if mode == "all"
-        else int(np.count_nonzero(keep))
-        if mode == "keep"
-        else min(2 * points.shape[1], int(np.count_nonzero(keep)))
-        if mode in {"boundary", "boundary-center"}
-        else 0
-    ) + 1
-    if maximum_candidates is not None and reference_count > maximum_candidates:
-        raise ValueError("trimming proposals exceed maximum_candidates")
     retained = points[keep]
     scale = np.ptp(retained, axis=0) if normalize_variables else np.ones(points.shape[1])
     if not np.all(np.isfinite(scale)):

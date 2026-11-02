@@ -15,6 +15,21 @@ convergence criterion receives one read-only PopulationState record per generati
 modify solver state. Result construction checks the best design's constraints before reporting
 successful convergence.
 
+Constraint selection. Under the default ``constraint_selection="feasible-first"``, the methods rank
+two designs lexicographically by the pair (largest tolerance-adjusted constraint excess, objective).
+A feasible design has excess zero, so it ranks before every infeasible design. Feasible pairs
+compare the objective. Infeasible pairs compare the excess and then the objective. A comparison of
+two values in order needs no penalty factor, which would mix constraint and objective units. The
+default convergence test stops only a population without an infeasible member, because objective
+agreement among infeasible designs says nothing about the constrained problem. Under
+``"scalar-merit"`` every excess is zero, so the same comparison reads only the scalar merit. The
+methods evaluate the constraints with every objective batch in both modes, so the mode does not
+change the callback cost of a batch.
+
+Fixed domain. When every coordinate is fixed, no generation can change a design. The methods then
+stop after the initial evaluation with zero generations. The status is CONVERGED, or
+NO_FINITE_CANDIDATE when the only design has no finite objective.
+
 When the evaluation budget of the problem denies a callback batch, a population method stops and
 returns its best evaluated design with status MAX_EVALUATIONS. A denied initial population leaves
 no evaluated design; the result then holds the first planned population row with a NaN objective
@@ -44,9 +59,9 @@ import numpy as np
 from numpy.random import Generator
 from numpy.typing import NDArray
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
 from designopt.point.evaluation import ObjectiveEvaluator
-from designopt.point.problem import OptimizationProblem, _as_real_scalar
+from designopt.point.problem import ConstraintValues, OptimizationProblem, _as_real_scalar
 from designopt.point.results import (
     EvaluationBudgetExceededError,
     EvaluationCounts,
@@ -278,6 +293,121 @@ def _initialize_population(
     return problem.project(population)
 
 
+def _selection_excess(constraints: ConstraintValues, selection: str) -> FloatArray:
+    """Return the constraint excess of each row that design comparisons read.
+
+    Parameters
+    ----------
+    constraints : ConstraintValues
+        Constraint values of one batch, one row per design.
+    selection : str
+        ``"feasible-first"`` or ``"scalar-merit"``, already validated by the options record.
+
+    Returns
+    -------
+    FloatArray
+        Shape (n_samples,). Under ``"feasible-first"``, the largest excess beyond each source
+        tolerance: zero exactly for a feasible row. Under ``"scalar-merit"``, zeros, so the
+        comparison reads only the merit.
+    """
+    if selection == "scalar-merit":
+        return np.zeros(constraints.sample_count)
+    return constraints.violation(None)
+
+
+def _ranks_before(
+    values: FloatArray | float,
+    excess: FloatArray | float,
+    other_values: FloatArray | float,
+    other_excess: FloatArray | float,
+) -> BoolArray:
+    """Return where a design strictly ranks before another by the pair (excess, value).
+
+    A smaller excess ranks first, so a feasible design (excess zero) ranks before an infeasible
+    one. Equal excesses compare the values, which are the objectives of feasible designs. Equal
+    pairs do not rank before each other, so the comparison keeps the strict-improvement rule of
+    the methods.
+
+    Parameters
+    ----------
+    values, other_values : FloatArray | float
+        Scalars of the two designs, finite or positive infinity, of broadcastable shapes.
+    excess, other_excess : FloatArray | float
+        Nonnegative constraint excesses with the same shapes.
+
+    Returns
+    -------
+    BoolArray
+        True where the first design ranks strictly before the second.
+    """
+    return np.logical_or(
+        np.less(excess, other_excess),
+        np.logical_and(np.equal(excess, other_excess), np.less(values, other_values)),
+    )
+
+
+def _best_index(values: FloatArray, excess: FloatArray) -> int:
+    """Return the first row with the best pair (excess, value).
+
+    Parameters
+    ----------
+    values : FloatArray
+        Scalars of the rows, finite or positive infinity, shape (n_population,).
+    excess : FloatArray
+        Nonnegative constraint excesses, shape (n_population,).
+
+    Returns
+    -------
+    int
+        Row index. ``numpy.lexsort`` is stable, so a tie keeps the first row, as ``numpy.argmin``
+        does when every excess is equal.
+    """
+    return int(np.lexsort((values, excess))[0])
+
+
+def _domain_is_fixed(problem: OptimizationProblem) -> bool:
+    """Return whether the bounds and integer restrictions leave exactly one design.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem with finite bounds.
+
+    Returns
+    -------
+    bool
+        True when the projections of the lower and the upper bound are the same design.
+    """
+    return bool(
+        np.array_equal(problem.project(problem.bounds.lower), problem.project(problem.bounds.upper))
+    )
+
+
+def _fixed_domain_status(
+    problem: OptimizationProblem, best_objective_value: float
+) -> OptimizationStatus | None:
+    """Return the stop status of a fixed domain, or None when generations can change a design.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem with finite bounds.
+    best_objective_value : float
+        Evaluator scalar of the best initial row.
+
+    Returns
+    -------
+    OptimizationStatus | None
+        None for a domain with more than one design. Otherwise CONVERGED, or
+        NO_FINITE_CANDIDATE when the only design has no finite objective.
+    """
+    if not _domain_is_fixed(problem):
+        return None
+    if not np.isfinite(best_objective_value):
+        return OptimizationStatus.NO_FINITE_CANDIDATE
+    return OptimizationStatus.CONVERGED
+
+
 def _population_converged(values: FloatArray, tolerance: float) -> bool:
     """Check the current population objective range.
 
@@ -318,6 +448,7 @@ def _population_has_converged(
     population: FloatArray,
     population_previous: FloatArray | None,
     objective_value_population_previous: FloatArray | None,
+    constraint_excess: FloatArray,
 ) -> bool:
     """Apply default or custom population convergence.
 
@@ -326,7 +457,10 @@ def _population_has_converged(
     population has a range of zero in every generation, so the default criterion then compares
     the successive best objectives with the tolerance 1e-6 of :func:`best_objective_change`.
     It returns False when the previous best objective is unavailable or either value is not
-    finite. Otherwise it builds one read-only PopulationState and calls
+    finite. The default criterion also returns False while a member has a positive
+    ``constraint_excess``: objective agreement among infeasible designs says nothing about the
+    constrained problem. With a supplied criterion, the function builds one read-only
+    PopulationState and calls
     ``convergence_function(state, **convergence_options)``. It builds the state only for a
     supplied criterion, so the default route copies no arrays.
 
@@ -355,6 +489,9 @@ def _population_has_converged(
         Population after and before this generation; None when unavailable.
     objective_value_population_previous : FloatArray | None
         Objective values of the previous population, or None.
+    constraint_excess : FloatArray
+        Selection excess of the current population, shape (n_population,). A supplied criterion
+        does not read it: its decision stays subject to the final feasibility check.
 
     Returns
     -------
@@ -382,6 +519,8 @@ def _population_has_converged(
         )
         if selected_tolerance < 0.0 or not np.isfinite(selected_tolerance):
             raise ValueError("tolerance must be finite and nonnegative.")
+        if np.any(constraint_excess > 0.0):
+            return False
         if values.size == 1:
             # One value has no spread. Stop when the best objective stops changing instead.
             previous = optimum_objective_value_previous
@@ -438,9 +577,9 @@ def _population_result(
     best_objective_value : float
         Evaluator scalar at ``best_point``.
     status : OptimizationStatus
-        CONVERGED, STOPPED, MAX_ITERATIONS, MAX_EVALUATIONS (the evaluation budget denied a
-        batch), or NO_FINITE_CANDIDATE (no member has a finite objective). Only CONVERGED gives
-        ``success`` True.
+        CONVERGED (a satisfied criterion, or a fixed domain), STOPPED, MAX_ITERATIONS,
+        MAX_EVALUATIONS (the evaluation budget denied a batch), or NO_FINITE_CANDIDATE (no member
+        has a finite objective). Only CONVERGED gives ``success`` True.
     evaluator : ObjectiveEvaluator
         Evaluator whose objective and constraint row counts the result reports; the accounting
         decorator later replaces them with the counts at the callback boundary.
@@ -463,7 +602,9 @@ def _population_result(
         Result before the final feasibility check of the accounting decorator.
     """
     messages = {
-        OptimizationStatus.CONVERGED: "The population convergence criterion was satisfied.",
+        OptimizationStatus.CONVERGED: "All coordinates are fixed, so no generation ran."
+        if _domain_is_fixed(problem)
+        else "The population convergence criterion was satisfied.",
         OptimizationStatus.STOPPED: "Stopped by callback.",
         OptimizationStatus.MAX_ITERATIONS: "Maximum iterations reached.",
         OptimizationStatus.MAX_EVALUATIONS: (

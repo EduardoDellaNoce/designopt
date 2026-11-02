@@ -688,7 +688,7 @@ def test_completion_log_reports_actual_budget_limited_round(
     assert result.completed_rounds == 1
     assert result.effective_options.maximum_evaluations == 1
     messages = [record.getMessage() for record in caplog.records]
-    assert any("evaluation_budget" in message and "1" in message for message in messages)
+    assert any("evaluation-budget" in message and "1" in message for message in messages)
 
 
 def test_resumed_multioutput_svm_broadcasts_scalar_limits_without_copying_model() -> None:
@@ -1145,7 +1145,7 @@ def test_svm_duplicate_retry_leaves_known_rows_unevaluated() -> None:
     assert result.evaluated_rows == 0
     assert result.iterations[0].used_duplicate_retry
     assert result.iterations[0].evaluated_designs.shape == (0, 1)
-    assert result.stop_reason == "no_novel_designs"
+    assert result.stop_reason == "no-novel-designs"
     assert len(result.iterations) == 1
 
 
@@ -1199,7 +1199,7 @@ def test_svm_resume_selects_novel_ranked_rows_before_batch_truncation() -> None:
     )
     assert_allclose(evaluated[0], [[0.6]], atol=1e-12)
     assert result.evaluated_rows == 1
-    assert result.stop_reason == "evaluation_budget"
+    assert result.stop_reason == "evaluation-budget"
 
 
 def test_classifier_limits_must_broadcast_to_the_initial_measure_width() -> None:

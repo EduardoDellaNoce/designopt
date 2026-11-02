@@ -499,7 +499,7 @@ def test_pass_chooser_default_ranks_residual_exclusions_before_nonexcluded_rows(
         (PlanarRegion(Box([0], [1])),),
         ComponentLayout(([0],), 1),
     )
-    batch_options = sso_stochastic_options("component", {}, trimming_optimal_choice_options={})
+    batch_options = sso_stochastic_options("component", {}, TrimmingOptimalChoiceOptions={})
     assert isinstance(batch_options, ComponentSsoOptions)
     default = trim_components(*arguments)
     batch = trim_components(*arguments, optimal_choice=batch_options.optimal_choice)
@@ -1393,11 +1393,22 @@ def test_builtin_box_exact_trial_membership_keeps_the_full_apply_result(
         assert result.diagnostics == ()
 
 
-def test_exact_proposal_masks_keep_the_applied_boundary_membership() -> None:
-    """Keep a boundary row included by full apply without enforcing a trial shortcut claim.
+def test_exact_proposal_mask_that_disagrees_with_the_applied_region_raises() -> None:
+    """A mask that removes a row which the applied region keeps raises an error.
 
-    The proposal labels the row at 0.6 outside. Full apply includes this boundary row.
-    This represents the permitted rounding difference of the exact proposal-mask path.
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The proposal labels the row at 0.6 outside. The applied region includes this boundary row.
+
+    Regression: Prevents a false exact-mask claim from producing a trim whose ranking counts
+    do not describe the returned region.
     """
 
     class BoundaryInterval(_IntervalRegion):
@@ -1421,18 +1432,47 @@ def test_exact_proposal_masks_keep_the_applied_boundary_membership() -> None:
             raise AssertionError("the exact proposal-mask path must not query trial_membership")
 
     points = np.array([[0.2], [0.6], [0.8]])
+    with pytest.raises(ValueError, match="proposal masks"):
+        trim_components(
+            points,
+            [True, True, False],
+            [2],
+            (BoundaryInterval(Box([0.0], [1.0])),),
+            ComponentLayout(([0],), 1),
+            passes="single",
+        )
+
+
+def test_one_trim_adds_one_to_the_redundancy_count() -> None:
+    """A trim with several accepted cuts updates each region once, also over several passes.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Three rejected rows lie on different sides of the kept center row, so one pass accepts more
+    than one cut. Both score orders run, and every anchor can add a pass.
+
+    Regression: Prevents one update per selected cut, which moved the redundancy cadence and ran
+    detailed proofs for passes that the search discards.
+    """
+    points = np.array([[0.5, 0.5], [0.05, 0.5], [0.95, 0.5], [0.5, 0.05], [0.5, 0.45]])
+    is_viable = [True, False, False, False, True]
+    order = [[1, 3], [2, 2], [3, 1]]
+    region = PlanarRegion(Box([0.0, 0.0], [1.0, 1.0]))
+    start = region.generated(points[[0, 4]], envelope=Box([0.0, 0.0], [1.0, 1.0]))
     result = trim_components(
-        points,
-        [True, True, False],
-        [2],
-        (BoundaryInterval(Box([0.0], [1.0])),),
-        ComponentLayout(([0],), 1),
-        passes="single",
+        points, is_viable, order, (start,), ComponentLayout(([0, 1],), 2), passes="full"
     )
-    np.testing.assert_array_equal(result.regions[0].classify(points).is_inside, [True, True, False])
-    assert result.final_viable_inside == 2
-    assert result.diagnostics[-1].viable_inside == 2
-    assert result.diagnostics[-1].excluded_removed == 1
+    trimmed = result.regions[0]
+    assert len(trimmed.cuts) >= 2
+    assert trimmed.redundancy_check_count == 1
+    assert result.residual_exclusions == 0
 
 
 def test_exact_cut_tie_keeps_the_first_proposal() -> None:
@@ -1863,7 +1903,9 @@ def test_unavailable_individual_trials_do_not_certify_complete_trim_or_leanness(
 
     Notes
     -----
-    Component trimming reports incomplete evidence. The tuple-only leanness interface cannot
+    Component trimming reports incomplete evidence. The planar region ranks from its mask, so its
+    update first runs for the selected pass. That update is unavailable, so the region stays
+    unchanged and the row stays inside. The tuple-only leanness interface cannot
     return that evidence, so it raises instead of returning geometry as complete.
 
     Regression: Prevent unavailable trial geometry from being reported as a complete trim.
@@ -1875,7 +1917,7 @@ def test_unavailable_individual_trials_do_not_certify_complete_trim_or_leanness(
         points, [True, False], [1], regions, layout, passes=TrimmingPasses.SINGLE
     )
     assert trimmed.search_complete is False
-    assert trimmed.residual_exclusions == 0
+    assert trimmed.residual_exclusions == 1
     assert any(
         not item.complete and item.change is None for item in trimmed.trimming_geometry_evidence
     )
@@ -1998,7 +2040,9 @@ def test_distinct_unavailable_causes_survive_trim_and_leanness_collection(
     )
     assert trimmed.search_complete is False
     assert trimmed.residual_exclusions == 1
-    for status in ("work-limit", "arithmetic-unavailable"):
+    # Mask ranking applies only the selected cut, so the trial stage meets the first cause only.
+    causes = statuses if stage == "proposal" else statuses[:1]
+    for status in causes:
         assert sum(item.status == status for item in trimmed.trimming_geometry_evidence) == 1
     assert all(
         item.change is None and not item.complete for item in trimmed.trimming_geometry_evidence

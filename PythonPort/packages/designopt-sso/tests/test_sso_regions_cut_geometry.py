@@ -32,6 +32,7 @@ from designopt.sso import (
 )
 from designopt.sso.regions import GeometryUnavailableError, GeometryWorkPolicy, geometry_is_subset
 from designopt.sso.regions._planar_geometry import unit_directions
+from designopt.sso.regions.corner import _exact_corner_measure
 from designopt.sso.regions.geometry import geometry_change_evidence
 
 
@@ -837,7 +838,6 @@ def test_redundant_cut_preserves_analytic_interval(width: float) -> None:
     vertices, _, length = region.convex_hull()
     np.testing.assert_allclose(vertices, [[0], [width]], rtol=1e-12, atol=width * 1e-12)
     assert length == pytest.approx(width, rel=1e-12)
-    assert prune_planar_cuts((cut,), region.bounds) == ((), ())
 
 
 def test_fixed_slice_keeps_small_free_interval_and_plane_tolerance() -> None:
@@ -1003,14 +1003,14 @@ def test_unit_directions_keep_small_and_large_finite_vectors() -> None:
     )
 
 
-@pytest.mark.parametrize("normalization", [-1.0, 0.0, 1.0])
-def test_planar_growth_uses_the_accepted_signed_direction(normalization: float) -> None:
-    """Signed and zero-convention scales retain previously accepted points after growth.
+@pytest.mark.parametrize("normalization", [-1.0, 0.0])
+def test_planar_cut_rejects_a_normalization_at_or_below_zero(normalization: float) -> None:
+    """A zero or negative scale of a planar cut raises an error.
 
     Parameters
     ----------
     normalization : float
-        Signed cut scale, including zero's documented unit-scale convention.
+        Invalid scale of the cut.
 
     Returns
     -------
@@ -1019,17 +1019,148 @@ def test_planar_growth_uses_the_accepted_signed_direction(normalization: float) 
 
     Notes
     -----
-    Regression: Prevents signed or zero normalization from reversing outward growth.
+    Regression: Prevents a negative scale from silently reversing the kept side of a plane.
     """
-    domain = Box([0.0], [1.0])
-    cut = PlanarCut([0.5], [1.0], [normalization])
-    region = PlanarRegion(domain).generated([[0.0], [0.5], [1.0]], (cut,))
-    query = [[0.45]] if normalization < 0.0 else [[0.55]]
-    assert region.classify(query).is_inside[0]
+    with pytest.raises(ValueError, match="normalization"):
+        PlanarCut([0.5], [1.0], [normalization])
+
+
+@pytest.mark.parametrize("region_type", [PlanarRegion, CornerRemovalRegion])
+def test_growth_moves_the_cuts_of_a_region_without_evidence(
+    region_type: type[PlanarRegion] | type[CornerRemovalRegion],
+) -> None:
+    """A region with cuts and without evidence relaxes its cuts when it grows.
+
+    Parameters
+    ----------
+    region_type : type
+        Candidate-region class selected by pytest.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents growth from enlarging only the envelope, which left the cuts fixed.
+    """
+    domain = Box([0.0, 0.0], [1.0, 1.0])
+    region: PlanarRegion | CornerRemovalRegion
+    if region_type is PlanarRegion:
+        cut = PlanarCut([0.5, 0.5], [1.0, 0.0], [1.0, 1.0])
+        region = PlanarRegion(domain, cuts=(cut,), sampling_bounds=domain)
+    else:
+        corner = CornerCut([0.5, 0.5], [True, True])
+        region = CornerRemovalRegion(
+            domain, cuts=(corner,), sampling_bounds=domain, growth_direction_type="diagonal"
+        )
     grown = region.expanded(0.1)
-    assert grown.classify(query).is_inside[0]
-    expected = 0.6 if normalization < 0.0 else 0.4
-    np.testing.assert_allclose(grown.cuts[0].anchor, [expected], atol=1e-12)
+    assert not np.array_equal(grown.cuts[0].anchor, [0.5, 0.5])
+    assert grown.definition is not None
+
+
+def test_cheap_planar_pruning_has_only_the_equal_normal_rule() -> None:
+    """Cuts that retain or exclude the domain stay, and a stronger cut keeps its own position.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents special domain rules in cheap pruning, which changed the cut order and
+    the anchors that enter later evidence.
+    """
+    bounds = Box([0.0, 0.0], [1.0, 1.0])
+    weak = PlanarCut([0.2, 0.0], [1.0, 0.0], [1.0, 1.0])
+    other = PlanarCut([0.0, 0.5], [0.0, 1.0], [1.0, 1.0])
+    strong = PlanarCut([0.4, 0.0], [1.0, 0.0], [1.0, 1.0])
+    kept, _ = prune_planar_cuts((weak, other, strong), bounds, detailed=False)
+    assert kept == (other, strong)
+    retaining = PlanarCut([-1.0, 0.0], [1.0, 0.0], [1.0, 1.0])
+    excluding = PlanarCut([2.0, 0.0], [1.0, 0.0], [1.0, 1.0])
+    assert prune_planar_cuts((retaining,), bounds, detailed=False)[0] == (retaining,)
+    kept, _ = prune_planar_cuts((other, excluding), bounds, detailed=False)
+    assert kept == (other, excluding)
+
+
+def test_corner_measure_is_exact_under_the_cell_cap_and_estimated_above_it() -> None:
+    """Small cell counts give the exact measure without samples; a zero cap gives the estimate.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The unit square without its upper-right quarter has measure 0.75.
+
+    Regression: Prevents sampling error in a measure that exact cell arithmetic can give.
+    """
+    domain = Box([0.0, 0.0], [1.0, 1.0])
+    cut = CornerCut([0.5, 0.5], [True, True])
+    exact = CornerRemovalRegion(domain, cuts=(cut,), sampling_bounds=domain, measure_samples=7)
+    assert exact.measure == 0.75
+    assert exact.estimate_measure().fraction_interval == (0.75, 0.75)
+    estimate = exact.estimate_measure(7)
+    assert estimate.evaluations == 0
+    assert estimate.accepted_count is None
+    sampled = replace(exact, measure_maximum_cells=0).estimate_measure(7)
+    assert sampled.evaluations == 7
+    assert sampled.accepted_count is not None
+
+
+def test_corner_growth_scales_by_a_tiny_domain_width() -> None:
+    """A tiny domain width scales the growth comparison, with no absolute floor.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    In unit coordinates the first axis limits the inside row, so the anchor moves along it. A
+    floor that used scale one for this width would select the second axis.
+
+    Regression: Prevents a floor in absolute units, which makes growth depend on the physical unit.
+    """
+    domain = Box([0.0, 0.0], [1e-20, 1.0])
+    region = CornerRemovalRegion(domain).generated(
+        [[0.1e-20, 0.85]], (CornerCut([0.9e-20, 0.9], [True, True]),), envelope=domain
+    )
+    anchor = region.expanded(0.05).cuts[0].anchor
+    assert anchor[0] > 0.9e-20
+    assert anchor[1] == 0.9
+
+
+def test_corner_measure_falls_back_when_cell_arithmetic_underflows() -> None:
+    """A cell volume below the floating-point range selects the estimate.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents an underflowed product of cell widths from reporting an exact zero.
+    """
+    domain = Box([0.0, 0.0], [1e-200, 1e-200])
+    cut = CornerCut([0.5e-200, 0.5e-200], [True, True])
+    region = CornerRemovalRegion(domain, cuts=(cut,), sampling_bounds=domain)
+    assert _exact_corner_measure(domain, region.cuts, 100_000) is None
 
 
 @pytest.mark.parametrize("region_type", [PlanarRegion, CornerRemovalRegion])

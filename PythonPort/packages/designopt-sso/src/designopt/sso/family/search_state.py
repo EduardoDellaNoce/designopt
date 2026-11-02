@@ -357,7 +357,13 @@ class SubproblemResult(ImmutableArrayRecord):
     Raises
     ------
     ValueError
-        The design is not a finite vector or cost is NaN.
+        The design is not a vector or cost is NaN.
+
+    Notes
+    -----
+    A non-finite design vector becomes ``None`` with infinite cost. A solver can fail with NaN
+    coordinates. That failure stays the rejection reason ``"invalid-design"``, so the verified
+    start survives.
     """
 
     design: FloatArray | None
@@ -370,8 +376,9 @@ class SubproblemResult(ImmutableArrayRecord):
 
         No call-time inputs.
 
-        The method reads optional ``design`` and ``cost``. A supplied design is a finite
-        vector; cost cannot be NaN. The method sets cost to positive infinity when no design
+        The method reads optional ``design`` and ``cost``. A supplied design is a vector, and a
+        non-finite one is not retained; cost cannot be NaN unless the design is not retained. The
+        method sets cost to positive infinity when no design
         is retained. It stores independent read-only arrays. A retained design with infinite
         cost remains representable; storage alone does not verify its feasibility.
 
@@ -380,8 +387,12 @@ class SubproblemResult(ImmutableArrayRecord):
         None
             No return value.
         """
-        design = None if self.design is None else as_vector(self.design, name="design")
-        if np.isnan(self.cost):
+        design = (
+            None if self.design is None else as_vector(self.design, name="design", finite=False)
+        )
+        if design is not None and not np.all(np.isfinite(design)):
+            design = None
+        if design is not None and np.isnan(self.cost):
             raise ValueError("optimization cost must not be NaN")
         object.__setattr__(self, "design", design)
         if design is None:
