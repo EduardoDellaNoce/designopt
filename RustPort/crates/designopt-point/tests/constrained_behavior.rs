@@ -80,6 +80,34 @@ fn penalty_and_barrier_keep_physical_objectives_and_first_order_evidence() -> Re
     Ok(())
 }
 
+/// Hock-Schittkowski 71 reaches its known minimum 17.014 from its standard start.
+/// Protects against a rounding-level outward step component at an active bound limiting the merit
+/// search to step zero, which stopped at an infeasible design.
+#[test]
+fn sqp_step_at_an_active_bound_reaches_the_known_minimum() -> Result<()> {
+    let bounds = PointBounds::new(array![1.0, 1.0, 1.0, 1.0], array![5.0, 5.0, 5.0, 5.0])?;
+    let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0] * x[3] * (x[0] + x[1] + x[2]) + x[2]);
+    let mut residuals = |x: ArrayView1<'_, f64>| {
+        ConstraintResiduals::new(
+            array![25.0 - x[0] * x[1] * x[2] * x[3]],
+            array![x.iter().map(|v| v * v).sum::<f64>() - 40.0],
+        )
+    };
+    let mut constraints =
+        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 1, 1e-6)?)?;
+    let result = sequential_quadratic_programming(
+        &mut objective,
+        array![1.0, 5.0, 5.0, 1.0].view(),
+        &bounds,
+        &mut constraints,
+        &SequentialOptions::default(),
+        None,
+    )?;
+    assert!(result.success, "{:?}", result.status);
+    assert!((result.objective_value.unwrap() - 17.014).abs() < 1e-2);
+    Ok(())
+}
+
 /// A rejected Hessian difference probe keeps the last curvature, so explicit rejection does not end SQP.
 /// Protects against the exact-Hessian route raising an error where every other route returns a status.
 #[test]

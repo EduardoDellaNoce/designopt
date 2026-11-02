@@ -37,6 +37,7 @@ These changes are in `designopt-point` and `designopt-surrogate`. The bindings k
 - **SQP derivative steps.** `ConstrainedOptions::jacobian_step` and `SequentialOptions::hessian_step` are separate from `gradient_step`. Defaults stay.
 - **Stationarity base.** With no residual rows, the base is the default constraint tolerance, so the relative threshold is `1e-3` instead of `1e-6`. Bound-only SQP can now report convergence where it reported `Stalled`.
 - **CMA-ES.** Convergence is tested before the numerical range.
+- **SQP step.** The subproblem step is clipped to the box before the merit search. A rounding-level outward component at an active bound limited the search to step zero and stopped Hock-Schittkowski 71 at an infeasible design.
 - **SQP curvature.** Under the explicit rejection policy, a Hessian difference probe that meets a rejected design keeps the last curvature, initially the identity. The route no longer raises an error, and the merit search and the final check stay independent of this matrix.
 - **Line search.** A parabola is not fitted through a rejected or clipped sample. The search takes the best sample. Golden-section ratio is `2-(1+sqrt(5))/2`. Line-search history retention no longer changes an SQP status.
 - **Network defaults.** The network base is 10 hidden hyperbolic-tangent units, zero L2, L-BFGS, 1000 iterations, and standardized inputs and outputs, in the Python package and the Rust implementation. A comparison on smooth responses favored it. The cascade network keeps its limit of 500 iterations.

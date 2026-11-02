@@ -4753,15 +4753,22 @@ fn sqp_impl(
                 w.max(0.5 * (ew[i] + w))
             };
         }
+        // The subproblem checks its bounds within its tolerance. A rounding-level outward component
+        // would limit the merit search to step zero, so the step is clipped to the box first.
+        let step = Array1::from_shape_fn(point.len(), |j| {
+            result.point[j]
+                .max(bounds.lower()[j] - point[j])
+                .min(bounds.upper()[j] - point[j])
+        });
         let reference = Array2::from_shape_fn((2, point.len()), |(i, j)| {
-            point[j] + if i == 0 { 0.0 } else { result.point[j] }
+            point[j] + if i == 0 { 0.0 } else { step[j] }
         });
         let (negligible, norm, _) =
-            crate::differentiation::is_negligible_step(result.point.view(), reference.view())?;
+            crate::differentiation::is_negligible_step(step.view(), reference.view())?;
         let zero_step = negligible
             || (0..point.len()).all(|j| {
                 let width = bounds.upper()[j] - bounds.lower()[j];
-                result.point[j].abs()
+                step[j].abs()
                     <= 10.0
                         * options.quadratic_program_options.optimality_tolerance
                         * if width.is_finite() && width > 0.0 {
@@ -4777,9 +4784,9 @@ fn sqp_impl(
         let direction = if zero_step {
             Array1::zeros(point.len())
         } else if options.normalize_direction {
-            &result.point / norm
+            &step / norm
         } else {
-            result.point.clone()
+            step.clone()
         };
         let mut next = value.clone();
         if !zero_step {
