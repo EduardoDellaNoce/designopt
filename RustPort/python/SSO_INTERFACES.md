@@ -10,7 +10,7 @@ Membership labels and corner directions require Boolean arrays. Numeric truthine
 Every callback array and result array owns copied storage. Editing those arrays cannot change native state.
 Callback exceptions preserve the original Python exception object and traceback.
 
-Native enum tags use snake_case. Arbitrary strings retain their exact contents.
+Native enum tags use hyphenated names, and requirement spaces are exactly `Omega0` to `Omega3`. Arbitrary strings retain their exact contents.
 Signed infinity keeps its numerical meaning. Unrequested or unavailable optional evidence stays None.
 No result adds a global success flag. Native termination, geometry status, and search completion remain distinct.
 
@@ -235,7 +235,7 @@ class ComponentSsoOptions(TypedDict, total=False):
     retain_padding_samples: bool
     retain_shape_samples: bool
     retain_trimming_samples: bool
-    requirement_space: Literal["omega0", "omega1", "omega2", "omega3"]
+    requirement_space: Literal["Omega0", "Omega1", "Omega2", "Omega3"]
     number_samples: int
     maximum_iterations: int | None
     maximum_exploration_iterations: int | None
@@ -464,6 +464,7 @@ class BoxOptimizationResult(TypedDict):
     termination_reasons: list[SsoTerminationReason]
     has_useful_retained_evidence: bool
     final_measure: float
+    domain_measure: float | None
     elapsed_seconds: float
     random_provenance: RandomProvenance | None
 ```
@@ -493,6 +494,7 @@ GrowthRateUpdate = Literal[
 
 BoxSsoOptions and ComponentSsoOptions accept save_geometry_change, default False.
 BoxIteration adds growth_rate_update, growth_rate_after_rollback, and geometry_change, each optional.
+BoxIteration also holds number_good, number_physically_feasible, interval_size_before_trim, and interval_size_after_trim.
 ComponentIterationRecord adds the two optional growth-rate fields and retains its native geometry_evidence.
 Consolidation records keep growth decisions unavailable. Rollback evidence identifies the reduced next growth rate.
 The geometry_change callback receives copied prior and current boxes and returns finite nonnegative change.
@@ -546,7 +548,7 @@ class StandardizedParameters(TypedDict):
     variance: FloatArray
 
 class StandardizedMetric(TypedDict):
-    standardized_euclidean: StandardizedParameters
+    seuclidean: StandardizedParameters
 
 class MahalanobisParameters(TypedDict):
     inverse_covariance: FloatArray
@@ -554,13 +556,13 @@ class MahalanobisParameters(TypedDict):
 class MahalanobisMetric(TypedDict):
     mahalanobis: MahalanobisParameters
 
-DistanceMetric = Literal["euclidean", "squared-euclidean", "manhattan", "chebyshev", "cosine", "correlation"] | MinkowskiMetric | StandardizedMetric | MahalanobisMetric
+DistanceMetric = Literal["euclidean", "sqeuclidean", "cityblock", "chebyshev", "cosine", "correlation"] | MinkowskiMetric | StandardizedMetric | MahalanobisMetric
 
 class SuppliedDistance(TypedDict):
     supplied: DistanceMetric
 
 class PooledDistanceParameters(TypedDict, total=False):
-    metric: Literal["standardized-euclidean", "mahalanobis"]
+    metric: Literal["seuclidean", "mahalanobis"]
 
 class PooledDistance(TypedDict):
     pooled: PooledDistanceParameters
@@ -931,8 +933,9 @@ class RandomGroupingOptions(TypedDict, total=False):
 
 class AssignmentGeneticOptions(TypedDict, total=False):
     population_size: int
-    maximum_generations: int
-    mutation_probability: float
+    generations: int
+    crossover_fraction: float
+    mutation_probability: float | None
     tournament_size: int
     elite_count: int
     stall_generations: int | None
@@ -1070,9 +1073,25 @@ class BoxIterationMetrics(TypedDict):
     evaluations: int
     cumulative_evaluations: int
     purity_before_trim: float
+    good_count: int
+    physically_feasible_count: int
+    acceptable_count: int
+    useful_count: int
     joint_count: int
+    growth_rate: float | None
     measure_before_trim: float
     measure_after_trim: float
+    normalized_measure_before_trim: float | None
+    normalized_measure_after_trim: float | None
+    ratio_measure_change_before_trim: float
+    ratio_measure_change_after_trim: float
+    interval_size_before_trim: list[float]
+    interval_size_after_trim: list[float]
+    normalized_interval_size_before_trim: list[float]
+    normalized_interval_size_after_trim: list[float]
+    ratio_interval_size_change_before_trim: list[float]
+    ratio_interval_size_change_after_trim: list[float]
+    timings: IterationTimings
     cumulative_seconds: float
     rolled_back: bool
 
@@ -1082,8 +1101,12 @@ class BoxRunMetrics(TypedDict):
     evaluation_batches: int
     termination_reason: SsoTerminationReason
     final_measure: float
-    final_box_volume: float
+    domain_measure: float | None
+    final_box_volume: float | None
     normalized_box_volume: float | None
+    is_using_requirement_spaces: bool
+    exploration_span: list[int] | None
+    consolidation_span: list[int] | None
     elapsed_seconds: float
     history: list[BoxIterationMetrics] | None
     termination_reasons: list[SsoTerminationReason]
@@ -1093,11 +1116,34 @@ class ComponentIterationMetrics(TypedDict):
     phase: Literal['exploration', 'consolidation']
     iteration: int
     evaluations: int
+    cumulative_evaluations: int
     purity_before_trim: float
+    good_count: int
+    physically_feasible_count: int
+    acceptable_count: int
+    useful_count: int
+    joint_count: int
+    growth_rate: float | None
     measures_before: list[MeasureEstimate]
     measures_after: list[MeasureEstimate]
+    measure_before_trim: float | None
+    measure_after_trim: float | None
+    normalized_measure_before_trim: float | None
+    normalized_measure_after_trim: float | None
+    ratio_measure_change_before_trim: float | None
+    ratio_measure_change_after_trim: float | None
+    normalized_component_measure_before_trim: list[float | None]
+    normalized_component_measure_after_trim: list[float | None]
+    ratio_component_measure_change_before_trim: list[float | None]
+    ratio_component_measure_change_after_trim: list[float | None]
+    generated_padding: int
+    used_padding: int
+    padding_ratio: float
+    shape_samples: int
     sampler_proposals: int
+    timings: ComponentIterationTimings
     elapsed_seconds: float
+    cumulative_seconds: float
     rolled_back: bool
 
 class ComponentRunMetrics(TypedDict):
@@ -1109,6 +1155,9 @@ class ComponentRunMetrics(TypedDict):
     geometry_status: Literal['work-limit', 'degenerate', 'arithmetic-unavailable', 'hull-consistency', 'capability-unavailable', 'membership-tolerance'] | None
     final_measure: float | None
     final_component_measures: list[MeasureEstimate]
+    is_using_requirement_spaces: bool
+    exploration_span: list[int] | None
+    consolidation_span: list[int] | None
     elapsed_seconds: float
     history: list[ComponentIterationMetrics] | None
     termination_reasons: list[SsoTerminationReason]
@@ -1251,6 +1300,12 @@ The `membership-tolerance` tag identifies comparison unavailability caused by a 
 Batch failures preserve original Python callback errors; other native failures identify the case.
 Sample variance uses `n-1`; one observation leaves variance and standard error unavailable.
 CSV/XLSX case tables use the bounded native literal grammar. Blank cells inherit fixed options.
+A table has one schema: the CamelCase public option names, compared exactly, as `crates/designopt-sso/batch.md` lists them. An unknown column is an error.
+`Inf` on a cap means no limit, and `[]` clears a field. Case identifiers compare exactly.
+Batch metrics hold the per-iteration series of the Python package, normalized by the configured domain measure, and component metrics keep their per-component uncertainty.
+A non-finite box or domain measure keeps the completed run, and the matching metric is `None`.
+A custom box `measure` receives `None` as its fraction for a lean box without rows, because that fraction is unavailable.
+Genetic assignment defaults to mutation probability `1 / variants`, `crossover_fraction` 0.8, and two children per parent pair.
 
 ## Parametric truss batch interfaces
 

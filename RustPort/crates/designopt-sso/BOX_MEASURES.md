@@ -106,12 +106,14 @@ This distinguishes an unrepresentable positive minimum from geometric collapse.
 Capture weights in the existing custom measure callback:
 
 ```rust,ignore
-let measure = |bounds: &DesignBox, fraction: f64| {
-    box_measure_volume_with_weights(bounds, fraction, weights.view())
+let measure = |bounds: &DesignBox, fraction: Option<f64>| {
+    box_measure_volume_with_weights(bounds, fraction.unwrap_or(1.0), weights.view())
 };
 ```
 
 Pass this closure to `trim_box_with_measure` or through `BoxSsoCallbacks.measure`.
+The callback receives `None` for a lean box without sample rows, because such a box gives no useful fraction.
+The default workflow measure is then unweighted, and a custom measure decides what `None` means.
 The normal workflow propagates measure errors.
 Selecting a different measure can change cuts and final solution quality.
 The default workflow still uses unweighted usefulness-scaled volume.

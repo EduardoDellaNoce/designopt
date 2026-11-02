@@ -662,6 +662,10 @@ impl DynamicRegionProvider for AnalyticalForwarder {
     fn config_snapshot(&self) -> RegionResult<DynamicRegionSnapshot> {
         Ok(self.inner.snapshot().clone())
     }
+    /// Report the unavailable score of the native analytical region.
+    fn score_is_unavailable(&self) -> bool {
+        self.inner.score_is_unavailable()
+    }
     /// Delegate all analytical membership mathematics to native code.
     fn classify(&mut self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
         self.inner.classify(samples)

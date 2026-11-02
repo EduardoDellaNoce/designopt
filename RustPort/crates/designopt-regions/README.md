@@ -189,6 +189,7 @@ An affine-independent simplex spans all design coordinates.
 
 `normalize_variables` selects the fit coordinates. The default uses physical coordinates.
 The rank test counts singular values above `max(rows, columns) * eps * largest singular value`.
+This is the usual numerical rank rule. Another common cutoff uses the floating-point spacing at the largest singular value instead of `eps * largest`. It differs by less than a factor of two.
 The tolerance follows the coordinate scales, so strongly different units can reject evidence that normalized coordinates accept.
 Facets are built in the coordinates of the evidence box, because a hull does not change under that scaling.
 Construction tolerances are therefore relative to the evidence, and small evidence in a large domain stays available.
@@ -249,8 +250,8 @@ Equality on any face remains inside.
 `exact_measure` partitions coordinate intervals at every anchor, then tests each resulting cell.
 Membership is constant within each cell. Boundary faces have zero ambient measure.
 The policy checks the complete cell count before cell enumeration.
-More cells than `maximum_cells` return `None`, which selects the Monte Carlo estimate.
-The Python implementation uses only that estimate for cut regions. The exact value has the same expectation and no sampling error.
+More cells than `maximum_cells`, or cell arithmetic that is not representable, return `None`, which selects the Monte Carlo estimate.
+The Python package uses the same rule, with the same default of 100000 cells. The exact value has the same expectation and no sampling error.
 Growth moves each removed orthant away from the retained region and expands the envelope.
 The removed set can only shrink inside the outer domain.
 
@@ -290,8 +291,8 @@ Its accepted rows are independent uniform region samples when the proposal box c
 The default limit is 1000 batches, and the default batch holds the requested row count, as in the Python package.
 There is no default proposal cap. An empty region therefore ends after at most `1000 * count` proposals.
 Each batch is bounded by the requested count, the optional batch size, and the remaining proposal allowance.
-An exhausted limit returns `GeometryStatus::WorkLimit` and no partial sample, as the Python implementation raises an error.
-Its message states the limit and the counts. It does not prove that the region is empty.
+An exhausted limit returns `RegionError::SamplingLimit` and no partial sample, because a partial sample would not have the requested size.
+It holds the limit and the work counts, so a caller can charge that work. It does not prove that the region is empty.
 A request with every limit disabled does not end for an empty region.
 
 `sample_hit_and_run` uses a seeded inside point and repeated random line transitions.

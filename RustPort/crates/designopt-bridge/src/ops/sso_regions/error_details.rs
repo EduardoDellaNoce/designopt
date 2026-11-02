@@ -42,6 +42,15 @@ pub(super) fn region_error(error: RegionError) -> BridgeError {
                 )]))
                 .unwrap_or_else(|error| error)
         }
+        // A sampling limit keeps the `work-limit` status of the bindings. Its counts stay in the message.
+        error @ RegionError::SamplingLimit { .. } => {
+            BridgeError::new(ErrorKind::Numerical, error.to_string())
+                .with_details(details(vec![(
+                    "geometry_status".into(),
+                    PlainValue::Text("work-limit".into()),
+                )]))
+                .unwrap_or_else(|error| error)
+        }
     }
 }
 

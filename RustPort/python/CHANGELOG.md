@@ -11,6 +11,7 @@
 
 ## Unreleased
 
+- Follow the agreement with the Python package: `barrier` with `barrier_function`, `nonfinite_policy`, `jacobian_step`, `hessian_step`, `options.initial_designs`, `generations`, `crossover_fraction`, `Omega0` to `Omega3`, one batch-table schema, the metric fields, and the names of `RustPort/CHANGELOG.md`. Population `status` has the Python names, and `solver_status` keeps the detail. `violation_measure`, `violation_scale`, and `scaled_violation` are removed.
 - `optimize_constrained` applies the documented `1e-6` to every residual row when both tolerance families are omitted. Before, this call failed.
 - Follow the native audit remediation. Option values and native result names are hyphenated. `model_work`, the strategy limits, and `cross_validate_with_weights`, `select_model_with_weights`, and `select_model_with_policy` are gone. See the workspace changelog.
 - Expose row-wise `box_volumes` with checked real arrays and native scalar-kernel rounding.

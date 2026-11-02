@@ -29,7 +29,8 @@ fn original_gradient_context_preserves_positive_infinite_rejection() -> Result<(
     };
     let mut residuals = |_x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![-1.0], array![]);
     let mut constraints =
-        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
+        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?
+            .with_rejection();
     let mut rejected_probes = 0;
     let mut gradient =
         ObjectiveGradient::new(|scalar: &mut dyn Objective, x: ArrayView1<'_, f64>| {
@@ -154,7 +155,8 @@ fn hessian_context_uses_updated_nonzero_physical_multipliers() -> Result<()> {
     let mut residuals =
         |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 0.5], array![]);
     let mut constraints =
-        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
+        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?
+            .with_rejection();
     let mut gradient = |x: ArrayView1<'_, f64>| Ok(array![2.0 * (x[0] - 1.0)]);
     let mut jacobian = ContextConstraintJacobian::new(
         |model: &mut dyn ConstraintCallback, x: ArrayView1<'_, f64>| {
@@ -226,7 +228,8 @@ fn original_hessian_context_preserves_positive_infinite_rejection() -> Result<()
     };
     let mut residuals = |_x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![-1.0], array![]);
     let mut constraints =
-        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
+        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?
+            .with_rejection();
     let mut gradient = |x: ArrayView1<'_, f64>| Ok(array![2.0 * x[0]]);
     let mut rejected_probes = 0;
     let mut hessian =
@@ -290,7 +293,8 @@ fn final_qualification_preserves_objective_witness_and_checks_unlimited_residual
             )
         };
         let mut constraints =
-            NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
+            NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?
+                .with_rejection();
         let mut gradient = |_x: ArrayView1<'_, f64>| Ok(array![0.0]);
         let mut jacobian = |_x: ArrayView1<'_, f64>| {
             Ok(ConstraintJacobians {

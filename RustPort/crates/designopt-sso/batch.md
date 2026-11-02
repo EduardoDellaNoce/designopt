@@ -91,7 +91,7 @@ Caps restrict existing limits; they do not enlarge smaller declared limits.
 `prepare_box_case_limits` and `prepare_component_case_limits` return executed options and change diagnostics.
 `iter_batch_box` and `iter_batch_components` return `BatchRuns`, which iterates the runs and holds the same `limit_diagnostics`.
 Two equalized cases execute equal settings, so their comparison says nothing about the declared difference.
-Case identifiers compare without letter case, so `A` and `a` are one case. Python compares them exactly.
+Case identifiers compare exactly, so `A` and `a` are two cases.
 Diagnostics name changed cases and distinct resolved cases made equal by the limits.
 The Python boundary emits `CaseLimitsWarning` for those conditions.
 Equalized cases cannot show the effect of declared differences removed by the cap.
@@ -107,18 +107,21 @@ Python returns `[{case: ..., result: {solution_space, metrics, optimization_resu
 It also preserves `termination_reasons` and `has_useful_retained_evidence` from the optimizer.
 These fields distinguish stopping decisions from retained useful evidence.
 These scalar totals remain available when optimizer history was disabled.
-Optional retained iteration metrics preserve pre-trim sampled purity, counts, configured measures, and cumulative recorded time.
+Optional retained iteration metrics hold the series of the Python package: label counts, growth rates, configured measures, interval sizes, change ratios, stage times, and cumulative counts and times.
 Pre-trim sampled purity is not a final-box feasibility certificate.
 
-The final configured measure remains separate from ambient geometric box volume.
-Only geometric volume is normalized by domain volume.
-A zero-volume domain gives an unavailable normalized volume.
+Iteration measures are normalized by the configured measure of the domain, `BoxOptimizationResult::domain_measure`. One measure function in both terms cancels its units.
+Interval sizes are normalized by the domain side lengths.
+A change ratio divides by the previous iteration. The first iteration has a zero predecessor, so its ratio is infinity for a positive value and NaN for a zero value.
+
+The final configured measure remains separate from ambient geometric box volume, which is normalized by domain volume.
+A zero-volume domain gives an unavailable normalized value.
 Fixed coordinates can produce a true zero volume.
-Positive-volume underflow and volume overflow return numerical errors.
-They do not become false zero measurements.
+Positive-volume underflow and volume overflow keep the completed run, and the metric is `None`. They do not become false zero measurements.
 Missing history is `None`, not a fabricated empty scientific trace or numerical zero.
 
-`postprocess_components` preserves final component measurement diagnostics.
+`postprocess_components` adds total and normalized measures, change ratios, padding counts and share, and shape counts per iteration.
+It preserves final component measurement diagnostics.
 It also preserves all termination reasons and the useful-evidence flag.
 These include the original exactness and statistical uncertainty fields.
 An estimated measure remains an estimate.
@@ -197,21 +200,29 @@ Table byte, row, column, worksheet, and cell limits remain separately configurab
 `prepare_box_batch_cases` and `prepare_component_batch_cases` apply case values over caller-supplied fixed options.
 Start from `BoxSsoOptions::default()` or `ComponentSsoOptions::default()`, then set fixed policies before preparation.
 Blank cells preserve these fixed values; numeric zero remains an explicit value.
-Text `none` explicitly clears an optional field.
+`Inf` on an evaluation, pass, proposal, batch, or batch-size cap means no limit, as in Python. `[]` clears another optional field.
 All completed option records are checked before the functions return run-ready cases.
 Configuration errors identify the source case.
 
-Option headers use canonical Rust field names.
-Nested controls use dotted paths, such as `trimming.slack` or `trimming.measure.maximum_evaluations`.
-Policy strings use existing Serde names, such as `Omega2`, `Full`, `Never`, or component ranking `sample-counts`.
+An SSO table has one schema: the CamelCase public option names, compared exactly, such as `RequirementSpacesType`, `MaxEvaluations`, and `NumberSamplesPerIteration`.
+One translation in `batch.rs` maps these columns to the Rust fields, so one table runs in Python and Rust.
+An unknown column is an error. Rust field names are for options built in code.
+Name-value cells set nested controls, such as `{'PassesCriterion','reduced','MaximumPasses',4}` in `TrimmingOperationOptions`.
+`TrimmingOrderOptions` takes `OrderPreference`, and `CandidateSpaceSamplingOptions` takes `MaxIterations`, `MaxFunctionEvaluations`, and `MaximumRefillBatchSize`.
+`SaveIterationData` takes `all` or a cell of names. `all` selects every array except `GeometryChange`, which requests extra comparison work.
+Policy strings use the Serde names, such as `Omega2`, `full`, `never`, or `score-ascending`. Requirement spaces are exactly `Omega0` to `Omega3`.
+A shape-type column selects shape rows, and a false `UseShapeSamples` column removes them.
 Component sample and padding schedules accept scalar counts or row/column count vectors.
 Their last entry repeats under the component workflow's normal schedule rules.
+
+A column that holds a function, such as `MeasureFunction` or `TrimmingOperationFunction`, has no text form in Rust, and so is an error here. `GrowthAdaptationFactorFunction` takes the name `linear`, `volume`, or `volume-conservative`.
+`LoggingLevel` is an error too, because this crate has no logger.
 
 For example, this CSV sets case-specific sample counts and retains a fixed growth rate in the reference case:
 
 ```csv
-ID,ReferenceID,number_samples,growth_rate,trimming.slack
-reference,,100,,0.25
+ID,ReferenceID,NumberSamplesPerIteration,GrowthRate,TrimmingOperationOptions
+reference,,100,,"{'Slack',0.25}"
 comparison,reference,200,0.05,
 ```
 
@@ -221,7 +232,7 @@ Configured executable functions remain caller-owned Rust values; table text does
 
 `write_batch_cases` exports literal configurations through native CSV or XLSX writers.
 Input identifiers must already be trimmed.
-It writes the union of canonical option names in sorted order and uses blanks for absent options.
+It writes the union of column names in sorted order and uses blanks for absent options.
 Its literal formatter checks shared depth, scalar, and byte limits before opening an output destination.
 This export preserves configuration meanings. It does not preserve workbook formatting or formulas.
 

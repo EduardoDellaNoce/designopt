@@ -11,6 +11,50 @@
 
 ## Unreleased
 
+### Agreement with the Python package: bindings and X-Ray
+
+The earlier point and SSO changes now reach the bridge, Python, C++, and Julia.
+
+- **Names.** The bridge and the Python binding use these exact names, and the old names no longer parse. Runge-Kutta: `ForwardEuler`, `HeunMethod`, `MidpointRule`, `3rdOrder`, `4thOrder`, `3/8Rule`, `DormandPrince5Fixed`. Distance: `sqeuclidean`, `cityblock`, `seuclidean`. Gaussian selectors: `length_scale`, `signal`, `noise`, `shape`, without `kernel-scale` and `sigma`. Line search kind: `backtracking_search`. Bridge operation: `sampling`. Genetic assignment: `generations` and `crossover_fraction`.
+- **Population status.** `status` has the Python names, such as `converged` and `evaluations_completed`. `solver_status` keeps the detail, such as `population_spread`. `PopulationStop::status` returns it.
+- **Nonfinite policy.** Each constrained entry point takes `nonfinite_policy`, with `error` by default and `reject` for explicit rejection.
+- **Derivative steps.** The bindings accept `jacobian_step` and `hessian_step`.
+- **Direct sampling.** `initial_designs` is a brute-force option on the scalar and domain routes, and `direct` no longer takes it.
+- **Barrier.** The method is `barrier`, and a callable `barrier_function` selects another barrier. A named inverse-barrier value does not exist, as in the Python package.
+- **SSO results.** Box iterations hold `number_good`, `number_physically_feasible`, and the interval sizes, and box results hold `domain_measure`. A custom box measure receives `None` for an unavailable fraction. An analytical region without a score and a box stays unavailable through a host wrapper.
+- **X-Ray.** The default violation color is red. `read_xray_workbook` reads a blank color cell from its fill. The GUI and the worker run Optimize for stored rows with the stored defaults. A partial workbook `Optimization Options` record keeps the defaults of its source for unset keys. A stored trim with every row valid reports zero passes. The CSV guard also covers leading spaces and line feeds.
+
+### Agreement with the Python package: point solvers and surrogate
+
+These changes are in `designopt-point` and `designopt-surrogate`. The bindings keep compiling, and their full side follows.
+
+- **Active-set stationarity.** Multipliers solve `W' lambda = -(g + H p)`, and acceptance applies the final small correction, as Python. A failed final certificate returns `NumericalError` instead of a further step. The Rust rounding floor and Householder QR stay.
+- **Nonfinite model values.** A raw nonfinite objective or residual is an error at each solver callback boundary by default. `NonlinearConstraints::with_rejection` selects explicit rejection through `NonfiniteModelPolicy`. The family SQP adapter, the compensation rejection residual, and the beam point example select it. The genetic default changes from `PositiveInfinity` to `Error`.
+- **Barrier selection.** `PenaltyMode::Barrier` and `barrier_function` replace `LogBarrier` and `InverseBarrier`. `PenaltyFunction::inverse_barrier` provides the inverse barrier. The bridge and the Python binding accept the method name `barrier`, and no longer accept `log-barrier` and `inverse-barrier`. Feasible start stays.
+- **Barrier start.** The start gate applies only to a gradient inner solver. The default differential evolution can now reach the interior from an infeasible start.
+- **Constrained population methods.** The largest tolerance-adjusted excess ranks infeasible designs. `euclidean-excess`, `sum-excess`, `violation_measure`, `violation_scale`, and `scaled_violation` are removed. Rust has no scalar-merit mode. Tradeoff: a run can use more evaluations than a scalar search, because infeasible objective agreement cannot stop it.
+- **Scalar sampling.** `BruteForceOptions::initial_designs` runs first, inside the same budget. The option moves from `DirectSamplingOptions`.
+- **SQP derivative steps.** `ConstrainedOptions::jacobian_step` and `SequentialOptions::hessian_step` are separate from `gradient_step`. Defaults stay.
+- **Stationarity base.** With no residual rows, the base is the default constraint tolerance, so the relative threshold is `1e-3` instead of `1e-6`. Bound-only SQP can now report convergence where it reported `Stalled`.
+- **CMA-ES.** Convergence is tested before the numerical range.
+- **SQP curvature.** Under the explicit rejection policy, a Hessian difference probe that meets a rejected design keeps the last curvature, initially the identity. The route no longer raises an error, and the merit search and the final check stay independent of this matrix.
+- **Line search.** A parabola is not fitted through a rejected or clipped sample. The search takes the best sample. Golden-section ratio is `2-(1+sqrt(5))/2`. Line-search history retention no longer changes an SQP status.
+- **Network defaults.** The network base is 10 hidden hyperbolic-tangent units, zero L2, L-BFGS, 1000 iterations, and standardized inputs and outputs, in the Python package and the Rust implementation. A comparison on smooth responses favored it. The cascade network keeps its limit of 500 iterations.
+
+### Agreement with the Python package: SSO and regions
+
+These changes are in `designopt-regions` and `designopt-sso`. The bindings keep compiling, and their full side follows.
+
+- **Sampler stops.** An exhausted region sampler stops the run with `work-limit`, charges the attempted work, keeps the last accepted regions, and runs final leanness. The batch cap counts per component. `sample_rejection` returns `RegionError::SamplingLimit` with the counts.
+- **Incomplete searches.** A dropped proposal sets the search incomplete, blocks convergence, and appears in the run status. Iteration leanness still runs. A trimmed or leaner region without an available measure keeps the last accepted regions, and the run continues.
+- **Corner measure.** The exact cell measure selects the Monte Carlo estimate when its cell arithmetic is not representable. Tradeoff, as before: reported measures have no sampling error for small cell counts.
+- **Rounding-level geometry.** A planar program row is scaled by the larger of its largest coefficient and its threshold. A hull projection starts at the first facet vertex, and the allowance uses the range of the hull points. The hull rank cutoff is `max(rows, columns) * eps * largest`. Comparison rounding sends ties to even. Each can change a result only within rounding.
+- **Box measures.** `BoxMeasure` takes `Option<f64>`, and a lean box without rows has `None`. An invalid consolidation batch records its own measure before the trim.
+- **Genetic assignment.** Mutation `1 / variants`, `crossover_fraction` 0.8, two children per pair, field `generations`, and the stall rule of Python. Next-level commonality patterns descend.
+- **Batch tables.** One schema, compared exactly (see "Batch tables and X-Ray workbooks use option names" above). Requirement spaces are exactly `Omega0` to `Omega3`. `Inf` on a cap means no limit, and the text `none` is gone. Case identifiers compare exactly. A function column has no text form in Rust and is an error, as is `LoggingLevel`.
+- **Batch metrics.** Per-iteration series of the Python package, normalized by the configured domain measure. A non-finite summary measure keeps the completed run, and the metric is `None`.
+- **Analytical score.** A region without a score function and a box has NaN scores, which mean unavailable. A score-dependent family operation raises an error, and membership is unaffected.
+
 ### Rust audit remediation: qualification
 
 - `xtask` passes `CARGO_TARGET_DIR` without the Windows prefix `\\?\`.
@@ -84,7 +128,7 @@
 
 - Remove the model-work ledger and all work caps of `designopt-sso`. Budgets of designs are the only caps, and evaluators report row counts as metadata.
 - Component trimming defaults to `Reduced`. Planar and corner proposals rank from masks, and accepted cuts apply once per trim, so detailed redundancy proofs run. Results can change.
-- An unavailable trial drops only its proposal. An exhausted default sampler stops the run with an error. A cut can remove the last viable row, and the run then reports `no-valid-sample`.
+- An unavailable trial drops only its proposal. A cut can remove the last viable row, and the run then reports `no-valid-sample`.
 - Add independent leanness ordering, a custom component geometry comparison, and `optimize_components_from_box`.
 - Multi-fidelity defaults to `TrustLowFidelity`. Compensation selects only starts and verified refinements. Remove the coordinate compensation optimizer and its options.
 - Genetic assignment search defaults to population 10 and tournaments of 2, with elites and a stall stop. Batch streams return limit diagnostics.
@@ -104,7 +148,7 @@
 - Hull fits follow `normalize_variables`: the rank test uses physical or normalized coordinates and the usual numerical rank rule.
   Facets are built in evidence-box coordinates, so construction tolerances are relative to the evidence.
   A hull can now be unavailable for strongly anisotropic physical evidence, and available for small evidence in a large domain.
-- Hull vertices exclude points that are not extreme. Facet references are facet centers. Rows that differ only in the sign of a zero merge.
+- Hull vertices exclude points that are not extreme. Rows that differ only in the sign of a zero merge.
 - `trimming_trial_membership` takes the geometry policy, and the hull helper applies to unsorted and duplicate rows with one fit.
 - Add `Region::has_exact_proposal_masks` and `Region::proposal_membership`: planar and corner trial membership from a mask without a trial region.
 - Remove the classification-row accounting API, `TrimmingTrialWork`, and `GeometryWorkPolicy::maximum_candidates`.

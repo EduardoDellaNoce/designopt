@@ -406,10 +406,10 @@ fn optimize(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             }
         }
     };
-    let measure_callback = |bounds: &DesignBox, fraction: f64| {
+    let measure_callback = |bounds: &DesignBox, fraction: Option<f64>| {
         slot.invoke(
             measure.as_ref().expect("supplied measure callback"),
-            vec![box_value(bounds), Value::Real(fraction)],
+            vec![box_value(bounds), fraction.map_or(Value::None, Value::Real)],
         )
         .and_then(|value| value.as_real())
         .map_err(native_callback)

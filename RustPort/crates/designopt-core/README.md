@@ -275,6 +275,7 @@ External inputs have one row per requested time. Each interval holds its startin
 Returned states use one time point per row, consistent with the native sample-major convention.
 
 Select Euler, Heun, midpoint, third-order Kutta, classical fourth-order, three-eighths, or Dormand-Prince fifth-order.
+Their serialized and host names are `ForwardEuler`, `HeunMethod`, `MidpointRule`, `3rdOrder`, `4thOrder`, `3/8Rule`, and `DormandPrince5Fixed`, as in the Python package.
 The default remains forward Euler. A custom explicit tableau can override the selected built-in method.
 Tableau validation checks dimensions, explicitness, row sums, and first-order consistency.
 It does not prove a claimed higher order. Every method uses fixed steps without adaptive error control.

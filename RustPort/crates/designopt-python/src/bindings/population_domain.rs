@@ -39,18 +39,6 @@ fn feasibility_options(
                         }
                     }
                 }
-                "violation_measure" => {
-                    options.violation_measure = match value.extract::<String>()?.as_str() {
-                        "maximum-excess" => PopulationViolationMeasure::MaximumExcess,
-                        "euclidean-excess" => PopulationViolationMeasure::EuclideanExcess,
-                        "sum-excess" => PopulationViolationMeasure::SumExcess,
-                        _ => {
-                            return Err(PyValueError::new_err(
-                                "violation_measure must be maximum_excess, euclidean_excess, or sum_excess",
-                            ));
-                        }
-                    }
-                }
                 "infeasible_spread" => {
                     options.infeasible_spread = match value.extract::<String>()?.as_str() {
                         "continue-search" => InfeasibleSpreadPolicy::ContinueSearch,
@@ -91,8 +79,6 @@ fn candidate_to_python<'py>(
     item.set_item("physically_feasible", candidate.physically_feasible)?;
     item.set_item("raw_violation", candidate.raw_violation)?;
     item.set_item("violation", candidate.violation)?;
-    item.set_item("violation_scale", candidate.violation_scale)?;
-    item.set_item("scaled_violation", candidate.scaled_violation)?;
     Ok(item)
 }
 
@@ -214,7 +200,6 @@ fn domain_to_python<'py>(
     bounds: &DesignBox,
     integer_variables: &[usize],
     tolerances: Option<&ConstraintTolerances>,
-    violation_measure: PopulationViolationMeasure,
     integer_projection: IntegerProjection,
 ) -> PyResult<()> {
     item.set_item(
@@ -234,14 +219,6 @@ fn domain_to_python<'py>(
                 Ok(data)
             })
             .transpose()?,
-    )?;
-    item.set_item(
-        "violation_measure",
-        match violation_measure {
-            PopulationViolationMeasure::MaximumExcess => "maximum-excess",
-            PopulationViolationMeasure::EuclideanExcess => "euclidean-excess",
-            PopulationViolationMeasure::SumExcess => "sum-excess",
-        },
     )?;
     item.set_item(
         "integer_projection",
@@ -285,7 +262,7 @@ fn result_to_python<'py>(
             .map(|rows| rows.to_owned().into_pyarray(py)),
     )?;
     item.set_item("success", result.success)?;
-    item.set_item("status", result.status.as_str())?;
+    item.set_item("status", result.public_status().as_str())?;
     item.set_item("solver_status", result.solver_status.as_str())?;
     item.set_item(
         "best_feasible",
@@ -333,7 +310,6 @@ fn result_to_python<'py>(
         &result.bounds,
         &result.integer_variables,
         result.constraint_tolerances.as_ref(),
-        result.violation_measure,
         result.integer_projection,
     )?;
     item.set_item(
@@ -382,7 +358,7 @@ fn result_to_python<'py>(
 /// native status, and optional history. Objective spread alone cannot make an
 /// infeasible design successful. Explicit sweep sampling records outside-domain
 /// evidence independently of residual feasibility.
-#[pyfunction(signature = (method, objective, bounds, *, initial=None, initial_mean=None, constraints=None, inequality_tolerances=None, equality_tolerances=None, integer_variables=None, seed=0, options=None, feasibility=None, sampling=None, convergence=None, convergence_options=None, velocity_sampling=None, velocity_sampling_options=None, operators=None, direct=None, progress=None))]
+#[pyfunction(signature = (method, objective, bounds, *, initial=None, initial_mean=None, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, integer_variables=None, seed=0, options=None, feasibility=None, sampling=None, convergence=None, convergence_options=None, velocity_sampling=None, velocity_sampling_options=None, operators=None, direct=None, progress=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Physical domain, model callbacks, variation, and diagnostics are independent public controls."
@@ -395,6 +371,7 @@ fn optimize_population_domain<'py>(
     initial: Option<RealArray2>,
     initial_mean: Option<RealArray1>,
     constraints: Option<Bound<'py, PyAny>>,
+    nonfinite_policy: &str,
     inequality_tolerances: Option<RealArray1>,
     equality_tolerances: Option<RealArray1>,
     #[pyo3(from_py_with = super::scalars::checked_extract)] integer_variables: Option<Vec<usize>>,
@@ -480,13 +457,6 @@ fn optimize_population_domain<'py>(
     if let Some(dictionary) = direct {
         for (key, value) in dictionary {
             match key.extract::<String>()?.as_str() {
-                "initial_designs" => {
-                    extension.initial_designs = if value.is_none() {
-                        None
-                    } else {
-                        Some(value.extract::<RealArray2>()?.0)
-                    }
-                }
                 "outside_points" => {
                     extension.outside_points = match value.extract::<String>()?.as_str() {
                         "reject" => SamplingOutsidePolicy::Reject,
@@ -565,14 +535,15 @@ fn optimize_population_domain<'py>(
     };
     let integer_variables = integer_variables.unwrap_or_default();
     let mut nonlinear = if constraints.is_some() {
-        Some(
+        Some(super::constrained::apply_nonfinite_policy(
             NonlinearConstraints::with_optional_tolerances(
                 &mut residuals,
                 inequality_tolerances.map(|array| array.0),
                 equality_tolerances.map(|array| array.0),
             )
             .map_err(native_error)?,
-        )
+            nonfinite_policy,
+        )?)
     } else {
         None
     };
@@ -865,8 +836,6 @@ fn pareto_candidate_to_python<'py>(
     item.set_item("physically_feasible", candidate.physically_feasible)?;
     item.set_item("raw_violation", candidate.raw_violation)?;
     item.set_item("violation", candidate.violation)?;
-    item.set_item("violation_scale", candidate.violation_scale)?;
-    item.set_item("scaled_violation", candidate.scaled_violation)?;
     Ok(item)
 }
 
@@ -925,7 +894,7 @@ fn pareto_iteration_to_python<'py>(
 /// verification rejections/completeness, separate counts, domain policies, and
 /// optional history. Final-budget denial retains observed archive rows with unavailable qualification.
 /// Archive stall does not certify front completeness or global optimality.
-#[pyfunction(signature = (objective, bounds, *, initial=None, constraints=None, inequality_tolerances=None, equality_tolerances=None, integer_variables=None, seed=0, options=None, feasibility=None, violation_ties=None, sampling=None, progress=None))]
+#[pyfunction(signature = (objective, bounds, *, initial=None, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, integer_variables=None, seed=0, options=None, feasibility=None, violation_ties=None, sampling=None, progress=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Pareto ranking and physical-domain controls require independent inputs."
@@ -936,6 +905,7 @@ fn pareto_search_domain<'py>(
     bounds: &PyDesignBox,
     initial: Option<RealArray2>,
     constraints: Option<Bound<'py, PyAny>>,
+    nonfinite_policy: &str,
     inequality_tolerances: Option<RealArray1>,
     equality_tolerances: Option<RealArray1>,
     #[pyo3(from_py_with = super::scalars::checked_extract)] integer_variables: Option<Vec<usize>>,
@@ -1029,14 +999,15 @@ fn pareto_search_domain<'py>(
     };
     let integer_variables = integer_variables.unwrap_or_default();
     let mut nonlinear = if constraints.is_some() {
-        Some(
+        Some(super::constrained::apply_nonfinite_policy(
             NonlinearConstraints::with_optional_tolerances(
                 &mut residuals,
                 inequality_tolerances.map(|array| array.0),
                 equality_tolerances.map(|array| array.0),
             )
             .map_err(native_error)?,
-        )
+            nonfinite_policy,
+        )?)
     } else {
         None
     };
@@ -1134,7 +1105,7 @@ fn pareto_search_domain<'py>(
             .map(|rows| rows.to_owned().into_pyarray(py)),
     )?;
     item.set_item("success", result.success)?;
-    item.set_item("status", result.status.as_str())?;
+    item.set_item("status", result.public_status().as_str())?;
     item.set_item("solver_status", result.solver_status.as_str())?;
     item.set_item("objective_count", result.objective_count)?;
     item.set_item("counts", counts_to_python(py, &result.counts)?)?;
@@ -1162,7 +1133,6 @@ fn pareto_search_domain<'py>(
         &result.bounds,
         &result.integer_variables,
         result.constraint_tolerances.as_ref(),
-        result.violation_measure,
         result.integer_projection,
     )?;
     let ties = PyDict::new(py);

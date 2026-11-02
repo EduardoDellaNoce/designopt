@@ -54,6 +54,23 @@ pub enum RegionError {
         /// Description of the failed operation.
         message: String,
     },
+    /// Rejection sampling used its proposal or batch limit before it filled the sample.
+    /// The counts hold the work that was done. This does not prove that the region is empty.
+    #[error(
+        "rejection sampling stopped at {limit:?} after {batches} batches and {attempted_count} proposals; accepted {accepted} of {requested} rows"
+    )]
+    SamplingLimit {
+        /// `ProposalLimit` or `BatchLimit`.
+        limit: crate::RegionSamplingTermination,
+        /// Membership rows evaluated before the stop.
+        attempted_count: usize,
+        /// Proposal batches completed before the stop.
+        batches: usize,
+        /// Rows accepted before the stop. These rows are not returned.
+        accepted: usize,
+        /// Requested row count.
+        requested: usize,
+    },
 }
 
 impl From<DesignOptError> for RegionError {

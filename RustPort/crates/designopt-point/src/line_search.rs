@@ -15,6 +15,13 @@ use ndarray::{Array1, ArrayView1};
 use crate::evaluation::{CountedObjective, CountedScalar};
 use crate::{LineSearchIteration, Objective};
 
+/// Largest magnitude of a valid finite merit in a constrained method.
+///
+/// A merit view clips larger magnitudes to this value and stores a rejected design above it.
+/// A sample at or above this magnitude is therefore a placeholder, not a measured value.
+/// A placeholder has no curvature, so a golden-section search does not fit a parabola through it.
+pub(crate) const FINITE_MERIT_LIMIT: f64 = 1e100;
+
 /// Select a finite line multiplier with a mutable scalar callback and borrowed line data.
 ///
 /// Inputs are the scalar objective, finite start and direction vectors, and maximum step.
@@ -240,6 +247,9 @@ pub struct ScalarLineSearchResult {
     pub budget_exhausted: bool,
     /// Actual search objective calls, excluding a reused start and later solver endpoint verification.
     pub n_evaluations: usize,
+    /// Multiplier of the last evaluated line sample, or zero when only the start exists.
+    /// This value does not depend on history retention, so a stop decision can read it.
+    pub last_trial_step: f64,
     /// Optional ordered phase and interval records.
     pub history: Vec<LineSearchIteration>,
 }
@@ -262,6 +272,8 @@ impl From<ScalarLineSearchResult> for crate::LineSearchResult {
 /// validated options, and an optional finite known starting scalar.
 /// Return the evaluated selected step, acceptance flag, actual callback count, and optional trace.
 /// Golden section assumes local unimodality. Acceptance requires a strict decrease at the returned step.
+/// The final parabola needs three measured samples. Beside a sample of magnitude at least `1e100`, which
+/// a constrained merit uses for a rejected or clipped design, the search takes the best sample instead.
 pub fn golden_section_search(
     objective: &mut dyn Objective,
     starting_point: ArrayView1<'_, f64>,
@@ -420,6 +432,7 @@ pub(crate) fn custom_search_counted(
         converged: false,
         budget_exhausted: exhausted,
         n_evaluations: calls.counts.objective - initial_count,
+        last_trial_step: 0.0,
         history: Vec::new(),
     };
     if exhausted {
@@ -477,6 +490,7 @@ pub(crate) fn custom_search_counted(
 struct SearchTrace {
     best_step: f64,
     best_value: f64,
+    last_step: f64,
     n_evaluations: usize,
     history: Vec<LineSearchIteration>,
     retain: bool,
@@ -488,6 +502,7 @@ impl SearchTrace {
         let mut trace = Self {
             best_step: 0.0,
             best_value: value,
+            last_step: 0.0,
             n_evaluations: 0,
             history: Vec::new(),
             retain,
@@ -538,6 +553,7 @@ impl SearchTrace {
             return Ok(None);
         };
         self.n_evaluations += 1;
+        self.last_step = step;
         if value < self.best_value {
             self.best_value = value;
             self.best_step = step;
@@ -565,6 +581,7 @@ impl SearchTrace {
             converged,
             budget_exhausted,
             n_evaluations: self.n_evaluations,
+            last_trial_step: self.last_step,
             history: self.history,
         }
     }
@@ -639,7 +656,7 @@ fn golden_section_counted(
     if zero_length {
         return Ok(trace.finish(domain, Some((0.0, Some(value))), false, false));
     }
-    let ratio = (3.0 - 5.0_f64.sqrt()) / 2.0;
+    let ratio = 2.0 - (1.0 + 5.0_f64.sqrt()) / 2.0;
     let mut left = 0.0;
     let mut right = if options.initial_step <= maximum {
         options.initial_step
@@ -808,10 +825,16 @@ fn golden_section_counted(
 }
 
 /// Fit a scaled three-point parabola, falling back to the best sampled scalar for unresolved curvature.
+///
+/// A rejected or clipped sample holds a placeholder at or above `FINITE_MERIT_LIMIT`.
+/// A placeholder has no curvature, so the search then takes the best sample without a fit.
 fn quadratic_vertex(steps: [f64; 3], values: [f64; 3]) -> f64 {
     let best = (0..3)
         .min_by(|&a, &b| values[a].total_cmp(&values[b]))
         .expect("three samples");
+    if values.iter().any(|value| value.abs() >= FINITE_MERIT_LIMIT) {
+        return steps[best];
+    }
     let origin = steps[1];
     let width = (steps[0] - origin).abs().max((steps[2] - origin).abs());
     if width == 0.0 || !width.is_finite() {

@@ -295,15 +295,17 @@ The algorithm follows these steps:
 3. Diagonalize the tangent quadratic model. Independently check that positive curvature is resolved despite cancellation.
 4. Move toward its finite minimum, or follow an independently certified flat descending component.
 5. Stop at the first inactive blocking inequality. Add an independent blocker to the working set.
-6. At a small tangent step, solve for working-set constraint multipliers and check stationarity.
-7. Release an inequality with a negative multiplier, or check original-model optimality evidence.
+6. At each iterate, solve `W' lambda = -(g + H p)` for working-set multipliers, where `p` is the tangent step.
+   These multipliers belong to the corrected point `x + p`.
+7. At a small tangent step, release an inequality with a negative multiplier.
+   Otherwise apply the final small correction and check original-model optimality evidence at `x + p`.
 
 Dependent equalities are allowed: the solver keeps an independent subset. Rank-deficient quadratic curvature is allowed.
 A flat objective direction can leave several optimal solutions.
 A flat descending direction can establish unboundedness when no inequality blocks it.
 An unreliable rank calculation, inconsistent blocker, or failed certificate returns a numerical failure.
-Small step magnitude only requests a KKT check. It does not discard a represented nonstationary displacement.
-If that check fails and adding the direction changes the point, the solver attempts the finite step.
+Small step magnitude only requests a KKT check. A failed check returns `NumericalError`, as in Python.
+This status reports the failed certificate, and the result retains the corrected point and its evidence.
 
 If a trial rounds back to the accepted point, the solver checks complete original-model KKT evidence before stopping.
 The check requires primal feasibility, a finite objective, stationarity, multiplier signs, complementarity, and the dual gap when available.

@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Add `PopulationStop::status` and `FeasiblePopulationStop::status`: the public `OptimizationStatus` with the names of the Python package. `as_str` keeps the detail.
+- Change the active-set QP multipliers to `W' lambda = -(g + H p)`, and apply the final small correction `x + p` at acceptance.
+  A failed final certificate now returns `NumericalError` instead of a further step. The rounding floor and Householder QR stay.
+- Make a raw nonfinite objective or residual an error by default in SLP, SQP, MMA, penalty, barrier, augmented Lagrangian,
+  feasible start, pattern search, Nelder-Mead, and population residuals. Add `NonfiniteModelPolicy` and
+  `NonlinearConstraints::with_rejection` for explicit rejection. Change the genetic default to `InvalidObjectivePolicy::Error`.
+- Replace `PenaltyMode::LogBarrier` and `InverseBarrier` with `PenaltyMode::Barrier` and `barrier_function`.
+  `PenaltyFunction::inverse_barrier` provides the inverse barrier. `supports_control` uses the method name `barrier`.
+- Apply the barrier start gate only to a gradient inner solver. Differential evolution can reach the interior from outside it.
+- Remove `PopulationViolationMeasure` and the fields `violation_measure`, `violation_scale`, and `scaled_violation`.
+  The largest tolerance-adjusted excess ranks infeasible designs.
+- Add `BruteForceOptions::initial_designs`, and move it from `DirectSamplingOptions`. Supplied rows run first inside the same budget.
+- Add `ConstrainedOptions::jacobian_step` and `SequentialOptions::hessian_step`. Defaults stay.
+  `gradient_step` now controls only objective differences.
+- Use the default constraint tolerance as the stationarity base with no residual rows, so the relative threshold is `1e-3`.
+- Test CMA-ES convergence before the numerical range.
+- Take the best sample of a golden-section bracket beside a rejected or clipped sample. A placeholder has no curvature.
+- Read the last SQP line-search trial directly, so `line_search_options.retain_history` cannot change a status.
+- Use the golden ratio expression `2-(1+sqrt(5))/2`. This changes results only at rounding level.
+
 - Fix active-set QP false stalls. The working-set stationarity test now allows a rounding floor of `8*n*eps` times the
   largest coordinate scale, and multipliers use Householder QR instead of the `nalgebra` singular-value decomposition.
   Before, a coordinate with a tiny scale stopped the solver with `no_representable_progress` or `max_iterations`,

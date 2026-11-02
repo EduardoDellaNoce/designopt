@@ -28,20 +28,18 @@ pub(super) fn metric(value: Option<&Value>) -> BridgeResult<DistanceMetric> {
     }
     Ok(match name {
         "euclidean" => DistanceMetric::Euclidean,
-        "squared-euclidean" => DistanceMetric::SquaredEuclidean,
-        "manhattan" => DistanceMetric::Manhattan,
+        "sqeuclidean" => DistanceMetric::SquaredEuclidean,
+        "cityblock" => DistanceMetric::Manhattan,
         "chebyshev" => DistanceMetric::Chebyshev,
         "cosine" => DistanceMetric::Cosine,
         "correlation" => DistanceMetric::Correlation,
         "minkowski" => DistanceMetric::Minkowski {
             power: power.ok_or_else(|| BridgeError::invalid("minkowski requires power"))?,
         },
-        "standardized-euclidean" => DistanceMetric::StandardizedEuclidean {
+        "seuclidean" => DistanceMetric::StandardizedEuclidean {
             variance: a1(get("variance")
                 .filter(|v| !matches!(v, Value::None))
-                .ok_or_else(|| {
-                    BridgeError::invalid("standardized_euclidean requires variance")
-                })?)?,
+                .ok_or_else(|| BridgeError::invalid("seuclidean requires variance"))?)?,
         },
         "mahalanobis" => DistanceMetric::Mahalanobis {
             inverse_covariance: a2(get("inverse_covariance")
@@ -56,18 +54,17 @@ pub(super) fn metric(value: Option<&Value>) -> BridgeResult<DistanceMetric> {
 pub(super) fn metric_value(metric: &DistanceMetric) -> Value {
     let (name, mut fields) = match metric {
         DistanceMetric::Euclidean => ("euclidean", vec![]),
-        DistanceMetric::SquaredEuclidean => ("squared-euclidean", vec![]),
-        DistanceMetric::Manhattan => ("manhattan", vec![]),
+        DistanceMetric::SquaredEuclidean => ("sqeuclidean", vec![]),
+        DistanceMetric::Manhattan => ("cityblock", vec![]),
         DistanceMetric::Chebyshev => ("chebyshev", vec![]),
         DistanceMetric::Cosine => ("cosine", vec![]),
         DistanceMetric::Correlation => ("correlation", vec![]),
         DistanceMetric::Minkowski { power } => {
             ("minkowski", vec![("power".into(), Value::Real(*power))])
         }
-        DistanceMetric::StandardizedEuclidean { variance } => (
-            "standardized-euclidean",
-            vec![("variance".into(), real(variance))],
-        ),
+        DistanceMetric::StandardizedEuclidean { variance } => {
+            ("seuclidean", vec![("variance".into(), real(variance))])
+        }
         DistanceMetric::Mahalanobis { inverse_covariance } => (
             "mahalanobis",
             vec![("inverse_covariance".into(), real(inverse_covariance))],
@@ -81,9 +78,9 @@ pub(super) fn metric_value(metric: &DistanceMetric) -> Value {
 pub(super) fn statistical(name: &str) -> BridgeResult<StatisticalDistance> {
     match name {
         "mahalanobis" => Ok(StatisticalDistance::Mahalanobis),
-        "standardized-euclidean" => Ok(StatisticalDistance::StandardizedEuclidean),
+        "seuclidean" => Ok(StatisticalDistance::StandardizedEuclidean),
         _ => Err(BridgeError::invalid(
-            "pooled metric must be mahalanobis or standardized_euclidean",
+            "pooled metric must be mahalanobis or seuclidean",
         )),
     }
 }

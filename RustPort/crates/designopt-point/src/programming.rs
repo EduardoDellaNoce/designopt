@@ -672,7 +672,10 @@ pub fn solve_linear_program(
 /// Unresolved curvature returns numerical failure, rather than a false unbounded certificate.
 /// Unboundedness also requires an exactly feasible returned origin, independently from finite-point tolerances.
 /// Move to the reduced minimum or the first inactive blocking inequality.
-/// A small tangent step triggers KKT checks. Failed checks still permit any representable finite step.
+/// Working-set multipliers solve `W' lambda = -(g + H p)`, where `p` is the tangent step, so they belong to
+/// the corrected point `x + p`.
+/// A small tangent step requests the KKT checks. Acceptance applies this final small correction.
+/// A failed check of the corrected point returns `NumericalError`, with the failed certificate as its evidence.
 /// A trial that cannot change the represented point receives the same complete KKT qualification before a no-progress stop.
 /// A proposed recession ray cannot use this fallback to claim optimality.
 /// The full tangent step must also leave the point unchanged, and no material multiplier may require release.
@@ -832,8 +835,9 @@ pub fn solve_quadratic_program(
                 break;
             }
         };
+        // Multipliers belong to the corrected point `x + p`, where the step has removed the tangent gradient.
+        let multipliers = solve_multipliers(&w, &(&gradient + &h * &direction));
         // Smallness requests a KKT check. It cannot discard a represented nonstationary step.
-        let multipliers = solve_multipliers(&w, &gradient);
         let direction_small = multipliers.as_ref().is_some_and(|multipliers| {
             quadratic_stationary(
                 &h,
@@ -846,10 +850,10 @@ pub fn solve_quadratic_program(
                 options.optimality_tolerance,
             )
         });
-        let mut take_step = !direction_small;
+        let take_step = !direction_small;
         let mut step_size = 0.0;
         if direction_small {
-            let Some(multipliers) = multipliers else {
+            let Some(multipliers) = multipliers.as_ref() else {
                 result.status = OptimizationStatus::NumericalError;
                 result.message = "Working-set multipliers could not be resolved.".into();
                 break;
@@ -859,13 +863,26 @@ pub fn solve_quadratic_program(
                 &c,
                 &x,
                 &w,
-                &multipliers,
+                multipliers,
                 equality_rows.len(),
                 options.optimality_tolerance,
             );
             if let Some(k) = release {
                 active.remove(k);
             } else {
+                // Accept the stationary point with its final small correction.
+                let corrected = &x + &direction;
+                if corrected.iter().any(|v| !v.is_finite())
+                    || primal_residual(&array(&corrected), &program.constraints, &program.bounds)
+                        > 10.0 * options.feasibility_tolerance
+                {
+                    result.status = OptimizationStatus::NumericalError;
+                    result.message =
+                        "The final correction violates finite-state or primal-feasibility requirements."
+                            .into();
+                    break;
+                }
+                x = corrected;
                 let mut lambda = DVector::zeros(model.a.nrows());
                 let mut nu = DVector::zeros(model.e.nrows());
                 for (k, &i) in equality_rows.iter().enumerate() {
@@ -889,34 +906,18 @@ pub fn solve_quadratic_program(
                 );
                 result.feasible =
                     Some(result.evidence.primal_residual <= options.feasibility_tolerance);
-                if qualified_optimum(&result, options.optimality_tolerance)
-                    && (!ray || result.evidence.dual_lower_bound.is_some())
-                {
+                result.n_iterations = iteration;
+                if qualified_optimum(&result, options.optimality_tolerance) {
                     result.status = OptimizationStatus::Optimal;
-                    result.n_iterations = iteration;
                     result.message = "Convex-model feasibility, stationarity, multiplier signs, and complementary slackness passed; available dual-gap evidence also passed.".into();
-                    retain_program_iteration(
-                        &mut result,
-                        options.retain_history,
-                        3,
-                        &active,
-                        &[],
-                        0.0,
-                    );
-                    break;
-                }
-                if !ray
-                    && x.iter()
-                        .zip(direction.iter())
-                        .all(|(&value, &change)| value + change == value)
-                {
-                    result.status = OptimizationStatus::NoRepresentableProgress;
+                } else {
+                    result.status = OptimizationStatus::NumericalError;
                     result.message =
-                        "The nonstationary tangent step cannot change the represented point."
+                        "The stationary working-set point failed its final optimality certificate."
                             .into();
-                    break;
                 }
-                take_step = true;
+                retain_program_iteration(&mut result, options.retain_history, 3, &active, &[], 0.0);
+                break;
             }
         }
         if take_step {
@@ -976,7 +977,7 @@ pub fn solve_quadratic_program(
                 // A strict coordinate-scale gate can fail on multiplier-solve roundoff even with no tangent freedom.
                 // Qualify this accepted endpoint with the same independent original-model tests used for small steps.
                 // Do not widen the coordinate gate or discard a representable nonstationary displacement.
-                if let Some(values) = solve_multipliers(&w, &gradient) {
+                if let Some(values) = multipliers.as_ref() {
                     let mut lambda = DVector::zeros(model.a.nrows());
                     let mut nu = DVector::zeros(model.e.nrows());
                     for (k, &i) in equality_rows.iter().enumerate() {
@@ -1011,7 +1012,7 @@ pub fn solve_quadratic_program(
                             &c,
                             &x,
                             &w,
-                            &values,
+                            values,
                             equality_rows.len(),
                             options.optimality_tolerance,
                         )
@@ -1063,7 +1064,11 @@ pub fn solve_quadratic_program(
     if result.status != OptimizationStatus::Optimal {
         let gradient = &h * &x + &c;
         let w = working_matrix(&model, &equality_rows, &active);
-        if let Some(values) = solve_multipliers(&w, &gradient) {
+        let z = null_space(&w, options.rank_tolerance);
+        // An unresolved tangent solve leaves no correction, so the multipliers use the plain gradient.
+        let corrected = tangent_direction(&h, &gradient, &z)
+            .map_or_else(|| gradient.clone(), |(p, _)| &gradient + &h * p);
+        if let Some(values) = solve_multipliers(&w, &corrected) {
             let mut lambda = DVector::zeros(model.a.nrows());
             let mut nu = DVector::zeros(model.e.nrows());
             for (k, &i) in equality_rows.iter().enumerate() {
@@ -2615,6 +2620,8 @@ fn tangent_direction(
 
 /// Solve `Wᵀ multipliers = -gradient` in the least-squares sense by Householder QR.
 ///
+/// The caller supplies the gradient at the corrected point, `g + H p`, so the multipliers
+/// describe the point that a final small correction reaches.
 /// The working set has independent rows by construction, so `Wᵀ` has full column rank.
 /// QR is backward stable on nearly dependent rows, and multiplier signs decide row releases.
 /// Return None when a pivot is exactly zero or a multiplier is not finite.

@@ -86,7 +86,7 @@ class NativeResidualAndModelBehavior(unittest.TestCase):
 
         result = nelder_mead(
             objective, [0.5], PointBounds([0.0], [1.0]), constraints=constraints,
-            inequality_tolerances=[0.0], options={"max_iterations": 0, "max_evaluations": 4},
+            nonfinite_policy="reject", inequality_tolerances=[0.0], options={"max_iterations": 0, "max_evaluations": 4},
         )
         self.assertEqual(order, ["objective", "objective", "constraints", "constraints"])
         self.assertEqual(result["counts"]["objective"], 2)
@@ -98,7 +98,7 @@ class NativeResidualAndModelBehavior(unittest.TestCase):
         np.testing.assert_array_equal(final.inequality, [-np.inf])
         rejected = nelder_mead(
             lambda point: 0.0, [1.0], PointBounds([1.0], [1.0]),
-            constraints=lambda point: ConstraintResiduals([np.inf]), inequality_tolerances=[0.0],
+            constraints=lambda point: ConstraintResiduals([np.inf]), nonfinite_policy="reject", inequality_tolerances=[0.0],
         )
         self.assertEqual(rejected["solver_status"], "infeasible")
         self.assertEqual(rejected["status"], "infeasible")

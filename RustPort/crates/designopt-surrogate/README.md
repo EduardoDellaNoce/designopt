@@ -63,6 +63,9 @@ Changing public options affects the next fit. It does not change an existing fit
 - `SupportVectorSurrogate` solves epsilon-insensitive regression by bounded dual pair updates.
   Its stopping tolerance bounds remaining pairwise improvement and differs from LIBSVM's optimality tolerance.
 - `NeuralNetworkSurrogate` uses native limited-memory BFGS with analytic chain-rule gradients.
+  The default base has 10 hidden hyperbolic-tangent units, zero L2, 1000 iterations, and standardized inputs and outputs, so L2 acts in standardized output units.
+  An untuned comparison on four smooth responses favored this base in 10 of 12 cases, often by a factor of 3 to 10 in holdout error against ReLU units on raw outputs. Automatic factory search still draws its own activation and sizes.
+  `NeuralNetworkOptions::cascade_forward` keeps its own limit of 500 iterations.
   Feed-forward and cascade-forward connections remain distinct choices.
   `cascade_forward` defaults omitted L2 regularization to zero. Explicit values remain authoritative.
 

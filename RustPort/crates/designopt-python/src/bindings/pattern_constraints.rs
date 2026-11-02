@@ -131,7 +131,7 @@ fn result_to_python<'py>(
 /// Returned residuals describe retained observations; no fresh final pair is implied.
 /// Objective admission precedes residual admission. A later denial keeps charged objective rows.
 /// Missing initial residual evidence returns feasible=None. solver_status preserves the loop stop.
-#[pyfunction(name = "pattern_search_with_constraints", signature = (objective, initial_point, bounds, constraints, *, inequality_tolerances=None, equality_tolerances=None, options=None, progress=None))]
+#[pyfunction(name = "pattern_search_with_constraints", signature = (objective, initial_point, bounds, constraints, *, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, options=None, progress=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Physical residuals, domain, search controls, and progress are separate inputs."
@@ -142,6 +142,7 @@ fn py_pattern_search_with_constraints<'py>(
     initial_point: RealArray1,
     bounds: &PyDesignBox,
     constraints: Bound<'py, PyAny>,
+    nonfinite_policy: &str,
     inequality_tolerances: Option<RealArray1>,
     equality_tolerances: Option<RealArray1>,
     options: Option<&Bound<'py, PyDict>>,
@@ -193,12 +194,15 @@ fn py_pattern_search_with_constraints<'py>(
             Err(error) => callback_failure(&errors, error),
         }
     };
-    let mut nonlinear = NonlinearConstraints::with_optional_tolerances(
-        &mut residuals,
-        inequality_tolerances.map(|array| array.0),
-        equality_tolerances.map(|array| array.0),
-    )
-    .map_err(native_error)?;
+    let mut nonlinear = super::constrained::apply_nonfinite_policy(
+        NonlinearConstraints::with_optional_tolerances(
+            &mut residuals,
+            inequality_tolerances.map(|array| array.0),
+            equality_tolerances.map(|array| array.0),
+        )
+        .map_err(native_error)?,
+        nonfinite_policy,
+    )?;
     let mut observer = |record: &ConstrainedPatternSearchIteration| {
         let result = iteration_to_python(py, record)
             .and_then(|record| {

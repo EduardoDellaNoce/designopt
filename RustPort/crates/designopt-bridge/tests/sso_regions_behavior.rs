@@ -513,7 +513,10 @@ fn native_default_records_use_hyphenated_names_and_reenter_as_options() {
         assert!(!values.is_empty());
         for (key, text) in &values {
             assert!(!text.contains('_'), "{name}.{key} = {text}");
-            assert_eq!(text, &text.to_lowercase(), "{name}.{key} = {text}");
+            // Requirement spaces are the one exact capitalized name, `Omega0` to `Omega3`.
+            if key != "requirement_space" {
+                assert_eq!(text, &text.to_lowercase(), "{name}.{key} = {text}");
+            }
         }
     }
     let component = registry

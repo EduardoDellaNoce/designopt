@@ -111,6 +111,13 @@ pub(super) fn brute_options(
                 "objective_threshold" => {
                     options.objective_threshold = super::scalars::checked_extract(&value)?
                 }
+                "initial_designs" => {
+                    options.initial_designs = if value.is_none() {
+                        None
+                    } else {
+                        Some(value.extract::<RealArray2>()?.0)
+                    }
+                }
                 "history" | "sampling" | "invalid_objective" | "retain_populations"
                 | "evaluation_budget" => shared_option(py, &name, &value, &mut shared)?,
                 _ => {
@@ -455,7 +462,7 @@ fn py_pareto_search<'py>(
         result.pareto_objectives.into_pyarray(py),
     )?;
     item.set_item("objective_count", result.objective_count)?;
-    item.set_item("status", result.status.as_str())?;
+    item.set_item("status", result.status.status().as_str())?;
     item.set_item("solver_status", result.solver_status.as_str())?;
     item.set_item("success", result.success)?;
     item.set_item("qualification_available", result.qualification_available)?;

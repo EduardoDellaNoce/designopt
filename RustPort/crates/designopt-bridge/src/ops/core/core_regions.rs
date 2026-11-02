@@ -27,7 +27,7 @@ fn source(value: &Value) -> BridgeResult<DistanceMetricSource> {
                 .ok_or_else(|| BridgeError::invalid("pooled metric requires metric"))?
                 .as_text()?;
             parameters.retain(|(key, _)| {
-                !((key == "variance" && metric != "standardized-euclidean")
+                !((key == "variance" && metric != "seuclidean")
                     || (key == "inverse_covariance" && metric != "mahalanobis"))
             });
             if parameters.len() != 1 || parameters[0].0 != "metric" {
@@ -36,13 +36,11 @@ fn source(value: &Value) -> BridgeResult<DistanceMetricSource> {
                 ));
             }
             Ok(DistanceMetricSource::Pooled(match metric {
-                "standardized-euclidean" => {
-                    designopt_core::StatisticalDistance::StandardizedEuclidean
-                }
+                "seuclidean" => designopt_core::StatisticalDistance::StandardizedEuclidean,
                 "mahalanobis" => designopt_core::StatisticalDistance::Mahalanobis,
                 _ => {
                     return Err(BridgeError::invalid(
-                        "pooled metric must be standardized_euclidean or mahalanobis",
+                        "pooled metric must be seuclidean or mahalanobis",
                     ));
                 }
             }))
@@ -72,27 +70,20 @@ fn boundary_schema(value: &Value) -> BridgeResult<()> {
     let metric = value.field("metric")?.map(Value::as_text).transpose()?;
     match source {
         "supplied" => match metric.unwrap_or("euclidean") {
-            "euclidean"
-            | "squared-euclidean"
-            | "manhattan"
-            | "chebyshev"
-            | "cosine"
-            | "correlation"
-            | "minkowski"
-            | "standardized-euclidean"
-            | "mahalanobis" => Ok(()),
+            "euclidean" | "sqeuclidean" | "cityblock" | "chebyshev" | "cosine" | "correlation"
+            | "minkowski" | "seuclidean" | "mahalanobis" => Ok(()),
             _ => Err(BridgeError::invalid("unsupported native distance metric")),
         },
         "pooled" => {
             let metric =
                 metric.ok_or_else(|| BridgeError::invalid("pooled metric requires metric"))?;
-            if !matches!(metric, "standardized-euclidean" | "mahalanobis") {
+            if !matches!(metric, "seuclidean" | "mahalanobis") {
                 return Err(BridgeError::invalid(
-                    "pooled metric must be standardized_euclidean or mahalanobis",
+                    "pooled metric must be seuclidean or mahalanobis",
                 ));
             }
             if value.field("power")?.is_some()
-                || (metric == "standardized-euclidean" && value.field("variance")?.is_some())
+                || (metric == "seuclidean" && value.field("variance")?.is_some())
                 || (metric == "mahalanobis" && value.field("inverse_covariance")?.is_some())
             {
                 return Err(BridgeError::invalid(

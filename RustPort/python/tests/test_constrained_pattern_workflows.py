@@ -47,7 +47,7 @@ class NativeConstrainedPatternBehavior(unittest.TestCase):
             lambda point: float("inf") if point[0] < 0.2 else float((point[0] - 0.25) ** 2),
             [0.0], DesignBox([0.0], [1.0]),
             lambda point: ConstraintResiduals([point[0] - 0.5, -np.inf]),
-            inequality_tolerances=[0.0, 0.0],
+            nonfinite_policy="reject", inequality_tolerances=[0.0, 0.0],
             options={"search": {"initial_mesh_size": 0.25, "max_iterations": 100}})
         self.assertTrue(result["feasible"])
         self.assertGreater(result["rejected_evaluations"], 0)

@@ -92,22 +92,28 @@ impl RungeKuttaTableau {
 
 /// Built-in explicit integration methods. Orders apply to sufficiently smooth, resolved differential equations.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum RungeKuttaMethod {
     /// First-order forward Euler. This matches the original integration default.
     #[default]
+    #[serde(rename = "ForwardEuler")]
     ForwardEuler,
     /// Second-order explicit trapezoidal method.
+    #[serde(rename = "HeunMethod")]
     Heun,
     /// Second-order explicit midpoint method.
+    #[serde(rename = "MidpointRule")]
     Midpoint,
     /// Third-order Kutta method.
+    #[serde(rename = "3rdOrder")]
     ThirdOrder,
     /// Classical fourth-order method.
+    #[serde(rename = "4thOrder")]
     FourthOrder,
     /// Fourth-order three-eighths method.
+    #[serde(rename = "3/8Rule")]
     ThreeEighths,
     /// Fixed-step fifth-order Dormand-Prince. No adaptive error control is applied.
+    #[serde(rename = "DormandPrince5Fixed")]
     DormandPrince5,
 }
 

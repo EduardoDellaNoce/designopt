@@ -11,8 +11,8 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 
 /// Combine performance satisfaction and physical feasibility into acceptable/useful labels.
+/// The names are exact: `Omega0`, `Omega1`, `Omega2`, and `Omega3`, as in the Python package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
 pub enum RequirementSpace {
     /// Accept good performance. Every design is useful.
     Omega0,
@@ -80,24 +80,24 @@ pub enum GrowthAdaptation {
 }
 
 impl RequirementSpace {
-    /// Return the exact lowercase workflow name without changing archive serialization.
+    /// Return the exact workflow name without changing archive serialization.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Omega0 => "omega0",
-            Self::Omega1 => "omega1",
-            Self::Omega2 => "omega2",
-            Self::Omega3 => "omega3",
+            Self::Omega0 => "Omega0",
+            Self::Omega1 => "Omega1",
+            Self::Omega2 => "Omega2",
+            Self::Omega3 => "Omega3",
         }
     }
 
     /// Parse an exact workflow name, or return None for an unsupported name.
-    /// Accept `omega0`, `omega1`, `omega2`, `omega3`. Do not fold case or add aliases.
+    /// Accept `Omega0`, `Omega1`, `Omega2`, `Omega3`. Do not fold case or add aliases.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
-            "omega0" => Some(Self::Omega0),
-            "omega1" => Some(Self::Omega1),
-            "omega2" => Some(Self::Omega2),
-            "omega3" => Some(Self::Omega3),
+            "Omega0" => Some(Self::Omega0),
+            "Omega1" => Some(Self::Omega1),
+            "Omega2" => Some(Self::Omega2),
+            "Omega3" => Some(Self::Omega3),
             _ => None,
         }
     }
@@ -687,6 +687,10 @@ pub struct BoxIterationRecord {
     pub phase: OptimizationPhase,
     /// Actual evaluated design rows in this iteration.
     pub number_samples: usize,
+    /// Sampled count of designs that meet all performance requirements.
+    pub number_good: usize,
+    /// Sampled count of designs that meet all physical feasibility requirements.
+    pub number_physically_feasible: usize,
     /// Sampled acceptable count.
     pub number_acceptable: usize,
     /// Sampled useful count.
@@ -711,6 +715,10 @@ pub struct BoxIterationRecord {
     pub measure_after: f64,
     /// Stage elapsed times.
     pub timings: IterationTimings,
+    /// Candidate-box side lengths before trimming, one per design variable.
+    pub interval_size_before_trim: Array1<f64>,
+    /// Candidate-box side lengths after trimming, one per design variable. Rollback keeps the prior box.
+    pub interval_size_after_trim: Array1<f64>,
     /// Optional independent pre-trim geometry.
     pub candidate_box_before_trim: Option<DesignBox>,
     /// Optional independent post-trim geometry.
@@ -761,6 +769,9 @@ pub struct BoxOptimizationResult {
     pub has_useful_retained_evidence: bool,
     /// Final geometric measure with useful fraction one.
     pub final_measure: f64,
+    /// Configured measure of the domain with useful fraction one. None when it is not finite.
+    /// Iteration summaries divide by this value, so the units of one measure function cancel.
+    pub domain_measure: Option<f64>,
     /// Full elapsed wall time in seconds.
     pub elapsed_seconds: f64,
     /// Seed and algorithm when the seeded entry point owns the generator; otherwise None.
@@ -768,7 +779,9 @@ pub struct BoxOptimizationResult {
 }
 
 /// Custom finite nonnegative box measure from geometry and a useful fraction in [0, 1].
-pub type BoxMeasure<'a> = dyn Fn(&DesignBox, f64) -> Result<f64> + 'a;
+/// `None` means that the fraction is unavailable: a lean box without sample rows gives no information about usefulness.
+/// A zero would state an empty box, so it is not used for this case. The default measure is then unweighted.
+pub type BoxMeasure<'a> = dyn Fn(&DesignBox, Option<f64>) -> Result<f64> + 'a;
 
 /// Callback invoked after each completed iteration. True requests a normal stopped outcome.
 pub type BoxProgress<'a> = dyn FnMut(&BoxIterationRecord) -> bool + 'a;

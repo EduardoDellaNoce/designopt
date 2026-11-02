@@ -275,7 +275,8 @@ pub enum ComponentTrimStatus {
     Complete,
     /// A pass cap or a geometry work limit interrupted the configured search. The selected regions remain valid.
     WorkLimit,
-    /// Whole-trimmer output could not be validated, so the input regions remain.
+    /// A proposal or a measure was unavailable, so the search is incomplete and the selected regions remain valid.
+    /// Whole-trimmer output that could not be validated also gives this status, and the input regions then remain.
     GeometryUnavailable,
 }
 
@@ -322,8 +323,8 @@ pub struct ComponentTrimResult {
     pub passes_completed: usize,
     /// Actual trial and selected region constructions attempted. Exact masks need no trial.
     pub candidates_evaluated: usize,
-    /// True when every configured pass completed. A pass cap or a geometry work limit makes it false.
-    /// A dropped proposal does not, because the search then continues with the other proposals.
+    /// True when every configured pass completed and no proposal was dropped.
+    /// A pass cap, a geometry work limit, or a dropped proposal makes it false. A false value blocks convergence.
     pub search_complete: bool,
     /// Machine-readable search outcome.
     pub status: ComponentTrimStatus,
@@ -403,10 +404,11 @@ pub fn trim_components_with_ordering(
 
 /// Independently rejection-sample every component and combine local rows into complete designs.
 /// Rejected local rows supply optional padding. Fresh box rows fill missing padding coordinates.
-/// The proposal cap counts local membership rows and fresh local padding fillers.
-/// Optional padding uses the largest prefix that fits the remaining proposal and batch caps.
-/// An exhausted rejection sampler returns an error: the default limit is 1000 batches per component.
-/// A provider sampler can report a limit in its termination instead. Then this returns no full rows, and never exposes unfilled coordinates.
+/// The proposal cap counts local membership rows and fresh local padding fillers, across all components.
+/// The batch cap counts per component, with default 1000, as in the Python package. A later component does not inherit the batches of an earlier one.
+/// Optional padding uses the largest prefix that fits the remaining proposal cap.
+/// An exhausted sampler reports `BatchLimit` or `ProposalLimit` in `termination`, with the attempted work and no full rows. It never exposes unfilled coordinates.
+/// `optimize_components` then stops with `work-limit` and keeps its last accepted regions.
 pub fn sample_individual_feasible(
     regions: &[Region],
     layout: &ComponentLayout,
@@ -441,12 +443,23 @@ pub fn sample_individual_feasible(
             maximum_proposals: options
                 .maximum_proposals
                 .map(|cap| cap.saturating_sub(result.attempted_count)),
-            maximum_batches: options
-                .maximum_batches
-                .map(|cap| cap.saturating_sub(result.batches)),
             ..options.clone()
         };
-        let local = sample_region(region, count, rng, &local_options).map_err(region_error)?;
+        let local = match sample_region(region, count, rng, &local_options) {
+            Ok(value) => value,
+            Err(RegionError::SamplingLimit {
+                limit,
+                attempted_count,
+                batches,
+                ..
+            }) => {
+                result.attempted_count += attempted_count;
+                result.batches += batches;
+                result.termination = limit;
+                break;
+            }
+            Err(error) => return Err(region_error(error)),
+        };
         result.attempted_count += local.attempted_count;
         result.batches += local.batches;
         if local.termination != RegionSamplingTermination::Complete {
@@ -466,7 +479,7 @@ pub fn sample_individual_feasible(
             .max()
             .unwrap_or(0)
             .min(options.maximum_padding);
-        // Padding is optional. Choose the largest prefix whose fresh local fillers fit all caps.
+        // Padding is optional. Choose the largest prefix whose fresh local fillers fit the proposal cap.
         while low < high {
             let trial = low + (high - low).div_ceil(2);
             let missing: Vec<usize> = local_padding
@@ -476,16 +489,12 @@ pub fn sample_individual_feasible(
             let total = missing
                 .iter()
                 .try_fold(0usize, |sum, &value| sum.checked_add(value));
-            let extra_batches = missing.iter().filter(|&&value| value > 0).count();
             let work_ok = total.is_some_and(|extra| {
                 options
                     .maximum_proposals
                     .is_none_or(|cap| extra <= cap.saturating_sub(result.attempted_count))
             });
-            let batch_ok = options
-                .maximum_batches
-                .is_none_or(|cap| extra_batches <= cap.saturating_sub(result.batches));
-            if work_ok && batch_ok {
+            if work_ok {
                 low = trial;
             } else {
                 high = trial - 1;
@@ -535,7 +544,7 @@ pub fn sample_individual_feasible(
 }
 
 /// Full-design completion policy for unevaluated component shape evidence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ComponentShapeType {
     /// Share rows within inside/outside evidence groups and fill missing local coordinates uniformly from envelopes.
@@ -562,7 +571,7 @@ pub fn sample_component_shapes(
 }
 
 /// Assemble shape rows with checked custom feasible complements. All counts include complement sampling.
-/// Proposal and batch caps apply across every component block, not independently to each block.
+/// The proposal cap applies across every component block. The batch cap applies per component in each block.
 pub fn sample_component_shapes_with_sampler(
     regions: &[Region],
     layout: &ComponentLayout,
@@ -617,10 +626,6 @@ pub fn sample_component_shapes_with_sampler(
             .sum();
         if options.maximum_proposals.is_some_and(|cap| work > cap) {
             result.termination = RegionSamplingTermination::ProposalLimit;
-            return Ok(result);
-        }
-        if options.maximum_batches.is_some_and(|cap| batches > cap) {
-            result.termination = RegionSamplingTermination::BatchLimit;
             return Ok(result);
         }
         for group in groups {
@@ -718,9 +723,6 @@ pub fn sample_component_shapes_with_sampler(
                 maximum_proposals: options
                     .maximum_proposals
                     .map(|cap| cap.saturating_sub(result.attempted_count)),
-                maximum_batches: options
-                    .maximum_batches
-                    .map(|cap| cap.saturating_sub(result.batches)),
                 ..options.clone()
             };
             let mut complements = sample_components_checked(
@@ -782,7 +784,7 @@ pub struct ComponentLeannessResult {
     pub cuts_applied: usize,
     /// Proposals dropped because their trial geometry was unavailable.
     pub unavailable_trials: usize,
-    /// False only when a geometry work limit stopped a proposal. A dropped proposal otherwise does not change it.
+    /// False when a proposal was dropped, or when the leaner regions could not be measured.
     pub search_complete: bool,
     /// Ordinary completion, work limit, or unavailable geometry.
     pub status: ComponentTrimStatus,
@@ -1080,14 +1082,19 @@ pub fn make_components_lean_with_ordering(
                     accepted = Some((region.clone(), first.membership.clone(), 1, first_cuts));
                 } else {
                     result.candidates_evaluated += 1;
-                    let region = source
-                        .apply_trimmings(
-                            local_all.view(),
-                            first.labels.view(),
-                            &first_cuts,
-                            &options.geometry_work,
-                        )
-                        .map_err(region_error)?;
+                    let region = match source.apply_trimmings(
+                        local_all.view(),
+                        first.labels.view(),
+                        &first_cuts,
+                        &options.geometry_work,
+                    ) {
+                        Ok(value) => value,
+                        Err(RegionError::GeometryUnavailable { status, .. }) => {
+                            note_leanness_unavailable(&mut result, status);
+                            continue;
+                        }
+                        Err(error) => return Err(region_error(error)),
+                    };
                     let actual = region
                         .classify(local_all.view())
                         .map_err(region_error)?
@@ -1393,7 +1400,7 @@ pub struct ComponentSsoOptions {
     /// Adaptive exploration samples below this acceptable fraction roll back. Default 0.15.
     pub minimum_purity_reset: f64,
     /// Component sampler controls. The default holds 1000 batches per component and no proposal cap, as in the Python package.
-    /// An exhausted rejection sampler stops the run with an error.
+    /// An exhausted sampler stops the run with `work-limit`, charges the attempted work, and keeps the last accepted regions.
     pub sampling: RegionSamplingOptions,
     /// Complete greedy trimming search and geometry/measure work controls.
     pub trimming: ComponentTrimmingOptions,
@@ -1729,6 +1736,10 @@ pub struct ComponentIterationRecord {
     pub number_samples: usize,
     /// Actual acceptable row count.
     pub number_acceptable: usize,
+    /// Sampled count of designs that meet all performance requirements.
+    pub number_good: usize,
+    /// Sampled count of designs that meet all physical feasibility requirements.
+    pub number_physically_feasible: usize,
     /// Actual useful row count.
     pub number_useful: usize,
     /// Actual jointly acceptable/useful row count.
@@ -1988,9 +1999,6 @@ fn validate_component_sample(
         || controls
             .maximum_proposals
             .is_some_and(|cap| result.attempted_count > cap)
-        || controls
-            .maximum_batches
-            .is_some_and(|cap| result.batches > cap)
     {
         return Err(DesignOptError::InvalidInput(
             "component sampler output violates counts, duration, or work caps".into(),
@@ -2259,20 +2267,13 @@ fn run_components(
     let start = Instant::now();
     let mut regions = initial_regions.to_vec();
     let mut iterations = Vec::new();
-    let initial_measurement = measure_regions(
+    let initial_measurement = measure_checked(
         &regions,
         &options.trimming.measure,
         &options.trimming.geometry_work,
-    )
-    .and_then(|values| {
-        proposal_product_measure(&regions, &values).map(|product| (values, product))
-    });
-    let (mut measures, _initial_measure) = match initial_measurement {
+    );
+    let mut measures = match initial_measurement {
         Ok(value) => value,
-        Err(error @ RegionError::CallbackFailure { .. }) => return Err(region_error(error)),
-        Err(RegionError::InvalidInput(message)) => {
-            return Err(DesignOptError::InvalidInput(message));
-        }
         Err(RegionError::GeometryUnavailable { status, .. }) => {
             return Ok(ComponentOptimizationResult {
                 trimming_strategy_work: Vec::new(),
@@ -2307,6 +2308,7 @@ fn run_components(
                 random_provenance: None,
             });
         }
+        Err(error) => return Err(region_error(error)),
     };
     let mut evaluated_rows = 0usize;
     let mut calls = 0usize;
@@ -2383,39 +2385,29 @@ fn run_components(
                     .collect::<RegionResult<Vec<_>>>()
                 {
                     Ok(value) => value,
-                    Err(error @ RegionError::CallbackFailure { .. }) => {
-                        return Err(region_error(error));
-                    }
-                    Err(RegionError::InvalidInput(message)) => {
-                        return Err(DesignOptError::InvalidInput(message));
-                    }
                     Err(RegionError::GeometryUnavailable { status, .. }) => {
                         termination = geometry_termination(status);
                         geometry_status = Some(status);
                         break 'phases;
                     }
+                    Err(error) => return Err(region_error(error)),
                 }
             } else {
                 regions.clone()
             };
             timings.grow = stage.elapsed().as_secs_f64();
-            let measures_before = match measure_regions(
+            let measures_before = match measure_checked(
                 &before,
                 &options.trimming.measure,
                 &options.trimming.geometry_work,
             ) {
                 Ok(value) => value,
-                Err(error @ RegionError::CallbackFailure { .. }) => {
-                    return Err(region_error(error));
-                }
-                Err(RegionError::InvalidInput(message)) => {
-                    return Err(DesignOptError::InvalidInput(message));
-                }
                 Err(RegionError::GeometryUnavailable { status, .. }) => {
                     termination = geometry_termination(status);
                     geometry_status = Some(status);
                     break 'phases;
                 }
+                Err(error) => return Err(region_error(error)),
             };
             let stage = Instant::now();
             let sampling_controls = RegionSamplingOptions {
@@ -2447,9 +2439,6 @@ fn run_components(
                 if sampling_controls
                     .maximum_proposals
                     .is_some_and(|cap| missing > cap.saturating_sub(sampled.attempted_count))
-                    || sampling_controls
-                        .maximum_batches
-                        .is_some_and(|cap| sampled.batches >= cap)
                 {
                     termination = ComponentTerminationReason::WorkLimit;
                     break 'phases;
@@ -2507,6 +2496,8 @@ fn run_components(
                 &mut callbacks.scorers,
             )?;
             timings.label = stage.elapsed().as_secs_f64();
+            let good = labels.is_good_performance.iter().filter(|v| **v).count();
+            let physically_feasible = labels.is_physically_feasible.iter().filter(|v| **v).count();
             let acceptable = labels.is_acceptable.iter().filter(|v| **v).count();
             let useful = labels.is_useful.iter().filter(|v| **v).count();
             let jointly = labels
@@ -2581,8 +2572,9 @@ fn run_components(
                 last_trimming_data = Some(considered.clone());
                 if options.apply_leanness == LeannessPolicy::Always {
                     let stage = Instant::now();
-                    let lean = make_components_lean_with_ordering(
-                        &regions,
+                    let lean = apply_component_leanness(
+                        &mut regions,
+                        &mut measures,
                         layout,
                         &considered,
                         &options.trimming,
@@ -2594,23 +2586,8 @@ fn run_components(
                     )?;
                     leanness_candidates += lean.candidates_evaluated;
                     leanness_cuts += lean.cuts_applied;
-                    regions = lean.candidate_regions.clone();
-                    measures = measure_regions(
-                        &regions,
-                        &options.trimming.measure,
-                        &options.trimming.geometry_work,
-                    )
-                    .map_err(region_error)?;
                     if !lean.search_complete {
-                        let failure = if lean.status == ComponentTrimStatus::WorkLimit {
-                            SsoTerminationReason::WorkLimit
-                        } else {
-                            SsoTerminationReason::GeometryUnavailable
-                        };
-                        if facts.incomplete_trim != Some(SsoTerminationReason::GeometryUnavailable)
-                        {
-                            facts.incomplete_trim = Some(failure);
-                        }
+                        note_incomplete_trim(&mut facts, lean.status);
                     }
                     geometry_status = geometry_status.or(lean.geometry_status);
                     timings.leanness = stage.elapsed().as_secs_f64();
@@ -2682,56 +2659,77 @@ fn run_components(
                 if phase == OptimizationPhase::Consolidation && options.reuse_previous_samples {
                     previous_evaluated = Some(prepared.considered.clone());
                 }
-                // A dropped proposal does not discard the trim. The status stays a record.
+                // A dropped proposal keeps the trim and blocks convergence. The regions and the evidence stay valid, so leanness still runs.
                 geometry_status = geometry_status.or(selected.geometry_status);
-                regions = selected.candidate_regions.clone();
-                if options.apply_leanness == LeannessPolicy::Always {
-                    let stage = Instant::now();
-                    let lean = make_components_lean_with_ordering(
-                        &regions,
-                        layout,
-                        &prepared.considered,
-                        &options.trimming,
-                        rng,
-                        callbacks
-                            .leanness_ordering
-                            .as_mut()
-                            .map(|ordering| &mut **ordering as &mut dyn BoxOrdering),
-                    )?;
-                    leanness_candidates += lean.candidates_evaluated;
-                    leanness_cuts += lean.cuts_applied;
-                    regions = lean.candidate_regions.clone();
-                    if !lean.search_complete {
-                        selected.search_complete = false;
-                        selected.status = lean.status;
-                        selected.geometry_status =
-                            selected.geometry_status.or(lean.geometry_status);
-                    }
-                    geometry_status = geometry_status.or(lean.geometry_status);
-                    timings.leanness = stage.elapsed().as_secs_f64();
-                    lean_result = Some(lean);
-                }
-                measures = if let Some(values) =
-                    strategy_component_measures.filter(|_| lean_result.is_none())
-                {
-                    values
-                } else {
-                    measure_regions(
-                        &regions,
+                let trimmed_measures = match strategy_component_measures {
+                    Some(values) => proposal_product_measure(&selected.candidate_regions, &values)
+                        .map(|_| values),
+                    None => measure_checked(
+                        &selected.candidate_regions,
                         &options.trimming.measure,
                         &options.trimming.geometry_work,
-                    )
-                    .map_err(region_error)?
+                    ),
                 };
-                if !selected.search_complete {
-                    let failure = if selected.status == ComponentTrimStatus::WorkLimit {
-                        SsoTerminationReason::WorkLimit
-                    } else {
-                        SsoTerminationReason::GeometryUnavailable
-                    };
-                    if facts.incomplete_trim != Some(SsoTerminationReason::GeometryUnavailable) {
-                        facts.incomplete_trim = Some(failure);
+                match trimmed_measures {
+                    Ok(values) => {
+                        regions = selected.candidate_regions.clone();
+                        measures = values;
+                        if options.apply_leanness == LeannessPolicy::Always {
+                            let stage = Instant::now();
+                            let lean = apply_component_leanness(
+                                &mut regions,
+                                &mut measures,
+                                layout,
+                                &prepared.considered,
+                                &options.trimming,
+                                rng,
+                                callbacks
+                                    .leanness_ordering
+                                    .as_mut()
+                                    .map(|ordering| &mut **ordering as &mut dyn BoxOrdering),
+                            )?;
+                            leanness_candidates += lean.candidates_evaluated;
+                            leanness_cuts += lean.cuts_applied;
+                            if !lean.search_complete {
+                                mark_trim_incomplete(&mut selected, lean.status);
+                                selected.geometry_status =
+                                    selected.geometry_status.or(lean.geometry_status);
+                            }
+                            geometry_status = geometry_status.or(lean.geometry_status);
+                            timings.leanness = stage.elapsed().as_secs_f64();
+                            lean_result = Some(lean);
+                        }
                     }
+                    // A trimmed region without an available measure keeps the last accepted regions, and the run continues. Leanness has no new regions to work on.
+                    Err(RegionError::GeometryUnavailable { status, .. }) => {
+                        mark_trim_incomplete(&mut selected, trim_status(status));
+                        selected.geometry_status = selected.geometry_status.or(Some(status));
+                        geometry_status = geometry_status.or(Some(status));
+                        let local =
+                            component_membership(&regions, layout, prepared.data.samples.view())
+                                .map_err(region_error)?;
+                        selected.is_inside =
+                            intersect_membership(&local, prepared.data.samples.nrows());
+                        let inside = |row: &usize| selected.is_inside[*row];
+                        let rows = 0..selected.is_inside.len();
+                        selected.retained_viable = rows
+                            .clone()
+                            .filter(inside)
+                            .filter(|&i| prepared.data.acceptable[i] && prepared.data.useful[i])
+                            .count();
+                        selected.residual_exclusions = rows
+                            .filter(inside)
+                            .filter(|&i| !prepared.data.acceptable[i])
+                            .count();
+                        selected.candidate_regions = regions.clone();
+                        selected.measure = None;
+                        selected.viable_volume = None;
+                        selected.diagnostics = selected.diagnostics.take().map(|_| Vec::new());
+                    }
+                    Err(error) => return Err(region_error(error)),
+                }
+                if !selected.search_complete {
+                    note_incomplete_trim(&mut facts, selected.status);
                 }
                 preparation = Some(prepared);
                 trim = Some(selected);
@@ -2847,6 +2845,8 @@ fn run_components(
                 iteration: iteration + 1,
                 phase,
                 number_samples: sampled.samples.nrows(),
+                number_good: good,
+                number_physically_feasible: physically_feasible,
                 number_acceptable: acceptable,
                 number_useful: useful,
                 number_joint: jointly,
@@ -2899,12 +2899,15 @@ fn run_components(
             }
         }
     }
+    // A callback stop stays a stop, also when final leanness is incomplete.
+    facts.stopped = termination == ComponentTerminationReason::Stopped;
     let mut final_leanness = None;
     if options.apply_leanness != LeannessPolicy::Never
         && let Some(data) = &last_trimming_data
     {
-        let lean = make_components_lean_with_ordering(
-            &regions,
+        let lean = apply_component_leanness(
+            &mut regions,
+            &mut measures,
             layout,
             data,
             &options.trimming,
@@ -2916,13 +2919,6 @@ fn run_components(
         )?;
         leanness_candidates += lean.candidates_evaluated;
         leanness_cuts += lean.cuts_applied;
-        regions = lean.candidate_regions.clone();
-        measures = measure_regions(
-            &regions,
-            &options.trimming.measure,
-            &options.trimming.geometry_work,
-        )
-        .map_err(region_error)?;
         if !lean.search_complete {
             termination = leanness_termination(termination, &lean);
         }
@@ -2944,7 +2940,6 @@ fn run_components(
         }
         _ => None,
     };
-    facts.stopped = termination == ComponentTerminationReason::Stopped;
     let status_reasons = facts.classify(
         options.maximum_function_evaluations,
         [
@@ -2957,12 +2952,10 @@ fn run_components(
         .copied()
         .map(component_stop_reason)
         .collect();
+    // A summary failure keeps the completed run. The measure is then unavailable.
     let final_measure = match product_measure(&measures) {
         Ok(value) => Some(value),
-        Err(RegionError::GeometryUnavailable {
-            status: GeometryStatus::CapabilityUnavailable,
-            ..
-        }) => None,
+        Err(RegionError::GeometryUnavailable { .. }) => None,
         Err(error) => return Err(region_error(error)),
     };
     Ok(ComponentOptimizationResult {
@@ -3317,14 +3310,96 @@ fn validate_trim_data(data: &ComponentTrimData, dimension: usize) -> Result<()> 
     Ok(())
 }
 
-/// Record one dropped leanness proposal. Only a geometry work limit makes the search incomplete.
+/// Record one dropped leanness proposal. A dropped proposal makes the search incomplete.
 fn note_leanness_unavailable(result: &mut ComponentLeannessResult, status: GeometryStatus) {
     result.unavailable_trials += 1;
+    mark_leanness_incomplete(result, status);
+}
+
+/// Make a leanness result incomplete. Unavailable geometry has priority over a work limit.
+fn mark_leanness_incomplete(result: &mut ComponentLeannessResult, status: GeometryStatus) {
     result.geometry_status.get_or_insert(status);
-    if status == GeometryStatus::WorkLimit {
-        result.search_complete = false;
+    result.search_complete = false;
+    if status != GeometryStatus::WorkLimit {
+        result.status = ComponentTrimStatus::GeometryUnavailable;
+    } else if result.status != ComponentTrimStatus::GeometryUnavailable {
         result.status = ComponentTrimStatus::WorkLimit;
     }
+}
+
+/// Make a selected trim incomplete, because a later step that followed it was unavailable.
+fn mark_trim_incomplete(result: &mut ComponentTrimResult, status: ComponentTrimStatus) {
+    result.search_complete = false;
+    if result.status != ComponentTrimStatus::GeometryUnavailable {
+        result.status = status;
+    }
+}
+
+/// Record one more incomplete trim in the run facts. Unavailable geometry has priority over a work limit.
+fn note_incomplete_trim(facts: &mut TerminationFacts, status: ComponentTrimStatus) {
+    let failure = if status == ComponentTrimStatus::WorkLimit {
+        SsoTerminationReason::WorkLimit
+    } else {
+        SsoTerminationReason::GeometryUnavailable
+    };
+    if facts.incomplete_trim != Some(SsoTerminationReason::GeometryUnavailable) {
+        facts.incomplete_trim = Some(failure);
+    }
+}
+
+/// Measure regions and check that their product stays representable. Accepted regions need both,
+/// because the growth update and the final measure read that product.
+fn measure_checked(
+    regions: &[Region],
+    options: &MeasureOptions,
+    policy: &GeometryWorkPolicy,
+) -> RegionResult<Vec<MeasureEstimate>> {
+    let values = measure_regions(regions, options, policy)?;
+    proposal_product_measure(regions, &values)?;
+    Ok(values)
+}
+
+/// Run one leanness pass on the accepted `regions`, and accept its regions only when they can be measured.
+///
+/// Inputs are the accepted regions, their measures, and the evaluated evidence. On return, both hold the regions to keep.
+/// A leaner region without an available measure keeps the input regions and their measures, and the result reports an incomplete search.
+/// The evidence and the input regions stay valid, so the run continues.
+fn apply_component_leanness(
+    regions: &mut Vec<Region>,
+    measures: &mut Vec<MeasureEstimate>,
+    layout: &ComponentLayout,
+    data: &ComponentTrimData,
+    options: &ComponentTrimmingOptions,
+    rng: &mut impl Rng,
+    ordering: Option<&mut dyn BoxOrdering>,
+) -> Result<ComponentLeannessResult> {
+    let mut lean =
+        make_components_lean_with_ordering(regions, layout, data, options, rng, ordering)?;
+    match measure_checked(
+        &lean.candidate_regions,
+        &options.measure,
+        &options.geometry_work,
+    ) {
+        Ok(values) => {
+            *regions = lean.candidate_regions.clone();
+            *measures = values;
+        }
+        Err(RegionError::GeometryUnavailable { status, .. }) => {
+            mark_leanness_incomplete(&mut lean, status);
+            let local =
+                component_membership(regions, layout, data.samples.view()).map_err(region_error)?;
+            lean.is_inside = intersect_membership(&local, data.samples.nrows());
+            lean.residual_removals = (0..lean.is_inside.len())
+                .filter(|&i| lean.is_inside[i] && !data.useful[i] && !data.is_auxiliary[i])
+                .count();
+            lean.candidate_regions = regions.clone();
+            lean.cuts_applied = 0;
+            lean.measure = None;
+            lean.diagnostics = lean.diagnostics.take().map(|_| Vec::new());
+        }
+        Err(error) => return Err(region_error(error)),
+    }
+    Ok(lean)
 }
 
 /// Return the compact evidence of one custom geometry comparison. The provider metric names its origin.
@@ -3460,6 +3535,15 @@ fn region_error(error: RegionError) -> DesignOptError {
             DesignOptError::Evaluation(format!("region callback {operation} failed: {message}"))
         }
         other => DesignOptError::Numerical(other.to_string()),
+    }
+}
+
+/// Map an unavailable geometry status to the matching incomplete-trim status.
+fn trim_status(status: GeometryStatus) -> ComponentTrimStatus {
+    if status == GeometryStatus::WorkLimit {
+        ComponentTrimStatus::WorkLimit
+    } else {
+        ComponentTrimStatus::GeometryUnavailable
     }
 }
 

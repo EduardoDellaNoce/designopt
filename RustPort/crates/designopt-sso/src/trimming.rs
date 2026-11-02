@@ -115,6 +115,12 @@ pub(crate) fn checked_measure(value: f64) -> Result<f64> {
     }
 }
 
+/// Default box measure of the workflow: the volume, weighted by an available useful fraction.
+/// An unavailable fraction leaves the volume unweighted.
+pub(crate) fn default_box_measure(bounds: &DesignBox, useful_fraction: Option<f64>) -> Result<f64> {
+    box_measure_volume(bounds, useful_fraction.unwrap_or(1.0))
+}
+
 /// Check a useful fraction's finite unit-interval domain.
 fn validate_fraction(value: f64) -> Result<()> {
     if value.is_finite() && (0.0..=1.0).contains(&value) {
@@ -222,7 +228,7 @@ fn statistics(
         viable_count as f64 / inside_count as f64
     };
     Ok((
-        checked_measure(measure(bounds, fraction)?)?,
+        checked_measure(measure(bounds, Some(fraction))?)?,
         viable_count,
         residual,
     ))
@@ -281,7 +287,7 @@ pub fn trim_box(
         orders,
         candidate,
         options,
-        &box_measure_volume,
+        &default_box_measure,
     )
 }
 

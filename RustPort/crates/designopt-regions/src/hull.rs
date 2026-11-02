@@ -418,7 +418,8 @@ impl CandidateRegion for ConvexHullRegion {
 /// Return whether finite rows span every coordinate.
 ///
 /// One coordinate needs distinct extrema. More coordinates use the differences from the first row.
-/// A singular value counts when it exceeds `max(rows, columns) * eps(largest singular value)`.
+/// A singular value counts when it exceeds `max(rows, columns) * eps * largest singular value`.
+/// Other common rank cutoffs differ from this one by less than a factor of two, a rounding-level difference.
 /// The tolerance follows the supplied coordinate scales, so strongly different units can hide an independent direction.
 /// Return unavailable arithmetic when a difference is not finite.
 fn has_full_affine_rank(points: ArrayView2<'_, f64>) -> RegionResult<bool> {
@@ -440,7 +441,7 @@ fn has_full_affine_rank(points: ArrayView2<'_, f64>) -> RegionResult<bool> {
         .iter()
         .copied()
         .fold(0.0_f64, |value, entry| value.max(entry));
-    let tolerance = rows.max(dimension) as f64 * (largest.next_up() - largest);
+    let tolerance = rows.max(dimension) as f64 * f64::EPSILON * largest;
     Ok(singular_values
         .iter()
         .filter(|value| **value > tolerance)

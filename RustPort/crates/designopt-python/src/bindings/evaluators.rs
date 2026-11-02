@@ -645,8 +645,8 @@ fn distance_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationDistancePol
         let metric = if let Ok(name) = value.extract::<String>() {
             match name.as_str() {
                 "euclidean" => DistanceMetric::Euclidean,
-                "squared-euclidean" => DistanceMetric::SquaredEuclidean,
-                "manhattan" => DistanceMetric::Manhattan,
+                "sqeuclidean" => DistanceMetric::SquaredEuclidean,
+                "cityblock" => DistanceMetric::Manhattan,
                 "chebyshev" => DistanceMetric::Chebyshev,
                 "cosine" => DistanceMetric::Cosine,
                 "correlation" => DistanceMetric::Correlation,
@@ -678,7 +678,7 @@ fn distance_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationDistancePol
                             .ok_or_else(|| PyValueError::new_err("missing power"))?,
                     )?,
                 },
-                "standardized-euclidean" => DistanceMetric::StandardizedEuclidean {
+                "seuclidean" => DistanceMetric::StandardizedEuclidean {
                     variance: named
                         .get_item("variance")?
                         .ok_or_else(|| PyValueError::new_err("missing variance"))?
@@ -706,7 +706,7 @@ fn distance_policy(value: &Bound<'_, PyAny>) -> PyResult<CompensationDistancePol
         match key.extract::<String>()?.as_str() {
             "metric" => {
                 metric = match value.extract::<String>()?.as_str() {
-                    "standardized-euclidean" => StatisticalDistance::StandardizedEuclidean,
+                    "seuclidean" => StatisticalDistance::StandardizedEuclidean,
                     "mahalanobis" => StatisticalDistance::Mahalanobis,
                     _ => return Err(PyValueError::new_err("invalid pooled distance metric")),
                 }

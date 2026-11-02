@@ -157,6 +157,36 @@ fn invalid_consolidation_sample_rolls_back_and_does_not_claim_convergence() -> R
     Ok(())
 }
 
+/// An invalid consolidation batch records its own measure before the trim, and the accepted measure after the rollback.
+/// Regression: both values held the accepted measure, so the batch's useful fraction was lost.
+#[test]
+fn invalid_consolidation_batch_records_its_own_measure_before_the_trim() -> Result<()> {
+    let domain = DesignBox::new(array![-1.0], array![1.0])?;
+    let initial = DesignBox::new(array![-0.25], array![0.25])?;
+    // No row is physically feasible, so no row is useful, and the batch's useful fraction is zero.
+    let mut evaluator = |samples: ArrayView2<'_, f64>| {
+        DesignEvaluation::new(
+            Array2::zeros((samples.nrows(), 0)),
+            Array2::ones((samples.nrows(), 1)),
+        )
+    };
+    let result = optimize_box_seeded(
+        &mut evaluator,
+        &initial,
+        &domain,
+        &BoxSsoOptions {
+            maximum_exploration_iterations: Some(0),
+            maximum_consolidation_iterations: Some(1),
+            ..BoxSsoOptions::default()
+        },
+        7,
+    )?;
+    assert!(result.iterations[0].rolled_back);
+    assert_eq!(result.iterations[0].measure_before, 0.0);
+    assert_eq!(result.iterations[0].measure_after, 0.5);
+    Ok(())
+}
+
 #[test]
 fn progress_observes_iterations_without_history_and_can_stop() -> Result<()> {
     let domain = DesignBox::new(array![-1.0], array![1.0])?;

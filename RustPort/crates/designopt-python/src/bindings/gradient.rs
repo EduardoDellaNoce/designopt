@@ -65,7 +65,7 @@ pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearc
             }
             Ok(LineSearchOptions::GoldenSection(options))
         }
-        "armijo" => {
+        "backtracking_search" => {
             let mut options = BacktrackingOptions::default();
             for (key, value) in dictionary {
                 let name: String = key.extract()?;
@@ -97,7 +97,7 @@ pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearc
             Ok(LineSearchOptions::Armijo(options))
         }
         _ => Err(PyValueError::new_err(
-            "line_search.kind must be golden-section or armijo",
+            "line_search.kind must be golden-section or backtracking_search",
         )),
     }
 }

@@ -26,7 +26,7 @@ use crate::gradient_methods::{
     GradientCallbacks, GradientOptimizationResult, LocalOptions, quasi_newton_counted,
 };
 use crate::limited_memory_bfgs::limited_memory_bfgs_counted;
-use crate::line_search::LineSearch;
+use crate::line_search::{FINITE_MERIT_LIMIT, LineSearch};
 use crate::pattern_search::pattern_search_counted;
 use crate::population::{
     DifferentialEvolutionOptions, PopulationHistoryOptions, PopulationOptions, PopulationResult,
@@ -42,13 +42,25 @@ use crate::{
     OptimizationStatus, PatternSearchOptions, PatternSearchResult,
 };
 
-/// Maximum magnitude of a valid finite inner merit, shared by its value and chain-rule derivative.
-const FINITE_MERIT_LIMIT: f64 = 1e100;
+/// Decide how a solver treats a raw nonfinite objective or residual value of a physical model.
+///
+/// A failed model evaluation often returns such a value. The default stops the run with an error, so
+/// the failure stays visible. An adapter that uses infinity as a signal selects `Reject` explicitly.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum NonfiniteModelPolicy {
+    /// Return an evaluation error for any nonfinite objective or residual. This is the default.
+    #[default]
+    Error,
+    /// Treat a positive-infinite objective or residual and an infinite equality as a rejected design.
+    /// A rejected design returns a status and keeps the accepted design.
+    /// Treat a negative-infinite inequality as inactive.
+    /// NaN and a negative-infinite objective stay errors.
+    Reject,
+}
 
 /// Store physical residuals for one design, with one entry per constraint.
 ///
-/// Positive infinity rejects a design. Negative infinity marks an inactive inequality.
-/// Equality infinities reject a design. NaN is a callback error.
+/// `NonfiniteModelPolicy` decides the meaning of an infinite residual. NaN is always a callback error.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConstraintResiduals {
     /// Inequality residuals, feasible when no greater than their nonnegative tolerances.
@@ -215,6 +227,9 @@ pub struct NonlinearConstraints<'a> {
     pub tolerances: ConstraintTolerances,
     /// True until the first residual evaluation sizes an omitted tolerance.
     rows_pending: bool,
+    /// Meaning of a raw nonfinite objective or residual at the solver callback boundary.
+    /// The default is an error. `with_rejection` selects explicit rejection.
+    pub nonfinite_policy: NonfiniteModelPolicy,
 }
 
 /// Store physical residual derivatives, with one row per residual and one column per design coordinate.
@@ -440,8 +455,8 @@ pub struct ConstrainedCallbacks<'a> {
 
 impl ConstrainedCallbacks<'_> {
     /// Report whether a named control is used by a constrained method, or None for an unknown control.
-    /// Method names are `penalty`, `log-barrier`, `inverse-barrier`, `augmented-lagrangian`,
-    /// `feasible-start`, `slp`, `sqp`, and `mma`.
+    /// Method names are `penalty`, `barrier`, `augmented-lagrangian`, `feasible-start`, `slp`, `sqp`,
+    /// and `mma`. A `PenaltyFunction` selects the barrier formula, so one method name covers each barrier.
     /// Callers select the method separately and ignore absent controls before querying this rule.
     /// This query performs no model work and leaves host type checks and error types to each adapter.
     pub fn supports_control(method: &str, control: &str) -> Option<bool> {
@@ -453,13 +468,9 @@ impl ConstrainedCallbacks<'_> {
             "linear_solver" | "move_limits" => method == "slp",
             "inner_optimizer" => matches!(
                 method,
-                "penalty"
-                    | "log-barrier"
-                    | "inverse-barrier"
-                    | "augmented-lagrangian"
-                    | "feasible-start"
+                "penalty" | "barrier" | "augmented-lagrangian" | "feasible-start"
             ),
-            "penalty_update" => matches!(method, "penalty" | "log-barrier" | "inverse-barrier"),
+            "penalty_update" => matches!(method, "penalty" | "barrier"),
             "mma_solver" => method == "mma",
             _ => return None,
         })
@@ -490,7 +501,16 @@ impl<'a> NonlinearConstraints<'a> {
             callback,
             tolerances,
             rows_pending: false,
+            nonfinite_policy: NonfiniteModelPolicy::Error,
         })
+    }
+
+    /// Select `NonfiniteModelPolicy::Reject` for an adapter that uses infinity as a rejection signal.
+    ///
+    /// The input and output are this binding. The default stops the run with an error instead.
+    pub fn with_rejection(mut self) -> Self {
+        self.nonfinite_policy = NonfiniteModelPolicy::Reject;
+        self
     }
 
     /// Bind a callback to tolerance vectors that a caller can omit.
@@ -516,6 +536,7 @@ impl<'a> NonlinearConstraints<'a> {
                     equality: Array1::zeros(0),
                 },
                 rows_pending: true,
+                nonfinite_policy: NonfiniteModelPolicy::Error,
             });
         }
         Self::new(
@@ -547,12 +568,14 @@ impl<'a> NonlinearConstraints<'a> {
                 equality: Array1::zeros(0),
             },
             rows_pending: false,
+            nonfinite_policy: NonfiniteModelPolicy::Error,
         }
     }
 
-    /// Evaluate one finite design and validate residual dimensions and NaN values.
+    /// Evaluate one finite design and validate residual dimensions and nonfinite values.
     ///
     /// The first evaluation also sizes an omitted tolerance. Later evaluations must return the same row counts.
+    /// An infinite residual is an error unless `nonfinite_policy` selects rejection.
     /// This standalone call has no budget. Solver-owned calls add exact callback accounting.
     pub fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
         if point.is_empty() || point.iter().any(|x| !x.is_finite()) {
@@ -575,7 +598,33 @@ impl<'a> NonlinearConstraints<'a> {
             self.rows_pending = false;
         }
         self.tolerances.validate_residuals(&residuals)?;
+        if self.nonfinite_policy == NonfiniteModelPolicy::Error
+            && residuals
+                .inequality
+                .iter()
+                .chain(&residuals.equality)
+                .any(|value| !value.is_finite())
+        {
+            return Err(DesignOptError::Evaluation(
+                "constraint residuals must be finite; select NonfiniteModelPolicy::Reject for rejection".into(),
+            ));
+        }
         Ok(residuals)
+    }
+
+    /// Validate one raw objective value against the policy of this constrained problem.
+    ///
+    /// The input is the value and the output is the same value. Positive infinity passes only under
+    /// `Reject`. NaN and negative infinity are always errors.
+    pub(crate) fn checked_objective(&self, value: f64) -> Result<f64> {
+        let rejection =
+            value == f64::INFINITY && self.nonfinite_policy == NonfiniteModelPolicy::Reject;
+        if !value.is_finite() && !rejection {
+            return Err(DesignOptError::Evaluation(
+                "constrained objective must be finite; select NonfiniteModelPolicy::Reject for rejection of positive infinity".into(),
+            ));
+        }
+        Ok(value)
     }
 }
 
@@ -877,8 +926,10 @@ pub struct ConstrainedOptions {
     pub max_iterations: usize,
     /// Hard total objective-plus-constraint callback row cap, including numerical derivative probes.
     pub max_evaluations: Option<usize>,
-    /// Positive relative step for bound-aware numerical Lagrangian derivatives.
+    /// Positive relative step for bound-aware numerical objective derivatives.
     pub gradient_step: f64,
+    /// Positive relative step for bound-aware numerical constraint Jacobians.
+    pub jacobian_step: f64,
     /// Nonnegative tolerance for the projected Lagrangian-gradient infinity norm.
     pub stationarity_tolerance: f64,
     /// Nonnegative tolerance for `max(abs(lambda_i * c_i))`.
@@ -904,6 +955,7 @@ impl Default for ConstrainedOptions {
             max_iterations: 50,
             max_evaluations: None,
             gradient_step: crate::differentiation::DEFAULT_GRADIENT_STEP,
+            jacobian_step: crate::differentiation::DEFAULT_GRADIENT_STEP,
             stationarity_tolerance: 1e-5,
             complementarity_tolerance: 1e-6,
             inner_solver: None,
@@ -920,6 +972,7 @@ impl ConstrainedOptions {
         self.stationarity.validate()?;
         nonnegative("objective_tolerance", self.objective_tolerance)?;
         positive("gradient_step", self.gradient_step)?;
+        positive("jacobian_step", self.jacobian_step)?;
         nonnegative("stationarity_tolerance", self.stationarity_tolerance)?;
         nonnegative("complementarity_tolerance", self.complementarity_tolerance)?;
         if self.history_stride == 0 || self.history_limit == Some(0) {
@@ -934,15 +987,16 @@ impl ConstrainedOptions {
     }
 }
 
-/// Select squared exterior penalties or a strict logarithmic inequality barrier.
+/// Select exterior penalties or a strict inequality barrier.
+///
+/// `PenaltyOptions` holds the formula of each mode as a `PenaltyFunction`, so a barrier needs one mode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PenaltyMode {
-    /// Add `(sum(max(c,0)^2) + sum(h^2)) / factor`.
+    /// Add `(sum(P(c)) + sum(h^2)) / factor`. The default `P` is the squared excess `max(c,0)^2`.
     Exterior,
-    /// Add `-factor * sum(log(-c)) + sum(h^2)/factor`; reject `c >= 0`.
-    LogBarrier,
-    /// Add the strict inverse barrier `-factor/c` on negative inequalities.
-    InverseBarrier,
+    /// Add `factor * sum(B(c)) + sum(h^2)/factor`. The default `B` is the natural-log barrier
+    /// `-log(-c)`. `B` is positive infinity at `c >= 0`.
+    Barrier,
 }
 
 /// Transform one residual vector into one penalty or barrier value per residual.
@@ -962,6 +1016,18 @@ impl PenaltyFunction {
     pub fn new(callback: impl FnMut(&Array1<f64>) -> Result<Array1<f64>> + 'static) -> Self {
         Self(Rc::new(RefCell::new(callback)))
     }
+
+    /// Return the inverse barrier `-1/c` of negative inequalities, positive infinity at `c >= 0`.
+    ///
+    /// The other provided barrier is the default natural-log barrier of `PenaltyMode::Barrier`.
+    /// The inverse barrier grows faster near the boundary. Its multipliers come from a centered
+    /// difference in `log(-c)`, with a relative error near 2e-7.
+    pub fn inverse_barrier() -> Self {
+        Self::new(|residuals: &Array1<f64>| {
+            Ok(residuals.mapv(|c| if c < 0.0 { -1.0 / c } else { f64::INFINITY }))
+        })
+    }
+
     /// Validate callback dimensions and values. A barrier may return negative finite values.
     fn values(&self, residuals: &Array1<f64>, barrier: bool) -> Result<Array1<f64>> {
         let values = (self.0.borrow_mut())(residuals)?;
@@ -985,13 +1051,14 @@ pub struct PenaltyOptions {
     pub duality_gap_tolerance: f64,
     /// Custom exterior inequality penalty; None keeps the direct squared formula.
     pub penalty_function: Option<PenaltyFunction>,
-    /// Custom inequality barrier; None keeps the selected direct barrier formula.
+    /// Inequality barrier of `PenaltyMode::Barrier`. None uses the natural-log barrier `-log(-c)`.
+    /// `PenaltyFunction::inverse_barrier` is the other provided barrier.
     pub barrier_function: Option<PenaltyFunction>,
     /// Common budgets, first-order tolerances, inner optimizer, and history controls.
     pub common: ConstrainedOptions,
-    /// Exterior penalty or strict logarithmic inequality barrier.
+    /// Exterior penalty or strict inequality barrier.
     pub mode: PenaltyMode,
-    /// Positive initial divisor for squared penalties and multiplier for the log barrier.
+    /// Positive initial divisor for penalties and multiplier for the barrier.
     pub initial_penalty_factor: f64,
     /// Finite factor in `(0,1)` applied after each completed outer iteration.
     pub factor_reduction: f64,
@@ -1056,6 +1123,7 @@ impl Default for AugmentedLagrangianOptions {
         Self {
             common: ConstrainedOptions {
                 gradient_step: 1e-6,
+                jacobian_step: 1e-6,
                 ..Default::default()
             },
             initial_penalty: 10.0,
@@ -1100,7 +1168,7 @@ pub struct ConstrainedIteration {
     pub iteration: usize,
     /// Retained physical design.
     pub point: Array1<f64>,
-    /// Original scalar, possibly positive infinity for model rejection.
+    /// Original scalar. It can be positive infinity only under `NonfiniteModelPolicy::Reject`.
     pub objective_value: f64,
     /// Original inequality and equality residuals.
     pub constraints: ConstraintResiduals,
@@ -1177,7 +1245,8 @@ pub struct ConstrainedOptimizationResult {
     pub n_iterations: usize,
     /// Exact physical callback work, derivative calculations, and subproblem attempts.
     pub counts: EvaluationCounts,
-    /// Calls whose raw objective or physical residuals rejected the design.
+    /// Calls whose raw objective or physical residuals rejected the design under
+    /// `NonfiniteModelPolicy::Reject`. The count is zero under the default policy.
     pub rejected_evaluations: usize,
     /// Inner merit evaluations clipped to the finite solver view, including raw rejection.
     pub finite_view_clips: usize,
@@ -1195,7 +1264,8 @@ pub struct ConstrainedOptimizationResult {
     pub history: Vec<ConstrainedIteration>,
 }
 
-/// Keep original-model values for one design. Raw rejection never becomes physical feasibility.
+/// Keep original-model values for one design. Raw rejection, which exists only under
+/// `NonfiniteModelPolicy::Reject`, never becomes physical feasibility.
 #[derive(Clone)]
 struct ModelPoint {
     point: Array1<f64>,
@@ -1271,11 +1341,7 @@ impl ModelCalls<'_, '_> {
         reservation.begin_objective(1)?;
         self.refresh();
         let value = self.objective.evaluate(point)?;
-        if value.is_nan() || value == f64::NEG_INFINITY {
-            return Err(DesignOptError::Evaluation(
-                "Constrained objective must be finite or positive infinity".into(),
-            ));
-        }
+        let value = self.constraints.checked_objective(value)?;
         self.rejected += usize::from(value == f64::INFINITY);
         Ok(Some(value))
     }
@@ -1308,11 +1374,7 @@ impl ModelCalls<'_, '_> {
             reservation.begin_objective(1)?;
             self.refresh();
             let value = self.objective.evaluate(point)?;
-            if value.is_nan() || value == f64::NEG_INFINITY {
-                return Err(DesignOptError::Evaluation(
-                    "Constrained objective must be finite or positive infinity".into(),
-                ));
-            }
+            let value = self.constraints.checked_objective(value)?;
             self.rejected += usize::from(value == f64::INFINITY);
             values[index] = value;
         }
@@ -1414,7 +1476,7 @@ enum ScalarContext<'a> {
 }
 
 /// Supply bounded, counted scalar probes and return None after any blocked budget probe.
-/// Original and Lagrangian contexts retain positive infinite rejection; solver merit contexts stay finite.
+/// Original and Lagrangian contexts retain an explicitly selected rejection; solver merit contexts stay finite.
 /// The provider result is returned only when its actual probes respect the shared physical row budget.
 fn scalar_callback<T>(
     calls: &mut ModelCalls<'_, '_>,
@@ -1551,16 +1613,9 @@ fn inequality_transform(
     } else {
         finite.mapv(|c| match mode {
             PenaltyMode::Exterior => c.max(0.0).powi(2),
-            PenaltyMode::LogBarrier => {
+            PenaltyMode::Barrier => {
                 if c < 0.0 {
                     -(-c).ln()
-                } else {
-                    f64::INFINITY
-                }
-            }
-            PenaltyMode::InverseBarrier => {
-                if c < 0.0 {
-                    -1.0 / c
                 } else {
                     f64::INFINITY
                 }
@@ -1587,16 +1642,9 @@ fn inequality_transform_derivative(
             } else {
                 match mode {
                     PenaltyMode::Exterior => 2.0 * c.max(0.0),
-                    PenaltyMode::LogBarrier => {
+                    PenaltyMode::Barrier => {
                         if c < 0.0 {
                             -1.0 / c
-                        } else {
-                            f64::INFINITY
-                        }
-                    }
-                    PenaltyMode::InverseBarrier => {
-                        if c < 0.0 {
-                            1.0 / (c * c)
                         } else {
                             f64::INFINITY
                         }
@@ -1608,6 +1656,11 @@ fn inequality_transform_derivative(
     let mut derivative = Array1::zeros(residuals.len());
     for (i, &c) in residuals.iter().enumerate() {
         if c == f64::NEG_INFINITY {
+            continue;
+        }
+        // A design at or outside the barrier boundary has no barrier derivative to difference.
+        if mode == PenaltyMode::Barrier && c >= 0.0 {
+            derivative[i] = f64::INFINITY;
             continue;
         }
         let (near, far, denominator) = if mode == PenaltyMode::Exterior {
@@ -1623,6 +1676,8 @@ fn inequality_transform_derivative(
 }
 
 /// Map a raw merit into a finite ranking view. Clipping never supplies optimality evidence.
+/// A rejected or clipped merit stays at or above `FINITE_MERIT_LIMIT`. A line search reads this
+/// magnitude as evidence that the sample is a placeholder, and it fits no parabola through it.
 fn finite_merit(raw: f64) -> (f64, bool) {
     const REJECTION: f64 = 1e110;
     if raw.is_nan() || raw == f64::INFINITY {
@@ -1651,24 +1706,21 @@ fn inner_solve(
     // Estimate the nearest linearized boundary distance using physical residual derivatives.
     let mut solver = solver.clone();
     if let Merit::Penalty {
-        mode: PenaltyMode::LogBarrier | PenaltyMode::InverseBarrier,
+        mode: PenaltyMode::Barrier,
         ..
     } = merit
         && let Some(gradient_step) = solver.gradient_step_mut()
         && callbacks.inner_optimizer.is_none()
     {
         let base = accepted;
-        if let Some(derivative) = model_derivatives(
-            calls,
-            base,
-            bounds,
-            gradient_step
-                .expand(point.len(), "gradient_step")?
-                .iter()
-                .copied()
-                .fold(f64::INFINITY, f64::min),
-            callbacks,
-        )? {
+        let smallest_step = gradient_step
+            .expand(point.len(), "gradient_step")?
+            .iter()
+            .copied()
+            .fold(f64::INFINITY, f64::min);
+        if let Some(derivative) =
+            model_derivatives(calls, base, bounds, smallest_step, smallest_step, callbacks)?
+        {
             let mut distance = f64::INFINITY;
             for (i, &c) in base.residuals.inequality.iter().enumerate() {
                 let slope: f64 = derivative.inequality.row(i).iter().map(|g| g.abs()).sum();
@@ -1753,15 +1805,17 @@ fn inner_solve(
         if value.rejected() || raw.is_nan() || raw.abs() >= FINITE_MERIT_LIMIT {
             return Ok(Array1::zeros(value.point.len()));
         }
+        let smallest_step = derivative_step
+            .expand(value.point.len(), "gradient_step")?
+            .iter()
+            .copied()
+            .fold(f64::INFINITY, f64::min);
         let derivative = model_derivatives(
             &mut calls,
             &value,
             bounds,
-            derivative_step
-                .expand(value.point.len(), "gradient_step")?
-                .iter()
-                .copied()
-                .fold(f64::INFINITY, f64::min),
+            smallest_step,
+            smallest_step,
             &mut callbacks_cell.borrow_mut(),
         )?;
         let Some(derivative) = derivative else {
@@ -1873,16 +1927,28 @@ fn lagrangian(value: &ModelPoint, inequality: &Array1<f64>, equality: &Array1<f6
 ///
 /// Central differences use both available sides. A bound or rejected side permits a one-sided difference.
 /// Fixed coordinates have zero feasible motion. Missing probes never produce convergence evidence.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the observation, multipliers, and the two derivative steps explicit at this first-order check."
+)]
 fn stationarity(
     calls: &mut ModelCalls<'_, '_>,
     value: &ModelPoint,
     bounds: &PointBounds,
     inequality: &Array1<f64>,
     equality: &Array1<f64>,
-    relative_step: f64,
+    gradient_step: f64,
+    jacobian_step: f64,
     callbacks: &mut ConstrainedCallbacks<'_>,
 ) -> Result<Option<f64>> {
-    let Some(derivatives) = model_derivatives(calls, value, bounds, relative_step, callbacks)?
+    let Some(derivatives) = model_derivatives(
+        calls,
+        value,
+        bounds,
+        gradient_step,
+        jacobian_step,
+        callbacks,
+    )?
     else {
         return Ok(None);
     };
@@ -2058,15 +2124,23 @@ fn feasible_direction_stationarity(
         .chain(&calls.constraints.tolerances.equality)
         .copied()
         .fold(f64::INFINITY, f64::min);
+    // With no residual rows the minimum is infinite. The default constraint tolerance then sets the
+    // base, because the absence of rows must not tighten the descent test by a factor of 1000.
     let tolerance = if tolerance.is_finite() {
         tolerance
     } else {
-        0.0
+        DEFAULT_CONSTRAINT_TOLERANCE
     };
     let threshold = policy.tolerance.unwrap_or(tolerance.sqrt().max(1e-6)) * scale;
     let activity = policy.active_set_tolerance.unwrap_or(tolerance.max(1e-8));
-    let Some(derivatives) =
-        model_derivatives(calls, value, bounds, options.gradient_step, callbacks)?
+    let Some(derivatives) = model_derivatives(
+        calls,
+        value,
+        bounds,
+        options.gradient_step,
+        options.jacobian_step,
+        callbacks,
+    )?
     else {
         return Ok(None);
     };
@@ -2375,21 +2449,24 @@ fn finish(
     })
 }
 
-/// Minimize an original objective through exterior-penalty or logarithmic-barrier subproblems.
+/// Minimize an original objective through exterior-penalty or barrier subproblems.
 ///
 /// # Inputs and outputs
 ///
 /// Supply one finite initial design inside `bounds`, stateful objective and residual callbacks, and controls.
-/// This method accepts positive infinite raw objective values as rejection; NaN and negative infinity are errors.
-/// The barrier requires strictly negative finite active inequalities at the initial design.
+/// A raw nonfinite objective or residual is an error, unless `NonlinearConstraints::with_rejection` selects rejection.
+/// A gradient-based inner solver of a barrier needs strictly negative finite active inequalities at the
+/// initial design, because its merit has no slope outside the barrier domain. Without such a start, the method
+/// returns `NoFeasibleStep` before any solve. A direct inner solver, including the default differential
+/// evolution, has no such need. It can reach the interior from a start outside it.
 /// Return original objective and physical residuals, independent first-order evidence, counts, and optional history.
 /// Finite budgets reuse accepted evidence. Unlimited runs refresh residuals without re-querying the objective.
 ///
 /// # Algorithm and limits
 ///
 /// Solve each transformed objective with the selected native inner solver, then reduce its penalty divisor.
-/// Exterior multipliers are `2*max(c,0)/factor` and `2*h/factor`.
-/// Barrier multipliers are `-factor/c`; equality multipliers remain `2*h/factor`.
+/// Exterior multipliers are `P'(c)/factor` and `2*h/factor`.
+/// Barrier multipliers are `factor*B'(c)`; equality multipliers remain `2*h/factor`.
 /// Verify physical feasibility and final feasible-direction stationarity before success.
 /// Barrier continuation also requires its duality gap to pass.
 /// Finite inner clipping is a search view, never a physical acceptance or convergence test.
@@ -2459,7 +2536,15 @@ pub fn penalty_barrier_with_callbacks(
     } else {
         options.penalty_function.as_ref()
     };
+    // A gradient inner solver has no slope at a clipped merit, so it cannot leave a start outside the
+    // barrier domain. A direct inner solver or a custom optimizer ranks designs and can reach the interior.
+    let gradient_inner_solver = callbacks.inner_optimizer.is_none()
+        && matches!(
+            inner_solver,
+            ConstrainedInnerSolver::QuasiNewton(_) | ConstrainedInnerSolver::LimitedMemoryBfgs(_)
+        );
     if barrier
+        && gradient_inner_solver
         && current
             .as_ref()
             .is_some_and(|v| v.rejected() || v.residuals.inequality.iter().any(|&c| c >= 0.0))
@@ -2630,7 +2715,7 @@ pub fn penalty_barrier_with_callbacks(
 /// # Inputs and outputs
 ///
 /// Supply a finite initial design inside point bounds, original scalar and residual callbacks, and controls.
-/// Positive infinite raw objective values reject designs. NaN and negative infinity are callback errors.
+/// A raw nonfinite objective or residual is an error, unless `NonlinearConstraints::with_rejection` selects rejection.
 /// Return original values, fresh physical checks, physical multipliers, callback counts, and optional outer records.
 /// A nonconverged inner solve can advance the method but cannot replace physical first-order checks.
 ///
@@ -2805,6 +2890,7 @@ fn augmented_lagrangian_impl(
             &next_lambda,
             &next_mu,
             controls.gradient_step,
+            controls.jacobian_step,
             callbacks,
         )?;
         if calls.budget_exhausted {
@@ -2949,7 +3035,7 @@ pub struct FeasibleStartResult {
     pub elapsed_seconds: f64,
 }
 
-/// Compute tolerance-adjusted recovery residuals and their squared sum, retaining rejection.
+/// Compute tolerance-adjusted recovery residuals and their squared sum, retaining an explicit rejection.
 fn recovery_score(
     residuals: &ConstraintResiduals,
     tolerances: &ConstraintTolerances,
@@ -3253,6 +3339,9 @@ pub struct SequentialOptions {
     pub simplex_options: SimplexOptions,
     /// SQP uses damped BFGS when true, otherwise numerical or supplied Hessians.
     pub use_bfgs: bool,
+    /// Positive relative step of numerical SQP Hessians. Second differences have another best
+    /// step than first differences, so this control stays separate from the gradient step.
+    pub hessian_step: f64,
     /// SQP curvature modification policy.
     pub curvature_policy: SqpCurvaturePolicy,
     /// Positive SQP eigenvalue floor before rounding adjustment.
@@ -3288,6 +3377,7 @@ impl Default for SequentialOptions {
                 ..Default::default()
             },
             use_bfgs: false,
+            hessian_step: crate::differentiation::DEFAULT_HESSIAN_STEP,
             curvature_policy: SqpCurvaturePolicy::DiagonalShift,
             minimum_subproblem_curvature: 1e-8,
             normalize_direction: false,
@@ -3305,6 +3395,7 @@ impl SequentialOptions {
         for (name, value) in [
             ("move_limit", self.move_limit),
             ("minimum_move_limit", self.minimum_move_limit),
+            ("hessian_step", self.hessian_step),
             ("initial_penalty_weight", self.initial_penalty_weight),
             ("optimality_tolerance", self.optimality_tolerance),
             (
@@ -3376,13 +3467,15 @@ struct ModelDerivatives {
 }
 
 /// Estimate all physical first derivatives in one sweep, without using the finite merit view.
+/// The objective uses `gradient_step`, and the residuals use `jacobian_step`.
 ///
 /// Return None for unavailable finite evidence or budget exhaustion. Negative infinite inequalities stay inactive.
 fn model_derivatives(
     calls: &mut ModelCalls<'_, '_>,
     value: &ModelPoint,
     bounds: &PointBounds,
-    relative_step: f64,
+    gradient_step: f64,
+    jacobian_step: f64,
     callbacks: &mut ConstrainedCallbacks<'_>,
 ) -> Result<Option<ModelDerivatives>> {
     if value.rejected() {
@@ -3405,7 +3498,7 @@ fn model_derivatives(
         gradient
     } else {
         let base = Array1::from_vec(vec![value.objective]);
-        let Some(matrix) = numeric_rows(&value.point, &base, bounds, relative_step, |points| {
+        let Some(matrix) = numeric_rows(&value.point, &base, bounds, gradient_step, |points| {
             calls
                 .objective_batch(points)
                 .map(|v| v.map(|f| f.insert_axis(ndarray::Axis(1))))
@@ -3456,7 +3549,7 @@ fn model_derivatives(
                 .chain(&value.residuals.equality)
                 .copied(),
         );
-        let Some(matrix) = numeric_rows(&value.point, &base, bounds, relative_step, |points| {
+        let Some(matrix) = numeric_rows(&value.point, &base, bounds, jacobian_step, |points| {
             calls.constraint_batch(points).map(|values| {
                 values.map(|rows| {
                     Array2::from_shape_fn((rows.len(), mi + me), |(i, j)| {
@@ -3876,8 +3969,14 @@ fn slp_impl(
             status = OptimizationStatus::NoFeasibleStep;
             break;
         }
-        let Some(derivative) =
-            model_derivatives(&mut calls, value, bounds, controls.gradient_step, callbacks)?
+        let Some(derivative) = model_derivatives(
+            &mut calls,
+            value,
+            bounds,
+            controls.gradient_step,
+            controls.jacobian_step,
+            callbacks,
+        )?
         else {
             status = if calls.budget_exhausted {
                 OptimizationStatus::MaxEvaluations
@@ -4191,14 +4290,25 @@ fn shift_curvature(matrix: &Array2<f64>, floor: f64) -> Result<(Array2<f64>, f64
 }
 
 /// Obtain an objective or Lagrangian Hessian from the selected provider and counted probes.
+/// Result of one SQP curvature request.
+enum HessianOutcome {
+    /// The curvature matrix of the current iterate.
+    Matrix(Array2<f64>),
+    /// The evaluation budget or an inner model call ended the request.
+    Exhausted,
+    /// A difference probe met a rejected design, so this iterate has no new curvature.
+    ProbeRejected,
+}
+
 fn sqp_hessian(
     calls: &mut ModelCalls<'_, '_>,
     value: &ModelPoint,
     bounds: &PointBounds,
     lambda: &Array1<f64>,
     mu: &Array1<f64>,
+    hessian_step: f64,
     callbacks: &mut ConstrainedCallbacks<'_>,
-) -> Result<Option<Array2<f64>>> {
+) -> Result<HessianOutcome> {
     let context = if callbacks.hessian_model == ConstrainedHessianModel::Lagrangian
         && lambda.iter().chain(mu).any(|v| *v != 0.0)
     {
@@ -4216,36 +4326,53 @@ fn sqp_hessian(
             value.objective
         } else {
             let Some(center) = lagrangian(value, lambda, mu) else {
-                return Ok(None);
+                return Ok(HessianOutcome::Exhausted);
             };
             center
         };
         let shared = calls.ledger.clone();
+        let mut probe_rejected = false;
         let mut batch = |points: ArrayView2<'_, f64>| -> Result<Option<Array1<f64>>> {
-            if matches!(context, ScalarContext::Objective) {
-                calls.objective_batch(points)
+            let values = if matches!(context, ScalarContext::Objective) {
+                calls.objective_batch(points)?
             } else {
                 let Some(values) = calls.evaluate_batch(points)? else {
                     return Ok(None);
                 };
-                Ok(Some(Array1::from_iter(values.iter().map(|v| {
-                    lagrangian(v, lambda, mu).unwrap_or(f64::INFINITY)
-                }))))
+                Some(Array1::from_iter(
+                    values
+                        .iter()
+                        .map(|v| lagrangian(v, lambda, mu).unwrap_or(f64::INFINITY)),
+                ))
+            };
+            // A rejected probe has no curvature, and the stencil needs finite values.
+            if values
+                .as_ref()
+                .is_some_and(|values| values.iter().any(|v| !v.is_finite()))
+            {
+                probe_rejected = true;
+                return Ok(None);
             }
+            Ok(values)
         };
         let mut counted = CountedObjective::transformed(&mut batch, shared, None);
-        calculate_hessian(
+        let matrix = calculate_hessian(
             &mut counted,
             &value.point,
             center,
             bounds,
-            &CoordinateControl::Scalar(crate::differentiation::DEFAULT_HESSIAN_STEP),
+            &CoordinateControl::Scalar(hessian_step),
             &CoordinateControl::Scalar(1.0),
             &mut None,
-        )?
+        )?;
+        drop(counted);
+        if probe_rejected {
+            return Ok(HessianOutcome::ProbeRejected);
+        }
+        matrix
     };
     let Some(matrix) = matrix else {
-        return Ok(None);
+        return Ok(HessianOutcome::Exhausted);
     };
     if matrix.dim() != (value.point.len(), value.point.len())
         || matrix.iter().any(|v| !v.is_finite())
@@ -4264,7 +4391,7 @@ fn sqp_hessian(
         ));
     }
     calls.counts.hessian += 1;
-    Ok(Some(0.5 * &matrix + 0.5 * &matrix.t()))
+    Ok(HessianOutcome::Matrix(0.5 * &matrix + 0.5 * &matrix.t()))
 }
 
 /// Compute row-wise exact-penalty merit, preserving physical rejection as infinity.
@@ -4463,8 +4590,14 @@ fn sqp_impl(
             status = OptimizationStatus::NoFeasibleStep;
             break;
         }
-        let Some(derivative) =
-            model_derivatives(&mut calls, value, bounds, controls.gradient_step, callbacks)?
+        let Some(derivative) = model_derivatives(
+            &mut calls,
+            value,
+            bounds,
+            controls.gradient_step,
+            controls.jacobian_step,
+            callbacks,
+        )?
         else {
             status = if calls.budget_exhausted {
                 OptimizationStatus::MaxEvaluations
@@ -4500,12 +4633,24 @@ fn sqp_impl(
                 bfgs = Some(record);
             }
         } else {
-            let Some(matrix) = sqp_hessian(&mut calls, value, bounds, &lambda, &mu, callbacks)?
-            else {
-                status = OptimizationStatus::MaxEvaluations;
-                break;
-            };
-            hessian = matrix;
+            // A rejected probe keeps the last curvature, initially the identity. This matrix
+            // only shapes the step: the merit search and the final check stay independent of it.
+            match sqp_hessian(
+                &mut calls,
+                value,
+                bounds,
+                &lambda,
+                &mu,
+                options.hessian_step,
+                callbacks,
+            )? {
+                HessianOutcome::Matrix(matrix) => hessian = matrix,
+                HessianOutcome::ProbeRejected => {}
+                HessianOutcome::Exhausted => {
+                    status = OptimizationStatus::MaxEvaluations;
+                    break;
+                }
+            }
         }
         let (quadratic, shift) = match options.curvature_policy {
             SqpCurvaturePolicy::DiagonalShift => {
@@ -4644,6 +4789,9 @@ fn sqp_impl(
                 1.0
             };
             let start_merit = sqp_merit(value, &iw, &ew);
+            // A rejected last trial at step zero found no lower merit, so the stopping rule may still
+            // decide. The native search reports that step directly, so history retention cannot change it.
+            let mut last_trial_step = None;
             let outcome = {
                 let mut merit = |x: ArrayView1<'_, f64>| -> Result<f64> {
                     validate_point(x, bounds)?;
@@ -4664,7 +4812,10 @@ fn sqp_impl(
                         &options.line_search_options,
                         Some(start_merit),
                     )
-                    .map(Into::into)
+                    .map(|search| {
+                        last_trial_step = Some(search.last_trial_step);
+                        search.into()
+                    })
                 }
             };
             if calls.budget_exhausted {
@@ -4682,10 +4833,15 @@ fn sqp_impl(
             }
             rejected = !outcome.converged;
             zero_rejection = rejected
-                && outcome
-                    .iterations
-                    .last()
-                    .is_some_and(|r| r.step_size == 0.0 && r.objective_value.is_some());
+                && last_trial_step.map_or_else(
+                    || {
+                        outcome
+                            .iterations
+                            .last()
+                            .is_some_and(|r| r.step_size == 0.0 && r.objective_value.is_some())
+                    },
+                    |step| step == 0.0,
+                );
             step_size = if rejected { 0.0 } else { outcome.step_size };
             if !rejected {
                 let candidate = bounds.clip((&point + step_size * &direction).view())?;
@@ -5017,8 +5173,8 @@ pub fn method_of_moving_asymptotes(
 /// Run MMA with original derivative providers and an optional artificial-variable solver.
 ///
 /// A subproblem's explicit failure stops before physical candidate evaluation. A successful or
-/// unknown-success candidate is evaluated directly. Positive-infinity physical rejection retains
-/// the last accepted endpoint, an intentional native extension to the finite Python domain.
+/// unknown-success candidate is evaluated directly. A raw nonfinite value is an error, as in Python.
+/// Under `NonlinearConstraints::with_rejection`, a rejected candidate retains the last accepted endpoint.
 pub fn method_of_moving_asymptotes_with_callbacks(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
@@ -5135,8 +5291,14 @@ pub fn method_of_moving_asymptotes_with_callbacks(
             };
             break;
         }
-        let Some(derivative) =
-            model_derivatives(&mut calls, value, bounds, controls.gradient_step, callbacks)?
+        let Some(derivative) = model_derivatives(
+            &mut calls,
+            value,
+            bounds,
+            controls.gradient_step,
+            controls.jacobian_step,
+            callbacks,
+        )?
         else {
             status = if calls.budget_exhausted {
                 OptimizationStatus::MaxEvaluations

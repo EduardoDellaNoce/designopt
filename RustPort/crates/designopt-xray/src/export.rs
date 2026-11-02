@@ -509,10 +509,13 @@ fn io_error(error: std::io::Error) -> XRayError {
 }
 
 /// Return a name that a spreadsheet reads as text, not as a formula.
-/// A cell that starts with `=`, `+`, `-`, `@`, a tab, or a carriage return can run as a formula when opened.
-/// An apostrophe prefix marks such a cell as text. Other names stay unchanged.
+/// A cell that starts with `=`, `+`, `-`, `@`, a tab, or a line break, after leading spaces, can run as a formula when opened.
+/// An apostrophe prefix marks such a cell as text. Other names stay unchanged. Numeric cells do not use this function.
 fn spreadsheet_safe(name: &str) -> String {
-    if name.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+    if name
+        .trim_start_matches(' ')
+        .starts_with(['=', '+', '-', '@', '\t', '\r', '\n'])
+    {
         format!("'{name}")
     } else {
         name.to_owned()

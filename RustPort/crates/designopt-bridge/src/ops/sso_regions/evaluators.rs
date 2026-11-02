@@ -220,8 +220,8 @@ fn distance_policy(value: &Value) -> BridgeResult<CompensationDistancePolicy> {
         let metric = if let Value::Text(name) = value {
             match name.as_str() {
                 "euclidean" => DistanceMetric::Euclidean,
-                "squared-euclidean" => DistanceMetric::SquaredEuclidean,
-                "manhattan" => DistanceMetric::Manhattan,
+                "sqeuclidean" => DistanceMetric::SquaredEuclidean,
+                "cityblock" => DistanceMetric::Manhattan,
                 "chebyshev" => DistanceMetric::Chebyshev,
                 _ => return Err(BridgeError::invalid("unsupported supplied distance metric")),
             }
@@ -242,7 +242,7 @@ fn distance_policy(value: &Value) -> BridgeResult<CompensationDistancePolicy> {
                 "minkowski" => DistanceMetric::Minkowski {
                     power: read(required(parameters, "power")?)?,
                 },
-                "standardized-euclidean" => DistanceMetric::StandardizedEuclidean {
+                "seuclidean" => DistanceMetric::StandardizedEuclidean {
                     variance: vector(required(parameters, "variance")?)?,
                 },
                 "mahalanobis" => DistanceMetric::Mahalanobis {
@@ -259,7 +259,7 @@ fn distance_policy(value: &Value) -> BridgeResult<CompensationDistancePolicy> {
         match key.as_str() {
             "metric" => {
                 metric = match value.as_text()? {
-                    "standardized-euclidean" => StatisticalDistance::StandardizedEuclidean,
+                    "seuclidean" => StatisticalDistance::StandardizedEuclidean,
                     "mahalanobis" => StatisticalDistance::Mahalanobis,
                     _ => return Err(BridgeError::invalid("invalid pooled distance metric")),
                 }

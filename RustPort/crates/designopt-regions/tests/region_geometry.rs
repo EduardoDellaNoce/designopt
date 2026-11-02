@@ -260,7 +260,7 @@ fn scaled_planar_projection_keeps_representable_deficits() {
 
 /// Exhausted rejection limits raise WorkLimit without a partial sample. Repeated measure requests use an isolated seed.
 #[test]
-fn rejection_limits_raise_work_limit_and_seeded_measure_is_repeatable() {
+fn rejection_limits_report_their_work_and_seeded_measure_is_repeatable() {
     let cut = PlanarCut::new(array![0.25, 0.], array![-1., 0.], array![1., 1.]).unwrap();
     let region = Region::Planar(
         PlanarRegion::from_box(square_domain(), square_domain(), vec![cut]).unwrap(),
@@ -277,8 +277,9 @@ fn rejection_limits_raise_work_limit_and_seeded_measure_is_repeatable() {
     );
     assert!(matches!(
         result,
-        Err(RegionError::GeometryUnavailable {
-            status: GeometryStatus::WorkLimit,
+        Err(RegionError::SamplingLimit {
+            limit: RegionSamplingTermination::ProposalLimit,
+            attempted_count: 4,
             ..
         })
     ));
@@ -390,13 +391,12 @@ fn default_rejection_limit_ends_a_request_for_an_empty_region() {
     );
     let mut rng = ChaCha8Rng::seed_from_u64(1);
     match sample_rejection(&empty, 2, &mut rng, &RegionSamplingOptions::default()) {
-        Err(RegionError::GeometryUnavailable {
-            status: GeometryStatus::WorkLimit,
-            message,
-        }) => assert!(
-            message.contains("1000 batches and 2000 proposals"),
-            "{message}"
-        ),
+        Err(RegionError::SamplingLimit {
+            limit: RegionSamplingTermination::BatchLimit,
+            attempted_count: 2000,
+            batches: 1000,
+            ..
+        }) => (),
         other => panic!("unexpected sampling result: {other:?}"),
     }
 }
@@ -447,6 +447,67 @@ fn box_scores_use_the_box_width_and_fixed_coordinates_use_physical_distance() {
         .unwrap()
         .score;
     assert_eq!(score, array![0.5, 0.25]);
+}
+
+/// An analytical region without a score function and a box has an unavailable score. Membership is unaffected.
+/// Regression: every row scored zero, which reads as a row on the boundary, and the comment claimed that Python did this.
+#[test]
+fn analytical_region_without_a_score_function_and_a_box_has_an_unavailable_score() {
+    let region = analytical_region(
+        RegionDescriptor::new("fixture.analytical", 1, serde_json::json!({})).unwrap(),
+        square_domain(),
+        None,
+        false,
+        None,
+    )
+    .unwrap();
+    let classified = region.classify(array![[0.5, 0.5]].view()).unwrap();
+    assert_eq!(classified.is_inside, array![true]);
+    assert!(classified.score[0].is_nan());
+}
+
+/// A corner cell whose width product underflows selects the Monte Carlo estimate.
+/// Regression: this failure ended the measure, although the estimate needs no cell arithmetic.
+#[test]
+fn corner_measure_selects_the_estimate_when_cell_arithmetic_is_not_representable() {
+    use designopt_regions::{CornerCut, CornerRemovalRegion};
+    let cut = CornerCut::new(array![1e-200, 1e-200], array![false, false]).unwrap();
+    let region = Region::CornerRemoval(
+        CornerRemovalRegion::from_box(square_domain(), square_domain(), vec![cut]).unwrap(),
+    );
+    let estimate = estimate_measure(
+        &region,
+        &MeasureOptions {
+            number_samples: Some(100),
+            ..MeasureOptions::default()
+        },
+        &GeometryWorkPolicy::default(),
+    )
+    .unwrap();
+    assert!(!estimate.exact);
+    assert_eq!(estimate.value, Some(1.0));
+}
+
+/// Comparison rounding sends exact ties to even. Regression: ties went away from zero, so `2^-13` differed from its even neighbor by one rounding unit.
+#[test]
+fn comparison_rounding_sends_ties_to_even() {
+    let unit = DesignBox::new(array![0.0], array![1.0]).unwrap();
+    let region = |upper: f64| {
+        Region::BoundingBox(
+            designopt_regions::BoundingBoxRegion::from_box(
+                unit.clone(),
+                DesignBox::new(array![0.0], array![upper]).unwrap(),
+            )
+            .unwrap(),
+        )
+    };
+    let change = designopt_regions::geometry_change_evidence(
+        &region(0.0001220703125),
+        &region(0.000122070312),
+        &GeometryWorkPolicy::default(),
+    )
+    .unwrap();
+    assert_eq!(change.change, Some(0.0));
 }
 
 /// An analytical region without a score function reports the box score.

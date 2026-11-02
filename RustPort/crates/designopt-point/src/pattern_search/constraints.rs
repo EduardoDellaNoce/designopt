@@ -158,12 +158,7 @@ impl PollCalls<'_, '_> {
         };
         objective_reservation.begin_objective(1)?;
         let objective = self.objective.evaluate(point.view())?;
-        if objective.is_nan() || objective == f64::NEG_INFINITY {
-            return Err(DesignOptError::Evaluation(
-                "constrained pattern objectives must be finite or positive infinity for rejection"
-                    .into(),
-            ));
-        }
+        let objective = self.constraints.checked_objective(objective)?;
         let Ok(mut constraint_reservation) = self.ledger.reserve(0, 1) else {
             return Ok(None);
         };

@@ -1398,10 +1398,12 @@ impl CompensationOptimizer for SequentialCompensationOptimizer {
                 }
                 result
             };
+            // The last residual is a rejection inequality, so this adapter selects rejection explicitly.
             let mut constraints = NonlinearConstraints::new(
                 &mut residuals,
                 ConstraintTolerances::uniform(width + 1, 0, 0.0)?,
-            )?;
+            )?
+            .with_rejection();
             sequential_quadratic_programming(
                 &mut scalar,
                 initial,

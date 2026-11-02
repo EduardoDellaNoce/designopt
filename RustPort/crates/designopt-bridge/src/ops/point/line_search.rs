@@ -42,9 +42,9 @@ impl FromValue for LineSearchOptions {
         let settings = Value::Record(entries);
         match kind {
             "golden-section" => Ok(Self::GoldenSection(GoldenSectionOptions::read(&settings)?)),
-            "armijo" => Ok(Self::Armijo(BacktrackingOptions::read(&settings)?)),
+            "backtracking_search" => Ok(Self::Armijo(BacktrackingOptions::read(&settings)?)),
             _ => Err(BridgeError::invalid(
-                "line_search.kind must be golden-section or armijo",
+                "line_search.kind must be golden-section or backtracking_search",
             )),
         }
     }

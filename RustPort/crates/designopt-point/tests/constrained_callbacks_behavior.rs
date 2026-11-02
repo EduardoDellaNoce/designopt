@@ -278,7 +278,8 @@ fn analytic_inner_derivatives_do_not_turn_positive_infinite_rejection_into_callb
     let mut objective = |_x: ArrayView1<'_, f64>| Ok(f64::INFINITY);
     let mut residuals = |_x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![-1.0], array![]);
     let mut constraints =
-        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
+        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?
+            .with_rejection();
     let mut gradient = |_x: ArrayView1<'_, f64>| Ok(array![0.0]);
     let result = augmented_lagrangian_with_callbacks(
         &mut objective,

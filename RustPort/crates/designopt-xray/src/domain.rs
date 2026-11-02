@@ -109,7 +109,7 @@ pub struct QuantityOfInterest {
 }
 
 impl QuantityOfInterest {
-    /// Construct a named quantity with ordered non-NaN limits, active by default.
+    /// Construct a named quantity with ordered non-NaN limits, active by default, with a red violation color.
     /// Return a validated record. Infinite limits disable the corresponding side.
     pub fn new(name: impl Into<String>, lower: f64, upper: f64) -> Result<Self> {
         let name = name.into();
@@ -121,7 +121,7 @@ impl QuantityOfInterest {
             lower,
             upper,
             active: true,
-            violation_color: [230, 90, 70],
+            violation_color: [255, 0, 0],
             violation_text: "violated".into(),
         };
         value.validate()?;

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Raise the `NeuralNetworkOptions` default iteration limit to 1000. The base stays 10 hidden hyperbolic-tangent units, zero L2,
+  L-BFGS, and standardized inputs and outputs, now in the Python package and the Rust implementation, because a comparison on smooth responses favored it.
+  The cascade network keeps its limit of 500 iterations.
+
 - Add the `Svm` family to `RegressionFactoryFamily`, with the `svm` search space of the Python package.
   `RegressionFactoryParameters::Svm` reports the drawn C, gamma, and epsilon. Automatic search draws them in that order.
   The base `SupportVectorRegressionOptions` keep all other controls, including the iteration limit.

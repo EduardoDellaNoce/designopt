@@ -148,12 +148,12 @@ Requirement spaces combine performance satisfaction and physical feasibility:
 
 | Name | Acceptable samples | Useful samples |
 | --- | --- | --- |
-| `omega0` | Good performance | Every sample |
-| `omega1` | Good performance and physical feasibility | Every sample |
-| `omega2` | Good performance | Physically feasible samples |
-| `omega3` | Good performance or physical infeasibility | Physically feasible samples |
+| `Omega0` | Good performance | Every sample |
+| `Omega1` | Good performance and physical feasibility | Every sample |
+| `Omega2` | Good performance | Physically feasible samples |
+| `Omega3` | Good performance or physical infeasibility | Physically feasible samples |
 
-The default is `omega2`. Empty physical groups satisfy physical feasibility.
+The default is `Omega2`. Empty physical groups satisfy physical feasibility.
 Results include initial geometry, domain, candidate, effective options, counts, time, and random provenance.
 `termination_reason` describes iteration, budget, sampled convergence, work limits, or requested stops.
 No box result certifies unsampled feasibility or global optimality.
@@ -262,6 +262,7 @@ One level uses interval midpoints. `condensed=True` excludes interval endpoints.
 Fixed coordinates can repeat rows. Factorial sample count grows exponentially with dimension.
 
 `sample_rejection` proposes uniform box batches and applies a Boolean region-membership callback.
+An exhausted limit raises an error with `geometry_status="work-limit"` and the work counts. `sample_individual_feasible` instead reports the limit in `termination`.
 The callback returns a Boolean NumPy vector with one entry per proposed row.
 Results include accepted samples, proposals, batches, elapsed time, termination, and optional proposal history.
 A proposal-budget stop returns partial accepted rows with `proposal_budget_exhausted`.
@@ -335,7 +336,7 @@ Accuracy and stability depend on suitable time spacing.
 Choices are `steepest-descent`, `conjugate-gradient`, `quasi-newton`, and `modified-newton`.
 The native direction formulas remain distinct. Shared controls use the `LocalOptions` dictionary.
 The default line search is golden-section refinement. It assumes a locally unimodal line objective.
-`line_search={"kind": "armijo"}` selects sufficient-decrease backtracking with its native defaults.
+`line_search={"kind": "backtracking_search"}` selects sufficient-decrease backtracking with its native defaults.
 Changing line-search policy can change work, path, and selected endpoint.
 Armijo has a finite trial cap. Tight stationarity targets can require a larger explicit cap.
 Exhausting that cap does not establish stationarity.
@@ -398,14 +399,20 @@ Each progress callback receives copied retained evidence and can stop by returni
 ## Nonlinear constrained optimization
 
 `optimize_constrained(method, objective, constraints, initial_point, bounds, ...)` keeps original-model evidence separate from transformed search.
-Choose `penalty`, `log-barrier`, or `augmented-lagrangian` explicitly.
+Choose `penalty`, `barrier`, or `augmented-lagrangian` explicitly.
 The constraint callback returns `ConstraintResiduals(inequality=..., equality=...)`.
 Inequalities satisfy `c <= tolerance`. Equalities satisfy `abs(h) <= tolerance`.
 Supply finite nonnegative tolerance vectors. Their lengths define the exact callback dimensions.
 At least one residual is required. Empty families remain empty arrays.
 
 An exterior penalty adds the squared violation divided by a decreasing factor.
-A log barrier penalizes approach to the strict inequality boundary and requires an interior point.
+A barrier penalizes approach to the strict inequality boundary. Its default is the natural-log barrier.
+A callable `barrier_function` option replaces this default. For example, it can return the inverse barrier `-1/c` for `c < 0` and `inf` otherwise.
+A gradient inner solver requires an interior start. The default differential evolution can reach the interior from an infeasible start.
+
+A raw nonfinite objective or residual is an error by default, because a failed model evaluation stays visible.
+`nonfinite_policy="reject"` treats positive infinity, and an infinite equality, as a rejected design and a negative-infinite inequality as inactive. The run returns a status and keeps the accepted design.
+NaN and a negative-infinite objective stay errors under both policies.
 The augmented Lagrangian updates physical multipliers and quadratic penalty strength.
 All methods use a real native bounded inner optimizer.
 Nested `options["common"]` controls budgets, physical verification, history, and the inner solver.

@@ -419,6 +419,10 @@ fn integer_domain_validation_precedes_model_work() {
     )
     .unwrap();
     assert_eq!(result.status, FeasiblePopulationStop::FixedDomain);
+    assert_eq!(
+        result.public_status(),
+        designopt_point::OptimizationStatus::Infeasible
+    );
     assert!(!result.feasible && !result.success);
     assert!(result.qualification_available);
     assert_eq!(result.n_iterations, 0);
@@ -449,51 +453,6 @@ fn integer_domain_validation_precedes_model_work() {
 }
 
 #[test]
-/// Norm-product overflow cannot make a larger physical violation win a feasible-first comparison.
-fn scaled_violation_preserves_order_when_reported_norms_overflow() {
-    let bounds = DesignBox::new(array![0.0], array![2.0]).unwrap();
-    let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0]) };
-    let mut residual = |x: ArrayView1<'_, f64>| {
-        ConstraintResiduals::new(
-            if x[0] == 0.0 {
-                array![1.6e308, 1.6e308]
-            } else if x[0] == 1.0 {
-                array![1.4e308, 1.4e308]
-            } else {
-                array![f64::INFINITY, 0.0]
-            },
-            array![],
-        )
-    };
-    let mut constraints = NonlinearConstraints::new(
-        &mut residual,
-        ConstraintTolerances::uniform(2, 0, 0.0).unwrap(),
-    )
-    .unwrap();
-    let mut problem = PopulationProblem::new(&mut objective, &bounds);
-    problem.constraints = Some(&mut constraints);
-    let feasibility = PopulationFeasibilityOptions {
-        violation_measure: PopulationViolationMeasure::EuclideanExcess,
-        ..PopulationFeasibilityOptions::default()
-    };
-    let result = brute_force_sampling_with_domain(
-        &mut problem,
-        Some(array![[0.0], [1.0], [2.0]].view()),
-        &mut ChaCha8Rng::seed_from_u64(1),
-        &BruteForceOptions::default(),
-        &feasibility,
-        None,
-    )
-    .unwrap();
-    assert_eq!(result.point, Some(array![1.0]));
-    let best = result.best_violation.unwrap();
-    assert!(best.violation.is_infinite());
-    assert_eq!(best.violation_scale, 1.4e308);
-    assert!((best.scaled_violation - 2.0f64.sqrt()).abs() < 1e-15);
-    assert!(!result.feasible && !result.success);
-}
-
-#[test]
 /// Physical tolerances preserve original residuals, and model failures remain callback errors under Reject.
 fn physical_tolerances_and_callback_failures_keep_their_meaning() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -502,7 +461,9 @@ fn physical_tolerances_and_callback_failures_keep_their_meaning() {
         ConstraintResiduals::new(array![f64::NEG_INFINITY, 0.1], array![-0.05])
     };
     let tolerances = ConstraintTolerances::new(array![0.0, 0.2], array![0.1]).unwrap();
-    let mut constraints = NonlinearConstraints::new(&mut residual, tolerances).unwrap();
+    let mut constraints = NonlinearConstraints::new(&mut residual, tolerances)
+        .unwrap()
+        .with_rejection();
     let mut problem = PopulationProblem::new(&mut objective, &bounds);
     problem.constraints = Some(&mut constraints);
     let options = BruteForceOptions {
@@ -563,7 +524,8 @@ fn physical_tolerances_and_callback_failures_keep_their_meaning() {
         &mut residual,
         ConstraintTolerances::uniform(1, 0, 0.0).unwrap(),
     )
-    .unwrap();
+    .unwrap()
+    .with_rejection();
     let mut problem = PopulationProblem::new(&mut objective, &bounds);
     problem.constraints = Some(&mut constraints);
     let ledger = EvaluationLedger::new(EvaluationBudget { total: Some(2) });

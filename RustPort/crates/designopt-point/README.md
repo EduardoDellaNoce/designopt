@@ -219,7 +219,8 @@ Differential evolution excludes the target from its three donor sources and clip
 Default binomial crossover retains a forced coordinate. Unchanged projected trials reuse their observations.
 Genetic results identify reused observations and support singleton populations.
 Empty mutation selections invoke no callback. Inverse fitness requires positive finite values and uses `min(f)/f`.
-Its default permits positive-infinite rejected objectives.
+A nonfinite objective is an error by default, as in every other population method.
+`InvalidObjectivePolicy::PositiveInfinity` explicitly admits positive-infinite rejected objectives.
 NaN and negative infinity remain errors under that policy.
 A one-member population uses best-objective change for its default convergence test.
 Larger populations use objective range. Explicit convergence tolerance overrides the active default.

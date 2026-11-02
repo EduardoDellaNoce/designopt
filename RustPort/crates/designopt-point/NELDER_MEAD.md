@@ -29,8 +29,9 @@ Every box width must be finite and representable.
 Fixed coordinates remain fixed and do not increase the simplex dimension.
 An optional `NonlinearConstraints` supplies one combined residual callback and tolerance vectors.
 The callback returns physical inequalities `c <= tolerance` and equalities `abs(h) <= tolerance`.
-NaN residuals are errors. Positive-infinite inequalities and either equality infinity reject feasibility.
-Negative-infinite inequalities are inactive.
+Every nonfinite residual is an error by default.
+Under `NonlinearConstraints::with_rejection`, positive-infinite inequalities and either equality infinity reject feasibility.
+Negative-infinite inequalities are then inactive. NaN residuals are always errors.
 
 Search comparisons use the raw finite objective.
 Constraint residuals qualify the returned vertex without changing the search merit.
@@ -124,7 +125,7 @@ Geometric convergence can be established from the completed observed simplex wit
 No rejected or prevented callback contributes invented model work.
 
 Nonfinite objective outputs and callback failures return explicit errors.
-Constraint infinities retain their physical inactive or rejecting meaning.
+Constraint infinities are errors, unless `with_rejection` gives them their inactive or rejecting meaning.
 Nonfinite simplex measures return `NumericalError` with `success=false`.
 A rank-deficient simplex with no positive repair scale returns `NoRepresentableProgress`.
 

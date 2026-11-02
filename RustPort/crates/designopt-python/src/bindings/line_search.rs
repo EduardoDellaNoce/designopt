@@ -108,7 +108,9 @@ fn backtracking_search<'py>(
     #[pyo3(from_py_with = super::scalars::checked_extract)] starting_value: Option<f64>,
     bounds: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let LineSearchOptions::Armijo(settings) = standalone_options(py, options, "armijo")? else {
+    let LineSearchOptions::Armijo(settings) =
+        standalone_options(py, options, "backtracking_search")?
+    else {
         unreachable!("selected Armijo policy")
     };
     let bounds = bounds.map(super::extract_point_bounds).transpose()?;

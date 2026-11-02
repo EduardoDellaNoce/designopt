@@ -240,7 +240,7 @@ fn py_pairwise_distances<'py>(
     inverse_covariance: Option<RealArray2>,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
     if (power.is_some() && metric != "minkowski")
-        || (variance.is_some() && metric != "standardized-euclidean")
+        || (variance.is_some() && metric != "seuclidean")
         || (inverse_covariance.is_some() && metric != "mahalanobis")
     {
         return Err(PyValueError::new_err(
@@ -249,17 +249,17 @@ fn py_pairwise_distances<'py>(
     }
     let metric = match metric {
         "euclidean" => DistanceMetric::Euclidean,
-        "squared-euclidean" => DistanceMetric::SquaredEuclidean,
-        "manhattan" => DistanceMetric::Manhattan,
+        "sqeuclidean" => DistanceMetric::SquaredEuclidean,
+        "cityblock" => DistanceMetric::Manhattan,
         "chebyshev" => DistanceMetric::Chebyshev,
         "cosine" => DistanceMetric::Cosine,
         "correlation" => DistanceMetric::Correlation,
         "minkowski" => DistanceMetric::Minkowski {
             power: power.ok_or_else(|| PyValueError::new_err("minkowski requires power"))?,
         },
-        "standardized-euclidean" => DistanceMetric::StandardizedEuclidean {
+        "seuclidean" => DistanceMetric::StandardizedEuclidean {
             variance: variance
-                .ok_or_else(|| PyValueError::new_err("standardized_euclidean requires variance"))?
+                .ok_or_else(|| PyValueError::new_err("seuclidean requires variance"))?
                 .0,
         },
         "mahalanobis" => DistanceMetric::Mahalanobis {

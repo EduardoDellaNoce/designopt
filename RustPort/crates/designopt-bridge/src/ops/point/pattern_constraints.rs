@@ -97,6 +97,7 @@ pub(super) fn register(registry: &mut Registry) {
                 p("initial_point", K::RealArray),
                 p("bounds", K::Object),
                 p("constraints", K::Callback),
+                k("nonfinite_policy", K::Text, "error"),
                 k("inequality_tolerances", K::Any, "None"),
                 k("equality_tolerances", K::Any, "None"),
                 k("options", K::Any, "None"),

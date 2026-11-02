@@ -361,7 +361,7 @@ fn unavailable_final_dynamic_update_drops_only_its_cut() {
     .unwrap();
     assert_eq!(
         result.termination_reason,
-        ComponentTerminationReason::IterationLimit
+        ComponentTerminationReason::GeometryUnavailable
     );
     assert_eq!(
         result.geometry_status,

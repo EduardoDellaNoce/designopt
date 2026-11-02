@@ -39,12 +39,12 @@ fn box_description(region: &Region) -> Option<&DesignBox> {
     }
 }
 
-/// Round normalized endpoints at the declared comparison resolution. This is a description, not unrounded containment.
+/// Round normalized endpoints at the declared comparison resolution, with ties to even. This is a description, not unrounded containment.
 fn rounded_box(domain: &DesignBox, bounds: &DesignBox, digits: u32) -> RegionResult<Array2<f64>> {
     let scale = 10.0_f64.powi(digits as i32);
     Ok(domain
         .unit_coordinates(bounds.as_array().view())?
-        .mapv(|value| (value * scale).round() / scale))
+        .mapv(|value| (value * scale).round_ties_even() / scale))
 }
 
 /// Refuse a nominal-boundary comparison when positive configured tolerance changes the accepted set.
@@ -79,7 +79,7 @@ fn rounded_vertices(vertices: ConvexVertices, digits: u32) -> RegionResult<Conve
         .into_iter()
         .map(|row| {
             row.iter()
-                .map(|value| exact_float((value * scale).round() / scale))
+                .map(|value| exact_float((value * scale).round_ties_even() / scale))
                 .collect()
         })
         .collect();
@@ -1312,12 +1312,12 @@ fn face_row(axis: usize, plane: f64, lower: &[f64], upper: &[f64]) -> Vec<f64> {
     row
 }
 
-/// Round face coordinates to twelve decimal places and keep unique lexicographically sorted rows.
+/// Round face coordinates to twelve decimal places, with ties to even, and keep unique lexicographically sorted rows.
 fn canonical_faces(mut rows: Vec<Vec<f64>>, digits: u32) -> Vec<Vec<f64>> {
     for row in &mut rows {
         for value in row {
-            let rounded =
-                (*value * 10.0_f64.powi(digits as i32)).round() / 10.0_f64.powi(digits as i32);
+            let rounded = (*value * 10.0_f64.powi(digits as i32)).round_ties_even()
+                / 10.0_f64.powi(digits as i32);
             *value = if rounded == 0.0 { 0.0 } else { rounded };
         }
     }

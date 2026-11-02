@@ -463,7 +463,9 @@ fn native_neural_networks_fit_nonlinear_responses_with_reproducible_seeds() {
     ] {
         let options = NeuralNetworkOptions {
             hidden_layer_sizes: vec![4, 3],
+            activation: NeuralActivation::Tanh,
             connections,
+            standardize_outputs: true,
             l2_regularization: 1e-8,
             maximum_iterations: 300,
             ..NeuralNetworkOptions::default()
@@ -601,4 +603,28 @@ fn regression_tree_fits_exclusive_or_pattern() {
     let mut tree = RegressionTreeSurrogate::default();
     tree.fit(x.view(), y.view()).unwrap();
     assert_eq!(tree.predict(x.view()).unwrap().mean, y);
+}
+
+/// Protects against a regression of the network defaults that the Python package and the Rust implementation share.
+/// The base uses hyperbolic-tangent units with standardized inputs and outputs, and the cascade
+/// network keeps its own iteration limit.
+#[test]
+fn network_defaults_follow_the_shared_base() {
+    let base = NeuralNetworkOptions::default();
+    assert_eq!(base.hidden_layer_sizes, vec![10]);
+    assert_eq!(base.activation, NeuralActivation::Tanh);
+    assert_eq!(base.maximum_iterations, 1000);
+    assert_eq!(base.l2_regularization, 0.0);
+    assert!(base.standardize_inputs && base.standardize_outputs);
+    let x = Array2::from_shape_fn((15, 1), |(i, _)| -1.0 + i as f64 / 7.0);
+    let y = x.mapv(|v| (1.7 * v).sin());
+    let mut model = NeuralNetworkSurrogate::new(base);
+    model.fit(x.view(), y.view()).unwrap();
+    let fitted = model.predict(x.view()).unwrap().mean;
+    let largest_error = (&fitted - &y).iter().fold(0.0_f64, |a, e| a.max(e.abs()));
+    assert!(largest_error < 0.15, "{largest_error}");
+    let cascade = NeuralNetworkOptions::cascade_forward();
+    assert_eq!(cascade.activation, NeuralActivation::Tanh);
+    assert_eq!(cascade.maximum_iterations, 500);
+    assert!(cascade.standardize_outputs);
 }

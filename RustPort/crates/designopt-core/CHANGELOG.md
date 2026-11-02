@@ -1,5 +1,9 @@
 # Change log
 
+## Agreement across Python and Rust
+
+- `RungeKuttaMethod` serializes with the names of the Python package. `DistanceMetric` and `StatisticalDistance` serialize with the SciPy names `sqeuclidean`, `cityblock`, and `seuclidean`.
+
 ## dev-del alignment
 
 - Reject singular and ill-conditioned statistical distance geometry. Remove the fallback and pseudoinverse policy.

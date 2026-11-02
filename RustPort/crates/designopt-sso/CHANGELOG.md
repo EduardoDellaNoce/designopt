@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Agreement across Python and Rust
+
+- An exhausted region sampler stops the run with `work-limit`, charges the attempted work, keeps the last accepted regions, and runs final leanness. Before, the run ended with an error. `sample_individual_feasible` reports the limit in `termination`.
+- The sampler batch cap counts per component, and it does not apply to fresh padding or shape fillers.
+- A dropped proposal sets `search_complete=false`, blocks convergence, and appears in the run status. Iteration leanness still runs, because the regions and the evidence stay valid. `ComponentTrimStatus::GeometryUnavailable` now also covers this case.
+- A trimmed or leaner region without an available measure keeps the last accepted regions, and the run continues with an incomplete trim. An unavailable final product measure is `None`. Before, each ended the run with an error.
+- `BoxMeasure` takes `Option<f64>`. A lean box without rows has `None`, the default measure is then unweighted, and a custom measure receives `None`.
+- An invalid consolidation batch records its own measure before the trim, and the accepted measure after the rollback.
+- Genetic assignment search: mutation `1 / variants` by default, `crossover_fraction` 0.8, two children per parent pair, field `generations`, and the stall rule of Python. The stall test runs after each generation, and any improvement updates the best cost. Seeded genetic results change.
+- `increase_binary_cardinality` returns patterns in descending order, so a budget stop tests the same patterns as the Python package.
+- Batch case identifiers compare exactly.
+- A batch table has one schema: the public option names (for example `GrowthRate`), compared exactly. One translation maps them to the Rust fields, and an unknown column is an error. Rust field names and dotted paths no longer work as columns.
+- `Inf` on a cap means no limit. The text `none` no longer clears a field; `[]` does.
+- Requirement spaces are exactly `Omega0` to `Omega3` in every serialized and parsed form. The lowercase names no longer parse.
+- Batch metrics hold the per-iteration series of the Python package, normalized by the configured domain measure, and component metrics keep their per-component uncertainty. `BoxOptimizationResult` adds `domain_measure`. Iteration records add `number_good` and `number_physically_feasible`, and box records add the interval sizes.
+- A non-finite box or domain measure in postprocessing keeps the completed run, and the metric is `None`. `final_box_volume` is now optional.
+- A callback stop stays a stop when final leanness is incomplete.
+
 - Convert `CommonDesignResult.reason`, `SubproblemEvidence.reason`, `FamilyDiagnostics.requested_method`, `.selected_method`, and compensation `status` and `solver_status` to enums. A family without regions now has no selected method.
 - Serialize every option and result enum with `kebab-case`. Batch tables take the same names, for example `never`.
 
@@ -26,14 +44,14 @@
 - Remove `CompensationSearchOptions`, `CoordinateCompensationOptimizer`, and the `options` argument of `CompensationOptimizer::optimize`.
 - Rename `CompensationCandidate::satisfying` to `valid`. Add `termination`, `attempted_starts`, `attempted_refinements`, `skipped_starts`, and `skipped_refinements` to each row.
   Remove `number_initial_evaluations`, `final_evaluation_source`, `search_policy`, `optimizer`, and the options text of solver evidence.
-- `iter_batch_box` and `iter_batch_components` return `BatchRuns`, which holds the limit diagnostics. Case identifiers compare without letter case.
+- `iter_batch_box` and `iter_batch_components` return `BatchRuns`, which holds the limit diagnostics.
   Component batch tables accept ranking weights and scoring policies.
 - Genetic assignment search defaults to population 10 and tournaments of 2. Add `elite_count`, `stall_generations`, and `function_tolerance`.
 - Remove `maximum_classification_cells`, `maximum_objective_evaluations`, and `FamilyTermination::ClassificationLimit`, which have no reference. `ContinuousSearchOptions::maximum_evaluations` stays: it is a budget of designs.
 - Remove `CommonDesignResult::certificate`, which repeated `reason`.
 - Option checks accept equal purity bounds, and the target and upper purity limits apply only under adaptive growth.
 - Geometry-incomplete is appended to the reasons, and the status is computed separately.
-- Box workflow: an empty lean box has its unweighted measure, an invalid consolidation batch records the accepted measure, a batch without a rejected row calls no custom trimmer, and scores may be negative infinity.
+- Box workflow: a batch without a rejected row calls no custom trimmer, and scores may be negative infinity.
 
 - Correct component-local exclusion ranking. A cut receives credit only for rejected rows inside that component before the cut.
   Previously outside rows no longer improve its rank. Seeded component searches can select different geometry.

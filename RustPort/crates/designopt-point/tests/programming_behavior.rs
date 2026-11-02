@@ -1101,3 +1101,19 @@ fn quadratic_program_certifies_vertex_with_tiny_coordinate_column() {
         assert!((multiplier_sum - (1.0 + 2.0 * quadratic * slack)).abs() < 1e-6);
     }
 }
+
+/// Protects against a regression where acceptance discards the final small correction.
+/// A start inside the stationarity tolerance still reaches the corrected point.
+#[test]
+fn active_set_acceptance_applies_the_final_small_correction() {
+    let bounds = ProgramBounds::unbounded(1).unwrap();
+    let program = QuadraticProgram::new(array![[1.0]], array![-2.0], bounds).unwrap();
+    let result = solve_quadratic_program(
+        &program,
+        array![1.0 + 1e-9].view(),
+        &ActiveSetOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(result.status, OptimizationStatus::Optimal);
+    assert!((result.point[0] - 1.0).abs() < 1e-14);
+}

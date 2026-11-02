@@ -16,7 +16,7 @@ option_alias_record!(CovarianceMatrixAdaptationOptions, "covariance-adaptation" 
     "retain_populations" => retain_populations, "evaluation_budget" => evaluation_ledger });
 option_alias_record!(BruteForceOptions, "brute-force" {
     "max_evaluations" => max_evaluations, "batch_size" => batch_size, "objective_threshold" => objective_threshold,
-    "history" => history, "sampling" => sampling, "invalid_objective" => invalid_objective,
+    "initial_designs" => initial_designs, "history" => history, "sampling" => sampling, "invalid_objective" => invalid_objective,
     "retain_populations" => retain_populations, "evaluation_budget" => evaluation_ledger });
 option_alias_record!(ParetoSearchOptions, "Pareto" {
     "population_size" => population_size, "offspring_size" => offspring_size, "max_iterations" => max_iterations,
@@ -155,7 +155,7 @@ pub(super) fn register(registry: &mut Registry) {
     );
     add(
         registry,
-        "brute_force_sampling",
+        "sampling",
         const {
             &[
                 p("objective", K::Callback),

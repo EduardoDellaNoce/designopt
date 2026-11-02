@@ -348,7 +348,7 @@ pub(super) fn result_to_python<'py>(
             .map(|array| array.to_owned().into_pyarray(py)),
     )?;
     item.set_item("objective_value", result.objective_value)?;
-    item.set_item("status", result.status.as_str())?;
+    item.set_item("status", result.status.status().as_str())?;
     item.set_item("solver_status", result.solver_status.as_str())?;
     item.set_item("success", result.success)?;
     item.set_item("qualification_available", result.qualification_available)?;

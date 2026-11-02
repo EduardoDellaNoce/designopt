@@ -48,6 +48,8 @@ Valid means good performance and physical feasibility, regardless of an intermed
 It uses the existing greedy box trimmer and returns actual retained valid and other row counts.
 The options come from `XRayConfig::optimization_options` when they are `Some`.
 When they are `None`, the stored-search default is reduced passes with a 200-pass cap.
+A workbook `Optimization Options` record can be partial: its unset keys keep these defaults.
+When every row in the valid-row extent is valid, the trimmer does not run and the result reports zero passes.
 This explicit policy limits work and can select a smaller box than a longer search.
 Supplied options control trimming only. Growth and sample schedules do not run.
 The result does not certify any unobserved design. It changes no live domain bounds.
@@ -58,8 +60,8 @@ Portable sessions use schema version 4 and retain the observations and source in
 Native stored-session command-line execution requires `--headless`; `--optimize` performs observed-only trimming.
 The optional native GUI also opens stored sources. It shows a read-only `Data points: N` line and a point count in each plot title.
 It names the response `Stored response` and the rejected category `Rejected row`.
-Update Plot selects and labels the stored rows. The GUI Optimize command needs a model, so it is disabled for stored data.
-Use `trim_stored_box` for stored trimming.
+Update Plot selects and labels the stored rows. The GUI Optimize command runs `trim_stored_box` with the stored defaults, without a model, and installs its box.
+A native worker `JobKind::Optimization` job returns `JobResult::StoredTrim`. `XRaySession::commit_stored_trim` installs the box.
 
 The workbook reader accepts an optional `Stored Samples` sheet when the evaluator ID is blank.
 Its design and performance headers match record names exactly, including case and punctuation.
@@ -344,7 +346,7 @@ Use **Edit** for outer bounds, exact solution bounds, parameters, quantity limit
 The editor also changes pairs, sampler policy/options, sample counts, batch size, SSO diagnostics, and the cooperative deadline.
 **Apply changes** validates the complete configuration before installing it.
 Numerical changes start an update. Display-only changes redraw retained evidence without evaluating the model.
-Use **Optimize** to run native box SSO, then **Update** for current projections of its new box.
+Use **Optimize** to run native box SSO, or the trim of stored rows for a stored source, then **Update** for current projections of its new box.
 Use **Discard optimization** before combining exports after unrelated later edits.
 
 Keyboard shortcuts are `U` for update, `O` for optimization, `E` for editor, and `S` for export.
@@ -417,7 +419,8 @@ The caller always supplies the compiled evaluator ID and version explicitly.
 Supported populated workbook options are monitor, maximum plots per row, sample count, batch size,
 marker criterion, raw-measure retention, and native SSO options represented as JSON.
 Unsupported nonempty options fail clearly.
-The value-only reader does not import cell fills, themes, Python literals, or arbitrary plotting dictionaries.
+`read_xray_workbook` reads a blank `Color of points where violated` cell from its fill, including `rgb`, `indexed`, and tinted `theme` colors. A cell without a fill gives red, as in the Python package.
+The value-tree route `configuration_from_workbook` has no fills, so a blank color is red. The reader does not import Python literals or arbitrary plotting dictionaries.
 It reads cached formula results and never calculates workbook formulas.
 `ConfigurationSource` provides an extension interface for other configuration loaders.
 

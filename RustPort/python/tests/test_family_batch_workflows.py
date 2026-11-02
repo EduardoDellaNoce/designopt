@@ -250,8 +250,8 @@ class FamilyBatchBehavior(unittest.TestCase):
         self.assertEqual(paired["missing"], 1)
         with tempfile.TemporaryDirectory(prefix="designopt-native-batch-") as directory:
             path = Path(directory) / "cases.csv"
-            write_batch_cases(path, [{"id": "baseline", "options": {"number_samples": ""}},
-                                     {"id": "candidate", "reference_id": "baseline", "options": {"number_samples": "7"}}])
+            write_batch_cases(path, [{"id": "baseline", "options": {"NumberSamplesPerIteration": ""}},
+                                     {"id": "candidate", "reference_id": "baseline", "options": {"NumberSamplesPerIteration": "7"}}])
             cases = read_box_batch_cases(path, fixed_options={"number_samples": 3})
             self.assertEqual(cases[0]["options"]["number_samples"], 3)
             self.assertEqual(cases[1]["options"]["number_samples"], 7)

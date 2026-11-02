@@ -50,7 +50,7 @@ fn augmented_lagrangian_reaches_a_known_mixed_constraint_solution() -> Result<()
 #[test]
 fn penalty_and_barrier_keep_physical_objectives_and_first_order_evidence() -> Result<()> {
     let bounds = PointBounds::new(array![-2.0], array![2.0])?;
-    for mode in [PenaltyMode::Exterior, PenaltyMode::LogBarrier] {
+    for mode in [PenaltyMode::Exterior, PenaltyMode::Barrier] {
         let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 1.0).powi(2));
         let mut residuals =
             |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 0.5], array![]);
@@ -80,6 +80,36 @@ fn penalty_and_barrier_keep_physical_objectives_and_first_order_evidence() -> Re
     Ok(())
 }
 
+/// A rejected Hessian difference probe keeps the last curvature, so explicit rejection does not end SQP.
+/// Protects against the exact-Hessian route raising an error where every other route returns a status.
+#[test]
+fn sqp_keeps_its_curvature_when_a_hessian_probe_is_rejected() -> Result<()> {
+    let bounds = PointBounds::new(array![-3.0], array![3.0])?;
+    let mut objective = |x: ArrayView1<'_, f64>| {
+        Ok(if x[0] > 1.5 {
+            f64::INFINITY
+        } else {
+            (x[0] - 1.0).powi(2)
+        })
+    };
+    let mut residuals =
+        |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 3.0], array![]);
+    let mut constraints =
+        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?
+            .with_rejection();
+    let result = sequential_quadratic_programming(
+        &mut objective,
+        array![1.5 - 1e-6].view(),
+        &bounds,
+        &mut constraints,
+        &SequentialOptions::default(),
+        None,
+    )?;
+    assert!(result.success, "{:?}, {:?}", result.status, result.point);
+    assert!((result.point[0] - 1.0).abs() < 1e-5);
+    Ok(())
+}
+
 /// Raw rejection must remain visible, and neither callback may cross its hard cap.
 #[test]
 fn rejected_models_and_budget_exhaustion_cannot_report_convergence() -> Result<()> {
@@ -95,7 +125,8 @@ fn rejected_models_and_budget_exhaustion_cannot_report_convergence() -> Result<(
         ConstraintResiduals::new(array![f64::INFINITY], array![])
     };
     let mut constraints =
-        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
+        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?
+            .with_rejection();
     let options = AugmentedLagrangianOptions {
         common: ConstrainedOptions {
             max_evaluations: Some(8),
@@ -230,7 +261,8 @@ fn sequential_models_reach_a_known_mixed_constraint_solution() -> Result<()> {
             ConstraintResiduals::new(array![x[0] - 0.5, f64::NEG_INFINITY], array![x[1] - 1.0])
         };
         let mut constraints =
-            NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(2, 1, 1e-6)?)?;
+            NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(2, 1, 1e-6)?)?
+                .with_rejection();
         let options = SequentialOptions::default();
         let result = if quadratic {
             sequential_quadratic_programming(

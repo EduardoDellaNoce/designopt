@@ -38,33 +38,38 @@ impl FamilyGeometry<'_> {
 
 /// Canonical-label genetic search controls. This remains an explicit heuristic alternative.
 ///
-/// The defaults are those of Python `AssignmentGeneticOptions`.
+/// The defaults are those of the Python package `AssignmentGeneticOptions`.
 /// More individuals or generations cost more assignment solves and can find a better assignment. No setting certifies a global optimum.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AssignmentGeneticOptions {
     /// Positive number of assignments in each generation. Default 10.
     pub population_size: usize,
     /// Maximum number of generations. Default 100.
-    pub maximum_generations: usize,
-    /// Probability in `[0,1]` of changing each assignment entry. Default 0.1.
-    pub mutation_probability: f64,
+    pub generations: usize,
+    /// Fraction in `[0,1]` of parent pairs that uniform crossover combines. Other pairs pass unchanged to mutation. Default 0.8.
+    pub crossover_fraction: f64,
+    /// Probability in `[0,1]` of changing each assignment entry. Default None uses `1 / variants`.
+    /// That rate keeps one expected change per assignment at every family size.
+    pub mutation_probability: Option<f64>,
     /// Positive number of assignments in each selection tournament. Default 2.
     pub tournament_size: usize,
     /// Number of best assignments copied directly to the next generation, below `population_size`. Default 1.
     pub elite_count: usize,
-    /// Consecutive generations without an improvement above `function_tolerance` that stop the search. Default None, no such stop.
+    /// Consecutive generations that stop the search when the best cost of each improves on the best known cost by no more than `function_tolerance`.
+    /// Default None, no such stop.
     pub stall_generations: Option<usize>,
     /// Finite nonnegative cost improvement that counts as progress for `stall_generations`. Default 0.
     pub function_tolerance: f64,
 }
 
 impl Default for AssignmentGeneticOptions {
-    /// Use ten individuals, one hundred generations, tournaments of two, and one elite.
+    /// Use ten individuals, one hundred generations, crossover fraction 0.8, mutation `1 / variants`, tournaments of two, and one elite.
     fn default() -> Self {
         Self {
             population_size: 10,
-            maximum_generations: 100,
-            mutation_probability: 0.1,
+            generations: 100,
+            crossover_fraction: 0.8,
+            mutation_probability: None,
             tournament_size: 2,
             elite_count: 1,
             stall_generations: None,
@@ -74,18 +79,19 @@ impl Default for AssignmentGeneticOptions {
 }
 
 impl AssignmentGeneticOptions {
-    /// Require positive sizes, a mutation probability in `[0,1]`, fewer elites than individuals, and a valid stall stop.
+    /// Require positive sizes, crossover and mutation probabilities in `[0,1]`, fewer elites than individuals, and a valid stall stop.
     pub fn validate(&self) -> Result<()> {
+        let unit = |value: f64| (0.0..=1.0).contains(&value);
         if self.population_size == 0
             || self.tournament_size == 0
-            || !self.mutation_probability.is_finite()
-            || !(0.0..=1.0).contains(&self.mutation_probability)
+            || !unit(self.crossover_fraction)
+            || !self.mutation_probability.is_none_or(unit)
             || self.elite_count >= self.population_size
             || self.stall_generations == Some(0)
             || !self.function_tolerance.is_finite()
             || self.function_tolerance < 0.0
         {
-            return Err(DesignOptError::InvalidInput("genetic assignment search needs positive population and tournament sizes, mutation probability in [0,1], fewer elites than individuals, a positive stall count, and a nonnegative finite function tolerance".into()));
+            return Err(DesignOptError::InvalidInput("genetic assignment search needs positive population and tournament sizes, crossover and mutation probabilities in [0,1], fewer elites than individuals, a positive stall count, and a nonnegative finite function tolerance".into()));
         }
         Ok(())
     }
@@ -769,26 +775,23 @@ pub fn optimize_product_family_with_execution<R: Rng>(
                 population.push(candidate);
             }
             if population.len() == genetic.population_size {
-                let mut best_seen = f64::INFINITY;
+                let lowest = |population: &[FamilyOptimizationCandidate]| {
+                    population
+                        .iter()
+                        .map(candidate_cost)
+                        .fold(f64::INFINITY, f64::min)
+                };
+                let mutation = genetic
+                    .mutation_probability
+                    .unwrap_or(1.0 / variants as f64);
+                let mut best_cost = lowest(&population);
                 let mut stalled = 0usize;
-                'generations: for _ in 0..genetic.maximum_generations {
+                'generations: for _ in 0..genetic.generations {
                     population.sort_by(|a, b| {
                         candidate_cost(a)
                             .total_cmp(&candidate_cost(b))
                             .then_with(|| a.assignment.cmp(&b.assignment))
                     });
-                    if let Some(limit) = genetic.stall_generations {
-                        let best = candidate_cost(&population[0]);
-                        if best_seen - best > genetic.function_tolerance {
-                            best_seen = best;
-                            stalled = 0;
-                        } else {
-                            stalled += 1;
-                            if stalled >= limit {
-                                break;
-                            }
-                        }
-                    }
                     let mut next: Vec<_> = population[..genetic.elite_count].to_vec();
                     while next.len() < genetic.population_size {
                         let tournament = |rng: &mut R| {
@@ -800,27 +803,51 @@ pub fn optimize_product_family_with_execution<R: Rng>(
                                 })
                                 .expect("positive tournament size")
                         };
-                        let first = tournament(rng);
-                        let second = tournament(rng);
-                        let mut labels = Vec::with_capacity(variants);
-                        for position in 0..variants {
-                            let mut label = if rng.random::<bool>() {
-                                population[first].assignment.groups[position]
-                            } else {
-                                population[second].assignment.groups[position]
-                            };
-                            if rng.random::<f64>() < genetic.mutation_probability {
-                                label = rng.random_range(0..variants);
+                        let first = &population[tournament(rng)].assignment.groups;
+                        let second = &population[tournament(rng)].assignment.groups;
+                        // Each parent pair gives two children, so uniform crossover loses no parent entry.
+                        let mut children = [first.clone(), second.clone()];
+                        if rng.random::<f64>() < genetic.crossover_fraction {
+                            for position in 0..variants {
+                                if rng.random::<bool>() {
+                                    children[0][position] = second[position];
+                                    children[1][position] = first[position];
+                                }
                             }
-                            labels.push(label);
                         }
-                        let assignment = AssignmentScheme::canonicalize(&labels);
-                        let Some(candidate) = evaluate(&assignment, rng)? else {
-                            break 'generations;
-                        };
-                        next.push(candidate);
+                        for mut labels in children {
+                            if next.len() >= genetic.population_size {
+                                break;
+                            }
+                            for label in &mut labels {
+                                if rng.random::<f64>() < mutation {
+                                    *label = rng.random_range(0..variants);
+                                }
+                            }
+                            let assignment = AssignmentScheme::canonicalize(&labels);
+                            let Some(candidate) = evaluate(&assignment, rng)? else {
+                                break 'generations;
+                            };
+                            next.push(candidate);
+                        }
                     }
                     population = next;
+                    // The stall test runs after each generation. Any improvement updates the best cost.
+                    // Only an improvement above the tolerance resets the stall count.
+                    let generation_best = lowest(&population);
+                    let improvement = best_cost - generation_best;
+                    best_cost = best_cost.min(generation_best);
+                    if improvement > genetic.function_tolerance {
+                        stalled = 0;
+                    } else {
+                        stalled += 1;
+                    }
+                    if genetic
+                        .stall_generations
+                        .is_some_and(|limit| stalled >= limit)
+                    {
+                        break;
+                    }
                 }
             }
         }

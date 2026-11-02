@@ -130,7 +130,7 @@ read_record!(CustomInnerResult {
 });
 option_record!(StationarityOptions, "stationarity" { verify, tolerance, active_set_tolerance, radius, simplex_options });
 option_record!(AugmentedLagrangianOptions, "augmented-lagrangian" { common, initial_penalty, maximum_penalty, penalty_growth, required_progress });
-option_record!(SequentialOptions, "sequential" { common, move_limit, relative_move_limit,
+option_record!(SequentialOptions, "sequential" { common, hessian_step, move_limit, relative_move_limit,
     move_limit_update, minimum_move_limit, initial_penalty_weight, optimality_tolerance,
     simplex_options, use_bfgs, curvature_policy, minimum_subproblem_curvature, normalize_direction,
     initial_inequality_multipliers, initial_equality_multipliers, quadratic_program_options, line_search_options });
@@ -196,11 +196,22 @@ pub(super) fn nonlinear_constraints<'a>(
     args: &Args,
     residual: &'a mut dyn ConstraintCallback,
 ) -> BridgeResult<NonlinearConstraints<'a>> {
-    Ok(NonlinearConstraints::with_optional_tolerances(
+    let constraints = NonlinearConstraints::with_optional_tolerances(
         residual,
         optional::<Array1<f64>>(args, "inequality_tolerances")?,
         optional::<Array1<f64>>(args, "equality_tolerances")?,
-    )?)
+    )?;
+    match args
+        .optional("nonfinite_policy")
+        .map(Value::as_text)
+        .transpose()?
+    {
+        None | Some("error") => Ok(constraints),
+        Some("reject") => Ok(constraints.with_rejection()),
+        Some(_) => Err(BridgeError::invalid(
+            "nonfinite_policy must be error or reject",
+        )),
+    }
 }
 
 /// Reject tolerances that have no constraints callback, so an unused input cannot hide a mistake.
@@ -372,6 +383,7 @@ fn common(value: &Value, mut options: ConstrainedOptions) -> BridgeResult<Constr
             "objective_tolerance",
             "stationarity",
             "gradient_step",
+            "jacobian_step",
             "stationarity_tolerance",
             "complementarity_tolerance",
             "retain_history",
@@ -386,6 +398,7 @@ fn common(value: &Value, mut options: ConstrainedOptions) -> BridgeResult<Constr
             "objective_tolerance" => options.objective_tolerance = f64::read(value)?,
             "stationarity" => options.stationarity = StationarityOptions::read(value)?,
             "gradient_step" => options.gradient_step = f64::read(value)?,
+            "jacobian_step" => options.jacobian_step = f64::read(value)?,
             "stationarity_tolerance" => options.stationarity_tolerance = f64::read(value)?,
             "complementarity_tolerance" => options.complementarity_tolerance = f64::read(value)?,
             "retain_history" => options.retain_history = bool::read(value)?,
@@ -435,13 +448,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let method = args.text("method")?;
     if !matches!(
         method,
-        "penalty"
-            | "log-barrier"
-            | "inverse-barrier"
-            | "augmented-lagrangian"
-            | "slp"
-            | "sqp"
-            | "mma"
+        "penalty" | "barrier" | "augmented-lagrangian" | "slp" | "sqp" | "mma"
     ) {
         return Err(BridgeError::invalid("unknown native constrained method"));
     }
@@ -484,13 +491,12 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let mut penalty = PenaltyOptions {
         common,
         mode: match method {
-            "log-barrier" => PenaltyMode::LogBarrier,
-            "inverse-barrier" => PenaltyMode::InverseBarrier,
+            "barrier" => PenaltyMode::Barrier,
             _ => PenaltyMode::Exterior,
         },
         ..Default::default()
     };
-    if matches!(method, "penalty" | "log-barrier" | "inverse-barrier") {
+    if matches!(method, "penalty" | "barrier") {
         for (name, value) in settings_value.as_record()? {
             match name.as_str() {
                 "common" => {}
@@ -656,6 +662,7 @@ pub(super) fn register(registry: &mut Registry) {
                 p("constraints", K::Callback),
                 p("initial_point", K::RealArray),
                 p("bounds", K::Object),
+                k("nonfinite_policy", K::Text, "error"),
                 k("inequality_tolerances", K::Any, "None"),
                 k("equality_tolerances", K::Any, "None"),
                 k("options", K::Any, "None"),
@@ -674,6 +681,7 @@ pub(super) fn register(registry: &mut Registry) {
                 p("constraints", K::Callback),
                 p("initial_point", K::RealArray),
                 p("bounds", K::Object),
+                k("nonfinite_policy", K::Text, "error"),
                 k("inequality_tolerances", K::Any, "None"),
                 k("equality_tolerances", K::Any, "None"),
                 k("options", K::Any, "None"),

@@ -24,7 +24,7 @@ class CoreRegionBehavior(unittest.TestCase):
         points = np.array([[0.0], [0.25], [0.75], [1.0]])
         labels = np.array([False, False, True, True])
         distance: RegionDistanceOptions = {
-            "metric": {"source": "pooled", "metric": "standardized-euclidean"}}
+            "metric": {"source": "pooled", "metric": "seuclidean"}}
         complete = closest_points_with_different_labels(points, labels, distance=distance,
             maximum_pairwise_distances=None)
         blocked = closest_points_with_different_labels(points, labels, distance=distance,
@@ -36,7 +36,7 @@ class CoreRegionBehavior(unittest.TestCase):
         self.assertEqual(blocked["distance_blocks"], 4)
         metric = prepare_distance_metric(points, options=distance)
         parameters = metric.metric
-        assert parameters["metric"] == "standardized-euclidean"
+        assert parameters["metric"] == "seuclidean"
         variance = parameters["variance"]
         assert variance is not None
         np.testing.assert_allclose(np.asarray(variance, dtype=float), np.var(points, axis=0, ddof=1))
@@ -52,7 +52,7 @@ class CoreRegionBehavior(unittest.TestCase):
 
         sources: tuple[RegionMetricSource, RegionMetricSource] = (
             {"metric": "mahalanobis", "inverse_covariance": [[1.0 + 1.0j]]},
-            {"metric": "standardized-euclidean", "variance": [1.0 + 1.0j]},
+            {"metric": "seuclidean", "variance": [1.0 + 1.0j]},
         )
         points = [[0.0], [1.0]]
         for source in sources:

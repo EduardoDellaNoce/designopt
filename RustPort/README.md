@@ -15,7 +15,7 @@ The baseline alignment uses Python commit `fe61e1b8669cb93d2516c9e2b9a7859c1d39e
 Its split reference is `6ff130540d7e6ae49444d41c0bc13cf409e350ca`.
 The latest applicable source delta uses `dev-del` commit `d63fbe1dcdab1bb497a503b640faaad9188fbe67`.
 It aligns region policies, component trimming, truss conditioning, stored-observation X-Ray workflows, and public names.
-Option values and native result names have one hyphenated spelling, and bindings report the native names unchanged. Point method names use the hyphenated Python spelling, such as `quasi-newton` and `slp`. Solver status and stop-reason values keep the underscores of the Python reference.
+Option values and native result names have one spelling, usually hyphenated, and bindings report the native names unchanged. These names follow Python exactly: the Runge-Kutta methods such as `ForwardEuler` and `3/8Rule`, the distance names of SciPy such as `sqeuclidean` and `cityblock`, the Gaussian selectors `length_scale`, `signal`, `noise`, and `shape`, the requirement spaces `Omega0` to `Omega3`, and the line search kind `backtracking_search`. Point method names use the hyphenated Python spelling, such as `quasi-newton` and `slp`. Solver status and stop-reason values keep the underscores of the Python reference.
 Prepared conversion settings, row-wise box volumes, exact box trials, and separate trimming clocks remain in use.
 The live `../PythonPort` tree remains separate from the pinned reference snapshots.
 Each implemented method documents its algorithm, numerical domain, and result signals.

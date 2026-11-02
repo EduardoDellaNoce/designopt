@@ -25,14 +25,17 @@ pub(super) use decisions::DecisionDistances;
 pub enum DistanceMetric {
     /// Euclidean distance, the stable norm of coordinate differences.
     Euclidean,
+    #[serde(rename = "sqeuclidean")]
     /// Squared Euclidean distance. The square can exceed the finite numerical range.
     SquaredEuclidean,
     /// Sum of absolute coordinate differences.
+    #[serde(rename = "cityblock")]
     Manhattan,
     /// Largest absolute coordinate difference.
     Chebyshev,
     /// General positive-power distance. Powers below one do not satisfy the triangle inequality.
     Minkowski { power: f64 },
+    #[serde(rename = "seuclidean")]
     /// Euclidean distance after dividing each coordinate by its positive standard deviation.
     StandardizedEuclidean { variance: Array1<f64> },
     /// Correlation-aware distance from a supplied symmetric inverse covariance matrix.

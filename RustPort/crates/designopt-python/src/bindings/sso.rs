@@ -398,6 +398,11 @@ fn iteration_to_python<'py>(
         },
     )?;
     item.set_item("number_samples", record.number_samples)?;
+    item.set_item("number_good", record.number_good)?;
+    item.set_item(
+        "number_physically_feasible",
+        record.number_physically_feasible,
+    )?;
     item.set_item("number_acceptable", record.number_acceptable)?;
     item.set_item("number_useful", record.number_useful)?;
     item.set_item("number_joint", record.number_joint)?;
@@ -415,6 +420,14 @@ fn iteration_to_python<'py>(
     item.set_item("rolled_back", record.rolled_back)?;
     item.set_item("measure_before", record.measure_before)?;
     item.set_item("measure_after", record.measure_after)?;
+    item.set_item(
+        "interval_size_before_trim",
+        record.interval_size_before_trim.clone().into_pyarray(py),
+    )?;
+    item.set_item(
+        "interval_size_after_trim",
+        record.interval_size_after_trim.clone().into_pyarray(py),
+    )?;
     let timings = PyDict::new(py);
     timings.set_item("generate", record.timings.generate)?;
     timings.set_item("adapt_growth", record.timings.adapt_growth)?;
@@ -537,6 +550,7 @@ pub(super) fn result_to_python<'py>(
         result.has_useful_retained_evidence,
     )?;
     item.set_item("final_measure", result.final_measure)?;
+    item.set_item("domain_measure", result.domain_measure)?;
     item.set_item("elapsed_seconds", result.elapsed_seconds)?;
     let provenance = result
         .random_provenance
@@ -739,7 +753,7 @@ fn py_optimize_box<'py>(
             }
         }
     };
-    let measure_callback = |bounds: &designopt_core::DesignBox, fraction: f64| {
+    let measure_callback = |bounds: &designopt_core::DesignBox, fraction: Option<f64>| {
         let result = measure
             .as_ref()
             .expect("measure adapter is used only when supplied")

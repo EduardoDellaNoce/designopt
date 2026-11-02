@@ -85,10 +85,13 @@ fn narrow_bounds_do_not_hide_feasible_descent() -> Result<()> {
 /// Logarithmic and inverse barriers continue until their gap passes, even at an unchanged design.
 #[test]
 fn barrier_continuation_waits_for_its_duality_gap() -> Result<()> {
-    for mode in [
-        PenaltyMode::Exterior,
-        PenaltyMode::LogBarrier,
-        PenaltyMode::InverseBarrier,
+    for (mode, barrier_function) in [
+        (PenaltyMode::Exterior, None),
+        (PenaltyMode::Barrier, None),
+        (
+            PenaltyMode::Barrier,
+            Some(PenaltyFunction::inverse_barrier()),
+        ),
     ] {
         let bounds = PointBounds::new(array![0.0], array![3.0])?;
         let mut objective = |x: ArrayView1<'_, f64>| Ok(0.1 * (x[0] - 2.0).powi(2));
@@ -98,6 +101,7 @@ fn barrier_continuation_waits_for_its_duality_gap() -> Result<()> {
             NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
         let options = PenaltyOptions {
             mode,
+            barrier_function,
             common: ConstrainedOptions {
                 max_iterations: 30,
                 stationarity: StationarityOptions {

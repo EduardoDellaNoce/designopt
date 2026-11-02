@@ -15,6 +15,7 @@ use crate::{DesignOptError, Result};
 #[serde(rename_all = "kebab-case")]
 pub enum StatisticalDistance {
     /// Divide coordinate differences by unbiased pooled standard deviations.
+    #[serde(rename = "seuclidean")]
     StandardizedEuclidean,
     /// Account for joint coordinate variation with unbiased pooled covariance.
     Mahalanobis,

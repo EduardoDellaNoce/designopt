@@ -309,8 +309,10 @@ pub fn minimize_beam_mass(
         let mut residuals =
             |point: ArrayView1<'_, f64>| shared.borrow_mut().evaluate(point)?.constraints();
         // The three performance channels include inactive mass. The separate physical family is empty.
+        // The model marks a failed evaluation with positive infinity, so this adapter selects rejection.
         let mut constraints =
-            NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(3, 0, 1e-8)?)?;
+            NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(3, 0, 1e-8)?)?
+                .with_rejection();
         sequential_quadratic_programming(
             &mut objective,
             array![initial_height].view(),

@@ -335,7 +335,8 @@ fn genetic_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Assignmen
         for (key, value) in dictionary {
             match key.extract::<String>()?.as_str() {
                 "population_size" => options.population_size = checked_extract(&value)?,
-                "maximum_generations" => options.maximum_generations = checked_extract(&value)?,
+                "generations" => options.generations = checked_extract(&value)?,
+                "crossover_fraction" => options.crossover_fraction = checked_extract(&value)?,
                 "mutation_probability" => options.mutation_probability = checked_extract(&value)?,
                 "tournament_size" => options.tournament_size = checked_extract(&value)?,
                 "elite_count" => options.elite_count = checked_extract(&value)?,

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Agreement across Python and Rust
+
+- The default violation color is red. `read_xray_workbook` reads a blank color cell from its fill, including `rgb`, `indexed`, and tinted `theme` colors.
+- The GUI enables Optimize for stored data. A worker `JobKind::Optimization` job on stored rows returns `JobResult::StoredTrim`, and `XRaySession::commit_stored_trim` installs its box.
+- A partial workbook `Optimization Options` record overlays the defaults of its source, so a stored source keeps reduced passes and the 200-pass cap for unset keys.
+- The CSV guard also covers leading spaces and line feeds.
+
 ### Rust audit remediation: X-Ray
 
 - Conversion of measures rejects positive infinity in every column, also without an upper limit. A stored or model row that returns positive infinity is now rejected, never good or valid. Results can change for quantities without an upper limit.

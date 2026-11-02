@@ -761,3 +761,84 @@ fn differential_evolution_default_has_no_evaluation_cap() {
     assert_eq!(result.status, PopulationStop::MaxIterations);
     assert!(result.evaluations > 100_000, "{}", result.evaluations);
 }
+
+/// Protects against a regression where the genetic default admits a raw positive infinity.
+#[test]
+fn genetic_default_returns_an_error_for_a_nonfinite_objective() {
+    let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
+    let mut objective = |_: ArrayView1<'_, f64>| -> Result<f64> { Ok(f64::INFINITY) };
+    let result = genetic_algorithm(
+        &mut objective,
+        &bounds,
+        None,
+        &mut ChaCha8Rng::seed_from_u64(1),
+        &GeneticAlgorithmOptions::default(),
+        None,
+    );
+    assert!(matches!(result, Err(DesignOptError::Evaluation(_))));
+}
+
+/// Protects against a regression where scalar sampling ignores a supplied design.
+/// A supplied design runs first and costs one row of the same budget.
+#[test]
+fn scalar_sampling_evaluates_initial_designs_first_inside_its_budget() {
+    let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
+    let observed = std::cell::RefCell::new(Vec::new());
+    let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> {
+        observed.borrow_mut().push(x[0]);
+        Ok(x[0])
+    };
+    let options = BruteForceOptions {
+        max_evaluations: 3,
+        initial_designs: Some(array![[0.25]]),
+        ..Default::default()
+    };
+    let result = brute_force_sampling(
+        &mut objective,
+        &bounds,
+        None,
+        &mut ChaCha8Rng::seed_from_u64(1),
+        &options,
+        None,
+    )
+    .unwrap();
+    assert_eq!(result.evaluations, 3);
+    assert_eq!(observed.borrow()[0], 0.25);
+    let too_many = BruteForceOptions {
+        max_evaluations: 1,
+        initial_designs: Some(array![[0.25], [0.5]]),
+        ..Default::default()
+    };
+    let rejected = brute_force_sampling(
+        &mut objective,
+        &bounds,
+        None,
+        &mut ChaCha8Rng::seed_from_u64(1),
+        &too_many,
+        None,
+    );
+    assert!(matches!(rejected, Err(DesignOptError::InvalidInput(_))));
+}
+
+/// Protects against a regression where a contracted CMA-ES distribution with flat values is a numerical error.
+/// Such a distribution meets the stated test, so convergence is checked before the numerical range.
+#[test]
+fn covariance_adaptation_tests_convergence_before_numerical_range() {
+    let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
+    let mut objective = |_: ArrayView1<'_, f64>| -> Result<f64> { Ok(1.0) };
+    let options = CovarianceMatrixAdaptationOptions {
+        initial_step_size: 1e-320,
+        ..Default::default()
+    };
+    let result = covariance_matrix_adaptation(
+        &mut objective,
+        &bounds,
+        array![0.5, 0.5].view(),
+        &mut ChaCha8Rng::seed_from_u64(1),
+        &options,
+        None,
+    )
+    .unwrap();
+    assert_eq!(result.status, PopulationStop::SamplingSpread);
+    assert!(result.success);
+}

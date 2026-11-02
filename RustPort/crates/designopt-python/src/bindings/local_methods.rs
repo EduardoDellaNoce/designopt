@@ -312,7 +312,7 @@ fn py_trust_region<'py>(
 /// Optional constraints returns ConstraintResiduals. Tolerance vectors define its nonempty families; omitting both gives 1e-6 on every row.
 /// Search comparisons use the raw objective. Each accepted vertex keeps its own observed residuals.
 /// Final feasibility reuses that witness without another callback.
-#[pyfunction(name = "nelder_mead", signature = (objective, initial_point, bounds, *, constraints=None, inequality_tolerances=None, equality_tolerances=None, options=None, progress=None))]
+#[pyfunction(name = "nelder_mead", signature = (objective, initial_point, bounds, *, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, options=None, progress=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Optional physical constraints need separate callback and tolerance controls."
@@ -323,6 +323,7 @@ fn py_nelder_mead<'py>(
     initial_point: RealArray1,
     bounds: &Bound<'py, PyAny>,
     constraints: Option<Bound<'py, PyAny>>,
+    nonfinite_policy: &str,
     inequality_tolerances: Option<RealArray1>,
     equality_tolerances: Option<RealArray1>,
     options: Option<&Bound<'py, PyDict>>,
@@ -359,14 +360,15 @@ fn py_nelder_mead<'py>(
         }
     };
     let mut native_constraints = if constraints.is_some() {
-        Some(
+        Some(super::constrained::apply_nonfinite_policy(
             NonlinearConstraints::with_optional_tolerances(
                 &mut residuals,
                 inequality_tolerances.map(|array| array.0),
                 equality_tolerances.map(|array| array.0),
             )
             .map_err(native_error)?,
-        )
+            nonfinite_policy,
+        )?)
     } else {
         None
     };

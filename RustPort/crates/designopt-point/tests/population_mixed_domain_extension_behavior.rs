@@ -383,7 +383,6 @@ fn direct_sampling_sweep_and_missing_row_callbacks_are_explicit() {
     let mut callbacks = PopulationCallbacks::default();
     let extension = DirectSamplingOptions {
         outside_points: SamplingOutsidePolicy::Sweep,
-        initial_designs: None,
     };
     let result = brute_force_sampling_with_callbacks(
         &mut problem,
@@ -417,16 +416,14 @@ fn direct_sampling_sweep_and_missing_row_callbacks_are_explicit() {
         convergence: None,
         velocity_sampling: None,
     };
-    let extension = DirectSamplingOptions {
-        initial_designs: Some(array![[0.25]]),
-        ..DirectSamplingOptions::default()
-    };
+    let extension = DirectSamplingOptions::default();
     let result = brute_force_sampling_with_callbacks(
         &mut problem,
         None,
         &mut rng,
         &BruteForceOptions {
             max_evaluations: 4,
+            initial_designs: Some(array![[0.25]]),
             ..BruteForceOptions::default()
         },
         &PopulationFeasibilityOptions::default(),
@@ -578,8 +575,9 @@ fn pareto_rank_ties_and_independent_rejections_retain_their_evidence() {
 }
 
 #[test]
-/// Python-style summed residual excess remains a named policy without changing the existing maximum default.
-fn summed_violation_is_explicit_and_preserves_original_residuals() {
+/// Protects against a regression where infeasible designs rank by a sum or a norm of residual excess.
+/// The largest excess decides, and the result keeps the original residuals.
+fn largest_excess_ranks_infeasible_designs_and_preserves_original_residuals() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
     let mut objective = |_: ArrayView1<'_, f64>| -> Result<f64> { Ok(0.0) };
     let mut residuals =
@@ -596,15 +594,12 @@ fn summed_violation_is_explicit_and_preserves_original_residuals() {
         Some(array![[0.0]].view()),
         &mut ChaCha8Rng::seed_from_u64(9),
         &BruteForceOptions::default(),
-        &PopulationFeasibilityOptions {
-            violation_measure: PopulationViolationMeasure::SumExcess,
-            ..PopulationFeasibilityOptions::default()
-        },
+        &PopulationFeasibilityOptions::default(),
         None,
     )
     .unwrap();
     let best = result.best_violation.unwrap();
-    assert_eq!(best.violation, 7.0);
+    assert_eq!(best.violation, 4.0);
     assert_eq!(best.raw_violation, 4.0);
     assert_eq!(best.residuals.inequality, array![3.0, 4.0]);
     assert!(!result.feasible);

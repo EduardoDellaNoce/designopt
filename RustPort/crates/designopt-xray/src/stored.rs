@@ -5,9 +5,9 @@
 
 use crate::evaluator::{convert, masked_evaluation};
 use crate::{
-    DesignVariable, EvaluatorMetadata, JobControl, MarkerCriterion, Projection, ProjectionResult,
-    QuantityOfInterest, Result, SamplingDiagnostics, XRayConfig, XRayDomain, XRayError,
-    XRayEvaluation,
+    ConfigurationStamp, DesignVariable, EvaluatorMetadata, JobControl, MarkerCriterion, Projection,
+    ProjectionResult, QuantityOfInterest, Result, SamplingDiagnostics, XRayConfig, XRayDomain,
+    XRayError, XRayEvaluation,
 };
 use designopt_core::{DesignBox, DesignEvaluation};
 use designopt_sso::{
@@ -553,6 +553,24 @@ pub struct XRayStoredBoxResult {
     pub options: BoxSsoOptions,
 }
 
+/// A stored trim with the configuration that produced it, as the worker returns it.
+#[derive(Debug, Clone)]
+pub struct StoredTrimResult {
+    pub producing_configuration: ConfigurationStamp,
+    pub result: XRayStoredBoxResult,
+}
+
+/// Run `trim_stored_box` with the options of the configuration, and keep its producing configuration.
+/// `XRaySession::commit_stored_trim` installs the box only when this configuration still matches.
+pub fn compute_stored_trim(domain: &XRayDomain, seed: u64) -> Result<StoredTrimResult> {
+    let producing_configuration = domain.stamp()?;
+    let result = trim_stored_box(domain, None, seed)?;
+    Ok(StoredTrimResult {
+        producing_configuration,
+        result,
+    })
+}
+
 /// Shrink the extent of valid observed rows with the existing native box trimmer.
 /// `options` selects the trimming settings. `None` uses `XRayConfig::effective_optimization_options`:
 /// the configured options when they exist, otherwise reduced passes with a 200-pass cap.
@@ -626,6 +644,7 @@ pub fn trim_stored_box(
     let viable = valid.select(Axis(0), &rows);
     let scores = labels.score.select(Axis(0), &rows);
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    // A row order has no entries without a rejected row. The trimmer then keeps the box and reports zero passes.
     let orders = trimming_order(
         viable.mapv(|value| !value).view(),
         scores.view(),

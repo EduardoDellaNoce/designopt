@@ -161,6 +161,14 @@ fn shipped_crash_workbook_maps_monitor_and_projection_layout() {
     assert!(config.monitor > 0);
     assert!(config.maximum_number_of_plots_per_row > 0);
     assert_eq!(config.evaluator_id, "examples.constant_force_crash");
+    // The sheet holds no color text. Its theme and direct cell fills are the author's colors.
+    // This protects against a reader that drops the fills and draws each quantity in the default color.
+    let colors: Vec<[u8; 3]> = config
+        .quantities
+        .iter()
+        .map(|q| q.violation_color)
+        .collect();
+    assert_eq!(colors, [[237, 125, 49], [208, 0, 178], [0, 176, 240]]);
 }
 
 /// Monitor planning and responsive grid planning are deterministic without accessing an actual display.

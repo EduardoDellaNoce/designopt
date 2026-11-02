@@ -295,6 +295,17 @@ fn grouping_methods_return_verified_covers_and_explicit_unresolved_variants()
     Ok(())
 }
 
+/// Next-level commonality patterns descend, so a budget stop tests the same patterns as the Python package.
+/// Regression: the patterns ascended, false before true.
+#[test]
+fn next_level_commonality_patterns_descend() -> Result<()> {
+    assert_eq!(
+        increase_binary_cardinality(&[vec![false, false, true]])?,
+        vec![vec![true, false, true], vec![false, true, true]]
+    );
+    Ok(())
+}
+
 /// Minimize an analytical shared-component cost and compare diagnostic objective counts with actual callback calls.
 #[test]
 fn exhaustive_family_cost_search_finds_analytic_shared_design_and_counts_real_callback_work()
@@ -372,8 +383,8 @@ fn component_family_constraints_and_genetic_search_keep_truthful_heuristic_signa
         common_design: common,
         assignment_search: FamilyAssignmentSearch::Genetic(AssignmentGeneticOptions {
             population_size: 8,
-            maximum_generations: 3,
-            mutation_probability: 0.4,
+            generations: 3,
+            mutation_probability: Some(0.4),
             tournament_size: 2,
             ..Default::default()
         }),

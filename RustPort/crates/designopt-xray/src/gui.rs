@@ -195,7 +195,8 @@ impl XRayApp {
     pub fn refresh(&mut self) -> Result<()> {
         self.start(JobKind::Projections)
     }
-    /// Start native box SSO. Its completed candidate commits only if all declared inputs still match.
+    /// Start native box SSO, or the trim of stored rows for a stored source.
+    /// Its completed candidate commits only if all declared inputs still match.
     pub fn optimize(&mut self) -> Result<()> {
         self.start(JobKind::Optimization)
     }
@@ -209,14 +210,24 @@ impl XRayApp {
         let Some(answer) = self.worker.poll() else {
             return;
         };
+        let mut status = "Complete; samples are evidence, not a continuous-box certificate".into();
         let commit = answer.and_then(|answer| match answer {
             JobResult::Projections(result) => self.session.commit_projections(*result),
             JobResult::Optimization(result) => self.session.commit_optimization(*result),
+            JobResult::StoredTrim(trim) => {
+                status = format!(
+                    "Stored rows trimmed: {} valid and {} other rows inside, {} passes, complete: {}. The box does not certify unobserved designs",
+                    trim.result.number_valid_rows,
+                    trim.result.number_other_rows,
+                    trim.result.trimming_passes,
+                    trim.result.trimming_complete,
+                );
+                self.session.commit_stored_trim(*trim)
+            }
         });
         match commit {
             Ok(()) => {
-                self.status =
-                    "Complete; samples are evidence, not a continuous-box certificate".into();
+                self.status = status;
                 self.last_error = None;
                 self.sync_draft();
             }
@@ -245,7 +256,7 @@ impl XRayApp {
                 let answer = self.refresh();
                 self.handle(answer);
             }
-            if ctx.input(|i| i.key_pressed(egui::Key::O)) && !self.is_stored() {
+            if ctx.input(|i| i.key_pressed(egui::Key::O)) {
                 let answer = self.optimize();
                 self.handle(answer);
             }
@@ -284,7 +295,6 @@ impl XRayApp {
     }
     /// Draw the commands, freshness, status, errors, and progress above the plots.
     fn toolbar(&mut self, ui: &mut egui::Ui, busy: bool) {
-        let stored = self.is_stored();
         ui.horizontal_wrapped(|ui| {
             ui.heading("DesignOpt · Box X-Ray");
             ui.add_enabled_ui(!busy, |ui| {
@@ -292,14 +302,10 @@ impl XRayApp {
                     let answer = self.refresh();
                     self.handle(answer);
                 }
-                let optimize = ui.add_enabled(!stored, egui::Button::new("Optimize [O]"));
-                if optimize.clicked() {
+                if ui.button("Optimize [O]").clicked() {
                     let answer = self.optimize();
                     self.handle(answer);
                 }
-                optimize.on_disabled_hover_text(
-                    "Stored rows are trimmed with trim_stored_box in the headless API.",
-                );
                 if ui.button("Edit [E]").clicked() {
                     self.show_editor = !self.show_editor;
                 }
@@ -627,11 +633,12 @@ impl XRayApp {
             } else {
                 config.evaluator_id.as_str()
             };
-            let loaded = crate::workbook::configuration_from_workbook(
-                &data,
+            let loaded = crate::workbook::read_xray_workbook(
+                &path,
                 evaluator_id,
                 &config.evaluator_version,
                 &config.limits,
+                &Default::default(),
             )?;
             XRaySession::new(crate::XRayDomain::new(loaded)?)
         };

@@ -204,6 +204,10 @@ class XRayOptimizationIteration(TypedDict):
     measure_after: float
     timings: IterationTimings
 
+class XRayStoredTrimEvidence(XRayStoredBoxResult):
+    kind: Literal['stored-trim']
+    progress: XRayProgress | None
+
 class XRayOptimizationEvidence(TypedDict):
     kind: Literal['optimization']
     producing_configuration: XRayConfigurationStamp
@@ -223,7 +227,8 @@ class XRayOptimizationEvidence(TypedDict):
     diagnostics: BoxOptimizationResult | None
     progress: XRayProgress | None
 
-XRayResultEvidence: TypeAlias = XRayProjectionEvidence[MetadataT] | XRayOptimizationEvidence
+XRayResultKind: TypeAlias = Literal['projections', 'optimization', 'stored-trim']
+XRayResultEvidence: TypeAlias = XRayProjectionEvidence[MetadataT] | XRayOptimizationEvidence | XRayStoredTrimEvidence
 
 class XRaySelectedSample(TypedDict):
     projection_index: int
@@ -352,7 +357,7 @@ class XRayEvaluation(Generic[MetadataT]):
 ```python
 class XRayDomain:
 
-    def __new__(cls, design_space: DesignBox, solution_box: DesignBox, performance_quantities: list[str], *, physical_quantities: list[str] | None=None, desired_pairs: list[list[int]] | None=None, samples_per_pair: int=3000, batch_size: int=10000, requirement_space: Literal['omega0', 'omega1', 'omega2', 'omega3']='omega2', evaluator_id: str='python-callback', evaluator_version: str='1') -> XRayDomain:
+    def __new__(cls, design_space: DesignBox, solution_box: DesignBox, performance_quantities: list[str], *, physical_quantities: list[str] | None=None, desired_pairs: list[list[int]] | None=None, samples_per_pair: int=3000, batch_size: int=10000, requirement_space: Literal['Omega0', 'Omega1', 'Omega2', 'Omega3']='Omega2', evaluator_id: str='python-callback', evaluator_version: str='1') -> XRayDomain:
         ...
 
     @staticmethod
@@ -427,7 +432,7 @@ class CheckedXRayResult(Generic[MetadataT]):
         ...
 
     @property
-    def kind(self) -> XRayJobKind:
+    def kind(self) -> XRayResultKind:
         ...
 
     @property
@@ -820,6 +825,8 @@ The operation reuses native box trimming on the existing rows and returns `XRayS
 It does not mutate the session, call a model, or sample new designs.
 Its result describes observed rows only and proves no feasibility between those rows.
 Model `compute_optimization()` rejects stored mode and directs callers to this operation.
+A worker `start("optimization", ...)` on a stored session runs this trim with the stored defaults. Its result has `kind="stored-trim"`, and `commit` installs its box.
+When every row in the valid-row extent is valid, the trimmer does not run and the result reports zero passes.
 
 ```python
 class XRayStoredBoxResult(TypedDict):

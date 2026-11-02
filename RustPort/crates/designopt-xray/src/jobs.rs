@@ -5,7 +5,8 @@
 
 use crate::{
     EvaluatorRegistry, OptimizationResult, ProjectionResult, Result, SamplingDiagnostics,
-    SamplingOutcome, XRayDomain, XRayError, compute_optimization, compute_projections_with_sampler,
+    SamplingOutcome, StoredTrimResult, XRayDomain, XRayError, compute_optimization,
+    compute_projections_with_sampler,
 };
 use std::{
     sync::{
@@ -118,10 +119,12 @@ pub enum JobKind {
 }
 
 /// A complete worker result. The live session must still verify its producing configuration.
+/// An optimization job on stored observations returns `StoredTrim`, because no model or sampler runs.
 #[derive(Debug)]
 pub enum JobResult {
     Projections(Box<ProjectionResult>),
     Optimization(Box<OptimizationResult>),
+    StoredTrim(Box<StoredTrimResult>),
 }
 
 /// A finished job's original result and independently available final work evidence.
@@ -188,10 +191,6 @@ impl XRayWorker {
         domain.config().validate()?;
         if kind == JobKind::Projections {
             domain.config().plan_workload()?;
-        } else if domain.config().sample_data.is_some() {
-            return Err(XRayError::InvalidInput(
-                "stored observations use trim_stored_box, not model optimization".into(),
-            ));
         }
         let control = JobControl::new(domain.config().limits.maximum_wall_time_seconds)?;
         let domain = registry.snapshot_for_job(domain)?;
@@ -204,8 +203,14 @@ impl XRayWorker {
             .spawn(move || {
                 let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     if domain.config().sample_data.is_some() {
-                        return crate::compute_stored_projections(&domain, seed, &worker_control)
-                            .map(|result| JobResult::Projections(Box::new(result)));
+                        return match kind {
+                            JobKind::Projections => {
+                                crate::compute_stored_projections(&domain, seed, &worker_control)
+                                    .map(|result| JobResult::Projections(Box::new(result)))
+                            }
+                            JobKind::Optimization => crate::compute_stored_trim(&domain, seed)
+                                .map(|result| JobResult::StoredTrim(Box::new(result))),
+                        };
                     }
                     let mut evaluator = registry.create_for_domain(&domain)?;
                     match kind {

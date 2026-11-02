@@ -1,7 +1,10 @@
 //! Behavioral qualification of native component solution-space optimization.
 
 use designopt_core::{DesignBox, DesignEvaluation, Result};
-use designopt_regions::{CandidateRegion, GeometryWorkPolicy, MeasureOptions};
+use designopt_regions::{
+    CandidateRegion, GeometryWorkPolicy, MeasureOptions, PlanarCut, PlanarRegion, Region,
+    RegionSamplingOptions, RegionSamplingTermination,
+};
 use designopt_sso::components::*;
 use designopt_sso::{RequirementSpace, TrimmingPasses};
 use ndarray::{Array2, ArrayView2, Axis, array};
@@ -184,6 +187,117 @@ fn component_trimming_reports_actual_product_membership() {
     assert_eq!(unavailable.status, ComponentTrimStatus::WorkLimit);
     assert!(!unavailable.search_complete);
     assert!(unavailable.measure.is_none());
+}
+
+/// Return one region on the unit square that keeps `x + y <= 1`. Its oblique cut keeps the whole proposal box, so rejection sampling accepts about half of the rows.
+fn half_square() -> Region {
+    let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
+    let cut = PlanarCut::new(array![0.5, 0.5], array![-1.0, -1.0], array![1.0, 1.0]).unwrap();
+    Region::Planar(PlanarRegion::from_box(bounds.clone(), bounds, vec![cut]).unwrap())
+}
+
+/// An exhausted sampler stops the run with `work-limit`, charges the attempted work, and keeps the regions.
+/// Regression: the sampling error ended the run, so the caller lost the accepted regions and the counts.
+#[test]
+fn exhausted_sampler_stops_with_work_limit_and_keeps_the_regions() {
+    let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
+    let layout = ComponentLayout::new(vec![vec![0, 1]], 2).unwrap();
+    let regions = vec![half_square()];
+    let options = ComponentSsoOptions {
+        number_samples: 64,
+        maximum_exploration_iterations: Some(1),
+        maximum_consolidation_iterations: Some(0),
+        sampling: RegionSamplingOptions {
+            maximum_batches: Some(1),
+            ..RegionSamplingOptions::default()
+        },
+        ..ComponentSsoOptions::default()
+    };
+    let mut evaluator = |samples: ArrayView2<'_, f64>| {
+        DesignEvaluation::new(
+            Array2::from_elem((samples.nrows(), 1), -1.0),
+            Array2::zeros((samples.nrows(), 0)),
+        )
+    };
+    let result =
+        optimize_components_seeded(&mut evaluator, &regions, &bounds, &layout, &options, 3)
+            .unwrap();
+    assert!(
+        result
+            .termination_reasons
+            .contains(&ComponentTerminationReason::WorkLimit)
+    );
+    assert_eq!(result.evaluated_rows, 0);
+    assert_eq!(result.sampler_proposals, 64);
+    assert_eq!(
+        result.candidate_regions[0].sampling_box(),
+        regions[0].sampling_box()
+    );
+}
+
+/// The batch cap counts per component, so a later component does not inherit the batches of an earlier one.
+/// Regression: the cap was shared, so later components exhausted earlier.
+#[test]
+fn sampler_batch_cap_counts_per_component() {
+    let regions = vec![half_square(), half_square()];
+    let layout = ComponentLayout::new(vec![vec![0, 1], vec![2, 3]], 4).unwrap();
+    let result = sample_individual_feasible(
+        &regions,
+        &layout,
+        64,
+        &mut ChaCha8Rng::seed_from_u64(5),
+        &RegionSamplingOptions {
+            maximum_batches: Some(3),
+            ..RegionSamplingOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(result.termination, RegionSamplingTermination::Complete);
+    assert!(result.batches > 3);
+}
+
+/// A trimmed region without an available measure keeps the last accepted regions, and the run continues with an incomplete trim.
+/// Regression: the unavailable measure ended the run and lost its evaluated work.
+#[test]
+fn unavailable_trim_measure_keeps_the_accepted_regions() {
+    let (domain, layout, regions) =
+        component_fixture(&[ComponentRegionKind::Planar, ComponentRegionKind::Planar]);
+    let options = ComponentSsoOptions {
+        number_samples: 8,
+        maximum_exploration_iterations: Some(2),
+        maximum_consolidation_iterations: Some(0),
+        trimming: ComponentTrimmingOptions {
+            measure: MeasureOptions {
+                maximum_evaluations: Some(0),
+                ..MeasureOptions::default()
+            },
+            ..ComponentTrimmingOptions::default()
+        },
+        ..ComponentSsoOptions::default()
+    };
+    let mut evaluator = |samples: ArrayView2<'_, f64>| {
+        DesignEvaluation::new(
+            Array2::from_shape_fn((samples.nrows(), 1), |(i, _)| {
+                samples[[i, 0]] + samples[[i, 1]] - 0.5
+            }),
+            Array2::zeros((samples.nrows(), 0)),
+        )
+    };
+    let result =
+        optimize_components_seeded(&mut evaluator, &regions, &domain, &layout, &options, 11)
+            .unwrap();
+    assert_eq!(result.evaluated_rows, 16);
+    assert!(
+        result
+            .termination_reasons
+            .contains(&ComponentTerminationReason::WorkLimit)
+    );
+    assert_eq!(result.iterations[0].trimming_search_complete, Some(false));
+    assert_eq!(
+        result.candidate_regions[0].sampling_box(),
+        regions[0].sampling_box()
+    );
+    assert!(result.final_measure.is_some());
 }
 
 /// Work caps and whole-batch model budgets stop truthfully and keep the prior accepted geometry.

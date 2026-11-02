@@ -12,7 +12,7 @@ use designopt_sso::{
 use ndarray::array;
 
 /// Return volume for finite fixture boxes; ignore the supplied viable fraction.
-fn geometric_volume(bounds: &DesignBox, _fraction: f64) -> Result<f64> {
+fn geometric_volume(bounds: &DesignBox, _fraction: Option<f64>) -> Result<f64> {
     box_measure_volume(bounds, 1.0)
 }
 
@@ -125,7 +125,8 @@ fn deterministic_measure_calls_preserve_the_previous_subsequence() -> Result<()>
         [20.0, 20.0]
     ];
     let calls = RefCell::new(Vec::<[f64; 5]>::new());
-    let measure = |bounds: &DesignBox, fraction: f64| {
+    let measure = |bounds: &DesignBox, fraction: Option<f64>| {
+        let fraction = fraction.expect("a trim candidate has a fraction");
         calls.borrow_mut().push([
             bounds.lower()[0],
             bounds.lower()[1],
@@ -133,7 +134,7 @@ fn deterministic_measure_calls_preserve_the_previous_subsequence() -> Result<()>
             bounds.upper()[1],
             fraction,
         ]);
-        geometric_volume(bounds, fraction)
+        geometric_volume(bounds, Some(fraction))
     };
     let result = trim_box_with_measure(
         samples.view(),
@@ -180,7 +181,7 @@ fn deterministic_measure_calls_preserve_the_previous_subsequence() -> Result<()>
 #[test]
 fn invoked_measure_errors_propagate_unchanged() -> Result<()> {
     let expected = DesignOptError::Evaluation("deterministic box measure failure".into());
-    let measure = |bounds: &DesignBox, fraction: f64| {
+    let measure = |bounds: &DesignBox, fraction: Option<f64>| {
         if bounds.lower() == array![1.5, 0.0] {
             Err(expected.clone())
         } else {

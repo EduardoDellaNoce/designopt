@@ -31,7 +31,7 @@ class DeficitScoringOptions(TypedDict, total=False):
 
 class BoxSsoOptions(TypedDict, total=False):
     """Override native sampled box controls. Omitted fields keep native defaults."""
-    requirement_space: Literal['omega0', 'omega1', 'omega2', 'omega3']
+    requirement_space: Literal['Omega0', 'Omega1', 'Omega2', 'Omega3']
     number_samples: int
     performance_scoring: DeficitScoringOptions
     physical_scoring: DeficitScoringOptions
@@ -116,6 +116,8 @@ class BoxIteration(TypedDict):
     iteration: int
     phase: Literal['exploration', 'consolidation']
     number_samples: int
+    number_good: int
+    number_physically_feasible: int
     number_acceptable: int
     number_useful: int
     number_joint: int
@@ -125,6 +127,8 @@ class BoxIteration(TypedDict):
     measure_before: float
     measure_after: float
     timings: IterationTimings
+    interval_size_before_trim: FloatArray
+    interval_size_after_trim: FloatArray
     candidate_box_before_trim: DesignBox | None
     candidate_box_after_trim: DesignBox | None
     samples: FloatArray | None
@@ -234,7 +238,7 @@ Objective: TypeAlias = Callable[[FloatArray], float]
 Gradient: TypeAlias = Callable[[FloatArray], FloatArray]
 BoxProgress: TypeAlias = Callable[[BoxIteration], bool]
 PointProgress: TypeAlias = Callable[[PointIteration], bool]
-BoxMeasure: TypeAlias = Callable[['DesignBox', float], float]
+BoxMeasure: TypeAlias = Callable[['DesignBox', float | None], float]
 
 class DeficitConversionOptions(TypedDict, total=False):
     """Describe scalar or per-response limits, positive factors, and side weights."""
@@ -349,7 +353,7 @@ class DifferentiationResult(TypedDict):
 
 class IntegrationOptions(TypedDict, total=False):
     """Select a fixed-grid explicit method, optional custom table, budget, and history."""
-    method: Literal['forward-euler', 'heun', 'midpoint', 'third-order', 'fourth-order', 'three-eighths', 'dormand-prince5']
+    method: Literal['ForwardEuler', 'HeunMethod', 'MidpointRule', '3rdOrder', '4thOrder', '3/8Rule', 'DormandPrince5Fixed']
     tableau: RungeKuttaTableau | None
     retain_stage_history: bool
 
@@ -434,7 +438,7 @@ class PolynomialSurrogateOptions(TypedDict, total=False):
 
 GaussianKernel: TypeAlias = Literal['squared_exponential', 'exponential', 'matern32', 'matern52', 'rational_quadratic']
 GaussianBasis: TypeAlias = Literal['zero', 'constant', 'linear', 'quadratic']
-GaussianOptimizationParameter: TypeAlias = Literal['all', 'auto', 'none', 'off', 'length-scale', 'kernel-scale', 'signal', 'noise', 'sigma', 'shape']
+GaussianOptimizationParameter: TypeAlias = Literal['all', 'auto', 'none', 'off', 'length_scale', 'signal', 'noise', 'shape']
 GaussianOptimizationControl: TypeAlias = bool | GaussianOptimizationParameter | Sequence[GaussianOptimizationParameter]
 
 class GaussianFallbackOptions(TypedDict, total=False):
@@ -649,6 +653,7 @@ class ConstrainedCommonOptions(TypedDict, total=False):
     max_iterations: int
     max_evaluations: int | None
     gradient_step: float
+    jacobian_step: float
     stationarity_tolerance: float
     complementarity_tolerance: float
     inner_solver: Literal['limited-memory-bfgs', 'pattern-search']
@@ -746,7 +751,7 @@ class ConstrainedOptimizationResult(TypedDict):
     mma_subproblem_failure: MmaSubproblemResult | None
     budget_exhausted: bool
 
-ConstrainedMethod: TypeAlias = Literal['penalty', 'log-barrier', 'inverse-barrier', 'augmented-lagrangian', 'slp', 'sqp', 'mma']
+ConstrainedMethod: TypeAlias = Literal['penalty', 'barrier', 'augmented-lagrangian', 'slp', 'sqp', 'mma']
 ConstraintCallback: TypeAlias = Callable[[FloatArray], 'ConstraintResiduals']
 ConstrainedProgress: TypeAlias = Callable[[ConstrainedIteration], bool]
 
@@ -878,7 +883,7 @@ class PopulationResultFields(TypedDict):
     random_algorithm: str
     point: FloatArray | None
     objective_value: float | None
-    status: PopulationStop
+    status: OptimizationStatus
     success: bool
     feasible: bool | None
     n_iterations: int
@@ -928,6 +933,11 @@ class XRayStoredBoxResult(TypedDict):
     final_measure: float
     selected_measure: float
     options: BoxSsoOptions
+
+class XRayStoredTrimEvidence(XRayStoredBoxResult):
+    """Describe a stored trim that a native worker optimization job returned."""
+    kind: Literal['stored-trim']
+    progress: XRayProgress | None
 
 class XRayProjection(TypedDict, Generic[MetadataT]):
     """Keep raw normalized deficits, performance activation, optional measures, metadata, and markers aligned."""
@@ -1055,14 +1065,14 @@ StencilAdapter: TypeAlias = Callable[[StencilModel, FloatArray], Sequence[ArrayL
 
 class DistanceOptions(TypedDict, total=False):
     """Describe checked native fields for DistanceOptions."""
-    metric: Literal['euclidean', 'squared-euclidean', 'manhattan', 'chebyshev', 'cosine', 'correlation', 'minkowski', 'standardized-euclidean', 'mahalanobis']
+    metric: Literal['euclidean', 'sqeuclidean', 'cityblock', 'chebyshev', 'cosine', 'correlation', 'minkowski', 'seuclidean', 'mahalanobis']
     power: float | None
     variance: ArrayLike | None
     inverse_covariance: ArrayLike | None
 
 class DirectDistanceParameters(TypedDict):
     """Describe checked native fields for DirectDistanceParameters."""
-    metric: Literal['euclidean', 'squared-euclidean', 'manhattan', 'chebyshev', 'cosine', 'correlation']
+    metric: Literal['euclidean', 'sqeuclidean', 'cityblock', 'chebyshev', 'cosine', 'correlation']
 
 class MinkowskiDistanceParameters(TypedDict):
     """Describe checked native fields for MinkowskiDistanceParameters."""
@@ -1071,7 +1081,7 @@ class MinkowskiDistanceParameters(TypedDict):
 
 class StandardizedDistanceParameters(TypedDict):
     """Describe checked native fields for StandardizedDistanceParameters."""
-    metric: Literal['standardized-euclidean']
+    metric: Literal['seuclidean']
     variance: FloatArray
 
 class MahalanobisDistanceParameters(TypedDict):
@@ -1499,7 +1509,7 @@ class LocalGoldenSectionOptions(GoldenSectionOptions, total=False):
 
 class LocalBacktrackingOptions(BacktrackingOptions):
     """Select nested Armijo controls with the required native policy discriminator."""
-    kind: Literal['armijo']
+    kind: Literal['backtracking_search']
 
 class LocalOptions(TypedDict, total=False):
     """Control bounded local gradient work, native line policy, and optional diagnostic retention."""
@@ -1552,6 +1562,7 @@ class AugmentedLagrangianOptions(TypedDict, total=False):
 
 class SequentialOptions(TypedDict, total=False):
     """Control elastic linear models or curvature-checked quadratic models and scalar searches."""
+    hessian_step: float
     common: ConstrainedCommonOptions
     move_limit: float
     relative_move_limit: bool
@@ -1639,6 +1650,7 @@ class BruteForceOptions(TypedDict, total=False):
     max_evaluations: int
     batch_size: int | None
     objective_threshold: float | None
+    initial_designs: ArrayLike | None
     sampling: Literal['uniform', 'latin-hypercube']
     invalid_objective: Literal['error', 'positive-infinity', 'reject']
     retain_populations: bool
@@ -1690,7 +1702,7 @@ class ParetoResult(TypedDict):
     pareto_designs: FloatArray
     pareto_objectives: FloatArray
     objective_count: int | None
-    status: PopulationStop
+    status: OptimizationStatus
     solver_status: PopulationStop
     success: bool
     feasible: bool | None
@@ -1712,13 +1724,11 @@ class PopulationFeasibilityOptions(TypedDict, total=False):
     """Describe checked native fields for PopulationFeasibilityOptions."""
     max_constraint_evaluations: int
     integer_projection: Literal['ties-to-even', 'ties-away-from-zero']
-    violation_measure: Literal['maximum-excess', 'euclidean-excess', 'sum-excess']
     infeasible_spread: Literal['continue-search', 'stop-with-evidence']
 
 class DirectSamplingOptions(TypedDict, total=False):
     """Describe checked native fields for DirectSamplingOptions."""
     outside_points: Literal['reject', 'sweep']
-    initial_designs: ArrayLike | None
 
 class ParetoViolationTies(TypedDict, total=False):
     """Describe checked native fields for ParetoViolationTies."""
@@ -1739,8 +1749,6 @@ class PhysicalCandidateEvidence(TypedDict):
     physically_feasible: bool
     raw_violation: float
     violation: float
-    violation_scale: float
-    scaled_violation: float
 
 class FeasiblePopulationCandidate(PhysicalCandidateEvidence):
     """Describe checked native fields for FeasiblePopulationCandidate."""
@@ -1789,14 +1797,13 @@ class PopulationDomainEvidence(TypedDict):
     random_algorithm: str
     feasible: bool | None
     success: bool
-    status: FeasiblePopulationStop
+    status: OptimizationStatus
     counts: EvaluationCounts
     invalid_objectives: int
     n_iterations: int
     bounds: DesignBox
     integer_variables: list[int]
     constraint_tolerances: ConstraintToleranceEvidence | None
-    violation_measure: Literal['maximum-excess', 'euclidean-excess', 'sum-excess']
     integer_projection: Literal['ties-to-even', 'ties-away-from-zero']
     elapsed_seconds: float
     qualification_available: bool
@@ -2389,7 +2396,7 @@ class ComponentSsoOptions(TypedDict, total=False):
     retain_padding_samples: bool
     retain_shape_samples: bool
     retain_trimming_samples: bool
-    requirement_space: Literal['omega0', 'omega1', 'omega2', 'omega3']
+    requirement_space: Literal['Omega0', 'Omega1', 'Omega2', 'Omega3']
     number_samples: int
     maximum_iterations: int | None
     maximum_exploration_iterations: int | None
@@ -2589,6 +2596,7 @@ class BoxOptimizationResult(TypedDict):
     evaluation_batches: int
     termination_reason: SsoTerminationReason
     final_measure: float
+    domain_measure: float | None
     elapsed_seconds: float
     random_provenance: RandomProvenance | None
     termination_reasons: list[SsoTerminationReason]
@@ -2615,7 +2623,7 @@ class StandardizedParameters(TypedDict):
 
 class StandardizedMetric(TypedDict):
     """Describe checked native fields for StandardizedMetric."""
-    standardized_euclidean: StandardizedParameters
+    seuclidean: StandardizedParameters
 
 class MahalanobisParameters(TypedDict):
     """Describe checked native fields for MahalanobisParameters."""
@@ -2624,7 +2632,7 @@ class MahalanobisParameters(TypedDict):
 class MahalanobisMetric(TypedDict):
     """Describe checked native fields for MahalanobisMetric."""
     mahalanobis: MahalanobisParameters
-DistanceMetric: TypeAlias = Literal['euclidean', 'squared-euclidean', 'manhattan', 'chebyshev', 'cosine', 'correlation'] | MinkowskiMetric | StandardizedMetric | MahalanobisMetric
+DistanceMetric: TypeAlias = Literal['euclidean', 'sqeuclidean', 'cityblock', 'chebyshev', 'cosine', 'correlation'] | MinkowskiMetric | StandardizedMetric | MahalanobisMetric
 
 class SuppliedDistance(TypedDict):
     """Describe checked native fields for SuppliedDistance."""
@@ -2632,7 +2640,7 @@ class SuppliedDistance(TypedDict):
 
 class PooledDistanceParameters(TypedDict, total=False):
     """Describe checked native fields for PooledDistanceParameters."""
-    metric: Literal['standardized-euclidean', 'mahalanobis']
+    metric: Literal['seuclidean', 'mahalanobis']
 
 class PooledDistance(TypedDict):
     """Describe checked native fields for PooledDistance."""
@@ -2887,8 +2895,9 @@ class RandomGroupingOptions(TypedDict, total=False):
 class AssignmentGeneticOptions(TypedDict, total=False):
     """Describe checked native fields for AssignmentGeneticOptions."""
     population_size: int
-    maximum_generations: int
-    mutation_probability: float
+    generations: int
+    crossover_fraction: float
+    mutation_probability: float | None
     tournament_size: int
     elite_count: int
     stall_generations: int | None
@@ -3039,9 +3048,25 @@ class BoxIterationMetrics(TypedDict):
     evaluations: int
     cumulative_evaluations: int
     purity_before_trim: float
+    good_count: int
+    physically_feasible_count: int
+    acceptable_count: int
+    useful_count: int
     joint_count: int
+    growth_rate: float | None
     measure_before_trim: float
     measure_after_trim: float
+    normalized_measure_before_trim: float | None
+    normalized_measure_after_trim: float | None
+    ratio_measure_change_before_trim: float
+    ratio_measure_change_after_trim: float
+    interval_size_before_trim: list[float]
+    interval_size_after_trim: list[float]
+    normalized_interval_size_before_trim: list[float]
+    normalized_interval_size_after_trim: list[float]
+    ratio_interval_size_change_before_trim: list[float]
+    ratio_interval_size_change_after_trim: list[float]
+    timings: IterationTimings
     cumulative_seconds: float
     rolled_back: bool
 
@@ -3052,8 +3077,12 @@ class BoxRunMetrics(TypedDict):
     evaluation_batches: int
     termination_reason: SsoTerminationReason
     final_measure: float
-    final_box_volume: float
+    domain_measure: float | None
+    final_box_volume: float | None
     normalized_box_volume: float | None
+    is_using_requirement_spaces: bool
+    exploration_span: list[int] | None
+    consolidation_span: list[int] | None
     elapsed_seconds: float
     history: list[BoxIterationMetrics] | None
     termination_reasons: list[SsoTerminationReason]
@@ -3064,11 +3093,34 @@ class ComponentIterationMetrics(TypedDict):
     phase: Literal['exploration', 'consolidation']
     iteration: int
     evaluations: int
+    cumulative_evaluations: int
     purity_before_trim: float
+    good_count: int
+    physically_feasible_count: int
+    acceptable_count: int
+    useful_count: int
+    joint_count: int
+    growth_rate: float | None
     measures_before: list[MeasureEstimate]
     measures_after: list[MeasureEstimate]
+    measure_before_trim: float | None
+    measure_after_trim: float | None
+    normalized_measure_before_trim: float | None
+    normalized_measure_after_trim: float | None
+    ratio_measure_change_before_trim: float | None
+    ratio_measure_change_after_trim: float | None
+    normalized_component_measure_before_trim: list[float | None]
+    normalized_component_measure_after_trim: list[float | None]
+    ratio_component_measure_change_before_trim: list[float | None]
+    ratio_component_measure_change_after_trim: list[float | None]
+    generated_padding: int
+    used_padding: int
+    padding_ratio: float
+    shape_samples: int
     sampler_proposals: int
+    timings: ComponentIterationTimings
     elapsed_seconds: float
+    cumulative_seconds: float
     rolled_back: bool
 
 class ComponentRunMetrics(TypedDict):
@@ -3081,6 +3133,9 @@ class ComponentRunMetrics(TypedDict):
     geometry_status: Literal['work-limit', 'degenerate', 'arithmetic-unavailable', 'hull-consistency', 'capability-unavailable', 'membership-tolerance'] | None
     final_measure: float | None
     final_component_measures: list[MeasureEstimate]
+    is_using_requirement_spaces: bool
+    exploration_span: list[int] | None
+    consolidation_span: list[int] | None
     elapsed_seconds: float
     history: list[ComponentIterationMetrics] | None
     termination_reasons: list[SsoTerminationReason]
@@ -4346,7 +4401,7 @@ DesignBoxSampler: TypeAlias = 'Callable[[DesignBox, int], ArrayLike]'
 
 class SamplingDistanceOptions(TypedDict, total=False):
     """Describe checked native fields for SamplingDistanceOptions."""
-    metric: Literal['euclidean', 'squared-euclidean', 'manhattan', 'chebyshev', 'cosine', 'correlation', 'minkowski', 'standardized-euclidean', 'mahalanobis']
+    metric: Literal['euclidean', 'sqeuclidean', 'cityblock', 'chebyshev', 'cosine', 'correlation', 'minkowski', 'seuclidean', 'mahalanobis']
     power: float
     variance: ArrayLike
     inverse_covariance: ArrayLike
@@ -4851,7 +4906,8 @@ class XRayOptimizationEvidence(TypedDict):
     iteration_history: list[XRayOptimizationIteration]
     diagnostics: BoxOptimizationResult | None
     progress: XRayProgress | None
-XRayResultEvidence: TypeAlias = XRayProjectionEvidence[MetadataT] | XRayOptimizationEvidence
+XRayResultKind: TypeAlias = Literal['projections', 'optimization', 'stored-trim']
+XRayResultEvidence: TypeAlias = XRayProjectionEvidence[MetadataT] | XRayOptimizationEvidence | XRayStoredTrimEvidence
 
 class XRaySelectedSample(TypedDict):
     """Describe checked native fields for XRaySelectedSample."""

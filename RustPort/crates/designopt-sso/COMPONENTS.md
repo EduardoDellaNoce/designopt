@@ -147,14 +147,15 @@ Corner orientation and plane-reference restrictions remain separate explicit cho
 `residual_exclusions` counts rejected sampled designs still inside the selected product.
 Inclusive boundaries and unavailable separating directions can leave residual exclusions.
 `search_complete` describes the configured search. It does not claim that all exclusions were removed.
+A dropped proposal makes it false, because a skipped proposal gives no completion certificate.
 
 ## Padding, shape evidence, and reuse
 
 Padding supports geometric construction without model calls. `use_padding` defaults to true.
 The component sampler keeps rejected local rows and fills missing component coordinates uniformly.
 Each combined rejection-padding row has at least one rejected local component.
-Local filler rows count against the sampler's proposal and batch caps.
-`maximum_padding` defaults to `None`, which retains every available rejection row within those caps.
+Local filler rows count against the sampler's proposal cap.
+`maximum_padding` defaults to `None`, which retains every available rejection row within that cap.
 `minimum_padding` defaults to zero. A positive minimum adds uniform full-design rows when needed.
 These supplements can lie inside the region product. Their fixed labels remain construction preferences.
 Optional `minimum_padding_schedule` and `maximum_padding_schedule` override the fixed counts.
@@ -311,10 +312,11 @@ The complete comparison paths use no random sampling or volume-equality proxy.
 
 Every sampled stop remains finite evidence. It does not prove feasibility over the continuous product.
 Work limits and unavailable geometry retain accepted geometry. Incomplete trimming can retain safe partial progress and continue.
+A trimmed or leaner region without an available measure keeps the last accepted regions, and the run continues with an incomplete trim.
 An interrupted model batch is never started when it exceeds the whole-batch row budget.
 
 The default sampler limit is 1000 batches per component and no proposal cap, as in the Python package.
-One batch holds the requested row count, so the limit does not depend on the size of the region inside its box.
+Each component counts its own batches. One batch holds the requested row count, so the limit does not depend on the size of the region inside its box.
 An exhausted limit stops the run with `work-limit`, charges the attempted work, keeps the last accepted regions, and runs final leanness, as Python does. This is the expected end for an empty region.
 An explicit `maximum_proposals` also applies. Each advanced shape-completion call uses the same limits and disables padding.
 Configured minimum-padding supplements add their finite full-design row count separately.
@@ -372,10 +374,10 @@ Work-limited partial sampling stops with counted work and preserves the accepted
 
 `ComponentShapeControls::sample_complements` exposes the selected checked candidate sampler to custom shape strategies.
 The built-in Advanced strategy also uses that sampler.
-Its proposal and batch caps apply across all component blocks.
+Its proposal cap applies across all component blocks. Its batch cap applies per component in each block.
 Advanced boundary evidence uses unique local rows across inside and outside labels.
 Simple keeps separate inside/outside groups, as the source does.
-Fresh padding fills share the current sampling caps. An insufficient cap prevents the fill before generation.
+Fresh padding fills share the current proposal cap. An insufficient cap prevents the fill before generation.
 
 `performance_scoring`, `physical_scoring`, and their optional positive weights select built-in scoring rules.
 Mutable scoring callbacks can replace those rules. Original deficit signs still determine every satisfaction label.
@@ -457,8 +459,8 @@ See the region crate's `DYNAMIC_REGIONS.md` for frozen snapshots, score provider
 
 Finite sample evidence does not certify every continuous design or every unsampled component combination.
 Anchor searches can be expensive. A pass cap is available and reports an incomplete search honestly.
-An unavailable proposal is dropped, and the search continues. The status and the count stay in the result.
-A geometry work limit makes the search incomplete, and the selected regions stay in use.
+An unavailable proposal is dropped, and the search continues. The regions stay valid, so iteration leanness still runs.
+A dropped proposal or a geometry work limit makes the search incomplete, blocks convergence, and appears in the run status.
 General-dimensional hull and planar arithmetic can be unavailable for nearly degenerate evidence.
 Planar and corner regions use explicit membership envelopes.
 Custom whole-trimmer and independent cut/component/pass rankings use the checked strategy dispatcher.

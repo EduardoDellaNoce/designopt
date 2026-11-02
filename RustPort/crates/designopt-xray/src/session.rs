@@ -375,6 +375,16 @@ impl XRaySession {
         self.selected = None;
         Ok(())
     }
+    /// Install the box of a stored trim whose producing configuration still matches.
+    /// A stored trim has no iteration evidence. Earlier projection evidence becomes historical.
+    pub fn commit_stored_trim(&mut self, trim: crate::StoredTrimResult) -> Result<()> {
+        if trim.producing_configuration != self.domain.stamp()? {
+            return Err(XRayError::StaleResult);
+        }
+        self.domain.set_solution_box(&trim.result.candidate_box)?;
+        self.selected = None;
+        Ok(())
+    }
     /// Discard obsolete optimization evidence while preserving edited bounds and projection evidence.
     pub fn discard_optimization(&mut self) {
         self.optimization_result = None;

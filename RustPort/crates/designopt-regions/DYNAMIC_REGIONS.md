@@ -172,8 +172,9 @@ The function inputs are descriptor, domain, optional sampling bounds, box-check 
 Sampling bounds are clipped to the domain.
 An empty intersection or a dimension mismatch is invalid.
 An omitted score accepts every row before optional box intersection.
+Without a score and without a box, the score is NaN, which means unavailable, as in the Python package. A score-dependent family operation then raises an error. Membership is unaffected.
 Nonpositive analytical scores mean inside.
-NaN scores are invalid, and signed infinities are retained.
+Other NaN scores are invalid, and signed infinities are retained.
 
 With `consider_sampling_box=true`, membership intersects the score-defined set with the clipped proposal box.
 The returned ranking score is the maximum of analytical and box scores.

@@ -70,7 +70,7 @@ class NativeLocalAndProgrammingBehavior(unittest.TestCase):
             with self.subTest(method=method):
                 options: LocalOptions = {
                     "max_iterations": 200, "objective_tolerance": 0.0,
-                    "gradient_tolerance": 1e-5, "line_search": {"kind": "armijo", "max_iterations": 80},
+                    "gradient_tolerance": 1e-5, "line_search": {"kind": "backtracking_search", "max_iterations": 80},
                     "retain_derivatives": False, "retain_line_search": False,
                 }
                 result = optimize_gradient(method, scalar, [0.9], bounds, gradient=gradient,

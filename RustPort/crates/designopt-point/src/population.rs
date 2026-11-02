@@ -19,7 +19,7 @@ use rand::{Rng, RngCore};
 
 use crate::accounting::{EvaluationBudget, EvaluationLedger, EvaluationReservation};
 use crate::constrained::{ConstraintResiduals, ConstraintTolerances, NonlinearConstraints};
-use crate::{EvaluationCounts, Objective};
+use crate::{EvaluationCounts, Objective, OptimizationStatus};
 
 /// Decide how a scalar or vector callback's nonfinite observations affect the search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +147,28 @@ pub enum PopulationStop {
 }
 
 impl PopulationStop {
+    /// Return the public status of this stopping reason, with the names of the Python package.
+    /// A convergence test reports `Converged`, and a finished sweep reports `EvaluationsCompleted`.
+    /// `as_str` keeps the detail of which test stopped the run, for the `solver_status` field.
+    pub fn status(self) -> OptimizationStatus {
+        match self {
+            Self::PopulationSpread
+            | Self::BestObjectiveChange
+            | Self::SamplingSpread
+            | Self::FixedBounds
+            | Self::ArchiveStall => OptimizationStatus::Converged,
+            Self::ObjectiveThreshold => OptimizationStatus::ObjectiveThreshold,
+            Self::MaxIterations => OptimizationStatus::MaxIterations,
+            Self::MaxEvaluations => OptimizationStatus::MaxEvaluations,
+            Self::SamplesExhausted => OptimizationStatus::EvaluationsCompleted,
+            Self::Stopped => OptimizationStatus::Stopped,
+            Self::NoValidObjective | Self::NoFiniteCandidate | Self::InsufficientValidOffspring => {
+                OptimizationStatus::NoFiniteCandidate
+            }
+            Self::NumericalError => OptimizationStatus::NumericalError,
+        }
+    }
+
     /// Return the stable lowercase name for this stopping reason.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -1101,10 +1123,7 @@ pub struct GeneticAlgorithmOptions {
 impl Default for GeneticAlgorithmOptions {
     fn default() -> Self {
         Self {
-            population: PopulationOptions {
-                invalid_objective: InvalidObjectivePolicy::PositiveInfinity,
-                ..PopulationOptions::default()
-            },
+            population: PopulationOptions::default(),
             crossover_rate: 1.0,
             mutation_rate: 0.5,
             maximum_population_age: 10,
@@ -1124,7 +1143,8 @@ impl Default for GeneticAlgorithmOptions {
 /// Selected projected proposals reuse the first equal generation-start observation. New siblings are not cached.
 /// Form floor(n/2) pairs;
 /// an odd final slot remains available for mutation. Evaluate a complete variation batch or stop
-/// before it. Age replacement can accept positive-infinite rejection merits. A population with no finite member stops.
+/// before it. A nonfinite objective is an error by default, as in every other method.
+/// Under an explicit `PositiveInfinity` policy, age replacement can accept a rejection merit. A population with no finite member stops.
 pub fn genetic_algorithm(
     objective: &mut dyn Objective,
     bounds: &DesignBox,
@@ -1699,8 +1719,8 @@ pub fn covariance_matrix_adaptation(
         let exponent = cs / damping * (step_path_norm / expected_norm - 1.0);
         sigma *= exponent.clamp(-50.0, 50.0).exp();
         mean = next_mean;
+        // Arithmetic that lost the distribution state has no valid record or convergence evidence.
         if !sigma.is_finite()
-            || sigma <= f64::MIN_POSITIVE
             || covariance
                 .iter()
                 .chain(pc.iter())
@@ -1730,15 +1750,17 @@ pub fn covariance_matrix_adaptation(
             status = PopulationStop::Stopped;
             break;
         }
+        // Test convergence first. A contracted distribution with flat values meets the stated test,
+        // even when its step size has left the numerical range.
         let sampling_scale = sigma * eigenvalues.iter().copied().fold(0.0, f64::max).sqrt();
-        if !sampling_scale.is_finite() || sampling_scale == 0.0 {
-            status = PopulationStop::NumericalError;
-            break;
-        }
         if sampling_scale <= options.point_tolerance
             && scalar_spread(&state.objectives, Some(options.objective_tolerance))
         {
             status = PopulationStop::SamplingSpread;
+            break;
+        }
+        if !sampling_scale.is_finite() || sigma <= f64::MIN_POSITIVE {
+            status = PopulationStop::NumericalError;
             break;
         }
     }
@@ -1800,6 +1822,10 @@ pub struct BruteForceOptions {
     pub batch_size: Option<usize>,
     /// Optional non-NaN threshold. Negative infinity disables success; positive infinity accepts any finite feasible scalar.
     pub objective_threshold: Option<f64>,
+    /// Rows evaluated before generated rows, inside the same budget. Explicit points replace them.
+    /// A supplied design is known evidence, and it costs one row of the budget.
+    /// The rows must be finite, inside the box, and no more than `max_evaluations`.
+    pub initial_designs: Option<Array2<f64>>,
     /// Sampler for generated rows after any supplied initial designs.
     pub sampling: PopulationSampling,
     /// Policy for nonfinite observations.
@@ -1817,6 +1843,7 @@ impl Default for BruteForceOptions {
             max_evaluations: 1000,
             batch_size: None,
             objective_threshold: None,
+            initial_designs: None,
             sampling: PopulationSampling::Uniform,
             invalid_objective: InvalidObjectivePolicy::Error,
             retain_populations: true,
@@ -1828,9 +1855,9 @@ impl Default for BruteForceOptions {
 /// Minimize by direct comparison of explicit or generated finite box samples.
 ///
 /// `points = Some(rows)` evaluates only those feasible rows, in their supplied order, up to the
-/// hard budget. `points = None` generates max_evaluations rows using the supplied RNG. This includes
-/// no extra initial design. Return the best finite observation, counts, stop reason, and optional
-/// evaluated sample/batch records. A zero budget performs no evaluations and has no incumbent.
+/// hard budget. `points = None` evaluates `options.initial_designs` first, then generates the rest of
+/// max_evaluations rows using the supplied RNG. Return the best finite observation, counts, stop reason,
+/// and optional evaluated sample/batch records. A zero budget performs no evaluations and has no incumbent.
 /// Check the finite objective threshold only after a complete batch. Without an explicit batch
 /// size, use ceil(sqrt(sample_count)) rows, independently of the threshold.
 /// Finishing explicit samples or exhausting a call budget is unsuccessful completion. A threshold
@@ -1853,12 +1880,16 @@ pub fn brute_force_sampling(
         return input_error("objective_threshold must not be NaN");
     }
     validate_initial(bounds, points, usize::MAX)?;
+    let supplied = options.initial_designs.as_ref().map(|x| x.view());
+    if points.is_none() {
+        validate_initial(bounds, supplied, options.max_evaluations)?;
+    }
     let planned = points.map_or(options.max_evaluations, |x| x.nrows());
     let count = planned.min(options.max_evaluations);
     let candidates = if let Some(points) = points {
         points.slice_axis(Axis(0), Slice::from(..count)).to_owned()
     } else {
-        initial_designs(bounds, None, count, options.sampling, rng)?
+        initial_designs(bounds, supplied, count, options.sampling, rng)?
     };
     let batch = options
         .batch_size
@@ -1974,17 +2005,6 @@ pub enum IntegerProjection {
     TiesAwayFromZero,
 }
 
-/// Measure physical residual excess after subtracting each declared feasibility tolerance.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PopulationViolationMeasure {
-    /// Largest positive inequality excess or absolute-equality excess. This is the default.
-    MaximumExcess,
-    /// Euclidean norm of the excesses. Scaled evidence preserves comparison through norm overflow.
-    EuclideanExcess,
-    /// Sum of positive excesses. This matches Python ConstraintValues::violation.
-    SumExcess,
-}
-
 /// Decide whether objective agreement may stop a physically infeasible population.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InfeasibleSpreadPolicy {
@@ -2002,8 +2022,6 @@ pub struct PopulationFeasibilityOptions {
     pub max_constraint_evaluations: Option<usize>,
     /// Round integer proposals, then clip them to ceil(lower) through floor(upper).
     pub integer_projection: IntegerProjection,
-    /// Declared tolerance-adjusted violation measure for infeasible-candidate comparisons.
-    pub violation_measure: PopulationViolationMeasure,
     /// Whether physically infeasible objective agreement can stop differential evolution.
     pub infeasible_spread: InfeasibleSpreadPolicy,
 }
@@ -2013,7 +2031,6 @@ impl Default for PopulationFeasibilityOptions {
         Self {
             max_constraint_evaluations: None,
             integer_projection: IntegerProjection::TiesToEven,
-            violation_measure: PopulationViolationMeasure::MaximumExcess,
             infeasible_spread: InfeasibleSpreadPolicy::ContinueSearch,
         }
     }
@@ -2036,13 +2053,8 @@ pub struct FeasiblePopulationCandidate {
     pub physically_feasible: bool,
     /// Largest positive inequality or absolute equality residual, before applying tolerances.
     pub raw_violation: f64,
-    /// Declared tolerance-adjusted violation. It can be infinity for rejection or norm overflow.
-    pub violation: f64,
     /// Largest tolerance-adjusted excess. Infinity records an explicitly rejecting residual.
-    pub violation_scale: f64,
-    /// Dimensionless norm after division by violation_scale. Zero represents zero violation.
-    /// The product with violation_scale represents violation, even if the product overflows.
-    pub scaled_violation: f64,
+    pub violation: f64,
 }
 
 /// Exact stopping evidence for an additive constrained/integer population solve.
@@ -2080,7 +2092,66 @@ pub enum FeasiblePopulationStop {
     InsufficientValidOffspring,
 }
 
+impl ParetoResult {
+    /// Return the public status of this run. An unconstrained Pareto search has no constraints to qualify.
+    pub fn public_status(&self) -> OptimizationStatus {
+        self.status.status()
+    }
+}
+
+impl FeasibleParetoResult {
+    /// Return the public status: a nominal `Converged` becomes `Infeasible` without a feasible design.
+    pub fn public_status(&self) -> OptimizationStatus {
+        match self.status.status() {
+            OptimizationStatus::Converged if !self.feasible => OptimizationStatus::Infeasible,
+            status => status,
+        }
+    }
+}
+
+impl PopulationResult {
+    /// Return the public status of this run. A scalar population has no constraints to qualify.
+    pub fn public_status(&self) -> OptimizationStatus {
+        self.status.status()
+    }
+}
+
+impl FeasiblePopulationResult {
+    /// Return the public status: a nominal `Converged` becomes `Infeasible` without a feasible design.
+    /// `solver_status` keeps which test stopped the run.
+    pub fn public_status(&self) -> OptimizationStatus {
+        match self.status.status() {
+            OptimizationStatus::Converged if !self.feasible => OptimizationStatus::Infeasible,
+            status => status,
+        }
+    }
+}
+
 impl FeasiblePopulationStop {
+    /// Return the public status of this termination reason, with the names of the Python package.
+    /// `as_str` keeps the detail of which test stopped the run, for the `solver_status` field.
+    pub fn status(self) -> OptimizationStatus {
+        match self {
+            Self::PopulationSpread
+            | Self::BestObjectiveChange
+            | Self::SamplingSpread
+            | Self::CustomConvergence
+            | Self::ArchiveStall
+            | Self::FixedDomain => OptimizationStatus::Converged,
+            Self::ObjectiveThreshold => OptimizationStatus::ObjectiveThreshold,
+            Self::MaxIterations => OptimizationStatus::MaxIterations,
+            Self::MaxConstraintEvaluations | Self::MaxTotalEvaluations => {
+                OptimizationStatus::MaxEvaluations
+            }
+            Self::SamplesExhausted => OptimizationStatus::EvaluationsCompleted,
+            Self::Stopped => OptimizationStatus::Stopped,
+            Self::NoFiniteCandidate | Self::InsufficientValidOffspring => {
+                OptimizationStatus::NoFiniteCandidate
+            }
+            Self::NumericalError => OptimizationStatus::NumericalError,
+        }
+    }
+
     /// Return the stable lowercase name for this domain-solver termination reason.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -2110,7 +2181,7 @@ pub struct FeasiblePopulationIteration {
     pub iteration: usize,
     /// Best physically feasible observation, preferring finite lower objectives over invalid ones.
     pub best_feasible: Option<FeasiblePopulationCandidate>,
-    /// Lowest declared violation, breaking exact violation ties by finite lower objective.
+    /// Lowest violation, breaking exact violation ties by finite lower objective.
     pub best_violation: Option<FeasiblePopulationCandidate>,
     /// Lowest-violation physically infeasible observation, or None when no such row was observed.
     pub best_infeasible: Option<FeasiblePopulationCandidate>,
@@ -2161,7 +2232,7 @@ pub struct FeasiblePopulationResult {
     pub status: FeasiblePopulationStop,
     /// Best physically feasible observation. Its objective can be None if every feasible scalar was invalid.
     pub best_feasible: Option<FeasiblePopulationCandidate>,
-    /// Lowest declared violation among all observed designs, including physically feasible observations.
+    /// Lowest violation among all observed designs, including physically feasible observations.
     pub best_violation: Option<FeasiblePopulationCandidate>,
     /// Lowest-violation physically infeasible observation, retained even after feasibility is found.
     pub best_infeasible: Option<FeasiblePopulationCandidate>,
@@ -2183,8 +2254,6 @@ pub struct FeasiblePopulationResult {
     pub integer_variables: Vec<usize>,
     /// Physical tolerance vectors, or None when no constraint callback was declared.
     pub constraint_tolerances: Option<ConstraintTolerances>,
-    /// Declared violation measure, retained to interpret score comparisons.
-    pub violation_measure: PopulationViolationMeasure,
     /// Applied integer rounding policy.
     pub integer_projection: IntegerProjection,
     /// Explicit sampling policy. Other methods use Reject and require bounded designs.
@@ -2204,12 +2273,14 @@ pub struct FeasiblePopulationResult {
 /// `problem` supplies the original objective, box, optional physical constraints, and integer indices.
 /// `initial` supplies feasible-box real rows; integer coordinates are projected before either callback.
 /// Existing options keep the same donor, crossover, objective cap, and history defaults.
-/// `feasibility` declares a separate constraint cap, integer rounding, violation norm, and spread policy.
+/// `feasibility` declares a separate constraint cap, integer rounding, and spread policy.
 /// The caller owns mutable RNG state and the optional progress callback.
 /// Return evaluated best-feasible, best-violation, best-infeasible, and best-objective evidence.
 ///
 /// Feasible trials beat infeasible targets. Feasible pairs compare finite objectives first.
-/// Infeasible pairs compare tolerance-adjusted physical violation, then their finite objectives.
+/// Infeasible pairs compare the largest tolerance-adjusted excess, then their finite objectives.
+/// This search path differs from a scalar penalty, so results move, and a run can use more
+/// evaluations, because objective agreement alone cannot stop an infeasible population.
 /// Reserve both original callback slots before evaluating each selected batch. Evaluate constraints
 /// first and the original objective second. Callback failures propagate without reclassification.
 /// Integer projection occurs after feasible donor shortening and crossover. Repeated lattice designs
@@ -2381,9 +2452,6 @@ pub enum SamplingOutsidePolicy {
 pub struct DirectSamplingOptions {
     /// Policy for explicit points. Generated samples are always projected to the original domain.
     pub outside_points: SamplingOutsidePolicy,
-    /// Initial rows kept before generated missing rows. Explicit points replace this initial set.
-    /// Supplied rows must be finite and inside the original box. No sampler call occurs when complete.
-    pub initial_designs: Option<Array2<f64>>,
 }
 
 /// Compare explicit or generated mixed-domain designs using original physical feasibility first.
@@ -2419,8 +2487,9 @@ pub fn brute_force_sampling_with_domain(
 }
 
 /// Compare direct samples with optional missing-row sampling and an explicit outside-box policy.
-/// Inputs and outputs follow brute_force_sampling_with_domain. extension retains initial generated-mode
-/// rows and selects Reject or Sweep. Explicit points replace that initial set and bypass the sampler.
+/// Inputs and outputs follow brute_force_sampling_with_domain. `options.initial_designs` holds initial
+/// generated-mode rows, and extension selects Reject or Sweep. Explicit points replace that initial set
+/// and bypass the sampler. No sampler call occurs when the initial set is complete.
 /// Continuous Sweep rows remain unchanged and use residual-only qualification; domain_feasible still
 /// reports their true box membership. Integer Sweep projects every coordinate, matching Python.
 /// Generated samples always project to the bounded domain. Both original work caps remain hard.
@@ -2458,7 +2527,7 @@ pub fn brute_force_sampling_with_callbacks(
     if points.is_none() {
         validate_initial(
             problem.bounds,
-            extension.initial_designs.as_ref().map(|x| x.view()),
+            options.initial_designs.as_ref().map(|x| x.view()),
             options.max_evaluations,
         )?;
     }
@@ -2478,7 +2547,7 @@ pub fn brute_force_sampling_with_callbacks(
             .slice_axis(Axis(0), Slice::from(..pair_count))
             .to_owned()
     } else {
-        let initial = extension.initial_designs.as_ref();
+        let initial = options.initial_designs.as_ref();
         let supplied = initial.map_or(0, |x| x.nrows()).min(pair_count);
         let kept = initial.map(|x| x.slice_axis(Axis(0), Slice::from(..supplied)));
         if let Some(sampler) = callbacks
@@ -2795,7 +2864,7 @@ impl<'options> PhysicalPopulationRun<'options> {
             .begin_objective(1)?;
         self.counts = self.ledger.counts();
         let scalar = problem.objective.evaluate(point.view())?;
-        let (residuals, physical, scale, scaled) =
+        let (residuals, physical, violation) =
             if let Some(constraints) = problem.constraints.as_mut() {
                 self.reservation
                     .as_mut()
@@ -2804,17 +2873,12 @@ impl<'options> PhysicalPopulationRun<'options> {
                 self.counts = self.ledger.counts();
                 let residuals = constraints.evaluate(point.view())?;
                 let feasible = residuals.feasible(&constraints.tolerances)?;
-                let (scale, scaled) = physical_violation(
-                    &residuals,
-                    &constraints.tolerances,
-                    self.feasibility.violation_measure,
-                );
-                (residuals, feasible, scale, scaled)
+                let violation = physical_violation(&residuals, &constraints.tolerances);
+                (residuals, feasible, violation)
             } else {
                 (
                     ConstraintResiduals::new(Array1::zeros(0), Array1::zeros(0))?,
                     true,
-                    0.0,
                     0.0,
                 )
             };
@@ -2844,9 +2908,7 @@ impl<'options> PhysicalPopulationRun<'options> {
             physically_feasible: domain_feasible && physical,
             raw_violation: residuals.violation(),
             residuals,
-            violation: if scale == 0.0 { 0.0 } else { scale * scaled },
-            violation_scale: scale,
-            scaled_violation: scaled,
+            violation,
         };
         if candidate.physically_feasible
             && candidate.objective_value.is_some_and(f64::is_finite)
@@ -2985,7 +3047,6 @@ impl<'options> PhysicalPopulationRun<'options> {
             bounds: problem.bounds.clone(),
             integer_variables: problem.integer_variables.clone(),
             constraint_tolerances: problem.constraints.as_ref().map(|x| x.tolerances.clone()),
-            violation_measure: self.feasibility.violation_measure,
             integer_projection: self.feasibility.integer_projection,
             outside_points: self.outside_points,
             initial_population: self.options.retain_populations.then_some(initial),
@@ -2996,13 +3057,13 @@ impl<'options> PhysicalPopulationRun<'options> {
     }
 }
 
-/// Return a stable scale and normalized norm of physical residual excess beyond declared tolerances.
-fn physical_violation(
-    residuals: &ConstraintResiduals,
-    tolerances: &ConstraintTolerances,
-    measure: PopulationViolationMeasure,
-) -> (f64, f64) {
-    let excesses: Vec<f64> = residuals
+/// Return the largest residual excess beyond each declared tolerance, or zero without an excess.
+///
+/// Inputs are residuals with their matching tolerance vectors. The output is nonnegative and can be
+/// positive infinity for an explicitly rejecting residual. One residual therefore does not need to
+/// balance another, and the result needs no weight between residual units.
+fn physical_violation(residuals: &ConstraintResiduals, tolerances: &ConstraintTolerances) -> f64 {
+    residuals
         .inequality
         .iter()
         .zip(&tolerances.inequality)
@@ -3014,52 +3075,21 @@ fn physical_violation(
                 .zip(&tolerances.equality)
                 .map(|(h, t)| (h.abs() - t).max(0.0)),
         )
-        .collect();
-    let scale = excesses.iter().copied().fold(0.0, f64::max);
-    if scale == 0.0 {
-        return (0.0, 0.0);
-    }
-    if scale.is_infinite() || measure == PopulationViolationMeasure::MaximumExcess {
-        return (scale, 1.0);
-    }
-    let normalized = if measure == PopulationViolationMeasure::SumExcess {
-        excesses.iter().map(|x| x / scale).sum()
-    } else {
-        excesses
-            .iter()
-            .fold(0.0f64, |norm, x| norm.hypot(x / scale))
-    };
-    (scale, normalized)
+        .fold(0.0, f64::max)
 }
 
-/// Compare declared violation magnitudes without overflowing their represented norm products.
-fn compare_violation(
-    a: &FeasiblePopulationCandidate,
-    b: &FeasiblePopulationCandidate,
-) -> std::cmp::Ordering {
-    let scale = a.violation_scale.max(b.violation_scale);
-    if scale == 0.0 {
-        return std::cmp::Ordering::Equal;
-    }
-    if scale.is_infinite() {
-        return a.violation_scale.total_cmp(&b.violation_scale);
-    }
-    ((a.violation_scale / scale) * a.scaled_violation)
-        .total_cmp(&((b.violation_scale / scale) * b.scaled_violation))
-}
-
-/// Prefer lower physical violation, then a lower finite scalar on an exact norm tie.
+/// Prefer lower physical violation, then a lower finite scalar on an exact tie.
 fn violation_better(
     candidate: &FeasiblePopulationCandidate,
     previous: &FeasiblePopulationCandidate,
 ) -> bool {
-    let order = compare_violation(candidate, previous);
+    let order = candidate.violation.total_cmp(&previous.violation);
     order == std::cmp::Ordering::Less
         || (order == std::cmp::Ordering::Equal
             && better(candidate.objective_value, previous.objective_value))
 }
 
-/// Compare physical feasibility first, then original scalar or declared violation as appropriate.
+/// Compare physical feasibility first, then original scalar or largest excess as appropriate.
 fn candidate_better(
     candidate: &FeasiblePopulationCandidate,
     previous: &FeasiblePopulationCandidate,
@@ -4052,8 +4082,8 @@ pub fn covariance_matrix_adaptation_with_callbacks(
         let exponent = cs / damping * (step_path_norm / expected_norm - 1.0);
         sigma *= exponent.clamp(-50.0, 50.0).exp();
         mean = next_mean;
+        // Arithmetic that lost the distribution state has no valid record or convergence evidence.
         if !sigma.is_finite()
-            || sigma <= f64::MIN_POSITIVE
             || covariance
                 .iter()
                 .chain(pc.iter())
@@ -4083,11 +4113,9 @@ pub fn covariance_matrix_adaptation_with_callbacks(
             status = FeasiblePopulationStop::Stopped;
             break;
         }
+        // Test convergence first. A contracted distribution with flat values meets the stated test,
+        // even when its step size has left the numerical range.
         let sampling_scale = sigma * eigenvalues.iter().copied().fold(0.0, f64::max).sqrt();
-        if !sampling_scale.is_finite() || sampling_scale == 0.0 {
-            status = FeasiblePopulationStop::NumericalError;
-            break;
-        }
         if callbacks.convergence.is_some() {
             if let Some(stop) = physical_convergence(
                 &run,
@@ -4111,6 +4139,10 @@ pub fn covariance_matrix_adaptation_with_callbacks(
                 status = FeasiblePopulationStop::SamplingSpread;
                 break;
             }
+        }
+        if !sampling_scale.is_finite() || sigma <= f64::MIN_POSITIVE {
+            status = FeasiblePopulationStop::NumericalError;
+            break;
         }
     }
     Ok(run.finish(problem, initial_state, state, status))
@@ -4862,12 +4894,8 @@ pub struct FeasibleParetoCandidate {
     pub physically_feasible: bool,
     /// Maximum raw residual violation before tolerances.
     pub raw_violation: f64,
-    /// Tolerance-adjusted violation. A norm product can overflow to infinity.
+    /// Largest tolerance-adjusted excess, or explicit infinity for a rejecting residual.
     pub violation: f64,
-    /// Largest adjusted excess, or explicit infinity for a rejecting residual.
-    pub violation_scale: f64,
-    /// Norm after scaling by violation_scale. This preserves finite overflow ordering.
-    pub scaled_violation: f64,
 }
 
 /// Inspect one completed constrained/integer Pareto generation.
@@ -4939,8 +4967,6 @@ pub struct FeasibleParetoResult {
     pub integer_variables: Vec<usize>,
     /// Original per-residual tolerances, when constraints were declared.
     pub constraint_tolerances: Option<ConstraintTolerances>,
-    /// Declared violation measure.
-    pub violation_measure: PopulationViolationMeasure,
     /// Applied integer rounding policy.
     pub integer_projection: IntegerProjection,
     /// Infeasible-rank grouping used during search. It does not change physical tolerances.
@@ -5230,16 +5256,9 @@ pub fn pareto_search_with_callbacks(
                 run.counts = run.ledger.counts();
                 let residuals = constraints.evaluate(candidate.point.view())?;
                 let physical = residuals.feasible(&constraints.tolerances)?;
-                let (scale, scaled) = physical_violation(
-                    &residuals,
-                    &constraints.tolerances,
-                    feasibility.violation_measure,
-                );
+                candidate.violation = physical_violation(&residuals, &constraints.tolerances);
                 candidate.raw_violation = residuals.violation();
                 candidate.residuals = residuals;
-                candidate.violation_scale = scale;
-                candidate.scaled_violation = scaled;
-                candidate.violation = if scale == 0.0 { 0.0 } else { scale * scaled };
                 candidate.domain_feasible = domain.contains(candidate.point.view(), bounds);
                 candidate.physically_feasible = physical && candidate.domain_feasible;
                 if candidate.physically_feasible {
@@ -5287,7 +5306,6 @@ pub fn pareto_search_with_callbacks(
         bounds: bounds.clone(),
         integer_variables: problem.integer_variables.clone(),
         constraint_tolerances: problem.constraints.as_ref().map(|c| c.tolerances.clone()),
-        violation_measure: feasibility.violation_measure,
         integer_projection: feasibility.integer_projection,
         violation_ties: problem.violation_ties,
         initial_population: options.retain_populations.then_some(initial_state),
@@ -5405,7 +5423,7 @@ impl<'a> PhysicalParetoRun<'a> {
             .begin_objective(1)?;
         self.counts = self.ledger.counts();
         let values = problem.objective.evaluate(point.view())?;
-        let (residuals, physical, scale, scaled) =
+        let (residuals, physical, violation) =
             if let Some(constraints) = problem.constraints.as_mut() {
                 self.reservation
                     .as_mut()
@@ -5414,17 +5432,12 @@ impl<'a> PhysicalParetoRun<'a> {
                 self.counts = self.ledger.counts();
                 let residuals = constraints.evaluate(point.view())?;
                 let feasible = residuals.feasible(&constraints.tolerances)?;
-                let (scale, scaled) = physical_violation(
-                    &residuals,
-                    &constraints.tolerances,
-                    self.feasibility.violation_measure,
-                );
-                (residuals, feasible, scale, scaled)
+                let violation = physical_violation(&residuals, &constraints.tolerances);
+                (residuals, feasible, violation)
             } else {
                 (
                     ConstraintResiduals::new(Array1::zeros(0), Array1::zeros(0))?,
                     true,
-                    0.0,
                     0.0,
                 )
             };
@@ -5452,9 +5465,7 @@ impl<'a> PhysicalParetoRun<'a> {
             physically_feasible: physical && domain_feasible,
             raw_violation: residuals.violation(),
             residuals,
-            violation: if scale == 0.0 { 0.0 } else { scale * scaled },
-            violation_scale: scale,
-            scaled_violation: scaled,
+            violation,
         };
         if self
             .best_violation
@@ -5475,21 +5486,14 @@ impl<'a> PhysicalParetoRun<'a> {
     }
 }
 
-/// Compare scaled vector-candidate physical violation, then prefer a valid vector on exact ties.
+/// Compare vector-candidate physical violation, then prefer a valid vector on exact ties.
 fn pareto_violation_order(
     a: &FeasibleParetoCandidate,
     b: &FeasibleParetoCandidate,
 ) -> std::cmp::Ordering {
-    let scale = a.violation_scale.max(b.violation_scale);
-    let order = if scale == 0.0 {
-        std::cmp::Ordering::Equal
-    } else if scale.is_infinite() {
-        a.violation_scale.total_cmp(&b.violation_scale)
-    } else {
-        ((a.violation_scale / scale) * a.scaled_violation)
-            .total_cmp(&((b.violation_scale / scale) * b.scaled_violation))
-    };
-    order.then_with(|| b.objectives.is_some().cmp(&a.objectives.is_some()))
+    a.violation
+        .total_cmp(&b.violation)
+        .then_with(|| b.objectives.is_some().cmp(&a.objectives.is_some()))
 }
 
 /// Rank physically feasible fronts before infeasible violation levels, with invalid vectors explicit.
@@ -5533,32 +5537,6 @@ fn physical_pareto_ranking(
         ranks[i] = rank;
         crowding[i] = -state[i].violation;
     }
-    // Within a rank containing overflowing finite norms, compare normalized magnitudes.
-    // This preserves their order and keeps explicit infinite residual rejection last.
-    for current_rank in next_rank..=rank {
-        let members: Vec<_> = infeasible
-            .iter()
-            .copied()
-            .filter(|&i| ranks[i] == current_rank)
-            .collect();
-        if members
-            .iter()
-            .any(|&i| state[i].violation.is_infinite() && state[i].violation_scale.is_finite())
-        {
-            let scale = members
-                .iter()
-                .map(|&i| state[i].violation_scale)
-                .filter(|x| x.is_finite())
-                .fold(0.0f64, f64::max);
-            for i in members {
-                crowding[i] = if state[i].violation_scale.is_infinite() {
-                    f64::NEG_INFINITY
-                } else {
-                    -(state[i].violation_scale / scale) * state[i].scaled_violation
-                };
-            }
-        }
-    }
     Ok((ranks, crowding))
 }
 
@@ -5568,15 +5546,15 @@ fn pareto_violations_close(
     b: &FeasibleParetoCandidate,
     ties: ParetoViolationTies,
 ) -> bool {
-    let scale = a.violation_scale.max(b.violation_scale);
+    let scale = a.violation.max(b.violation);
     if scale == 0.0 {
         return true;
     }
     if scale.is_infinite() {
-        return a.violation_scale == b.violation_scale;
+        return a.violation == b.violation;
     }
-    let one = (a.violation_scale / scale) * a.scaled_violation;
-    let two = (b.violation_scale / scale) * b.scaled_violation;
+    let one = a.violation / scale;
+    let two = b.violation / scale;
     match ties {
         ParetoViolationTies::Exact => one == two,
         ParetoViolationTies::Relative { relative, absolute } => {

@@ -126,7 +126,7 @@ Outward offsets retain the fitted inside evidence at explicit zero tolerance.
 `facet_deficits` returns the adjusted per-facet matrix.
 An explicit nonnegative tolerance bypasses automatic allowance construction.
 Omitted tolerance infers local floating-point allowances.
-Facet reference points are facet centers, and the automatic allowance uses the range of those centers.
+The reference point of a facet is its first vertex, and the automatic allowance uses the coordinate range of the hull points.
 `normalize_variables` selects the coordinates of the rank test, the projections, and an explicit tolerance.
 Physical coordinates are the default. Domain-normalized coordinates remain optional.
 

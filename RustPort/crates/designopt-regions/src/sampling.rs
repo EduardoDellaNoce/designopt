@@ -24,7 +24,8 @@ use std::time::Instant;
 pub struct RegionSamplingOptions {
     /// Maximum region membership rows per request, including rejected proposals. Default None, no cap.
     pub maximum_proposals: Option<usize>,
-    /// Maximum proposal batches per request. Default 1000. None disables this cap.
+    /// Maximum proposal batches per request, and per component in a component request. Default 1000. None disables this cap.
+    /// Fresh padding and shape fillers are not rejection batches, so this cap does not apply to them.
     pub maximum_batches: Option<usize>,
     /// Positive maximum proposal rows per batch. Default None, so one batch holds the requested row count.
     pub batch_size: Option<usize>,
@@ -49,7 +50,7 @@ impl Default for RegionSamplingOptions {
 }
 
 /// Completion or work limit of a sampler result. A partial sample is never marked complete.
-/// Rejection sampling raises a `WorkLimit` geometry error instead of a partial result.
+/// `sample_rejection` raises `RegionError::SamplingLimit` instead of a partial result.
 /// Hit-and-run and custom providers report their limits with these values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -143,8 +144,8 @@ pub fn sample_region(
 /// Require a positive batch size and a proposal box containing every accepted point.
 /// The result holds exactly `count` rows. Each batch holds `min(count, batch_size, remaining proposals)` rows.
 /// Rows after the last needed accepted row are unused, so they do not become padding.
-/// An exhausted limit returns unavailable geometry with status `WorkLimit` and no partial sample, as the Python implementation raises an error.
-/// Such an error does not prove that the region is empty. Its message states the limit and the counts.
+/// An exhausted limit returns `RegionError::SamplingLimit` and no partial sample, because a partial sample would not have the requested size.
+/// Such an error does not prove that the region is empty. It holds the limit and the work counts, so a caller can charge that work.
 /// The default of 1000 batches ends a request for an empty or zero-measure region.
 /// If every limit is disabled, such a request does not end.
 /// Padding records rejected rows only. It does not show that a requirement is met or violated.
@@ -181,22 +182,23 @@ pub fn sample_rejection<R: CandidateRegion + ?Sized>(
     let mut history = options.retain_history.then(Vec::new);
     while accepted < count {
         let limit = if options.maximum_batches.is_some_and(|cap| batches >= cap) {
-            Some("batch")
+            Some(RegionSamplingTermination::BatchLimit)
         } else if options
             .maximum_proposals
             .is_some_and(|cap| proposals >= cap)
         {
-            Some("proposal")
+            Some(RegionSamplingTermination::ProposalLimit)
         } else {
             None
         };
         if let Some(limit) = limit {
-            return Err(unavailable(
-                GeometryStatus::WorkLimit,
-                format!(
-                    "rejection sampling reached its {limit} limit after {batches} batches and {proposals} proposals; accepted {accepted} of {count} rows"
-                ),
-            ));
+            return Err(RegionError::SamplingLimit {
+                limit,
+                attempted_count: proposals,
+                batches,
+                accepted,
+                requested: count,
+            });
         }
         let remaining = options
             .maximum_proposals
@@ -379,12 +381,11 @@ pub fn sample_hit_and_run(
                 result.attempted_count += found.attempted_count;
                 seed = Some(found.samples.row(0).to_owned());
             }
-            // The only limit of this request is `available` proposals, and all of them ran.
-            Err(RegionError::GeometryUnavailable {
-                status: GeometryStatus::WorkLimit,
-                ..
+            // The only limit of this request is `available` proposals.
+            Err(RegionError::SamplingLimit {
+                attempted_count, ..
             }) => {
-                result.attempted_count += available;
+                result.attempted_count += attempted_count;
                 result.termination = if options
                     .maximum_proposals
                     .is_some_and(|cap| result.attempted_count >= cap)
@@ -538,7 +539,8 @@ impl Default for MeasureOptions {
 pub struct MeasureEstimate {
     /// Requested coverage of the Wilson score intervals.
     pub confidence_level: f64,
-    /// Fraction interval; None for undefined geometry and `[1,1]` for exact measures.
+    /// Fraction interval; None for undefined geometry. An exact measure has one value, its measure
+    /// divided by the proposal measure, or 1 for a zero-volume proposal box.
     pub fraction_interval: Option<(f64, f64)>,
     /// Fraction interval multiplied by the proposal measure. None for undefined geometry.
     pub measure_interval: Option<(f64, f64)>,
@@ -607,6 +609,13 @@ pub fn estimate_measure<R: CandidateRegion + ?Sized>(
     if options.prefer_exact
         && let Some(value) = region.exact_measure(policy)?
     {
+        // A zero-volume proposal box has no fraction to resolve, and its measure is zero.
+        let box_measure = region.sampling_box().measure()?;
+        let fraction = if box_measure > 0.0 {
+            (value / box_measure).min(1.0)
+        } else {
+            1.0
+        };
         return Ok(MeasureEstimate {
             value: Some(value),
             sample_count: 0,
@@ -616,7 +625,7 @@ pub fn estimate_measure<R: CandidateRegion + ?Sized>(
             exact: true,
             inside_count: None,
             confidence_level: options.confidence_level,
-            fraction_interval: Some((1.0, 1.0)),
+            fraction_interval: Some((fraction, fraction)),
             measure_interval: Some((value, value)),
             cache_hit: false,
         });

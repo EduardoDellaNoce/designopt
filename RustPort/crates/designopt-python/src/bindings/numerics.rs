@@ -265,13 +265,13 @@ pub(super) fn integration_options(
             match name.as_str() {
                 "method" => {
                     settings.method = match value.extract::<String>()?.as_str() {
-                        "forward-euler" => RungeKuttaMethod::ForwardEuler,
-                        "heun" => RungeKuttaMethod::Heun,
-                        "midpoint" => RungeKuttaMethod::Midpoint,
-                        "third-order" => RungeKuttaMethod::ThirdOrder,
-                        "fourth-order" => RungeKuttaMethod::FourthOrder,
-                        "three-eighths" => RungeKuttaMethod::ThreeEighths,
-                        "dormand-prince5" => RungeKuttaMethod::DormandPrince5,
+                        "ForwardEuler" => RungeKuttaMethod::ForwardEuler,
+                        "HeunMethod" => RungeKuttaMethod::Heun,
+                        "MidpointRule" => RungeKuttaMethod::Midpoint,
+                        "3rdOrder" => RungeKuttaMethod::ThirdOrder,
+                        "4thOrder" => RungeKuttaMethod::FourthOrder,
+                        "3/8Rule" => RungeKuttaMethod::ThreeEighths,
+                        "DormandPrince5Fixed" => RungeKuttaMethod::DormandPrince5,
                         _ => return Err(PyValueError::new_err("unknown Runge-Kutta method")),
                     }
                 }

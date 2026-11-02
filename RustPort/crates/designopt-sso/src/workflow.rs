@@ -6,7 +6,7 @@
 
 use crate::models::*;
 use crate::trimming::{
-    box_measure_volume, checked_measure, make_box_lean, trim_box_with_measure, trimming_order_with,
+    checked_measure, default_box_measure, make_box_lean, trim_box_with_measure, trimming_order_with,
 };
 use designopt_core::{
     DeficitScoringPolicy, DesignBox, DesignEvaluation, DesignEvaluator, DesignOptError, Result,
@@ -260,7 +260,8 @@ pub fn optimize_box_seeded<E: DesignEvaluator + ?Sized>(
 
 /// Run box SSO with a checked custom measure and an optional live progress callback.
 /// Inputs follow optimize_box. A callback returning true requests Stopped after that completed iteration.
-/// Custom measures receive geometry and useful fraction. They must return a finite nonnegative value.
+/// Custom measures receive geometry and an optional useful fraction. `None` marks a lean box without sample rows.
+/// They must return a finite nonnegative value.
 /// Progress observes every completed iteration independently of history retention.
 pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
     evaluator: &mut E,
@@ -288,9 +289,9 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
         ));
     }
     let start_run = Instant::now();
-    let measure: &BoxMeasure<'_> = callbacks.measure.unwrap_or(&box_measure_volume);
+    let measure: &BoxMeasure<'_> = callbacks.measure.unwrap_or(&default_box_measure);
     let mut current = initial.clone();
-    let mut current_measure = checked_measure(measure(&current, 1.0)?)?;
+    let mut current_measure = checked_measure(measure(&current, Some(1.0))?)?;
     let mut rate = if options.adaptive_growth {
         options
             .growth_rate
@@ -405,13 +406,9 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
                 || (phase == OptimizationPhase::Exploration
                     && options.adaptive_growth
                     && purity < options.minimum_purity_reset);
-            // An invalid consolidation batch keeps the box and records its accepted measure.
+            // Every batch records its own measure before the trim. An invalid batch records the accepted measure after its rollback.
             let stage = Instant::now();
-            let measure_before = if rollback && phase == OptimizationPhase::Consolidation {
-                current_measure
-            } else {
-                checked_measure(measure(&before, useful_fraction)?)?
-            };
+            let measure_before = checked_measure(measure(&before, Some(useful_fraction))?)?;
             timings.measure = stage.elapsed().as_secs_f64();
             let purity_satisfied = phase == OptimizationPhase::Consolidation
                 && purity >= options.consolidation_purity
@@ -475,14 +472,10 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
                             .zip(&labels.is_useful)
                             .filter(|(inside, useful)| **inside && **useful)
                             .count();
-                        // A lean box without sample rows has no sampled fraction, so its measure is unweighted.
+                        // A lean box without sample rows has no sampled fraction, so its fraction is unavailable.
                         measure_after = checked_measure(measure(
                             &after,
-                            if count == 0 {
-                                1.0
-                            } else {
-                                useful as f64 / count as f64
-                            },
+                            (count > 0).then(|| useful as f64 / count as f64),
                         )?)?;
                         timings.measure += stage.elapsed().as_secs_f64();
                     }
@@ -594,11 +587,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
                             .zip(&labels.is_useful)
                             .filter(|(a, b)| **a && **b)
                             .count();
-                        let fraction = if n_inside == 0 {
-                            1.0
-                        } else {
-                            n_useful as f64 / n_inside as f64
-                        };
+                        let fraction = (n_inside > 0).then(|| n_useful as f64 / n_inside as f64);
                         measure_after = checked_measure(measure(&after, fraction)?)?;
                         timings.measure += stage.elapsed().as_secs_f64();
                         if let Some(trimming) = &mut trimming {
@@ -652,6 +641,12 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
                 iteration: iteration + 1,
                 phase,
                 number_samples: requested,
+                number_good: labels.is_good_performance.iter().filter(|v| **v).count(),
+                number_physically_feasible: labels
+                    .is_physically_feasible
+                    .iter()
+                    .filter(|v| **v)
+                    .count(),
                 number_acceptable: acceptable_count,
                 number_useful: useful_count,
                 number_joint: joint_count,
@@ -668,6 +663,8 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
                 measure_before,
                 measure_after,
                 timings,
+                interval_size_before_trim: before.lengths(),
+                interval_size_after_trim: after.lengths(),
                 candidate_box_before_trim: options
                     .save_candidate_box_before_trim
                     .then(|| before.clone()),
@@ -750,7 +747,19 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
             options.maximum_consolidation_evaluations,
         ],
     );
-    let final_measure = checked_measure(measure(&current, 1.0)?)?;
+    let final_measure = checked_measure(measure(&current, Some(1.0))?)?;
+    // A summary failure keeps the completed run, so an unrepresentable domain measure is unavailable.
+    // A negative value breaks the measure contract, and another callback error is the caller's own failure.
+    let domain_measure = match measure(domain, Some(1.0)) {
+        Ok(value) if value < 0.0 => {
+            return Err(DesignOptError::InvalidInput(
+                "box measure must be nonnegative".into(),
+            ));
+        }
+        Ok(value) => Some(value).filter(|value| value.is_finite()),
+        Err(DesignOptError::Numerical(_)) => None,
+        Err(error) => return Err(error),
+    };
     Ok(BoxOptimizationResult {
         initial_design: initial.clone(),
         design_space: domain.clone(),
@@ -764,6 +773,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
         termination_reasons,
         has_useful_retained_evidence: facts.useful_witness,
         final_measure,
+        domain_measure,
         elapsed_seconds: start_run.elapsed().as_secs_f64(),
         random_provenance: None,
     })

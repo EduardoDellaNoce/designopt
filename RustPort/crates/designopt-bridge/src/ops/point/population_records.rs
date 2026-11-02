@@ -2,6 +2,20 @@
 use super::support::*;
 use crate::Value;
 use designopt_point::population::*;
+/// Declare a result record whose `status` has the public name, and whose `solver_status` keeps the detail.
+macro_rules! population_result_record {
+    ($ty:ty { $($field:ident),* $(,)? }) => {
+        impl ToValue for $ty {
+            /// Convert between an owned typed boundary value and its exact native field domain.
+            fn value(&self) -> Value {
+                Value::Record(vec![
+                    $((stringify!($field).into(), self.$field.value()),)*
+                    ("status".into(), self.public_status().as_str().value()),
+                ])
+            }
+        }
+    };
+}
 value_record!(ScalarPopulation { points, objectives });
 value_record!(PopulationIteration {
     iteration,
@@ -13,14 +27,13 @@ value_record!(PopulationIteration {
     population,
     details
 });
-value_record!(PopulationResult {
+population_result_record!(PopulationResult {
     solver_status,
     counts,
     planned_initial_population,
     qualification_available,
     point,
     objective_value,
-    status,
     success,
     feasible,
     n_iterations,
@@ -45,7 +58,7 @@ value_record!(ParetoIteration {
     selection_crowding,
     elapsed_seconds
 });
-value_record!(ParetoResult {
+population_result_record!(ParetoResult {
     solver_status,
     counts,
     planned_initial_population,
@@ -53,7 +66,6 @@ value_record!(ParetoResult {
     pareto_designs,
     pareto_objectives,
     objective_count,
-    status,
     success,
     feasible,
     n_iterations,
@@ -71,9 +83,7 @@ value_record!(FeasiblePopulationCandidate {
     domain_feasible,
     physically_feasible,
     raw_violation,
-    violation,
-    violation_scale,
-    scaled_violation
+    violation
 });
 value_record!(FeasiblePopulationIteration {
     iteration,
@@ -89,7 +99,7 @@ value_record!(FeasiblePopulationIteration {
     details,
     elapsed_seconds
 });
-value_record!(FeasiblePopulationResult {
+population_result_record!(FeasiblePopulationResult {
     solver_status,
     planned_initial_population,
     qualification_available,
@@ -97,7 +107,6 @@ value_record!(FeasiblePopulationResult {
     objective_value,
     feasible,
     success,
-    status,
     best_feasible,
     best_violation,
     best_infeasible,
@@ -110,7 +119,6 @@ value_record!(FeasiblePopulationResult {
     bounds,
     integer_variables,
     constraint_tolerances,
-    violation_measure,
     integer_projection,
     outside_points,
     initial_population,
@@ -125,9 +133,7 @@ value_record!(FeasibleParetoCandidate {
     domain_feasible,
     physically_feasible,
     raw_violation,
-    violation,
-    violation_scale,
-    scaled_violation
+    violation
 });
 value_record!(FeasibleParetoIteration {
     iteration,
@@ -141,7 +147,7 @@ value_record!(FeasibleParetoIteration {
     selection_crowding,
     elapsed_seconds
 });
-value_record!(FeasibleParetoResult {
+population_result_record!(FeasibleParetoResult {
     planned_initial_population,
     qualification_available,
     archive,
@@ -150,7 +156,6 @@ value_record!(FeasibleParetoResult {
     verification_rejections,
     feasible,
     success,
-    status,
     solver_status,
     objective_count,
     counts,
@@ -161,7 +166,6 @@ value_record!(FeasibleParetoResult {
     bounds,
     integer_variables,
     constraint_tolerances,
-    violation_measure,
     integer_projection,
     violation_ties,
     initial_population,

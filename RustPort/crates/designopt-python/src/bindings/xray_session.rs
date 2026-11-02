@@ -450,6 +450,7 @@ impl PyCheckedXRayResult {
         match self.inner {
             JobResult::Projections(_) => "projections",
             JobResult::Optimization(_) => "optimization",
+            JobResult::StoredTrim(_) => "stored-trim",
         }
     }
     /// Return copied numerical evidence and optional actual control progress, without losing native commit provenance.
@@ -458,6 +459,9 @@ impl PyCheckedXRayResult {
         let item = match &self.inner {
             JobResult::Projections(result) => projection_result_to_python(py, result)?,
             JobResult::Optimization(result) => optimization_to_python(py, result)?,
+            JobResult::StoredTrim(trim) => {
+                super::xray::stored_box_to_python(py, trim.result.clone())?
+            }
         };
         item.set_item("kind", self.kind())?;
         item.set_item(
@@ -476,6 +480,9 @@ impl PyCheckedXRayResult {
             JobResult::Projections(_) => Ok(None),
             JobResult::Optimization(result) => Ok(Some(PyDesignBox {
                 inner: result.candidate_box().map_err(xray_error)?,
+            })),
+            JobResult::StoredTrim(trim) => Ok(Some(PyDesignBox {
+                inner: trim.result.candidate_box.clone(),
             })),
         }
     }
@@ -1027,6 +1034,7 @@ impl PyXRaySession {
             JobResult::Optimization(value) => {
                 self.inner.commit_optimization(value.as_ref().clone())
             }
+            JobResult::StoredTrim(value) => self.inner.commit_stored_trim(value.as_ref().clone()),
         };
         take_error(&self.errors)?;
         applied.map_err(xray_error)

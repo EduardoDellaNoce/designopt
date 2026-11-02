@@ -31,6 +31,14 @@ pub(super) fn region_error(error: RegionError) -> PyErr {
             });
             error
         }
+        // A sampling limit keeps the `work-limit` status of the bindings. Its counts stay in the message.
+        error @ RegionError::SamplingLimit { .. } => {
+            let error = PyRuntimeError::new_err(error.to_string());
+            Python::attach(|py| {
+                let _ = error.value(py).setattr("geometry_status", "work-limit");
+            });
+            error
+        }
     }
 }
 

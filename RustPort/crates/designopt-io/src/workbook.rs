@@ -2,6 +2,7 @@
 //!
 //! Read numbers, text, Booleans, errors, and dates without evaluating formulas.
 //! A formula cell exposes its saved result. Formatting, macros, links, and formulas are not retained.
+//! `read_cell_fills` reads cell fill colors separately, because a fill is data in some workbook schemas.
 //! Rows and columns use zero-based positions. Trailing blank rows and columns are omitted on reading.
 //! Reserved text markers preserve nonfinite numbers and typed dates/errors when this crate writes them.
 
@@ -9,8 +10,8 @@ use crate::bounded_zip::{ZipLimits, checked_zip, read_bounded};
 use crate::{Result, invalid, io_error};
 use calamine::{DataRef, Reader, ReaderRef, Xlsx};
 use quick_xml::events::Event;
-use std::collections::BTreeSet;
-use std::io::Cursor;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Cursor, Read, Seek};
 use std::path::Path;
 
 const MARKER: &str = "__designopt_io_v1__:";
@@ -411,6 +412,396 @@ pub fn read_xlsx_without_sheets(
         sheets.push(Sheet { name, rows });
     }
     Ok(WorkbookData { sheets })
+}
+
+/// The legacy Excel palette that an `indexed` fill color addresses, as red, green, and blue bytes.
+const INDEXED_COLORS: [[u8; 3]; 64] = [
+    [0x00, 0x00, 0x00],
+    [0xFF, 0xFF, 0xFF],
+    [0xFF, 0x00, 0x00],
+    [0x00, 0xFF, 0x00],
+    [0x00, 0x00, 0xFF],
+    [0xFF, 0xFF, 0x00],
+    [0xFF, 0x00, 0xFF],
+    [0x00, 0xFF, 0xFF],
+    [0x00, 0x00, 0x00],
+    [0xFF, 0xFF, 0xFF],
+    [0xFF, 0x00, 0x00],
+    [0x00, 0xFF, 0x00],
+    [0x00, 0x00, 0xFF],
+    [0xFF, 0xFF, 0x00],
+    [0xFF, 0x00, 0xFF],
+    [0x00, 0xFF, 0xFF],
+    [0x80, 0x00, 0x00],
+    [0x00, 0x80, 0x00],
+    [0x00, 0x00, 0x80],
+    [0x80, 0x80, 0x00],
+    [0x80, 0x00, 0x80],
+    [0x00, 0x80, 0x80],
+    [0xC0, 0xC0, 0xC0],
+    [0x80, 0x80, 0x80],
+    [0x99, 0x99, 0xFF],
+    [0x99, 0x33, 0x66],
+    [0xFF, 0xFF, 0xCC],
+    [0xCC, 0xFF, 0xFF],
+    [0x66, 0x00, 0x66],
+    [0xFF, 0x80, 0x80],
+    [0x00, 0x66, 0xCC],
+    [0xCC, 0xCC, 0xFF],
+    [0x00, 0x00, 0x80],
+    [0xFF, 0x00, 0xFF],
+    [0xFF, 0xFF, 0x00],
+    [0x00, 0xFF, 0xFF],
+    [0x80, 0x00, 0x80],
+    [0x80, 0x00, 0x00],
+    [0x00, 0x80, 0x80],
+    [0x00, 0x00, 0xFF],
+    [0x00, 0xCC, 0xFF],
+    [0xCC, 0xFF, 0xFF],
+    [0xCC, 0xFF, 0xCC],
+    [0xFF, 0xFF, 0x99],
+    [0x99, 0xCC, 0xFF],
+    [0xFF, 0x99, 0xCC],
+    [0xCC, 0x99, 0xFF],
+    [0xFF, 0xCC, 0x99],
+    [0x33, 0x66, 0xFF],
+    [0x33, 0xCC, 0xCC],
+    [0x99, 0xCC, 0x00],
+    [0xFF, 0xCC, 0x00],
+    [0xFF, 0x99, 0x00],
+    [0xFF, 0x66, 0x00],
+    [0x66, 0x66, 0x99],
+    [0x96, 0x96, 0x96],
+    [0x00, 0x33, 0x66],
+    [0x33, 0x99, 0x66],
+    [0x00, 0x33, 0x00],
+    [0x33, 0x33, 0x00],
+    [0x99, 0x33, 0x00],
+    [0x99, 0x33, 0x66],
+    [0x33, 0x33, 0x99],
+    [0x33, 0x33, 0x33],
+];
+
+/// Read the fill color of each cell of one named worksheet as red, green, and blue bytes.
+/// The map key is the zero-based `(row, column)` position. A cell without a resolved fill has no entry.
+/// A missing style part gives an empty map, and a missing sheet name is an error.
+///
+/// A cell names a row of the `cellXfs` style table, and this row names a `fills` entry.
+/// The foreground color of a pattern fill is an `rgb` value, an `indexed` palette entry, or a `theme` entry.
+/// Excel numbers the first four theme colors in swapped pairs, because the theme lists dark 1, light 1,
+/// dark 2, and light 2, and a cell counts light 1, dark 1, light 2, and dark 2. A theme color also applies its `tint`.
+/// Limits: conditional formats, row and column default styles, and gradient fills are not resolved.
+pub fn read_cell_fills(
+    path: impl AsRef<Path>,
+    sheet: &str,
+    limits: &WorkbookLimits,
+) -> Result<BTreeMap<(usize, usize), [u8; 3]>> {
+    limits.validate()?;
+    let file = std::fs::File::open(path).map_err(|e| io_error("open XLSX workbook", e))?;
+    let bytes = read_bounded(file, limits.zip.max_file_bytes)?;
+    let mut zip = checked_zip(&bytes, &limits.zip)?;
+    let part = worksheet_part(&mut zip, sheet, limits)?;
+    let mut fills = BTreeMap::new();
+    let Some(styles) = zip_part(&mut zip, "xl/styles.xml", limits)? else {
+        return Ok(fills);
+    };
+    let theme = match zip_part(&mut zip, "xl/theme/theme1.xml", limits)? {
+        Some(bytes) => theme_colors(&bytes)?,
+        None => Vec::new(),
+    };
+    let styles = style_fill_colors(&styles, &theme)?;
+    let worksheet = zip_part(&mut zip, &part, limits)?
+        .ok_or_else(|| invalid(format!("workbook has no part {part}")))?;
+    let mut reader = quick_xml::Reader::from_reader(worksheet.as_slice());
+    loop {
+        match xml_event(&mut reader)? {
+            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == b"c" => {
+                let (Some(reference), Some(style)) = (
+                    xml_attribute(&tag, b"r")?,
+                    xml_attribute(&tag, b"s")?.and_then(|text| text.parse::<usize>().ok()),
+                ) else {
+                    continue;
+                };
+                let (row, column) = cell_bound(reference.as_bytes())?;
+                if row > limits.max_rows || column > limits.max_columns {
+                    return Err(invalid("workbook dimensions exceed their limits"));
+                }
+                if let Some(color) = styles.get(style).copied().flatten() {
+                    fills.insert((row - 1, column - 1), color);
+                }
+            }
+            Event::Eof => return Ok(fills),
+            _ => {}
+        }
+    }
+}
+
+/// Return one expanded ZIP part, or `None` when the workbook does not have it.
+fn zip_part<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    name: &str,
+    limits: &WorkbookLimits,
+) -> Result<Option<Vec<u8>>> {
+    match zip.by_name(name) {
+        Ok(entry) => read_bounded(entry, limits.zip.max_entry_bytes).map(Some),
+        Err(zip::result::ZipError::FileNotFound) => Ok(None),
+        Err(error) => Err(io_error("read XLSX ZIP entry", error)),
+    }
+}
+
+/// Read the next XML event from a byte slice, or return a parse error.
+fn xml_event<'a>(reader: &mut quick_xml::Reader<&'a [u8]>) -> Result<Event<'a>> {
+    reader
+        .read_event()
+        .map_err(|e| invalid(format!("invalid workbook XML: {e}")))
+}
+
+/// Return one decoded attribute of an XML tag, matched on its name without a namespace.
+fn xml_attribute(tag: &quick_xml::events::BytesStart<'_>, name: &[u8]) -> Result<Option<String>> {
+    for attribute in tag.attributes() {
+        let attribute = attribute.map_err(|e| invalid(format!("invalid XML attribute: {e}")))?;
+        if attribute.key.local_name().as_ref() == name {
+            let value = attribute
+                .unescape_value()
+                .map_err(|e| invalid(format!("invalid XML attribute value: {e}")))?;
+            return Ok(Some(value.into_owned()));
+        }
+    }
+    Ok(None)
+}
+
+/// Return the ZIP part name of a named sheet through the workbook list and its relationships.
+fn worksheet_part<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    sheet: &str,
+    limits: &WorkbookLimits,
+) -> Result<String> {
+    let missing = || invalid(format!("missing worksheet: {sheet}"));
+    let workbook = zip_part(zip, "xl/workbook.xml", limits)?.ok_or_else(missing)?;
+    let relationships = zip_part(zip, "xl/_rels/workbook.xml.rels", limits)?.ok_or_else(missing)?;
+    let mut reader = quick_xml::Reader::from_reader(workbook.as_slice());
+    let identifier = loop {
+        match xml_event(&mut reader)? {
+            Event::Start(tag) | Event::Empty(tag)
+                if tag.local_name().as_ref() == b"sheet"
+                    && xml_attribute(&tag, b"name")?.as_deref() == Some(sheet) =>
+            {
+                break xml_attribute(&tag, b"id")?.ok_or_else(missing)?;
+            }
+            Event::Eof => return Err(missing()),
+            _ => {}
+        }
+    };
+    let mut reader = quick_xml::Reader::from_reader(relationships.as_slice());
+    loop {
+        match xml_event(&mut reader)? {
+            Event::Start(tag) | Event::Empty(tag)
+                if tag.local_name().as_ref() == b"Relationship"
+                    && xml_attribute(&tag, b"Id")?.as_deref() == Some(identifier.as_str()) =>
+            {
+                let target = xml_attribute(&tag, b"Target")?.ok_or_else(missing)?;
+                // A target is absolute within the package, or relative to the `xl` folder.
+                return Ok(match target.strip_prefix('/') {
+                    Some(absolute) => absolute.to_owned(),
+                    None => format!("xl/{target}"),
+                });
+            }
+            Event::Eof => return Err(missing()),
+            _ => {}
+        }
+    }
+}
+
+/// Return the theme scheme colors in scheme order. An entry without a valid color keeps its place as `None`,
+/// because a cell addresses a theme color by its position.
+fn theme_colors(theme: &[u8]) -> Result<Vec<Option<[u8; 3]>>> {
+    let mut reader = quick_xml::Reader::from_reader(theme);
+    let mut colors = Vec::new();
+    let mut depth = None;
+    loop {
+        match xml_event(&mut reader)? {
+            Event::Start(tag) => match depth {
+                None if tag.local_name().as_ref() == b"clrScheme" => depth = Some(0),
+                Some(0) => {
+                    colors.push(None);
+                    depth = Some(1);
+                }
+                Some(level) => depth = Some(level + 1),
+                None => {}
+            },
+            Event::Empty(tag) if depth == Some(1) => {
+                let value = match xml_attribute(&tag, b"lastClr")? {
+                    Some(value) => Some(value),
+                    None => xml_attribute(&tag, b"val")?,
+                };
+                if let Some(slot) = colors.last_mut() {
+                    *slot = value.as_deref().and_then(hexadecimal_color);
+                }
+            }
+            Event::End(_) => match depth {
+                Some(0) => return Ok(colors),
+                Some(level) => depth = Some(level - 1),
+                None => {}
+            },
+            Event::Eof => return Ok(colors),
+            _ => {}
+        }
+    }
+}
+
+/// Return the resolved fill color of each `cellXfs` style row.
+fn style_fill_colors(styles: &[u8], theme: &[Option<[u8; 3]>]) -> Result<Vec<Option<[u8; 3]>>> {
+    let mut reader = quick_xml::Reader::from_reader(styles);
+    let mut fills: Vec<Option<[u8; 3]>> = Vec::new();
+    let mut output = Vec::new();
+    let mut in_fills = false;
+    let mut in_cell_formats = false;
+    let mut pattern = false;
+    loop {
+        match xml_event(&mut reader)? {
+            Event::Start(tag) | Event::Empty(tag) => match tag.local_name().as_ref() {
+                b"fills" => in_fills = true,
+                b"cellXfs" => in_cell_formats = true,
+                b"fill" if in_fills => {
+                    fills.push(None);
+                    pattern = false;
+                }
+                b"patternFill" if in_fills => {
+                    let kind = xml_attribute(&tag, b"patternType")?;
+                    pattern = kind.is_some_and(|kind| kind != "none");
+                }
+                b"fgColor" if in_fills && pattern => {
+                    if let Some(slot) = fills.last_mut() {
+                        *slot = resolved_color(&tag, theme)?;
+                    }
+                }
+                b"xf" if in_cell_formats => {
+                    let fill = xml_attribute(&tag, b"fillId")?
+                        .and_then(|text| text.parse::<usize>().ok())
+                        .and_then(|index| fills.get(index).copied().flatten());
+                    output.push(fill);
+                }
+                _ => {}
+            },
+            Event::End(tag) => match tag.local_name().as_ref() {
+                b"fills" => in_fills = false,
+                b"cellXfs" => in_cell_formats = false,
+                _ => {}
+            },
+            Event::Eof => return Ok(output),
+            _ => {}
+        }
+    }
+}
+
+/// Resolve an `rgb`, `indexed`, or `theme` color element. An unresolved color returns `None`.
+fn resolved_color(
+    tag: &quick_xml::events::BytesStart<'_>,
+    theme: &[Option<[u8; 3]>],
+) -> Result<Option<[u8; 3]>> {
+    if let Some(text) = xml_attribute(tag, b"rgb")? {
+        let start = text.len().saturating_sub(6);
+        return Ok(text.get(start..).and_then(hexadecimal_color));
+    }
+    if let Some(text) = xml_attribute(tag, b"indexed")? {
+        return Ok(text
+            .parse::<usize>()
+            .ok()
+            .and_then(|index| INDEXED_COLORS.get(index).copied()));
+    }
+    let Some(text) = xml_attribute(tag, b"theme")? else {
+        return Ok(None);
+    };
+    let Ok(index) = text.parse::<usize>() else {
+        return Ok(None);
+    };
+    let scheme_index = match index {
+        0 => 1,
+        1 => 0,
+        2 => 3,
+        3 => 2,
+        other => other,
+    };
+    let Some(color) = theme.get(scheme_index).copied().flatten() else {
+        return Ok(None);
+    };
+    let tint = xml_attribute(tag, b"tint")?
+        .and_then(|text| text.parse::<f64>().ok())
+        .filter(|tint| tint.is_finite())
+        .unwrap_or(0.0);
+    Ok(Some(tinted_color(color, tint)))
+}
+
+/// Parse six hexadecimal digits into red, green, and blue bytes.
+fn hexadecimal_color(text: &str) -> Option<[u8; 3]> {
+    if text.len() != 6 || !text.is_ascii() {
+        return None;
+    }
+    Some([
+        u8::from_str_radix(&text[0..2], 16).ok()?,
+        u8::from_str_radix(&text[2..4], 16).ok()?,
+        u8::from_str_radix(&text[4..6], 16).ok()?,
+    ])
+}
+
+/// Apply an Excel tint in `[-1, 1]` to one color. A tint of -1 gives black, 0 no change, and 1 white.
+/// A negative tint scales the luminance of the hue-luminance-saturation form toward black.
+/// A positive tint blends the luminance toward white.
+fn tinted_color(color: [u8; 3], tint: f64) -> [u8; 3] {
+    if tint == 0.0 {
+        return color;
+    }
+    let [red, green, blue] = color.map(|value| f64::from(value) / 255.0);
+    let largest = red.max(green).max(blue);
+    let smallest = red.min(green).min(blue);
+    let luminance = (largest + smallest) / 2.0;
+    let range = largest - smallest;
+    let (hue, saturation) = if range == 0.0 {
+        (0.0, 0.0)
+    } else {
+        let saturation = if luminance <= 0.5 {
+            range / (largest + smallest)
+        } else {
+            range / (2.0 - largest - smallest)
+        };
+        let sector = if red == largest {
+            (green - blue) / range
+        } else if green == largest {
+            2.0 + (blue - red) / range
+        } else {
+            4.0 + (red - green) / range
+        };
+        ((sector / 6.0).rem_euclid(1.0), saturation)
+    };
+    let luminance = if tint < 0.0 {
+        luminance * (1.0 + tint)
+    } else {
+        luminance * (1.0 - tint) + tint
+    };
+    let upper = if luminance <= 0.5 {
+        luminance * (1.0 + saturation)
+    } else {
+        luminance + saturation - luminance * saturation
+    };
+    let lower = 2.0 * luminance - upper;
+    let channel = |hue: f64| {
+        let hue = hue.rem_euclid(1.0);
+        let value = if hue < 1.0 / 6.0 {
+            lower + (upper - lower) * hue * 6.0
+        } else if hue < 0.5 {
+            upper
+        } else if hue < 2.0 / 3.0 {
+            lower + (upper - lower) * (2.0 / 3.0 - hue) * 6.0
+        } else {
+            lower
+        };
+        (value * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    [
+        channel(hue + 1.0 / 3.0),
+        channel(hue),
+        channel(hue - 1.0 / 3.0),
+    ]
 }
 
 /// Validate workbook dimensions, sheet names, and text before allocating the output file.

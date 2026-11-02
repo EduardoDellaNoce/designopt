@@ -382,7 +382,13 @@ pub trait DynamicRegionProvider: Any {
     /// Return copied, validated configuration metadata without executing numerical operations.
     fn config_snapshot(&self) -> RegionResult<DynamicRegionSnapshot>;
     /// Classify finite sample rows of local dimension. Return aligned authoritative labels and non-NaN scores.
+    /// A provider that declares `score_is_unavailable` returns NaN scores instead.
     fn classify(&mut self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification>;
+    /// Return true when this provider has no score at all, so its scores are NaN. The default is false.
+    /// Membership is unaffected. A score-dependent operation then raises an error.
+    fn score_is_unavailable(&self) -> bool {
+        false
+    }
     /// Sample at most count finite inside rows using the supplied generator and explicit work limits.
     /// Returned counts include provider work. The wrapper adds its independent validation membership work.
     fn sample(
@@ -559,12 +565,19 @@ impl DynamicRegion {
         self.snapshot.cache_dependency_key()
     }
 
+    /// Return whether the provider of this region has no score, so that its scores are NaN.
+    pub fn score_is_unavailable(&self) -> bool {
+        self.provider.score_is_unavailable()
+    }
+
     /// Validate local finite samples and classify them on detached mutable state.
     /// Return one authoritative label and non-NaN ranking score per row. Signed infinities are retained.
+    /// A provider without a score returns NaN scores, which mean unavailable.
     pub fn classify(&self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
         validate_points(samples, self.bounds().dimension())?;
-        let result = self.working_copy()?.classify(samples)?;
-        validate_classification(&result, samples.nrows())?;
+        let mut provider = self.working_copy()?;
+        let result = provider.classify(samples)?;
+        validate_classification(&result, samples.nrows(), provider.score_is_unavailable())?;
         if let Some(bounds) = self.membership_box() {
             let bounded = bounds.contains(samples)?;
             if result
@@ -1062,18 +1075,21 @@ impl DynamicRegionProvider for AnalyticalProvider {
     fn config_snapshot(&self) -> RegionResult<DynamicRegionSnapshot> {
         Ok(self.snapshot.clone())
     }
+    /// An analytical region without a score function and a box has no score.
+    fn score_is_unavailable(&self) -> bool {
+        self.score.is_none() && !self.consider_sampling_box
+    }
     /// Evaluate analytical scores, optionally intersecting labels and scores with the proposal box.
     fn classify(&mut self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
         let Some(provider) = &mut self.score else {
             // Without a score function the box alone decides, and its score is the region score.
-            // Without a box every row is inside. A NaN score would mean unavailable, but region scores
-            // exclude NaN, so the score is the inside value zero, as in Python.
+            // Without a box every row is inside and the score is unavailable: NaN, as in the Python package.
             return if self.consider_sampling_box {
                 classify_box(self.snapshot.sampling_box(), samples)
             } else {
                 Ok(RegionClassification {
                     is_inside: Array1::from_elem(samples.nrows(), true),
-                    score: Array1::zeros(samples.nrows()),
+                    score: Array1::from_elem(samples.nrows(), f64::NAN),
                 })
             };
         };
@@ -1237,10 +1253,15 @@ struct DefinitionWire {
 }
 
 /// Check row alignment and ranking values. Labels remain authoritative; signed infinities are retained.
-fn validate_classification(result: &RegionClassification, rows: usize) -> RegionResult<()> {
+/// `score_unavailable` accepts NaN scores, which a provider without a score returns.
+fn validate_classification(
+    result: &RegionClassification,
+    rows: usize,
+    score_unavailable: bool,
+) -> RegionResult<()> {
     if result.is_inside.len() != rows
         || result.score.len() != rows
-        || result.score.iter().any(|score| score.is_nan())
+        || (!score_unavailable && result.score.iter().any(|score| score.is_nan()))
     {
         return Err(invalid(
             "custom classification needs one authoritative label and non-NaN score per row",

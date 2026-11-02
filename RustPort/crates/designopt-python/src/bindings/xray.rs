@@ -172,7 +172,7 @@ pub(super) struct PyXRayDomain {
 impl PyXRayDomain {
     /// Build a native domain from boxes and ordered quantity names; default to every unordered pair.
     #[new]
-    #[pyo3(signature = (design_space, solution_box, performance_quantities, *, physical_quantities=None, desired_pairs=None, samples_per_pair=3000, batch_size=10000, requirement_space="omega2", evaluator_id="python-callback", evaluator_version="1"))]
+    #[pyo3(signature = (design_space, solution_box, performance_quantities, *, physical_quantities=None, desired_pairs=None, samples_per_pair=3000, batch_size=10000, requirement_space="Omega2", evaluator_id="python-callback", evaluator_version="1"))]
     #[allow(
         clippy::too_many_arguments,
         reason = "A checked study snapshot separates geometry, schema, work, and model identity."
@@ -233,7 +233,7 @@ impl PyXRayDomain {
         config.requirement_space = {
             let choice = requirement_space;
             RequirementSpace::from_name(choice).ok_or_else(|| {
-                PyValueError::new_err("requirement_space must be omega0, omega1, omega2, or omega3")
+                PyValueError::new_err("requirement_space must be Omega0, Omega1, Omega2, or Omega3")
             })?
         };
         Ok(Self {

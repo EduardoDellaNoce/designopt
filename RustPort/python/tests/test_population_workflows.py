@@ -117,6 +117,14 @@ class NativePopulationBehavior(unittest.TestCase):
         final_population = cma["final_population"]
         assert final_population is not None
         self.assertEqual(final_population["points"].shape, (4, 2))
+        supplied = brute_force_sampling(lambda point: float(point[0]), DesignBox([0.0], [1.0]),
+            options={"initial_designs": [[0.0]], "max_evaluations": 3, "batch_size": 1})
+        # This protects against supplied rows that are ignored or that exceed the budget.
+        self.assertEqual(supplied["objective_value"], 0.0)
+        self.assertEqual(supplied["evaluations"], 3)
+        domain_supplied = optimize_population_domain("sampling", lambda point: float(point[0]), DesignBox([0.0], [1.0]),
+            options={"initial_designs": [[0.0]], "max_evaluations": 3, "batch_size": 1})
+        self.assertEqual(domain_supplied["objective_value"], 0.0)
         direct = brute_force_sampling(lambda point: float(point[0]), DesignBox([0.0], [1.0]),
             points=[[0.7], [0.2], [0.1]], options={"max_evaluations": 2})
         self.assertEqual(direct["evaluations"], 2)
@@ -262,7 +270,8 @@ class NativePopulationBehavior(unittest.TestCase):
             options={"population": {"population_size": 1, "max_iterations": 1}},
             convergence=converge, convergence_options={"user_tolerance": 0.25})
         self.assertTrue(observed)
-        self.assertEqual(result["status"], "custom_convergence")
+        self.assertEqual(result["status"], "converged")
+        self.assertEqual(result["solver_status"], "custom_convergence")
 
     def test_progress_and_objective_errors_keep_original_exception_identity(self) -> None:
         """Failures cross native generation control without replacement exceptions."""

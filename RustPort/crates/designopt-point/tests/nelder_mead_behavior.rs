@@ -37,7 +37,8 @@ fn accepted_simplex_vertex_retains_its_original_nonfinite_constraint_witness() -
         )
     };
     let mut constraints =
-        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 0.0)?)?;
+        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 0.0)?)?
+            .with_rejection();
     let result = nelder_mead(
         &mut objective,
         array![0.5].view(),
@@ -81,7 +82,8 @@ fn complete_design_capacity_and_retained_constraint_evidence_control_qualificati
         let mut residuals =
             |_x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![f64::INFINITY], array![]);
         let mut constraints =
-            NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 0.0)?)?;
+            NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 0.0)?)?
+                .with_rejection();
         let result = nelder_mead(
             &mut objective,
             array![1.0].view(),

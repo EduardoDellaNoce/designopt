@@ -43,8 +43,13 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
 
     def test_frozen_barrier_waits_for_the_gap_and_uses_the_selected_transform(self) -> None:
         """An unchanged endpoint needs 21 halved barrier factors, with actual transformed values."""
-        barrier_cases: tuple[tuple[ConstrainedMethod, float], ...] = (("log-barrier", 0.4), ("inverse-barrier", 1.4))
-        for method, first in barrier_cases:
+        def inverse_barrier(residuals: FloatArray) -> FloatArray:
+            """Return the inverse barrier of negative inequalities, and infinity outside them."""
+            return np.where(residuals < 0.0, -1.0 / np.where(residuals < 0.0, residuals, -1.0), np.inf)
+
+        barrier_cases: tuple[tuple[dict[str, Callable[[FloatArray], FloatArray]], float], ...] = (
+            ({}, 0.4), ({"barrier_function": inverse_barrier}, 1.4))
+        for barrier_options, first in barrier_cases:
             merits: list[float] = []
 
             def frozen(point: FloatArray, bounds: PointBounds,
@@ -57,9 +62,9 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
                 return {"point": point, "status": "max_iterations", "n_iterations": 0,
                     "message": "Frozen barrier fixture."}
 
-            result = optimize_constrained(method, lambda x: float(0.1 * (x[0] - 2.0) ** 2),
+            result = optimize_constrained("barrier", lambda x: float(0.1 * (x[0] - 2.0) ** 2),
                 lambda x: ConstraintResiduals([x[0] - 1.0]), [0.0], DesignBox([0.0], [3.0]),
-                inequality_tolerances=[1e-6], options={"common": {"max_iterations": 30,
+                inequality_tolerances=[1e-6], options={**barrier_options, "common": {"max_iterations": 30,
                     "stationarity": {"verify": False}}}, callbacks={"inner_optimizer": frozen})
             self.assertEqual(result["status"], "converged")
             self.assertEqual(result["n_iterations"], 21)

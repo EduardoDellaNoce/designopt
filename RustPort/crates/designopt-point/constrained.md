@@ -55,7 +55,7 @@ Karush-Kuhn-Tucker (KKT) conditions combine feasibility, stationarity, multiplie
 | --- | --- |
 | MMA | Stop at the completed endpoint. An infeasible endpoint produces `Infeasible`. |
 | Exterior penalty | Request termination. Physical qualification produces `Infeasible` when needed. |
-| Logarithmic or inverse barrier | Require the duality gap, then qualify the requested stop physically. |
+| Barrier | Require the duality gap, then qualify the requested stop physically. |
 | SLP and SQP | Require feasibility before declaring convergence. Their zero-step failure rules remain separate. |
 | Augmented Lagrangian | Return `Stalled` when the requested stop fails physical KKT conditions. |
 
@@ -89,10 +89,13 @@ It does not become a shared physical budget denial.
 A qualifying physical probe ends recovery before another restart, even when the custom inner method then reaches its own limit.
 The reserved final residual observation still qualifies that retained design.
 
-The native scalar domain deliberately extends the finite Python reference domain.
-Positive infinite objectives reject a design. NaN and negative infinite objectives raise errors.
-Positive infinite inequalities reject a design. Negative infinite inequalities are inactive rows.
-Infinite equalities reject a design. NaN residuals raise errors.
+A raw nonfinite objective or residual is an error at each solver callback boundary by default, as in Python.
+A failed model evaluation then stays visible, instead of a silent search around it.
+`NonlinearConstraints::with_rejection` selects `NonfiniteModelPolicy::Reject` for a caller that uses infinity as a signal.
+Under that policy, positive infinite objectives and inequalities reject a design, and infinite equalities reject a design.
+A rejected design returns a status and keeps the accepted design. Negative infinite inequalities are inactive rows.
+NaN values and negative infinite objectives remain errors under both policies.
+The family SQP adapter and the compensation rejection residual select this policy.
 Inactive rows are omitted from finite LP, QP, and MMA models.
 An MMA candidate rejected by the original model does not replace the last accepted endpoint.
 Clipped solver values never establish physical feasibility or convergence.
@@ -125,7 +128,8 @@ The default relative tolerance is `max(sqrt(constraint_tolerance),1e-6)`.
 The threshold multiplies it by `max(1,norm(projected_initial_gradient,infinity))`.
 The default activity tolerance is `max(constraint_tolerance,1e-8)`.
 Physical row tolerances supply their strictest common scale.
-For bound-only SQP, empty channels use the existing relative-threshold floor `1e-6` and activity floor `1e-8`.
+For bound-only SQP, empty channels use `DEFAULT_CONSTRAINT_TOLERANCE`, as in the Python package, so the relative threshold is `1e-3`.
+The absence of rows must not tighten the test by a factor of 1000.
 Bound activity scales by positive finite coordinate width, or one otherwise.
 Barrier multipliers can also activate nearby inequalities when their derivative contribution exceeds the threshold.
 
@@ -143,10 +147,16 @@ The default elementwise penalty is `P(c)=max(c,0)^2`.
 It must return one nonnegative value per residual. Positive infinity can reject a residual.
 
 Barrier mode minimizes `f + factor*sum(B(c)) + sum(h^2)/factor`.
+`PenaltyMode::Barrier` is the one barrier mode, and `barrier_function` selects `B`, as in the Python package.
 The default logarithmic barrier is `B(c)=-log(-c)` for `c<0`.
-The inverse barrier is `B(c)=-1/c` on the same domain.
-Both reject `c>=0`. A custom barrier may return negative finite values.
-The direct squared, logarithmic, and inverse formulas retain efficient native paths.
+`PenaltyFunction::inverse_barrier` is the other provided barrier, `B(c)=-1/c` on the same domain.
+Both are positive infinity at `c>=0`. A custom barrier may return negative finite values.
+The direct squared and logarithmic formulas retain efficient native paths.
+
+A gradient-based inner solver needs a start strictly inside the barrier domain, because a clipped merit has no slope.
+Without such a start, `QuasiNewton` and `LimitedMemoryBfgs` return `NoFeasibleStep` before any solve.
+A direct inner solver or a custom optimizer has no such gate.
+The default differential evolution ranks designs, so it can reach the interior from a start outside it.
 
 The first predecessor objective is positive infinity.
 An unchanged initial design cannot terminate the first solved subproblem.
@@ -154,7 +164,8 @@ An objective plateau must also be physically feasible.
 Barrier mode additionally requires `sum(lambda_i*(-c_i)) <= duality_gap_tolerance`.
 The default gap tolerance is `1e-6`.
 Multiplier estimates use `lambda_i=factor*B'(c_i)`.
-Custom barrier derivatives use central differences in `log(-c)` with offset `1e-3`.
+Barrier function derivatives use central differences in `log(-c)` with offset `1e-3`.
+The relative error for the inverse barrier is about `2e-7`. The default logarithmic barrier uses its exact derivative.
 These probes stay inside the barrier domain.
 
 The default factor update halves the factor.
@@ -247,12 +258,18 @@ This also handles zero and weak positive curvature.
 The shift changes only the current step model, not the stored BFGS approximation.
 History and the final result report shifts.
 
+The merit line search fits no parabola through a rejected or clipped sample, because a placeholder has no curvature.
+It then takes the best sample of its final bracket.
+The stop decision reads the last line-search trial directly, so history retention cannot change a status.
+
 When `use_bfgs` is true, SQP uses Powell-damped Broyden-Fletcher-Goldfarb-Shanno updates.
 Both secant gradients use the newest physical multipliers.
 For `s dot y < 0.2*s dot B s`, damping mixes `y` with `B s`.
 This retains weak or negative curvature information while preserving positive model curvature.
 The result records damping and both curvature measures.
 Numerical or supplied objective/Lagrangian Hessians remain available when BFGS is disabled.
+`common.gradient_step` controls objective differences, `common.jacobian_step` controls residual differences,
+and `hessian_step` controls numerical Hessians. Second differences have another best step than first differences.
 
 Each merit row receives `abs(lambda)+max(1,abs(lambda))`.
 Later weights use the larger of that value and its average with the previous weight.

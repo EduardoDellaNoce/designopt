@@ -32,6 +32,7 @@ let result = differential_evolution(
 if let (Some(point), Some(value)) = (result.point, result.objective_value) {
     println!("best observed design: {point}; scalar: {value}");
 }
+println!("status: {}", result.status.status().as_str());
 println!("stopped because: {}", result.status.as_str());
 # Ok::<(), designopt_core::DesignOptError>(())
 ```
@@ -60,8 +61,9 @@ Their feasibility evidence checks the selected observation against the supplied 
 The domain entry points below also support physical constraints and integer coordinates.
 
 `InvalidObjectivePolicy::Error` rejects NaN and either infinity as an evaluation error.
-Genetic search defaults to `PositiveInfinity`, which admits positive-infinite rejection merits.
-NaN and negative infinity remain errors under that policy. Other scalar methods default to `Error`.
+Every scalar method, including genetic search, defaults to `Error`.
+`PositiveInfinity` explicitly admits positive-infinite rejection merits.
+NaN and negative infinity remain errors under that policy.
 `InvalidObjectivePolicy::Reject` counts the call and stores an explicit invalid marker.
 The public population observation is then `None`, not zero or an unevaluated sentinel.
 Invalid observations rank after every finite observation.
@@ -178,7 +180,7 @@ Invoke a mutation callback only when at least one row was selected.
 Increment each member's age, then replace it after strict improvement or excessive age.
 The default maximum age is ten; replacement occurs when the incremented age exceeds ten.
 Accepted selected proposals have age one. Unselected unchanged rows retain their incremented age.
-Age replacement can admit positive-infinite rejection merits. A later all-rejected generation stops before selection.
+Under an explicit `PositiveInfinity` policy, age replacement can admit a rejection merit. A later all-rejected generation stops before selection.
 Retain the best finite observation separately, so age replacements cannot erase the incumbent.
 Optional records retain parents, weights, variation stages, replacement decisions, and ages.
 
@@ -214,7 +216,9 @@ Under `Reject`, fewer finite offspring than the parent count causes `Insufficien
 The result can still contain an earlier finite incumbent, with `success = false`.
 Internal arithmetic failure returns `NumericalError` with the last evaluated observations.
 Stable Euclidean path norms avoid intermediate square overflow.
-Sampling-scale underflow cannot establish successful spread convergence.
+Convergence is tested before the numerical range, as in Python.
+A contracted distribution with flat values meets the stated test, even after its step size underflows.
+Without flat values, a step size at or below the smallest positive normal value returns `NumericalError`.
 Optional records retain free indices, means, covariances, evolution paths, scales, parents, and weights.
 
 ## Pareto search
@@ -283,7 +287,9 @@ This method compares samples directly and uses no variation or motion model.
 The default generated sample count is 1000.
 `PopulationSampling` selects uniform or randomized Latin-hypercube generation.
 Latin-hypercube generation uses random permutations and jitter, without maximin refinement.
-Alternatively, pass explicit finite box-feasible sample rows through `points`.
+`BruteForceOptions::initial_designs` holds designs that run first, inside the same budget.
+A supplied design is known evidence, and it costs one row. The generator fills the remaining rows.
+Alternatively, pass explicit finite box-feasible sample rows through `points`. These rows replace the initial designs.
 Explicit rows replace generation, but they do not override the hard evaluation budget.
 
 Check the optional objective threshold after each completed batch. NaN is invalid.
@@ -377,33 +383,26 @@ Differential evolution does not enumerate the integer lattice or certify its glo
 A physically feasible trial replaces an infeasible target, regardless of their scalar ordering.
 Two physically feasible observations compare finite original objectives.
 A finite objective ranks before an invalid objective marker.
-Two infeasible observations compare their declared residual violation first.
+Two infeasible observations compare their largest tolerance-adjusted residual excess first.
 An exact violation tie then compares finite original objectives.
 This rule does not require arbitrary penalty weights or objective/constraint unit conversion.
-The violation norm still uses the supplied residual units after applying tolerances.
+The violation still uses the supplied residual units after applying tolerances.
 Rescaling one residual changes infeasible ranking. Scale its tolerance consistently.
+This rule applies to every constrained population method by default, and the Python package shares it.
+Rust has no scalar-merit mode and no penalty option.
+Tradeoff: a run can use more evaluations than a scalar search, because infeasible objective agreement cannot stop it.
 
 For an inequality, the excess is `max(c_i - tolerance_i, 0)`.
 For an equality, the excess is `max(abs(h_i) - tolerance_i, 0)`.
-`PopulationViolationMeasure::MaximumExcess` uses the largest excess by default.
-`EuclideanExcess` uses their Euclidean norm.
-`SumExcess` sums the excesses and matches Python's `ConstraintValues::total_violation` aggregation.
-Select that policy when reproducing Python Pareto violation rankings.
-The existing native default remains `MaximumExcess`.
+The violation of a design is its largest excess.
 Each candidate retains the original residuals and the largest untoleranced raw violation.
 A tolerated positive residual can therefore be physically feasible while its raw violation remains positive.
 
-Positive-infinite inequalities and either infinite equality reject a design.
-Negative-infinite inequalities are inactive.
-NaN residuals and wrong callback dimensions remain callback errors.
+Every nonfinite residual is a callback error by default.
+Under `NonlinearConstraints::with_rejection`, positive-infinite inequalities and either infinite equality reject a design.
+Negative-infinite inequalities are then inactive.
+NaN residuals and wrong callback dimensions remain callback errors under both policies.
 The objective's `Reject` policy does not hide constraint errors.
-
-Violation comparisons use a largest-excess scale and a normalized norm.
-This avoids intermediate square overflow.
-The public `violation` product can be infinite when a Euclidean norm exceeds `f64` range.
-The retained `violation_scale` and `scaled_violation` still distinguish finite overflowing norms from explicit infinite rejection.
-Comparisons rescale both candidates to a common magnitude before comparing them.
-They do not treat every overflowing norm as an equal violation.
 
 ### Independent callback budgets
 
@@ -457,7 +456,7 @@ None of these criteria proves continuous stationarity or general global optimali
 
 - `best_feasible` minimizes the original scalar among physically feasible observations.
   Only finite scalars enter this diagnostic incumbent.
-- `best_violation` minimizes declared violation across all observations, including zero-violation feasible ones.
+- `best_violation` minimizes the largest excess across all observations, including zero-violation feasible ones.
 - `best_infeasible` preserves the best physically infeasible observation after feasibility is found.
 - `best_objective` minimizes finite original objectives without imposing physical feasibility.
 
@@ -470,7 +469,7 @@ A denied initial observation can retain a planned `point`, with no objective or 
 Read `qualification_available`; Python then reports `feasible = None`.
 
 Every candidate retains its projected point, original residual vectors, physical label, original scalar marker,
-raw violation, declared violation, and scaled norm evidence.
+raw violation, and largest tolerance-adjusted excess.
 The result also retains the box, integer indices, tolerances, norm policy, rounding policy, exact counts, and elapsed time.
 Optional populations and histories use the existing retention controls.
 `FeasiblePopulationProgressCallback` observes every completed generation or batch regardless of retention.
@@ -556,7 +555,7 @@ This fallback preserves selection capability for a single positive weight.
 ### Explicit direct-sampling sweeps
 
 `brute_force_sampling_with_callbacks` accepts `DirectSamplingOptions` and optional initialization sampling.
-Generated mode retains `initial_designs`, samples missing rows, and projects every row.
+Generated mode retains `BruteForceOptions::initial_designs`, samples missing rows, and projects every row.
 Explicit points replace the initial set and bypass the custom sampler.
 Both objective and constraint caps remain hard in either mode.
 
@@ -630,6 +629,8 @@ These are the only successful scalar/Pareto stopping reasons for their respectiv
 They can still return useful finite designs or tradeoffs through `feasible`.
 `NoFiniteCandidate`, `NoValidObjective`, `InsufficientValidOffspring`, and `NumericalError` also remain unsuccessful.
 Read the exact status instead of interpreting a nonempty result as convergence.
+`status()` returns the public `OptimizationStatus` with the names of the Python package, such as `converged` and `evaluations_completed`. The bridge and the Python binding report it as `status`.
+`as_str` keeps the test that stopped the run, such as `population_spread` or `samples_exhausted`. The bindings report it as `solver_status`.
 
 ## Retain diagnostics without changing the search
 

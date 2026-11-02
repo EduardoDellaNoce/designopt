@@ -227,7 +227,7 @@ Custom nonlinear responses require initial parameters at construction.
 Cascade-forward omission uses zero L2; explicit penalties and feed-forward defaults stay authoritative.
 
 ```python
-GaussianOptimizationParameter: TypeAlias = Literal['all', 'auto', 'none', 'off', 'length-scale', 'kernel-scale', 'signal', 'noise', 'sigma', 'shape']
+GaussianOptimizationParameter: TypeAlias = Literal['all', 'auto', 'none', 'off', 'length_scale', 'signal', 'noise', 'shape']
 
 GaussianOptimizationControl: TypeAlias = bool | GaussianOptimizationParameter | Sequence[GaussianOptimizationParameter]
 
@@ -1015,7 +1015,8 @@ Shared release-note addition: expose explicit native held-out validation plans a
 Preserve literal training sets, accepted-row prediction alignment, exact attempted fit counts, and original callback errors.
 
 `Surrogate.kind` accepts the families listed by the current `SurrogateKind` alias below.
-Cascade-forward uses `neural-network` with `connections="cascade-forward"` and omitted L2 defaults to zero.
+The network base has 10 hidden hyperbolic-tangent units, zero L2, L-BFGS, 1000 iterations, and standardized inputs and outputs, as in the Python package. A comparison on smooth responses favored this base.
+Cascade-forward uses `neural-network` with `connections="cascade-forward"`, omitted L2 defaults to zero, and its iteration limit stays 500.
 All existing `Surrogate` methods remain available. `fit` and `update` return None.
 Finite paired training rows are retained. A failed fit preserves the prior successful native state.
 Only Gaussian processes provide predictive standard deviations. Other families return None.
@@ -1731,7 +1732,7 @@ RayDirectionSampler: TypeAlias = Callable[[int, int], ArrayLike]
 DesignBoxSampler: TypeAlias = 'Callable[[DesignBox, int], ArrayLike]'
 
 class SamplingDistanceOptions(TypedDict, total=False):
-    metric: Literal['euclidean', 'squared-euclidean', 'manhattan', 'chebyshev', 'cosine', 'correlation', 'minkowski', 'standardized-euclidean', 'mahalanobis']
+    metric: Literal['euclidean', 'sqeuclidean', 'cityblock', 'chebyshev', 'cosine', 'correlation', 'minkowski', 'seuclidean', 'mahalanobis']
     power: float
     variance: ArrayLike
     inverse_covariance: ArrayLike

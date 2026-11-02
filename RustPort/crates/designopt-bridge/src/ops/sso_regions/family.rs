@@ -160,7 +160,8 @@ fn genetic_options(dictionary: Option<&Value>) -> BridgeResult<AssignmentGenetic
         for (key, value) in dictionary.as_record()? {
             match key.as_str() {
                 "population_size" => options.population_size = read(value)?,
-                "maximum_generations" => options.maximum_generations = read(value)?,
+                "generations" => options.generations = read(value)?,
+                "crossover_fraction" => options.crossover_fraction = read(value)?,
                 "mutation_probability" => options.mutation_probability = read(value)?,
                 "tournament_size" => options.tournament_size = read(value)?,
                 "elite_count" => options.elite_count = read(value)?,

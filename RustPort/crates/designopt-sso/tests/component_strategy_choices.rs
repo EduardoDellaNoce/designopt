@@ -488,7 +488,9 @@ fn unavailable_opaque_trials_and_finals_try_the_next_component() {
         .unwrap();
         let result = outcome.trimming.unwrap();
         // The search drops only the unavailable proposal, and the regions stay valid.
-        assert_eq!(result.status, ComponentTrimStatus::Complete);
+        // A skipped proposal gives no completion certificate, so the search is incomplete.
+        assert_eq!(result.status, ComponentTrimStatus::GeometryUnavailable);
+        assert!(!result.search_complete);
         assert!(result.unavailable_trials > 0);
         assert_eq!(
             result.geometry_status,

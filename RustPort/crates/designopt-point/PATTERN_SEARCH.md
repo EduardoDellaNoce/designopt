@@ -30,9 +30,10 @@ Fixed coordinates are valid. `NonlinearConstraints` binds the existing mutable c
 At least one residual is required. Tolerances must be finite and nonnegative.
 Inequality residuals satisfy `c_i <= tolerance_i`; equality residuals satisfy `abs(h_i) <= tolerance_i`.
 
-Objective values must be finite or positive infinity for explicit rejection.
-NaN and negative-infinite objectives return evaluation errors. NaN residuals return evaluation errors.
-Negative-infinite inequalities remain inactive. Positive-infinite inequalities and either equality infinity reject the observation.
+Objective and residual values must be finite by default. A nonfinite value returns an evaluation error.
+`NonlinearConstraints::with_rejection` selects explicit rejection.
+Under it, a positive-infinite objective or inequality and either equality infinity reject the observation.
+Negative-infinite inequalities are then inactive. NaN values and negative-infinite objectives stay errors.
 Raw values remain in the returned evidence. They are never replaced with finite surrogate residuals or penalties.
 
 ## Poll ordering and geometric decisions
@@ -95,7 +96,7 @@ Applications requiring a fresh final model call must perform it through their ow
 `ConstrainedPatternSearchResult` contains retained and initial designs/scalars, initial and retained residuals,
 comparison violation, status, success, physical feasibility, message, attempted polls, counts, rejected-pair count,
 final mesh, elapsed seconds, and optional history.
-Unknown values use `None`. Positive infinity explicitly marks raw model rejection.
+Unknown values use `None`. Under `with_rejection`, positive infinity marks raw model rejection.
 
 `ConstrainedPatternSearchIteration` stores before/after designs, retained scalar/residuals/violation/feasibility,
 old and new mesh, poll completeness, evaluated-pair count, optional poll observations, acceptance, counts, and elapsed time.

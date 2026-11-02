@@ -3,10 +3,13 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use designopt_io::workbook::CellValue;
+use designopt_sso::TrimmingPasses;
 use designopt_xray::{
-    DesignVariable, EvaluatorRegistry, JobControl, QuantityOfInterest, XRayConfig, XRayDomain,
-    XRayError, XRayResourceLimits, XRaySampleData, XRaySession, XRaySourceMode,
-    compute_projections, compute_stored_projections, stored_evaluation, trim_stored_box,
+    DesignVariable, EvaluatorRegistry, JobControl, JobKind, JobResult, QuantityOfInterest,
+    XRayConfig, XRayDomain, XRayError, XRayResourceLimits, XRaySampleData, XRaySession,
+    XRaySourceMode, XRayWorker, compute_projections, compute_stored_projections, stored_evaluation,
+    trim_stored_box,
 };
 use ndarray::{Array2, ArrayView2, array};
 
@@ -348,6 +351,9 @@ fn stored_trimming_uses_the_configured_optimization_options() {
     let mut domain = stored_domain(&points, &performance, &physical);
     let default = trim_stored_box(&domain, None, 0).unwrap();
     assert_eq!(default.options.trimming.maximum_passes, Some(200));
+    // Every row in the extent is valid, so the zero pass count is the true count.
+    assert_eq!(default.trimming_passes, 0);
+    assert!(default.trimming_complete);
     let mut config = domain.config().clone();
     let mut options = config.effective_optimization_options();
     options.trimming.maximum_passes = Some(3);
@@ -355,6 +361,69 @@ fn stored_trimming_uses_the_configured_optimization_options() {
     domain.replace_config(config).unwrap();
     let configured = trim_stored_box(&domain, None, 0).unwrap();
     assert_eq!(configured.options.trimming.maximum_passes, Some(3));
+}
+
+/// An optimization job on stored rows trims them without a model, and its commit installs the candidate box.
+/// A partial workbook record keeps reduced passes and the 200-pass cap for its unset keys.
+/// This protects against a disabled Optimize command, and against one set key changing the pass policy.
+#[test]
+fn optimization_job_trims_stored_rows_and_partial_options_keep_the_stored_defaults() {
+    let points = array![[0.0, 0.0, 0.0], [0.5, 0.5, 0.5], [1.0, 1.0, 1.0]];
+    let performance = array![[0.0], [2.0], [0.0]];
+    let physical = array![[-1.0], [-1.0], [-1.0]];
+    let domain = stored_domain(&points, &performance, &physical);
+    let expected = trim_stored_box(&domain, None, 0).unwrap();
+    assert!(expected.trimming_passes > 0);
+    let mut session = XRaySession::new(domain.clone());
+    let mut worker = XRayWorker::default();
+    worker
+        .start(
+            JobKind::Optimization,
+            &domain,
+            &EvaluatorRegistry::default(),
+            0,
+        )
+        .unwrap();
+    let result = loop {
+        if let Some(answer) = worker.poll() {
+            break answer.unwrap();
+        }
+        std::thread::yield_now();
+    };
+    let JobResult::StoredTrim(trim) = result else {
+        panic!("a stored optimization job returns a stored trim");
+    };
+    assert_eq!(trim.result.candidate_box, expected.candidate_box);
+    session.commit_stored_trim(*trim).unwrap();
+    assert_eq!(
+        session.domain.config().solution_box().unwrap(),
+        expected.candidate_box
+    );
+
+    let mut workbook = designopt_xray::workbook::configuration_workbook(domain.config()).unwrap();
+    let options = workbook
+        .sheets
+        .iter_mut()
+        .find(|sheet| sheet.name == "Other Options")
+        .unwrap();
+    options.rows.push(vec![
+        CellValue::Text("Optimization Options".into()),
+        CellValue::Text(r#"{"trimming": {"slack": 0.25}}"#.into()),
+    ]);
+    workbook
+        .sheets
+        .retain(|sheet| sheet.name != "Native Configuration");
+    let config = designopt_xray::workbook::configuration_from_workbook(
+        &workbook,
+        "",
+        "",
+        &XRayResourceLimits::default(),
+    )
+    .unwrap();
+    let trimming = config.optimization_options.unwrap().trimming;
+    assert_eq!(trimming.slack, 0.25);
+    assert_eq!(trimming.passes, TrimmingPasses::Reduced);
+    assert_eq!(trimming.maximum_passes, Some(200));
 }
 
 /// A row can belong to several display layers. An infeasible row that also violates a requirement draws both marks.
@@ -374,7 +443,7 @@ fn infeasible_rows_keep_their_violation_and_rejection_layers_in_the_svg() {
     // Row 0 is infeasible and violated, row 1 is violated only, row 2 is infeasible and rejected.
     assert_eq!(count("#7d8796"), 2, "infeasible layer");
     assert_eq!(
-        count("#e65a46"),
+        count("#ff0000"),
         2,
         "violated layer, default quantity color"
     );

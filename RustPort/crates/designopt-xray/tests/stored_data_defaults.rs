@@ -138,7 +138,7 @@ fn stored_export_guards_formula_names_and_summarizes_the_stored_response() {
         designs.view(),
         performance.view(),
         None,
-        vec!["=x".into(), "y".into()],
+        vec![" =x".into(), "y".into()],
         vec!["q".into()],
     )
     .unwrap();
@@ -153,7 +153,7 @@ fn stored_export_guards_formula_names_and_summarizes_the_stored_response() {
     session.commit_projections(result).unwrap();
     let csv = String::from_utf8(session.results_csv().unwrap()).unwrap();
     let first_row = csv.lines().nth(1).unwrap();
-    assert!(first_row.contains(",'=x,y,"), "{first_row}");
+    assert!(first_row.contains(",' =x,y,"), "{first_row}");
     let selected = session.select_nearest(0, 0.4, 0.4).unwrap();
     assert_eq!(
         selected.response_summary(true),

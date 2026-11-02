@@ -21,6 +21,7 @@ use designopt_io::workbook::{
     CellValue, Sheet, WorkbookData, WorkbookLimits, read_xlsx, write_xlsx,
 };
 use designopt_regions::{GeometryStatus, MeasureEstimate, Region};
+use ndarray::Array1;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -83,7 +84,7 @@ pub enum BatchOptionValue {
     Cells(Vec<Vec<BatchOptionValue>>),
 }
 
-/// Literal option values keyed by canonical Rust field names. Nested options use dotted field names.
+/// Literal option values keyed by batch-table column. SSO tables use the option names of the Python package, such as `number_samples`.
 pub type BatchConfiguration = BTreeMap<String, BatchOptionValue>;
 
 /// Native table resource bounds and workbook selection. Limits include the header row.
@@ -325,13 +326,12 @@ pub fn prepare_batch_cases<O: Clone>(
 
 /// Convert a literal option into typed JSON data for the existing Serde option contracts.
 /// Integral finite numbers retain integer representation. Nonfinite numerical options return an explicit input error.
-/// Vectors flatten one-row or one-column matrices. Text `none` explicitly clears an optional field.
+/// Vectors flatten one-row or one-column matrices. An empty matrix `[]` means unavailable, so it clears an optional field.
 fn batch_json_value(value: &BatchOptionValue) -> Result<serde_json::Value> {
     use serde_json::{Number, Value};
     Ok(match value {
         BatchOptionValue::Blank => Value::Null,
         BatchOptionValue::Boolean(value) => Value::Bool(*value),
-        BatchOptionValue::Text(text) if text == "none" => Value::Null,
         BatchOptionValue::Text(text) => Value::String(text.clone()),
         BatchOptionValue::Number(value) => {
             if !value.is_finite() {
@@ -350,6 +350,7 @@ fn batch_json_value(value: &BatchOptionValue) -> Result<serde_json::Value> {
                 })?)
             }
         }
+        BatchOptionValue::Matrix(values) if values.is_empty() => Value::Null,
         BatchOptionValue::Matrix(values) => {
             let row = |values: Vec<f64>| {
                 values
@@ -398,28 +399,304 @@ fn decode_batch_option<T: serde::de::DeserializeOwned>(value: &BatchOptionValue)
     })
 }
 
-/// Read a numeric vector in row or column order. A scalar is a one-element vector.
-fn batch_numeric_vector(value: &BatchOptionValue) -> Result<Vec<f64>> {
-    match value {
-        BatchOptionValue::Number(value) if value.is_finite() => Ok(vec![*value]),
-        BatchOptionValue::Matrix(values)
-            if values.is_empty() || values.nrows() == 1 || values.ncols() == 1 =>
-        {
-            if values.iter().any(|value| !value.is_finite()) {
-                return Err(DesignOptError::InvalidInput(
-                    "batch numerical vector must be finite".into(),
-                ));
-            }
-            Ok(values.iter().copied().collect())
-        }
-        _ => Err(DesignOptError::InvalidInput(
-            "batch option requires a finite numeric vector".into(),
-        )),
-    }
+/// One translation from the public batch-table columns to the Rust option fields.
+/// The columns are the CamelCase public option names, compared exactly, so one table runs in Python and Rust.
+/// A column that holds a function, such as `MeasureFunction`, has no text form here. Input text never resolves executable functions.
+/// Use `prepare_batch_cases` with a caller-owned registry for those.
+const TABLE_COLUMNS: &[(&str, &str)] = &[
+    ("RequirementSpacesType", "requirement_space"),
+    ("ApplyLeanness", "apply_leanness"),
+    ("NumberSamplesPerIteration", "number_samples"),
+    (
+        "NumberSamplesPerIterationExploration",
+        "exploration_samples",
+    ),
+    (
+        "NumberSamplesPerIterationConsolidation",
+        "consolidation_samples",
+    ),
+    ("GrowthRate", "growth_rate"),
+    ("UseAdaptiveGrowthRate", "adaptive_growth"),
+    (
+        "DoNotAdaptGrowthRateOnFullPurity",
+        "do_not_adapt_on_full_purity",
+    ),
+    ("MinimumGrowthRate", "minimum_growth_rate"),
+    ("MaximumGrowthRate", "maximum_growth_rate"),
+    ("MinimumGrowthPurity", "minimum_purity_for_adaptation"),
+    ("MaximumGrowthPurity", "maximum_purity_for_adaptation"),
+    ("MinimumGrowthAdaptationFactor", "minimum_growth_factor"),
+    ("MaximumGrowthAdaptationFactor", "maximum_growth_factor"),
+    ("GrowthAdaptationFactorFunction", "growth_adaptation"),
+    ("TargetAcceptedRatioExploration", "target_accepted_fraction"),
+    ("MinimumPurityReset", "minimum_purity_reset"),
+    (
+        "ToleranceGeometryChangeExploration",
+        "exploration_geometry_tolerance",
+    ),
+    ("TolerancePurityExploration", "exploration_purity"),
+    ("TolerancePurityConsolidation", "consolidation_purity"),
+    ("MaxIter", "maximum_iterations"),
+    ("MaxIterExploration", "maximum_exploration_iterations"),
+    ("MaxIterConsolidation", "maximum_consolidation_iterations"),
+    ("MaxEvaluations", "maximum_function_evaluations"),
+    (
+        "MaxEvaluationsExploration",
+        "maximum_exploration_evaluations",
+    ),
+    (
+        "MaxEvaluationsConsolidation",
+        "maximum_consolidation_evaluations",
+    ),
+    ("FixIterNumberExploration", "fixed_exploration_iterations"),
+    (
+        "FixIterNumberConsolidation",
+        "fixed_consolidation_iterations",
+    ),
+    ("MinimumNumberPaddingSamples", "minimum_padding_schedule"),
+    ("MaximumNumberPaddingSamples", "maximum_padding_schedule"),
+    ("UsePaddingSamplesInTrimming", "use_padding"),
+    ("UseShapeSamplesExploration", "use_shape_exploration"),
+    ("UseShapeSamplesConsolidation", "use_shape_consolidation"),
+    (
+        "ShapeSamplesUsefulExploration",
+        "shape_samples_useful_exploration",
+    ),
+    (
+        "ShapeSamplesUsefulConsolidation",
+        "shape_samples_useful_consolidation",
+    ),
+    (
+        "UsePreviousEvaluatedSamplesConsolidation",
+        "reuse_previous_samples",
+    ),
+    ("ShapeType", "shape_type"),
+    ("ShapeTypeExploration", "shape_exploration"),
+    ("ShapeTypeConsolidation", "shape_consolidation"),
+];
+
+/// Option fields of a cap. `Inf` in the table means no limit, so the field becomes `None`.
+const CAP_FIELDS: &[&str] = &[
+    "maximum_function_evaluations",
+    "maximum_exploration_evaluations",
+    "maximum_consolidation_evaluations",
+    "trimming.maximum_passes",
+    "sampling.maximum_proposals",
+    "sampling.maximum_batches",
+    "sampling.batch_size",
+];
+
+/// Workflow names of the columns that differ between box and component options.
+struct TableWorkflow {
+    /// Field of the trimming order.
+    order: &'static str,
+    /// Lower-case `SaveIterationData` names and their retention fields. An empty field means that this workflow retains no such array.
+    saved: &'static [(&'static str, &'static str)],
 }
 
-/// Apply a canonical field or dotted nested field to the maintained box option record.
-/// Unknown fields reject. Policy strings use their Serde names, such as `Full`, `Omega2`, and `Never`.
+/// Box retention fields of the `SaveIterationData` column.
+const BOX_TABLE: TableWorkflow = TableWorkflow {
+    order: "trimming_order",
+    saved: &[
+        ("evaluateddesignsamples", "save_evaluated_samples"),
+        ("evaluationmetadata", ""),
+        ("performancedeficit", "save_evaluation"),
+        ("physicalfeasibilitydeficit", "save_evaluation"),
+        ("designscore", "save_labels"),
+        ("isgoodperformance", "save_labels"),
+        ("isphysicallyfeasible", "save_labels"),
+        ("isacceptable", "save_labels"),
+        ("isuseful", "save_labels"),
+        ("candidateboxbeforetrim", "save_candidate_box_before_trim"),
+        ("candidateboxaftertrim", "save_candidate_box_after_trim"),
+        ("paddingsamplesused", ""),
+        ("samplingboxbeforetrim", ""),
+        ("samplingboxaftertrim", ""),
+        ("candidatespacesbeforetrim", ""),
+        ("candidatespacesaftertrim", ""),
+    ],
+};
+
+/// Component retention fields of the `SaveIterationData` column.
+const COMPONENT_TABLE: TableWorkflow = TableWorkflow {
+    order: "trimming.order",
+    saved: &[
+        ("evaluateddesignsamples", "retain_samples"),
+        ("evaluationmetadata", ""),
+        ("performancedeficit", "retain_evaluations"),
+        ("physicalfeasibilitydeficit", "retain_evaluations"),
+        ("designscore", "retain_evaluations"),
+        ("isgoodperformance", "retain_evaluations"),
+        ("isphysicallyfeasible", "retain_evaluations"),
+        ("isacceptable", "retain_evaluations"),
+        ("isuseful", "retain_evaluations"),
+        ("candidateboxbeforetrim", ""),
+        ("candidateboxaftertrim", ""),
+        ("paddingsamplesused", "retain_padding_samples"),
+        ("samplingboxbeforetrim", ""),
+        ("samplingboxaftertrim", ""),
+        ("candidatespacesbeforetrim", "retain_regions"),
+        ("candidatespacesaftertrim", "retain_regions"),
+    ],
+};
+
+/// Read a one-row `{'Name',value,...}` cell of a configured function as name and value pairs.
+fn batch_name_value_pairs(value: &BatchOptionValue) -> Result<Vec<(String, &BatchOptionValue)>> {
+    let BatchOptionValue::Cells(rows) = value else {
+        return Err(DesignOptError::InvalidInput(
+            "the value must be a name-value cell".into(),
+        ));
+    };
+    let [row] = rows.as_slice() else {
+        return Err(DesignOptError::InvalidInput(
+            "a name-value cell must have one row".into(),
+        ));
+    };
+    if row.len() % 2 != 0 {
+        return Err(DesignOptError::InvalidInput(
+            "a name-value cell must hold pairs".into(),
+        ));
+    }
+    row.chunks(2)
+        .map(|pair| match &pair[0] {
+            BatchOptionValue::Text(name) => Ok((name.clone(), &pair[1])),
+            _ => Err(DesignOptError::InvalidInput(
+                "each name of a name-value cell must be text".into(),
+            )),
+        })
+        .collect()
+}
+
+/// Read the `SaveIterationData` value: `all`, or text names in any letter case.
+/// `all` selects every array except `GeometryChange`, which requests extra comparison work.
+fn saved_iteration_fields(
+    value: &BatchOptionValue,
+    workflow: &TableWorkflow,
+) -> Result<Vec<&'static str>> {
+    let names: Vec<String> = match value {
+        BatchOptionValue::Text(name) => vec![name.to_lowercase()],
+        BatchOptionValue::Cells(rows) => rows
+            .iter()
+            .flatten()
+            .map(|item| match item {
+                BatchOptionValue::Text(name) => Ok(name.to_lowercase()),
+                _ => Err(DesignOptError::InvalidInput(
+                    "SaveIterationData names must be text".into(),
+                )),
+            })
+            .collect::<Result<_>>()?,
+        BatchOptionValue::Matrix(values) if values.is_empty() => Vec::new(),
+        _ => {
+            return Err(DesignOptError::InvalidInput(
+                "SaveIterationData must be text or a cell of text".into(),
+            ));
+        }
+    };
+    let mut fields = Vec::new();
+    for name in &names {
+        if name == "all" {
+            fields.extend(workflow.saved.iter().map(|(_, field)| *field));
+        } else if name == "geometrychange" {
+            fields.push("save_geometry_change");
+        } else if let Some((_, field)) = workflow.saved.iter().find(|(saved, _)| saved == name) {
+            fields.push(field);
+        } else {
+            return Err(DesignOptError::InvalidInput(format!(
+                "unknown SaveIterationData name '{name}'"
+            )));
+        }
+    }
+    fields.retain(|field| !field.is_empty());
+    fields.sort_unstable();
+    fields.dedup();
+    Ok(fields)
+}
+
+/// Apply one batch-table column through the single translation to option fields.
+/// `apply_field` sets one Rust field. An unknown column returns an error that names it.
+fn apply_table_column<O>(
+    options: &mut O,
+    column: &str,
+    value: &BatchOptionValue,
+    workflow: &TableWorkflow,
+    apply_field: fn(&mut O, &str, &BatchOptionValue) -> Result<()>,
+) -> Result<()> {
+    let set = |options: &mut O, field: &str, value: &BatchOptionValue| {
+        if CAP_FIELDS.contains(&field)
+            && matches!(value, BatchOptionValue::Number(number) if *number == f64::INFINITY)
+        {
+            // An empty value clears the optional cap, so `Inf` removes the limit.
+            let unavailable = BatchOptionValue::Matrix(ndarray::Array2::zeros((0, 0)));
+            apply_field(options, field, &unavailable)
+        } else {
+            apply_field(options, field, value)
+        }
+    };
+    let result = match column {
+        "SaveIterationData" => saved_iteration_fields(value, workflow).and_then(|fields| {
+            fields
+                .into_iter()
+                .try_for_each(|field| apply_field(options, field, &BatchOptionValue::Boolean(true)))
+        }),
+        "TrimmingOperationOptions" => batch_name_value_pairs(value).and_then(|pairs| {
+            pairs.into_iter().try_for_each(|(name, item)| {
+                let field = match name.as_str() {
+                    "PassesCriterion" => "trimming.passes",
+                    "MaximumPasses" => "trimming.maximum_passes",
+                    "Slack" => "trimming.slack",
+                    _ => {
+                        return Err(DesignOptError::InvalidInput(format!(
+                            "unknown option '{name}'"
+                        )));
+                    }
+                };
+                set(options, field, item)
+            })
+        }),
+        "TrimmingOrderOptions" => batch_name_value_pairs(value).and_then(|pairs| {
+            pairs.into_iter().try_for_each(|(name, item)| {
+                if name != "OrderPreference" {
+                    return Err(DesignOptError::InvalidInput(format!(
+                        "unknown option '{name}'"
+                    )));
+                }
+                set(options, workflow.order, item)
+            })
+        }),
+        "CandidateSpaceSamplingOptions" => batch_name_value_pairs(value).and_then(|pairs| {
+            pairs.into_iter().try_for_each(|(name, item)| {
+                let field = match name.as_str() {
+                    "MaxIterations" => "sampling.maximum_batches",
+                    "MaxFunctionEvaluations" => "sampling.maximum_proposals",
+                    "MaximumRefillBatchSize" => "sampling.batch_size",
+                    _ => {
+                        return Err(DesignOptError::InvalidInput(format!(
+                            "unknown option '{name}'"
+                        )));
+                    }
+                };
+                set(options, field, item)
+            })
+        }),
+        _ => match TABLE_COLUMNS.iter().find(|(name, _)| *name == column) {
+            Some((_, field)) => set(options, field, value),
+            None => {
+                return Err(DesignOptError::InvalidInput(format!(
+                    "unknown batch table column '{column}'"
+                )));
+            }
+        },
+    };
+    result.map_err(|error| match error {
+        DesignOptError::InvalidInput(message) => {
+            DesignOptError::InvalidInput(format!("batch table column '{column}': {message}"))
+        }
+        other => other,
+    })
+}
+
+/// Set one box option field or dotted nested field through the Serde names of the option record.
+/// Unknown fields reject. Policy strings use their Serde names, such as `full`, `Omega2`, and `never`.
 fn apply_box_batch_option(
     options: &mut BoxSsoOptions,
     name: &str,
@@ -434,17 +711,15 @@ fn apply_box_batch_option(
             .as_object_mut()
             .and_then(|record| record.get_mut(part))
             .ok_or_else(|| {
-                DesignOptError::InvalidInput(format!("unknown box batch option '{name}'"))
+                DesignOptError::InvalidInput(format!("box options have no field '{name}'"))
             })?;
     }
-    *field = if matches!(name, "performance_weights" | "physical_weights")
-        && !matches!(value, BatchOptionValue::Text(text) if text == "none")
-    {
-        serde_json::to_value(ndarray::Array1::from_vec(batch_numeric_vector(value)?)).map_err(
-            |error| DesignOptError::InvalidInput(format!("encode ranking weights: {error}")),
-        )?
-    } else {
-        batch_json_value(value)?
+    let supplied = batch_json_value(value)?;
+    // A sample schedule is a vector. One number is its one entry, and `[]` is the empty schedule.
+    *field = match (field.is_array(), supplied) {
+        (true, serde_json::Value::Null) => serde_json::Value::Array(Vec::new()),
+        (true, number @ serde_json::Value::Number(_)) => serde_json::Value::Array(vec![number]),
+        (_, supplied) => supplied,
     };
     *options = serde_json::from_value(record).map_err(|error| {
         DesignOptError::InvalidInput(format!("invalid box batch option '{name}': {error}"))
@@ -454,7 +729,7 @@ fn apply_box_batch_option(
 
 /// Prepare native box options from table configurations and a caller's fixed defaults.
 /// Nonblank case values override `fixed`; blank cells inherit it. Validate every case before returning any run-ready records.
-/// Canonical headers match Rust fields. Nested controls use dots, such as `trimming.slack`.
+/// Columns are the CamelCase public option names. An unknown column, or one that box options do not have, is an error.
 pub fn prepare_box_batch_cases(
     cases: &[BatchCase<BatchConfiguration>],
     fixed: &BoxSsoOptions,
@@ -462,137 +737,91 @@ pub fn prepare_box_batch_cases(
     prepare_batch_cases(
         cases,
         fixed,
-        apply_box_batch_option,
+        |options, column, value| {
+            apply_table_column(options, column, value, &BOX_TABLE, apply_box_batch_option)
+        },
         BoxSsoOptions::validate,
     )
 }
 
-/// Select a finite policy enum from its existing serialized names, without historical option aliases.
-fn batch_enum<T: Serialize + Copy>(value: &BatchOptionValue, choices: &[T]) -> Result<T> {
-    let supplied = batch_json_value(value)?;
-    for &choice in choices {
-        if serde_json::to_value(choice).is_ok_and(|expected| supplied == expected) {
-            return Ok(choice);
-        }
-    }
-    Err(DesignOptError::InvalidInput(
-        "batch policy value is not a supported canonical enum name".into(),
-    ))
-}
-
-/// Read a component count schedule from a finite nonnegative scalar or nonempty integer vector.
+/// Read a component count schedule from a finite nonnegative scalar or nonempty integer vector. `[]` clears it.
 fn batch_count_schedule(
     value: &BatchOptionValue,
 ) -> Result<Option<crate::components::ComponentCountSchedule>> {
     use crate::components::ComponentCountSchedule;
-    if matches!(value, BatchOptionValue::Text(text) if text == "none") {
-        return Ok(None);
-    }
-    Ok(Some(match value {
-        BatchOptionValue::Number(_) => ComponentCountSchedule::Fixed(decode_batch_option(value)?),
-        _ => ComponentCountSchedule::Values(decode_batch_option(value)?),
-    }))
+    Ok(match value {
+        BatchOptionValue::Matrix(values) if values.is_empty() => None,
+        BatchOptionValue::Number(_) => {
+            Some(ComponentCountSchedule::Fixed(decode_batch_option(value)?))
+        }
+        _ => Some(ComponentCountSchedule::Values(decode_batch_option(value)?)),
+    })
 }
 
 /// Assign ordinary typed component fields. Distinct geometry policies remain explicit below.
 macro_rules! assign_component_batch_fields {
-    ($options:ident, $name:ident, $value:ident, $( $label:literal => $($field:ident).+ ),+ $(,)?) => {
-        $(if $name == $label { $options.$($field).+ = decode_batch_option($value)?; return Ok(()); })+
+    ($options:ident, $name:ident, $value:ident, $( $($field:ident).+ ),+ $(,)?) => {
+        $(if $name == stringify!($($field).+).replace(' ', "") { $options.$($field).+ = decode_batch_option($value)?; return Ok(()); })+
     };
 }
 
-/// Apply canonical component fields and nested sampler/trimmer/measure controls.
-/// Algorithms held in closures use `prepare_batch_cases` instead. Input text never resolves executable functions.
+/// Set one component option field. Algorithms held in closures use `prepare_batch_cases` instead. Input text never resolves executable functions.
+///
+/// A shape-type column selects shape rows. A false `UseShapeSamples` column removes them, and its column name sorts after the shape types, so it decides last.
+/// A true `UseShapeSamples` column keeps a selected type, or takes the default of its phase: `advanced` in exploration and `simple` in consolidation.
 fn apply_component_batch_option(
     options: &mut ComponentSsoOptions,
     name: &str,
     value: &BatchOptionValue,
 ) -> Result<()> {
-    use crate::components::{ComponentCutRanking, ComponentShapeType};
-    use designopt_regions::{CornerSearch, ReferenceDesigns};
-    assign_component_batch_fields!(options, name, value,
-        "number_samples" => number_samples,
-        "maximum_iterations" => maximum_iterations,
-        "maximum_exploration_iterations" => maximum_exploration_iterations,
-        "maximum_consolidation_iterations" => maximum_consolidation_iterations,
-        "maximum_function_evaluations" => maximum_function_evaluations,
-        "maximum_exploration_evaluations" => maximum_exploration_evaluations,
-        "maximum_consolidation_evaluations" => maximum_consolidation_evaluations,
-        "fixed_exploration_iterations" => fixed_exploration_iterations,
-        "fixed_consolidation_iterations" => fixed_consolidation_iterations,
-        "consolidation_purity" => consolidation_purity,
-        "exploration_purity" => exploration_purity,
-        "exploration_geometry_tolerance" => exploration_geometry_tolerance,
-        "do_not_adapt_on_full_purity" => do_not_adapt_on_full_purity,
-        "minimum_purity_for_adaptation" => minimum_purity_for_adaptation,
-        "maximum_purity_for_adaptation" => maximum_purity_for_adaptation,
-        "minimum_growth_factor" => minimum_growth_factor,
-        "maximum_growth_factor" => maximum_growth_factor,
-        "growth_adaptation" => growth_adaptation,
-        "apply_leanness" => apply_leanness,
-        "use_padding" => use_padding,
-        "minimum_padding" => minimum_padding,
-        "maximum_padding" => maximum_padding,
-        "shape_samples_useful_exploration" => shape_samples_useful_exploration,
-        "shape_samples_useful_consolidation" => shape_samples_useful_consolidation,
-        "reuse_previous_samples" => reuse_previous_samples,
-        "retain_padding_samples" => retain_padding_samples,
-        "retain_shape_samples" => retain_shape_samples,
-        "retain_trimming_samples" => retain_trimming_samples,
-        "requirement_space" => requirement_space,
-        "growth_rate" => growth_rate,
-        "adaptive_growth" => adaptive_growth,
-        "minimum_growth_rate" => minimum_growth_rate,
-        "maximum_growth_rate" => maximum_growth_rate,
-        "target_accepted_fraction" => target_accepted_fraction,
-        "minimum_purity_reset" => minimum_purity_reset,
-        "retain_iterations" => retain_iterations,
-        "retain_samples" => retain_samples,
-        "retain_evaluations" => retain_evaluations,
-        "retain_regions" => retain_regions,
-        "retain_trimming" => retain_trimming,
-        "sampling.maximum_proposals" => sampling.maximum_proposals,
-        "sampling.maximum_batches" => sampling.maximum_batches,
-        "sampling.batch_size" => sampling.batch_size,
-        "sampling.maximum_padding" => sampling.maximum_padding,
-        "sampling.retain_history" => sampling.retain_history,
-        "trimming.passes" => trimming.passes,
-        "trimming.order" => trimming.order,
-        "trimming.maximum_passes" => trimming.maximum_passes,
-        "trimming.retain_diagnostics" => trimming.retain_diagnostics,
-        "trimming.geometry_work.maximum_facets" => trimming.geometry_work.maximum_facets,
-        "trimming.geometry_work.maximum_cells" => trimming.geometry_work.maximum_cells,
-        "trimming.measure.number_samples" => trimming.measure.number_samples,
-        "trimming.measure.seed" => trimming.measure.seed,
-        "trimming.measure.maximum_evaluations" => trimming.measure.maximum_evaluations,
-        "trimming.measure.prefer_exact" => trimming.measure.prefer_exact,
-        "trimming.planar.trimming_slack" => trimming.planar.trimming_slack,
-        "trimming.planar.consider_only_keep_in_slack" => trimming.planar.consider_only_keep_in_slack,
-        "trimming.planar.normalize_variables" => trimming.planar.normalize_variables,
-        "trimming.planar.tolerance" => trimming.planar.tolerance,
-        "trimming.planar.maximum_candidates" => trimming.planar.maximum_candidates,
-        "trimming.corner.trimming_slack" => trimming.corner.trimming_slack,
-        "trimming.corner.consider_only_keep_in_slack" => trimming.corner.consider_only_keep_in_slack,
-        "trimming.corner.normalize_variables" => trimming.corner.normalize_variables,
-        "trimming.corner.maximum_candidates" => trimming.corner.maximum_candidates,
+    use crate::components::ComponentShapeType;
+    assign_component_batch_fields!(
+        options,
+        name,
+        value,
+        number_samples,
+        maximum_iterations,
+        maximum_exploration_iterations,
+        maximum_consolidation_iterations,
+        maximum_function_evaluations,
+        maximum_exploration_evaluations,
+        maximum_consolidation_evaluations,
+        fixed_exploration_iterations,
+        fixed_consolidation_iterations,
+        consolidation_purity,
+        exploration_purity,
+        exploration_geometry_tolerance,
+        do_not_adapt_on_full_purity,
+        minimum_purity_for_adaptation,
+        maximum_purity_for_adaptation,
+        minimum_growth_factor,
+        maximum_growth_factor,
+        growth_adaptation,
+        apply_leanness,
+        use_padding,
+        shape_samples_useful_exploration,
+        shape_samples_useful_consolidation,
+        reuse_previous_samples,
+        retain_padding_samples,
+        retain_regions,
+        retain_samples,
+        retain_evaluations,
+        save_geometry_change,
+        requirement_space,
+        growth_rate,
+        adaptive_growth,
+        minimum_growth_rate,
+        maximum_growth_rate,
+        target_accepted_fraction,
+        minimum_purity_reset,
+        sampling.maximum_proposals,
+        sampling.maximum_batches,
+        sampling.batch_size,
+        trimming.passes,
+        trimming.order,
+        trimming.maximum_passes,
     );
     match name {
-        "trimming.planar.reference_designs" => {
-            options.trimming.planar.reference_designs = batch_enum(
-                value,
-                &[
-                    ReferenceDesigns::All,
-                    ReferenceDesigns::Keep,
-                    ReferenceDesigns::Boundary,
-                    ReferenceDesigns::Center,
-                ],
-            )?
-        }
-        "trimming.corner.corners_to_test" => {
-            options.trimming.corner.corners_to_test =
-                batch_enum(value, &[CornerSearch::All, CornerSearch::Away])?
-        }
-        "sample_schedule" => options.sample_schedule = batch_count_schedule(value)?,
         "exploration_samples" => options.exploration_samples = batch_count_schedule(value)?,
         "consolidation_samples" => options.consolidation_samples = batch_count_schedule(value)?,
         "minimum_padding_schedule" => {
@@ -601,57 +830,30 @@ fn apply_component_batch_option(
         "maximum_padding_schedule" => {
             options.maximum_padding_schedule = batch_count_schedule(value)?
         }
-        "performance_weights" | "physical_weights" => {
-            let weights = if matches!(value, BatchOptionValue::Text(text) if text == "none") {
-                None
-            } else {
-                Some(ndarray::Array1::from_vec(batch_numeric_vector(value)?))
-            };
-            if name == "performance_weights" {
-                options.performance_weights = weights;
-            } else {
-                options.physical_weights = weights;
-            }
+        "shape_type" => {
+            let shape = Some(decode_batch_option::<ComponentShapeType>(value)?);
+            options.shape_exploration = shape;
+            options.shape_consolidation = shape;
         }
-        "performance_scoring" | "physical_scoring" => {
-            let policy = serde_json::from_value(batch_json_value(value)?).map_err(|error| {
-                DesignOptError::InvalidInput(format!(
-                    "invalid component batch option '{name}': {error}"
-                ))
-            })?;
-            if name == "performance_scoring" {
-                options.performance_scoring = policy;
-            } else {
-                options.physical_scoring = policy;
-            }
+        "shape_exploration" => options.shape_exploration = Some(decode_batch_option(value)?),
+        "shape_consolidation" => options.shape_consolidation = Some(decode_batch_option(value)?),
+        "use_shape_exploration" => {
+            options.shape_exploration = decode_batch_option::<bool>(value)?.then(|| {
+                options
+                    .shape_exploration
+                    .unwrap_or(ComponentShapeType::Advanced)
+            });
         }
-        "trimming.ranking" => {
-            options.trimming.ranking = batch_enum(
-                value,
-                &[
-                    ComponentCutRanking::SampleCounts,
-                    ComponentCutRanking::ViableThenMeasure,
-                ],
-            )?
-        }
-        "shape_exploration" | "shape_consolidation" => {
-            let shape = if matches!(value, BatchOptionValue::Text(text) if text == "none") {
-                None
-            } else {
-                Some(batch_enum(
-                    value,
-                    &[ComponentShapeType::Simple, ComponentShapeType::Advanced],
-                )?)
-            };
-            if name == "shape_exploration" {
-                options.shape_exploration = shape;
-            } else {
-                options.shape_consolidation = shape;
-            }
+        "use_shape_consolidation" => {
+            options.shape_consolidation = decode_batch_option::<bool>(value)?.then(|| {
+                options
+                    .shape_consolidation
+                    .unwrap_or(ComponentShapeType::Simple)
+            });
         }
         _ => {
             return Err(DesignOptError::InvalidInput(format!(
-                "unknown component batch option '{name}'"
+                "component options have no field '{name}'"
             )));
         }
     }
@@ -659,7 +861,7 @@ fn apply_component_batch_option(
 }
 
 /// Prepare native component options, preserving defaults, explicit phase allocations, and typed measurement policies.
-/// Blank cells inherit `fixed`. Canonical names match fields; nested sampler/trimmer fields use dotted paths.
+/// Blank cells inherit `fixed`. Columns are the component option names of the Python package, compared exactly.
 /// Scalar or vector schedules retain their fixed or repeat-last behavior. Every completed options record is validated.
 pub fn prepare_component_batch_cases(
     cases: &[BatchCase<BatchConfiguration>],
@@ -668,7 +870,15 @@ pub fn prepare_component_batch_cases(
     prepare_batch_cases(
         cases,
         fixed,
-        apply_component_batch_option,
+        |options, column, value| {
+            apply_table_column(
+                options,
+                column,
+                value,
+                &COMPONENT_TABLE,
+                apply_component_batch_option,
+            )
+        },
         ComponentSsoOptions::validate,
     )
 }
@@ -850,12 +1060,12 @@ pub fn validate_batch_cases<O>(
     cases: &[BatchCase<O>],
     mut validate_options: impl FnMut(&O) -> Result<()>,
 ) -> Result<()> {
-    // Case identifiers compare without letter case, so `A` and `a` are one identifier.
+    // Identifiers compare exactly, so `A` and `a` are two cases.
     let mut identifiers = BTreeSet::new();
     for case in cases {
-        if case.id.trim().is_empty() || !identifiers.insert(case.id.to_lowercase()) {
+        if case.id.trim().is_empty() || !identifiers.insert(case.id.as_str()) {
             return Err(DesignOptError::InvalidInput(
-                "batch case IDs must be nonblank and unique without letter case".into(),
+                "batch case IDs must be nonblank and exactly unique".into(),
             ));
         }
         validate_options(&case.options).map_err(|error| annotate_case(error, &case.id))?;
@@ -864,7 +1074,7 @@ pub fn validate_batch_cases<O>(
         if case
             .reference_id
             .as_ref()
-            .is_some_and(|reference| !identifiers.contains(&reference.to_lowercase()))
+            .is_some_and(|reference| !identifiers.contains(reference.as_str()))
         {
             return Err(DesignOptError::InvalidInput(format!(
                 "batch case '{}' references an unknown case",
@@ -998,6 +1208,10 @@ pub fn run_batch<O: Clone, T, R: Rng + Clone>(
 }
 
 /// One retained iteration's scientific summary. Counts describe evaluated samples only.
+///
+/// Normalized measures divide by the configured measure of the domain, so the units of one measure function cancel.
+/// A change ratio divides by the previous iteration. The first iteration has a zero predecessor,
+/// so its ratio is infinity for a positive value and NaN for a zero value, as in the Python package.
 #[derive(Debug, Clone, Serialize)]
 pub struct BoxIterationMetrics {
     /// Exploration or consolidation phase.
@@ -1010,16 +1224,88 @@ pub struct BoxIterationMetrics {
     pub cumulative_evaluations: usize,
     /// Acceptable count divided by evaluated count, measured before trimming.
     pub purity_before_trim: f64,
+    /// Rows that meet all performance requirements.
+    pub good_count: usize,
+    /// Rows that meet all physical feasibility requirements.
+    pub physically_feasible_count: usize,
+    /// Acceptable rows.
+    pub acceptable_count: usize,
+    /// Useful rows.
+    pub useful_count: usize,
     /// Jointly acceptable and useful count before trimming.
     pub joint_count: usize,
+    /// Exploration growth rate. None during consolidation.
+    pub growth_rate: Option<f64>,
     /// Configured measure before trimming.
     pub measure_before_trim: f64,
     /// Configured measure after trimming.
     pub measure_after_trim: f64,
+    /// Pre-trim measure divided by the domain measure. None when the domain measure is unavailable or zero.
+    pub normalized_measure_before_trim: Option<f64>,
+    /// Post-trim measure divided by the domain measure. None when the domain measure is unavailable or zero.
+    pub normalized_measure_after_trim: Option<f64>,
+    /// Change ratio of the pre-trim measure.
+    pub ratio_measure_change_before_trim: f64,
+    /// Change ratio of the post-trim measure.
+    pub ratio_measure_change_after_trim: f64,
+    /// Candidate-box side lengths before trimming, one per design variable.
+    pub interval_size_before_trim: Vec<f64>,
+    /// Candidate-box side lengths after trimming, one per design variable.
+    pub interval_size_after_trim: Vec<f64>,
+    /// Pre-trim side lengths divided by the domain side lengths. A fixed domain coordinate gives NaN.
+    pub normalized_interval_size_before_trim: Vec<f64>,
+    /// Post-trim side lengths divided by the domain side lengths. A fixed domain coordinate gives NaN.
+    pub normalized_interval_size_after_trim: Vec<f64>,
+    /// Change ratio of each pre-trim side length.
+    pub ratio_interval_size_change_before_trim: Vec<f64>,
+    /// Change ratio of each post-trim side length.
+    pub ratio_interval_size_change_after_trim: Vec<f64>,
+    /// Stage durations of this iteration in seconds.
+    pub timings: crate::IterationTimings,
     /// Cumulative recorded iteration wall time in seconds.
     pub cumulative_seconds: f64,
     /// A rollback leaves the previous candidate unchanged.
     pub rolled_back: bool,
+}
+
+/// Return one change ratio. The first iteration has a zero predecessor.
+fn change_ratio(current: f64, previous: Option<f64>) -> f64 {
+    current / previous.unwrap_or(0.0)
+}
+
+/// Return one change ratio per entry of an aligned vector.
+fn change_ratios(current: &[f64], previous: Option<&[f64]>) -> Vec<f64> {
+    current
+        .iter()
+        .enumerate()
+        .map(|(i, value)| change_ratio(*value, previous.map(|row| row[i])))
+        .collect()
+}
+
+/// Return a volume for a summary, or None when it overflows or a positive volume underflows.
+/// A summary failure keeps the completed run, so the metric is unavailable instead.
+fn available_volume(bounds: &DesignBox) -> Option<f64> {
+    let volume = bounds.volume();
+    let underflow = volume == 0.0 && bounds.lengths().iter().all(|width| *width > 0.0);
+    (volume.is_finite() && !underflow).then_some(volume)
+}
+
+/// Divide a value by an available positive scale, or return None.
+fn normalized(value: f64, scale: Option<f64>) -> Option<f64> {
+    scale
+        .filter(|scale| *scale > 0.0)
+        .map(|scale| value / scale)
+        .filter(|ratio| ratio.is_finite())
+}
+
+/// Return the zero-based first and last positions of one phase in an ordered history.
+fn phase_span(
+    phases: impl Iterator<Item = OptimizationPhase> + Clone,
+    phase: OptimizationPhase,
+) -> Option<(usize, usize)> {
+    let first = phases.clone().position(|value| value == phase)?;
+    let count = phases.filter(|value| *value == phase).count();
+    Some((first, first + count - 1))
 }
 
 /// Box run summary. Scalar totals remain available when iteration history was disabled.
@@ -1039,10 +1325,18 @@ pub struct BoxRunMetrics {
     pub has_useful_retained_evidence: bool,
     /// Final configured measure, supplied by the optimizer.
     pub final_measure: f64,
-    /// Final ambient box volume. Finite zero can describe fixed coordinates.
-    pub final_box_volume: f64,
-    /// Final volume divided by domain volume; unavailable for zero-volume domains.
+    /// Configured measure of the domain. None when it is not finite.
+    pub domain_measure: Option<f64>,
+    /// Final ambient box volume. Finite zero can describe fixed coordinates. None when the volume is not representable.
+    pub final_box_volume: Option<f64>,
+    /// Final volume divided by domain volume; unavailable for a zero-volume domain or an unavailable volume.
     pub normalized_box_volume: Option<f64>,
+    /// Whether any retained iteration held a design that is not useful, so requirement spaces are relevant.
+    pub is_using_requirement_spaces: bool,
+    /// Zero-based first and last retained positions of exploration. None when the phase is absent.
+    pub exploration_span: Option<(usize, usize)>,
+    /// Zero-based first and last retained positions of consolidation. None when the phase is absent.
+    pub consolidation_span: Option<(usize, usize)>,
     /// Full run wall time in seconds.
     pub elapsed_seconds: f64,
     /// Aligned retained iteration metrics. `None` means that history was disabled.
@@ -1051,34 +1345,22 @@ pub struct BoxRunMetrics {
 
 /// Convert a native box result into truthful scalar totals and optional iteration summaries.
 /// Preserve sampled pre-trim purity as pre-trim evidence. It is not a final-region certificate.
-/// Normalize geometric volume only. Custom configured measures can have unrelated units.
+/// A non-finite box or domain measure keeps the completed run, and the matching metric is `None`.
 pub fn postprocess_box(result: &BoxOptimizationResult) -> Result<BoxRunMetrics> {
-    let volume = result.candidate_box.volume();
-    let domain_volume = result.design_space.volume();
-    if !volume.is_finite()
-        || !domain_volume.is_finite()
-        || (volume == 0.0
-            && result
-                .candidate_box
-                .lengths()
-                .iter()
-                .all(|width| *width > 0.0))
-        || (domain_volume == 0.0
-            && result
-                .design_space
-                .lengths()
-                .iter()
-                .all(|width| *width > 0.0))
-    {
-        return Err(DesignOptError::Numerical(
-            "batch box volumes must be representable without overflow or positive-volume underflow"
-                .into(),
-        ));
-    }
+    let volume = available_volume(&result.candidate_box);
+    let domain_volume = available_volume(&result.design_space);
+    let domain_widths = result.design_space.lengths();
+    let relative = |sizes: &Array1<f64>| -> Vec<f64> {
+        sizes
+            .iter()
+            .zip(&domain_widths)
+            .map(|(size, width)| size / width)
+            .collect()
+    };
     let history = if result.options.retain_history {
         let mut evaluations = 0_usize;
         let mut seconds = 0.0;
-        let mut metrics = Vec::new();
+        let mut metrics: Vec<BoxIterationMetrics> = Vec::new();
         for record in &result.iterations {
             evaluations = evaluations
                 .checked_add(record.number_samples)
@@ -1086,15 +1368,52 @@ pub fn postprocess_box(result: &BoxOptimizationResult) -> Result<BoxRunMetrics> 
                     DesignOptError::Numerical("batch evaluation total overflow".into())
                 })?;
             seconds += record.timings.total;
+            let before = record.interval_size_before_trim.to_vec();
+            let after = record.interval_size_after_trim.to_vec();
+            let previous = metrics.last();
             metrics.push(BoxIterationMetrics {
                 phase: record.phase,
                 iteration: record.iteration,
                 evaluations: record.number_samples,
                 cumulative_evaluations: evaluations,
                 purity_before_trim: record.purity,
+                good_count: record.number_good,
+                physically_feasible_count: record.number_physically_feasible,
+                acceptable_count: record.number_acceptable,
+                useful_count: record.number_useful,
                 joint_count: record.number_joint,
+                growth_rate: record.growth_rate,
                 measure_before_trim: record.measure_before,
                 measure_after_trim: record.measure_after,
+                normalized_measure_before_trim: normalized(
+                    record.measure_before,
+                    result.domain_measure,
+                ),
+                normalized_measure_after_trim: normalized(
+                    record.measure_after,
+                    result.domain_measure,
+                ),
+                ratio_measure_change_before_trim: change_ratio(
+                    record.measure_before,
+                    previous.map(|row| row.measure_before_trim),
+                ),
+                ratio_measure_change_after_trim: change_ratio(
+                    record.measure_after,
+                    previous.map(|row| row.measure_after_trim),
+                ),
+                normalized_interval_size_before_trim: relative(&record.interval_size_before_trim),
+                normalized_interval_size_after_trim: relative(&record.interval_size_after_trim),
+                ratio_interval_size_change_before_trim: change_ratios(
+                    &before,
+                    previous.map(|row| row.interval_size_before_trim.as_slice()),
+                ),
+                ratio_interval_size_change_after_trim: change_ratios(
+                    &after,
+                    previous.map(|row| row.interval_size_after_trim.as_slice()),
+                ),
+                interval_size_before_trim: before,
+                interval_size_after_trim: after,
+                timings: record.timings.clone(),
                 cumulative_seconds: seconds,
                 rolled_back: record.rolled_back,
             });
@@ -1111,8 +1430,21 @@ pub fn postprocess_box(result: &BoxOptimizationResult) -> Result<BoxRunMetrics> 
         termination_reasons: result.termination_reasons.clone(),
         has_useful_retained_evidence: result.has_useful_retained_evidence,
         final_measure: result.final_measure,
+        domain_measure: result.domain_measure,
         final_box_volume: volume,
-        normalized_box_volume: (domain_volume > 0.0).then(|| volume / domain_volume),
+        normalized_box_volume: volume.and_then(|value| normalized(value, domain_volume)),
+        is_using_requirement_spaces: result
+            .iterations
+            .iter()
+            .any(|record| record.number_useful != record.number_samples),
+        exploration_span: phase_span(
+            result.iterations.iter().map(|record| record.phase),
+            OptimizationPhase::Exploration,
+        ),
+        consolidation_span: phase_span(
+            result.iterations.iter().map(|record| record.phase),
+            OptimizationPhase::Consolidation,
+        ),
         elapsed_seconds: result.elapsed_seconds,
         history,
     })
@@ -1234,16 +1566,62 @@ pub struct ComponentIterationMetrics {
     pub iteration: usize,
     /// Model rows actually evaluated during this iteration.
     pub evaluations: usize,
+    /// Actual cumulative rows through this retained record.
+    pub cumulative_evaluations: usize,
     /// Sampled acceptable fraction before trimming.
     pub purity_before_trim: f64,
+    /// Rows that meet all performance requirements.
+    pub good_count: usize,
+    /// Rows that meet all physical feasibility requirements.
+    pub physically_feasible_count: usize,
+    /// Acceptable rows.
+    pub acceptable_count: usize,
+    /// Useful rows.
+    pub useful_count: usize,
+    /// Jointly acceptable and useful rows.
+    pub joint_count: usize,
+    /// Exploration growth rate. None during consolidation.
+    pub growth_rate: Option<f64>,
     /// Per-component pre-trim geometric measures with their original estimation uncertainty.
     pub measures_before: Vec<MeasureEstimate>,
     /// Per-component accepted post-trim measures with their original estimation uncertainty.
     pub measures_after: Vec<MeasureEstimate>,
+    /// Product of the pre-trim component measures. None when a component measure is unavailable.
+    pub measure_before_trim: Option<f64>,
+    /// Product of the post-trim component measures. None when a component measure is unavailable.
+    pub measure_after_trim: Option<f64>,
+    /// Total pre-trim measure divided by the design-space volume. None when either is unavailable, or the volume is zero.
+    pub normalized_measure_before_trim: Option<f64>,
+    /// Total post-trim measure divided by the design-space volume. None when either is unavailable, or the volume is zero.
+    pub normalized_measure_after_trim: Option<f64>,
+    /// Change ratio of the total pre-trim measure. The first iteration has a zero predecessor. None when unavailable.
+    pub ratio_measure_change_before_trim: Option<f64>,
+    /// Change ratio of the total post-trim measure. The first iteration has a zero predecessor. None when unavailable.
+    pub ratio_measure_change_after_trim: Option<f64>,
+    /// Pre-trim component measures divided by the volume of the component domain.
+    pub normalized_component_measure_before_trim: Vec<Option<f64>>,
+    /// Post-trim component measures divided by the volume of the component domain.
+    pub normalized_component_measure_after_trim: Vec<Option<f64>>,
+    /// Change ratios of the pre-trim component measures.
+    pub ratio_component_measure_change_before_trim: Vec<Option<f64>>,
+    /// Change ratios of the post-trim component measures.
+    pub ratio_component_measure_change_after_trim: Vec<Option<f64>>,
+    /// Padding rows available after the padding limits.
+    pub generated_padding: usize,
+    /// Padding rows retained for this trim.
+    pub used_padding: usize,
+    /// Padding share of the evaluated and used rows. Zero when neither exists.
+    pub padding_ratio: f64,
+    /// Boundary-shape rows used by this trim.
+    pub shape_samples: usize,
     /// Actual component-membership proposal rows used by the sampler.
     pub sampler_proposals: usize,
+    /// Stage durations of this iteration in seconds.
+    pub timings: crate::components::ComponentIterationTimings,
     /// Recorded wall time in seconds.
     pub elapsed_seconds: f64,
+    /// Cumulative recorded iteration wall time in seconds.
+    pub cumulative_seconds: f64,
     /// Whether the iteration preserved its previous accepted regions after unsuitable samples.
     pub rolled_back: bool,
 }
@@ -1271,6 +1649,12 @@ pub struct ComponentRunMetrics {
     pub final_measure: Option<f64>,
     /// Original per-component measures, exactness flags, and uncertainty diagnostics.
     pub final_component_measures: Vec<MeasureEstimate>,
+    /// Whether any retained iteration held a design that is not useful, so requirement spaces are relevant.
+    pub is_using_requirement_spaces: bool,
+    /// Zero-based first and last retained positions of exploration. None when the phase is absent.
+    pub exploration_span: Option<(usize, usize)>,
+    /// Zero-based first and last retained positions of consolidation. None when the phase is absent.
+    pub consolidation_span: Option<(usize, usize)>,
     /// Total elapsed run wall time in seconds.
     pub elapsed_seconds: f64,
     /// Optional retained iteration summaries. `None` means that iteration retention was disabled.
@@ -1280,31 +1664,110 @@ pub struct ComponentRunMetrics {
 /// Summarize a native component result without replacing estimated measures by exact-volume claims.
 /// Scalar counts remain available without retained iterations. Preserve every final measurement diagnostic.
 /// Preserve an unavailable final measure as `None`, together with the original termination and geometry status.
+/// A non-finite final or domain measure keeps the completed run, and the matching metric is `None`.
 pub fn postprocess_components(result: &ComponentOptimizationResult) -> Result<ComponentRunMetrics> {
-    if result
-        .final_measure
-        .is_some_and(|value| !value.is_finite() || value < 0.0)
-    {
-        return Err(DesignOptError::Numerical(
-            "batch component measure must be finite and nonnegative".into(),
-        ));
-    }
-    let history = result.options.retain_iterations.then(|| {
-        result
-            .iterations
+    let full_volume = available_volume(&result.design_space);
+    let component_volumes = (0..result.component_layout.n_components())
+        .map(|component| {
+            result
+                .component_layout
+                .project_box(&result.design_space, component)
+                .map(|bounds| available_volume(&bounds))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let total = |measures: &[MeasureEstimate]| crate::components::product_measure(measures).ok();
+    let relative = |measures: &[MeasureEstimate]| -> Vec<Option<f64>> {
+        measures
             .iter()
-            .map(|record| ComponentIterationMetrics {
+            .zip(&component_volumes)
+            .map(|(measure, volume)| measure.value.and_then(|value| normalized(value, *volume)))
+            .collect()
+    };
+    let component_ratios = |measures: &[MeasureEstimate],
+                            previous: Option<&Vec<MeasureEstimate>>|
+     -> Vec<Option<f64>> {
+        measures
+            .iter()
+            .enumerate()
+            .map(|(i, measure)| {
+                let earlier = match previous {
+                    Some(row) => row[i].value?,
+                    None => 0.0,
+                };
+                Some(measure.value? / earlier)
+            })
+            .collect()
+    };
+    let history = result.options.retain_iterations.then(|| {
+        let mut evaluations = 0_usize;
+        let mut seconds = 0.0;
+        let mut metrics: Vec<ComponentIterationMetrics> = Vec::new();
+        for record in &result.iterations {
+            evaluations += record.number_samples;
+            seconds += record.timings.total;
+            let before = total(&record.measures_before);
+            let after = total(&record.measures_after);
+            let earlier = metrics.last();
+            let ratio = |value: Option<f64>, previous: Option<Option<f64>>| match previous {
+                Some(Some(previous)) => value.map(|value| value / previous),
+                Some(None) => None,
+                None => value.map(|value| value / 0.0),
+            };
+            let denominator = record.number_samples + record.used_padding;
+            metrics.push(ComponentIterationMetrics {
                 phase: record.phase,
                 iteration: record.iteration,
                 evaluations: record.number_samples,
+                cumulative_evaluations: evaluations,
                 purity_before_trim: record.purity,
+                good_count: record.number_good,
+                physically_feasible_count: record.number_physically_feasible,
+                acceptable_count: record.number_acceptable,
+                useful_count: record.number_useful,
+                joint_count: record.number_joint,
+                growth_rate: record.growth_rate,
                 measures_before: record.measures_before.clone(),
                 measures_after: record.measures_after.clone(),
+                measure_before_trim: before,
+                measure_after_trim: after,
+                normalized_measure_before_trim: before
+                    .and_then(|value| normalized(value, full_volume)),
+                normalized_measure_after_trim: after
+                    .and_then(|value| normalized(value, full_volume)),
+                ratio_measure_change_before_trim: ratio(
+                    before,
+                    earlier.map(|row| row.measure_before_trim),
+                ),
+                ratio_measure_change_after_trim: ratio(
+                    after,
+                    earlier.map(|row| row.measure_after_trim),
+                ),
+                normalized_component_measure_before_trim: relative(&record.measures_before),
+                normalized_component_measure_after_trim: relative(&record.measures_after),
+                ratio_component_measure_change_before_trim: component_ratios(
+                    &record.measures_before,
+                    earlier.map(|row| &row.measures_before),
+                ),
+                ratio_component_measure_change_after_trim: component_ratios(
+                    &record.measures_after,
+                    earlier.map(|row| &row.measures_after),
+                ),
+                generated_padding: record.generated_padding,
+                used_padding: record.used_padding,
+                padding_ratio: if denominator == 0 {
+                    0.0
+                } else {
+                    record.used_padding as f64 / denominator as f64
+                },
+                shape_samples: record.shape_samples_count,
                 sampler_proposals: record.sampler_proposals,
+                timings: record.timings.clone(),
                 elapsed_seconds: record.timings.total,
+                cumulative_seconds: seconds,
                 rolled_back: record.rolled_back,
-            })
-            .collect()
+            });
+        }
+        metrics
     });
     Ok(ComponentRunMetrics {
         iterations: result.n_iterations,
@@ -1315,8 +1778,22 @@ pub fn postprocess_components(result: &ComponentOptimizationResult) -> Result<Co
         termination_reasons: result.termination_reasons.clone(),
         has_useful_retained_evidence: result.has_useful_retained_evidence,
         geometry_status: result.geometry_status,
-        final_measure: result.final_measure,
+        final_measure: result
+            .final_measure
+            .filter(|value| value.is_finite() && *value >= 0.0),
         final_component_measures: result.final_component_measures.clone(),
+        is_using_requirement_spaces: result
+            .iterations
+            .iter()
+            .any(|record| record.number_useful != record.number_samples),
+        exploration_span: phase_span(
+            result.iterations.iter().map(|record| record.phase),
+            OptimizationPhase::Exploration,
+        ),
+        consolidation_span: phase_span(
+            result.iterations.iter().map(|record| record.phase),
+            OptimizationPhase::Consolidation,
+        ),
         elapsed_seconds: result.elapsed_seconds,
         history,
     })

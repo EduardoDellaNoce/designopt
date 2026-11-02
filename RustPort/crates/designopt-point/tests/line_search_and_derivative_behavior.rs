@@ -216,3 +216,32 @@ fn backtracking_failure_keeps_rejected_evidence_without_acceptance() -> Result<(
     );
     Ok(())
 }
+
+/// Protects against a regression where a parabola fits a rejection placeholder.
+/// A placeholder has no curvature, so the search takes the best sample of its final bracket.
+#[test]
+fn golden_section_takes_the_best_sample_beside_a_rejection_placeholder() -> Result<()> {
+    let mut objective = |x: ArrayView1<'_, f64>| {
+        Ok(if x[0] <= 0.35 {
+            (x[0] - 0.3).powi(2)
+        } else {
+            1e110
+        })
+    };
+    let options = GoldenSectionOptions {
+        sectioning_relative_tolerance: 0.7,
+        ..Default::default()
+    };
+    let result = golden_section_search(
+        &mut objective,
+        array![0.0].view(),
+        array![1.0].view(),
+        1.0,
+        None,
+        &options,
+        None,
+    )?;
+    assert!(result.converged);
+    assert!((result.step_size - 0.309).abs() < 1e-3);
+    Ok(())
+}

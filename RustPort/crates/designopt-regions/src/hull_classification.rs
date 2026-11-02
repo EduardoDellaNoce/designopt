@@ -96,7 +96,8 @@ impl ConvexHullRegion {
             &self.classification_offsets,
         )
     }
-    /// Place every plane at the farther of its facet center and its outermost inside evidence projection.
+    /// Place every plane at the farther of its first facet vertex and its outermost inside evidence projection.
+    /// Projections from a facet vertex round less than projections from the facet center, which is an average of the vertices.
     /// Fixed coordinate accumulation makes later batch sizes irrelevant to these placements.
     pub(super) fn rebuild_classification(&mut self) -> RegionResult<()> {
         let dimension = self.bounds.dimension();
@@ -105,14 +106,9 @@ impl ConvexHullRegion {
         self.classification_normals = Array2::zeros((self.facets.len(), dimension));
         self.classification_offsets = Array1::zeros(self.facets.len());
         for (index, facet) in self.facets.iter().enumerate() {
-            // The reference point of each facet is its center, the mean of its vertices.
-            let mut reference = Array1::zeros(dimension);
-            for &vertex in &facet.vertices {
-                reference += &(&self.vertices.row(vertex) / facet.vertices.len() as f64);
-            }
             self.classification_references
                 .row_mut(index)
-                .assign(&reference);
+                .assign(&self.vertices.row(facet.vertices[0]));
             let mut normal = facet.normal.clone();
             if !self.options.normalize_variables {
                 normal /= &widths;
@@ -201,8 +197,9 @@ impl ConvexHullRegion {
         let widths = self.bounds.lengths();
         let mut extent = Array1::zeros(self.bounds.dimension());
         if tolerance.is_none() {
+            // Extreme points attain each coordinate range, so the vertices give the range of all hull points.
             for j in 0..extent.len() {
-                let column = self.classification_references.column(j);
+                let column = self.vertices.column(j);
                 extent[j] = column.iter().copied().fold(f64::NEG_INFINITY, f64::max)
                     - column.iter().copied().fold(f64::INFINITY, f64::min);
                 if self.options.normalize_variables {

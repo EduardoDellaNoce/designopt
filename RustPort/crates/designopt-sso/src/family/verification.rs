@@ -425,7 +425,9 @@ pub(super) fn solve_subproblem<R: Rng>(
                     &mut residuals,
                     ConstraintTolerances::uniform(widths.0, widths.1, tolerance)?,
                 )?
-            };
+            }
+            // A family model can reject a design with an infinite value. This adapter owns that signal.
+            .with_rejection();
             let settings = SequentialOptions {
                 common: designopt_point::constrained::ConstrainedOptions {
                     max_iterations: options.maximum_iterations,

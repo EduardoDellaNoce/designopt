@@ -1190,16 +1190,18 @@ impl super::PlanarRegion {
             if !offset.is_finite() || row.iter().any(|value| !value.is_finite()) {
                 return Ok(self.envelope.clone());
             }
-            let scale = row
+            let largest = row
                 .iter()
                 .fold(0.0_f64, |largest, value| largest.max(value.abs()));
-            if scale == 0.0 {
+            if largest == 0.0 {
                 // A constant cut that excludes the envelope keeps the envelope. Otherwise it restricts nothing.
                 if offset > 0.0 {
                     return Ok(self.envelope.clone());
                 }
                 continue;
             }
+            // The larger of the coefficients and the threshold keeps the scaled threshold at or below one.
+            let scale = largest.max(offset.abs());
             row_matrix.push(row / scale);
             row_offset.push(offset / scale);
         }

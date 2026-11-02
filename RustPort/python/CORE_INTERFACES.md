@@ -148,20 +148,20 @@ The native fixed-grid method assumes sufficient temporal resolution. It does not
 
 ```python
 class DistanceOptions(TypedDict, total=False):
-    metric: Literal['euclidean', 'squared-euclidean', 'manhattan', 'chebyshev', 'cosine', 'correlation', 'minkowski', 'standardized-euclidean', 'mahalanobis']
+    metric: Literal['euclidean', 'sqeuclidean', 'cityblock', 'chebyshev', 'cosine', 'correlation', 'minkowski', 'seuclidean', 'mahalanobis']
     power: float | None
     variance: ArrayLike | None
     inverse_covariance: ArrayLike | None
 
 class DirectDistanceParameters(TypedDict):
-    metric: Literal['euclidean', 'squared-euclidean', 'manhattan', 'chebyshev', 'cosine', 'correlation']
+    metric: Literal['euclidean', 'sqeuclidean', 'cityblock', 'chebyshev', 'cosine', 'correlation']
 
 class MinkowskiDistanceParameters(TypedDict):
     metric: Literal['minkowski']
     power: float
 
 class StandardizedDistanceParameters(TypedDict):
-    metric: Literal['standardized-euclidean']
+    metric: Literal['seuclidean']
     variance: FloatArray
 
 class MahalanobisDistanceParameters(TypedDict):
@@ -176,7 +176,7 @@ class PreparedDistanceMetric:
         ...
 
     @staticmethod
-    def from_population(samples: ArrayLike, *, metric: Literal['mahalanobis', 'standardized-euclidean']='mahalanobis') -> PreparedDistanceMetric:
+    def from_population(samples: ArrayLike, *, metric: Literal['mahalanobis', 'seuclidean']='mahalanobis') -> PreparedDistanceMetric:
         ...
 
     @property

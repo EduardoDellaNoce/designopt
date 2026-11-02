@@ -367,13 +367,13 @@ fn optimization(
                 options.optimize_shape = true;
             }
             "none" | "off" => {}
-            "length-scale" | "kernel-scale" => options.optimize_length_scales = true,
+            "length_scale" => options.optimize_length_scales = true,
             "signal" => options.optimize_signal = true,
-            "noise" | "sigma" => options.optimize_noise = true,
+            "noise" => options.optimize_noise = true,
             "shape" => options.optimize_shape = true,
             _ => {
                 return Err(PyValueError::new_err(
-                    "continuous optimization accepts length-scale, kernel-scale, signal, noise, shape; use candidates for family choices",
+                    "continuous optimization accepts length_scale, signal, noise, and shape, compared exactly; use candidates for family choices",
                 ));
             }
         }

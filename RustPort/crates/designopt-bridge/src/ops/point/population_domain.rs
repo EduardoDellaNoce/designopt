@@ -15,12 +15,11 @@ use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
 named_enum!(IntegerProjection { "ties-to-even" => TiesToEven, "ties-away-from-zero" => TiesAwayFromZero });
-named_enum!(PopulationViolationMeasure { "maximum-excess" => MaximumExcess, "euclidean-excess" => EuclideanExcess, "sum-excess" => SumExcess });
 named_enum!(InfeasibleSpreadPolicy { "continue-search" => ContinueSearch, "stop-with-evidence" => StopWithEvidence });
 named_enum!(SamplingOutsidePolicy { "reject" => Reject, "sweep" => Sweep });
 option_record!(PopulationFeasibilityOptions, "population feasibility" { max_constraint_evaluations,
-    integer_projection, violation_measure, infeasible_spread });
-option_record!(DirectSamplingOptions, "direct sampling control" { initial_designs, outside_points });
+    integer_projection, infeasible_spread });
+option_record!(DirectSamplingOptions, "direct sampling control" { outside_points });
 
 impl ToValue for ParetoViolationTies {
     /// Convert between an owned typed boundary value and its exact native field domain.
@@ -511,6 +510,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("initial", K::Any, "None"),
                 k("initial_mean", K::Any, "None"),
                 k("constraints", K::Any, "None"),
+                k("nonfinite_policy", K::Text, "error"),
                 k("inequality_tolerances", K::Any, "None"),
                 k("equality_tolerances", K::Any, "None"),
                 k("integer_variables", K::Any, "None"),
@@ -539,6 +539,7 @@ pub(super) fn register(registry: &mut Registry) {
                 p("bounds", K::Object),
                 k("initial", K::Any, "None"),
                 k("constraints", K::Any, "None"),
+                k("nonfinite_policy", K::Text, "error"),
                 k("inequality_tolerances", K::Any, "None"),
                 k("equality_tolerances", K::Any, "None"),
                 k("integer_variables", K::Any, "None"),

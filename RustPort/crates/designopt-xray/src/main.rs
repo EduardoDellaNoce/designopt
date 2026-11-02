@@ -62,10 +62,11 @@ fn run() -> Result<()> {
             } else {
                 "demo.sphere"
             };
-            designopt_xray::workbook::configuration_from_workbook(
-                &data,
+            designopt_xray::workbook::read_xray_workbook(
+                path,
                 args.evaluator.as_deref().unwrap_or(default_model),
                 "1",
+                &Default::default(),
                 &Default::default(),
             )?
         } else {

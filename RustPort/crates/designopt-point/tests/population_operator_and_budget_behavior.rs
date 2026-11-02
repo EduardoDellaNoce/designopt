@@ -288,7 +288,6 @@ fn integer_sweep_records_raw_rows_and_selects_a_feasible_integer() -> Result<()>
         &PopulationFeasibilityOptions::default(),
         &DirectSamplingOptions {
             outside_points: SamplingOutsidePolicy::Sweep,
-            ..Default::default()
         },
         &mut PopulationCallbacks::default(),
         None,
@@ -374,6 +373,7 @@ fn genetic_all_rejected_survivors_keep_the_earlier_finite_incumbent() -> Result<
     };
     let mut problem = PopulationProblem::new(&mut objective, &bounds);
     let mut options = GeneticAlgorithmOptions::default();
+    options.population.invalid_objective = InvalidObjectivePolicy::PositiveInfinity;
     options.population.population_size = 2;
     options.population.max_iterations = 3;
     options.population.population_tolerance = None;

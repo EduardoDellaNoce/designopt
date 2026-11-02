@@ -2,12 +2,23 @@
 
 ## Unreleased
 
+### Agreement across Python and Rust
+
+- Add `DynamicRegion::score_is_unavailable`, so a host wrapper keeps the unavailable score of its inner region.
+- `sample_rejection` returns `RegionError::SamplingLimit`, which holds the limit and the work counts, instead of a `WorkLimit` geometry error.
+- An exact corner measure selects the Monte Carlo estimate when its cell arithmetic is not representable, and no longer returns an error.
+- A planar sampling-box program scales each row by the larger of its largest coefficient and its absolute threshold, as Python `normalized_halfspaces`. This bounds the scaled threshold and can change sampling-box bits.
+- A hull facet projection starts at the first facet vertex, and the automatic allowance uses the coordinate range of the hull points, as Python. On random hulls in 2 to 7 dimensions, this usually gave 5 to 40 times less rounding than the facet center. A label can change within rounding of a facet.
+- The hull rank cutoff is `max(rows, columns) * eps * largest`, with no spacing helper. Availability can change within a factor of two of the cutoff.
+- Comparison rounding sends ties to even, as NumPy does.
+- An analytical region without a score function and a box has NaN scores, which mean unavailable, as in the Python package. `DynamicRegionProvider::score_is_unavailable` declares this case.
+
 ### Region geometry alignment
 
 - Hull fits follow `normalize_variables`: the rank test uses physical or normalized coordinates and the usual numerical rank rule.
   Facets are built in evidence-box coordinates, so construction tolerances are relative to the evidence.
   A hull can now be unavailable for strongly anisotropic physical evidence, and available for small evidence in a large domain.
-- Hull vertices exclude points that are not extreme. Facet references are facet centers. Rows that differ only in the sign of a zero merge.
+- Hull vertices exclude points that are not extreme. Rows that differ only in the sign of a zero merge.
 - `trimming_trial_membership` takes the geometry policy, and the hull helper applies to unsorted and duplicate rows with one fit.
 - Add `Region::has_exact_proposal_masks` and `Region::proposal_membership`: planar and corner trial membership from a mask without a trial region.
 - Remove the classification-row accounting API, `TrimmingTrialWork`, and `GeometryWorkPolicy::maximum_candidates`.

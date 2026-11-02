@@ -98,7 +98,7 @@ class NativeExtensionBehavior(unittest.TestCase):
             """Return the complete coupled rotation derivative at a finite state."""
             return np.array([-state[1], state[0]])
 
-        integrated = integrate_ode_runge_kutta(rotation, [0.0, 0.05, 0.1], [1.0, 0.0], options={"method": "fourth-order", "retain_stage_history": True})
+        integrated = integrate_ode_runge_kutta(rotation, [0.0, 0.05, 0.1], [1.0, 0.0], options={"method": "4thOrder", "retain_stage_history": True})
         np.testing.assert_allclose(integrated["states"][-1], [np.cos(0.1), np.sin(0.1)], atol=1e-7)
         self.assertEqual(integrated["evaluations"], 8)
 

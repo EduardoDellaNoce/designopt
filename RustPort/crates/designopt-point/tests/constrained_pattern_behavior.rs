@@ -76,7 +76,8 @@ fn complete_poll_ranks_the_sum_of_actual_tolerance_adjusted_residuals() -> Resul
     let mut constraints = NonlinearConstraints::new(
         &mut residuals,
         ConstraintTolerances::new(array![1.0, 2.0], array![0.5])?,
-    )?;
+    )?
+    .with_rejection();
     let result = pattern_search_with_constraints(
         &mut objective,
         array![0.0].view(),
@@ -129,7 +130,8 @@ fn objective_rejection_stays_separate_from_physical_infeasibility() -> Result<()
         let mut constraints = NonlinearConstraints::new(
             &mut residuals,
             ConstraintTolerances::uniform(1, usize::from(rejection >= 2), 0.0)?,
-        )?;
+        )?
+        .with_rejection();
         let result = pattern_search_with_constraints(
             &mut objective,
             array![0.0].view(),

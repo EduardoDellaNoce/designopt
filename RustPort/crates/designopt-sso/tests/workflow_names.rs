@@ -24,10 +24,10 @@ fn check_names<T: Copy + std::fmt::Debug + PartialEq>(
 fn names_preserve_requirement_space_and_search_policies() {
     check_names(
         &[
-            (RequirementSpace::Omega0, "omega0"),
-            (RequirementSpace::Omega1, "omega1"),
-            (RequirementSpace::Omega2, "omega2"),
-            (RequirementSpace::Omega3, "omega3"),
+            (RequirementSpace::Omega0, "Omega0"),
+            (RequirementSpace::Omega1, "Omega1"),
+            (RequirementSpace::Omega2, "Omega2"),
+            (RequirementSpace::Omega3, "Omega3"),
         ],
         RequirementSpace::as_str,
         RequirementSpace::from_name,
@@ -72,7 +72,7 @@ fn names_preserve_requirement_space_and_search_policies() {
         GrowthAdaptation::as_str,
         GrowthAdaptation::from_name,
     );
-    assert_eq!(RequirementSpace::default().as_str(), "omega2");
+    assert_eq!(RequirementSpace::default().as_str(), "Omega2");
     assert_eq!(TrimmingPasses::default().as_str(), "full");
     assert_eq!(
         TrimmingOrderMode::default().as_str(),

@@ -48,6 +48,9 @@ impl From<RegionError> for ComponentStrategyError {
     fn from(error: RegionError) -> Self {
         match error {
             RegionError::GeometryUnavailable { status, .. } => Self::GeometryUnavailable(status),
+            RegionError::SamplingLimit { .. } => {
+                Self::GeometryUnavailable(GeometryStatus::WorkLimit)
+            }
             RegionError::InvalidInput(message) => {
                 Self::Callback(DesignOptError::InvalidInput(message))
             }
@@ -414,7 +417,8 @@ pub struct ComponentStrategyOutcome {
 /// The built-in search refreshes each region with the supplied rows first: the update adds no cut.
 /// A refresh that is unavailable, or that changes observed membership, keeps the region.
 /// Read measures only when a ranker requests them or when recording the selected output.
-/// An unavailable trial drops only its proposal. A `WorkLimit` status marks the search incomplete. An original callback error propagates.
+/// An unavailable trial drops only its proposal, and the regions stay valid. A dropped proposal makes the search incomplete, because
+/// a skipped proposal gives no completion certificate. The status is then `GeometryUnavailable`, or `WorkLimit` for a work limit. An original callback error propagates.
 /// Whole-trimmer output must preserve domains, prove whole-set containment, and preserve protected rows.
 /// Unknown external completion remains explicit and cannot certify convergence.
 pub fn trim_components_with_strategies(
@@ -568,10 +572,10 @@ pub fn trim_components_with_strategies(
         }
     };
     let counts = Counts::new(input, &selected.inside, &selected.inside, &selected.inside);
-    let status = if tracker.search_incomplete {
-        ComponentTrimStatus::WorkLimit
-    } else if tracker.validation_unavailable {
+    let status = if tracker.proposal_unavailable || tracker.validation_unavailable {
         ComponentTrimStatus::GeometryUnavailable
+    } else if tracker.search_incomplete {
+        ComponentTrimStatus::WorkLimit
     } else if external_completion != Some(true) {
         ComponentTrimStatus::CompletionUnavailable
     } else {
@@ -653,8 +657,10 @@ pub(crate) struct Tracker {
     timings: TrimmingTimings,
     /// Proposals dropped because their trial geometry was unavailable.
     unavailable_trials: usize,
-    /// A pass cap or a geometry work limit stopped part of the configured search.
+    /// A pass cap, a geometry work limit, or a dropped proposal stopped part of the configured search.
     search_incomplete: bool,
+    /// A proposal was dropped for a reason other than a work limit.
+    proposal_unavailable: bool,
     /// Whole-trimmer output could not be validated, so the input regions remain.
     validation_unavailable: bool,
 }
@@ -668,6 +674,7 @@ impl Tracker {
             timings: TrimmingTimings::default(),
             unavailable_trials: 0,
             search_incomplete: false,
+            proposal_unavailable: false,
             validation_unavailable: false,
         }
     }
@@ -1495,14 +1502,7 @@ fn native_trim_with_initial(
         }
     }
     let apply_start = Instant::now();
-    apply_waiting_cuts(&mut best, &initial, &local_points, tracker).map_err(
-        |error| match error {
-            ComponentStrategyError::GeometryUnavailable(status) => {
-                numerical_mask_error(status).into()
-            }
-            other => other,
-        },
-    )?;
+    apply_waiting_cuts(&mut best, &initial, &local_points, tracker)?;
     tracker.timings.apply += apply_start.elapsed().as_secs_f64();
     Ok(best)
 }
@@ -1511,6 +1511,8 @@ fn native_trim_with_initial(
 ///
 /// One trim therefore adds one to the redundancy counter of a region, and the detailed proof runs at the cadence boundary.
 /// The applied membership must equal the mask membership. A difference returns an error, because the proposal would not hold what it claims.
+/// An unavailable update states no membership, so it cannot disagree with a mask. That region stays
+/// valid and unchanged, its rows return to its initial membership, and the search is incomplete.
 fn apply_waiting_cuts(
     best: &mut State,
     initial: &[Array1<bool>],
@@ -1529,7 +1531,18 @@ fn apply_waiting_cuts(
             best.component_inside[component].view(),
             &cuts,
             false,
-        )?;
+        );
+        let region = match region {
+            Ok(value) => value,
+            Err(ComponentStrategyError::GeometryUnavailable(status)) => {
+                tracker.note(status);
+                tracker.search_incomplete = true;
+                best.component_inside[component] = initial[component].clone();
+                best.inside = product_labels(&best.component_inside, best.inside.len());
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         let labels = region.classify(local)?.is_inside;
         let applied = &initial[component] & &labels;
         if applied != best.component_inside[component] {
@@ -1543,13 +1556,6 @@ fn apply_waiting_cuts(
 /// Return the error for selected cuts that do not remove exactly the rows of their proposal masks.
 fn invalid_mask() -> DesignOptError {
     DesignOptError::Numerical("applied cuts must remove exactly the rows of their masks".into())
-}
-
-/// Return the error for an update of exact-mask cuts whose geometry is unavailable.
-fn numerical_mask_error(status: GeometryStatus) -> DesignOptError {
-    DesignOptError::Numerical(format!(
-        "applied cuts must remove exactly the rows of their masks: geometry unavailable ({status:?})"
-    ))
 }
 
 /// Find the membership of one proposal, from its mask, from a helper, or from a trial region.
@@ -1655,14 +1661,8 @@ fn accept_candidate(
         std::slice::from_ref(&candidate.cut),
         false,
     );
-    let region = match region {
-        Ok(value) => value,
-        Err(error) if candidate.source == MembershipSource::Trial => return Err(error),
-        Err(ComponentStrategyError::GeometryUnavailable(status)) => {
-            return Err(numerical_mask_error(status).into());
-        }
-        Err(error) => return Err(error),
-    };
+    // An unavailable update states no membership, so the caller records the incomplete search.
+    let region = region?;
     let labels = region.classify(local)?.is_inside;
     let members = &state.component_inside[component];
     let applied = Array1::from_shape_fn(rows, |i| members[i] && labels[i]);
@@ -1944,7 +1944,8 @@ fn summarize_measures(
     })
 }
 
-/// Record missing geometry and continue; propagate a caller failure unchanged.
+/// Record geometry that the search had to skip and continue; propagate a caller failure unchanged.
+/// A skipped step makes the search incomplete, so it cannot certify convergence.
 fn unavailable_or_error(
     error: ComponentStrategyError,
     tracker: &mut Tracker,
@@ -1952,6 +1953,8 @@ fn unavailable_or_error(
     match error {
         ComponentStrategyError::GeometryUnavailable(status) => {
             tracker.note(status);
+            tracker.search_incomplete = true;
+            tracker.proposal_unavailable |= status != GeometryStatus::WorkLimit;
             Ok(())
         }
         other => Err(other),

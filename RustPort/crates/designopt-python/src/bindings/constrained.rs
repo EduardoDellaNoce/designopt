@@ -173,6 +173,20 @@ fn inner_solver(
 }
 
 /// Read common controls while preserving the native default of each constrained method.
+/// Apply the host name of the nonfinite policy: `error` by default, and `reject` for explicit rejection.
+pub(super) fn apply_nonfinite_policy<'a>(
+    constraints: NonlinearConstraints<'a>,
+    policy: &str,
+) -> PyResult<NonlinearConstraints<'a>> {
+    match policy {
+        "error" => Ok(constraints),
+        "reject" => Ok(constraints.with_rejection()),
+        _ => Err(PyValueError::new_err(
+            "nonfinite_policy must be error or reject",
+        )),
+    }
+}
+
 pub(super) fn common_options(
     dictionary: Option<&Bound<'_, PyDict>>,
     mut options: ConstrainedOptions,
@@ -192,6 +206,7 @@ pub(super) fn common_options(
             }
             "stationarity" => options.stationarity = stationarity_options(value.cast::<PyDict>()?)?,
             "gradient_step" => options.gradient_step = super::scalars::checked_extract(&value)?,
+            "jacobian_step" => options.jacobian_step = super::scalars::checked_extract(&value)?,
             "stationarity_tolerance" => {
                 options.stationarity_tolerance = super::scalars::checked_extract(&value)?
             }
@@ -244,6 +259,7 @@ fn sequential_option(
     value: &Bound<'_, PyAny>,
 ) -> PyResult<()> {
     match name {
+        "hessian_step" => options.hessian_step = super::scalars::checked_extract(value)?,
         "move_limit" => options.move_limit = super::scalars::checked_extract(value)?,
         "relative_move_limit" => {
             options.relative_move_limit = super::scalars::checked_extract(value)?
@@ -724,7 +740,7 @@ pub(super) fn result_to_python<'py>(
 /// Optional callbacks select original derivative providers and native policy hooks.
 /// Derivative and inner generators use counted owned-point request protocols.
 /// Native code independently verifies custom endpoints and physical first-order evidence.
-#[pyfunction(signature = (method, objective, constraints, initial_point, bounds, *, inequality_tolerances=None, equality_tolerances=None, options=None, progress=None, callbacks=None))]
+#[pyfunction(signature = (method, objective, constraints, initial_point, bounds, *, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, options=None, progress=None, callbacks=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Python inputs separate physical residual families, budgets, and model callbacks."
@@ -736,6 +752,7 @@ fn optimize_constrained<'py>(
     constraints: Bound<'py, PyAny>,
     initial_point: RealArray1,
     bounds: &Bound<'py, PyAny>,
+    nonfinite_policy: &str,
     inequality_tolerances: Option<RealArray1>,
     equality_tolerances: Option<RealArray1>,
     options: Option<&Bound<'py, PyDict>>,
@@ -747,13 +764,7 @@ fn optimize_constrained<'py>(
     super::constrained_callbacks::validate_method_callbacks(method, callbacks)?;
     if !matches!(
         method,
-        "penalty"
-            | "log-barrier"
-            | "inverse-barrier"
-            | "augmented-lagrangian"
-            | "slp"
-            | "sqp"
-            | "mma"
+        "penalty" | "barrier" | "augmented-lagrangian" | "slp" | "sqp" | "mma"
     ) {
         return Err(PyValueError::new_err("unknown native constrained method"));
     }
@@ -778,10 +789,8 @@ fn optimize_constrained<'py>(
     )?;
     let mut penalty = PenaltyOptions {
         common: common.clone(),
-        mode: if method == "inverse-barrier" {
-            PenaltyMode::InverseBarrier
-        } else if method == "log-barrier" {
-            PenaltyMode::LogBarrier
+        mode: if method == "barrier" {
+            PenaltyMode::Barrier
         } else {
             PenaltyMode::Exterior
         },
@@ -804,25 +813,19 @@ fn optimize_constrained<'py>(
             let name: String = key.extract()?;
             match name.as_str() {
                 "common" => {}
-                "duality_gap_tolerance"
-                    if matches!(method, "penalty" | "log-barrier" | "inverse-barrier") =>
-                {
+                "duality_gap_tolerance" if matches!(method, "penalty" | "barrier") => {
                     penalty.duality_gap_tolerance = super::scalars::checked_extract(&value)?
                 }
                 "penalty_function" if method == "penalty" => {
                     penalty.penalty_function = Some(penalty_function(&value, errors.clone())?)
                 }
-                "barrier_function" if matches!(method, "log-barrier" | "inverse-barrier") => {
+                "barrier_function" if method == "barrier" => {
                     penalty.barrier_function = Some(penalty_function(&value, errors.clone())?)
                 }
-                "initial_penalty_factor"
-                    if matches!(method, "penalty" | "log-barrier" | "inverse-barrier") =>
-                {
+                "initial_penalty_factor" if matches!(method, "penalty" | "barrier") => {
                     penalty.initial_penalty_factor = super::scalars::checked_extract(&value)?
                 }
-                "factor_reduction"
-                    if matches!(method, "penalty" | "log-barrier" | "inverse-barrier") =>
-                {
+                "factor_reduction" if matches!(method, "penalty" | "barrier") => {
                     penalty.factor_reduction = super::scalars::checked_extract(&value)?
                 }
                 "initial_penalty" if method == "augmented-lagrangian" => {
@@ -900,12 +903,15 @@ fn optimize_constrained<'py>(
             }
         }
     };
-    let mut constraints = NonlinearConstraints::with_optional_tolerances(
-        &mut residuals,
-        inequality_tolerances.map(|array| array.0),
-        equality_tolerances.map(|array| array.0),
-    )
-    .map_err(native_error)?;
+    let mut constraints = super::constrained::apply_nonfinite_policy(
+        NonlinearConstraints::with_optional_tolerances(
+            &mut residuals,
+            inequality_tolerances.map(|array| array.0),
+            equality_tolerances.map(|array| array.0),
+        )
+        .map_err(native_error)?,
+        nonfinite_policy,
+    )?;
     let progress = if progress.is_some() {
         Some(&mut observer as &mut designopt_point::constrained::ConstrainedProgressCallback<'_>)
     } else {
@@ -986,7 +992,7 @@ fn optimize_constrained<'py>(
 /// certifies the requested start criterion only. Failed local recovery does not
 /// prove infeasibility. A positive strict_margin seeks an interior barrier start.
 /// Optional callbacks can replace its inner optimizer through counted point requests.
-#[pyfunction(signature = (constraints, initial_point, bounds, *, inequality_tolerances=None, equality_tolerances=None, options=None, callbacks=None))]
+#[pyfunction(signature = (constraints, initial_point, bounds, *, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, options=None, callbacks=None))]
 #[expect(
     clippy::too_many_arguments,
     reason = "Seven public parameters preserve the Python keyword interface; the Python token is internal."
@@ -996,6 +1002,7 @@ fn find_feasible_start<'py>(
     constraints: Bound<'py, PyAny>,
     initial_point: RealArray1,
     bounds: &Bound<'py, PyAny>,
+    nonfinite_policy: &str,
     inequality_tolerances: Option<RealArray1>,
     equality_tolerances: Option<RealArray1>,
     options: Option<&Bound<'py, PyDict>>,
@@ -1051,12 +1058,15 @@ fn find_feasible_start<'py>(
             Err(error) => callback_failure(&errors, error),
         }
     };
-    let mut nonlinear = NonlinearConstraints::with_optional_tolerances(
-        &mut residuals,
-        inequality_tolerances.map(|array| array.0),
-        equality_tolerances.map(|array| array.0),
-    )
-    .map_err(native_error)?;
+    let mut nonlinear = super::constrained::apply_nonfinite_policy(
+        NonlinearConstraints::with_optional_tolerances(
+            &mut residuals,
+            inequality_tolerances.map(|array| array.0),
+            equality_tolerances.map(|array| array.0),
+        )
+        .map_err(native_error)?,
+        nonfinite_policy,
+    )?;
     let result = super::constrained_callbacks::with_callbacks(
         py,
         callbacks,

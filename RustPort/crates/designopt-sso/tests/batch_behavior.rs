@@ -225,6 +225,145 @@ fn box_batch_retention_changes_evidence_storage_without_changing_search_work()
     Ok(())
 }
 
+/// Box metrics hold the per-iteration series of the Python package, normalized by the configured domain measure.
+/// Regression: only the final volume was normalized, and the series of interval sizes, change ratios, and label counts did not exist.
+#[test]
+fn box_metrics_hold_series_normalized_by_the_configured_domain_measure() -> Result<()> {
+    let domain = DesignBox::new(array![0.0, 0.0], array![2.0, 4.0])?;
+    let initial = DesignBox::new(array![0.5, 1.0], array![1.5, 3.0])?;
+    let options = BoxSsoOptions {
+        number_samples: 4,
+        maximum_exploration_iterations: Some(2),
+        maximum_consolidation_iterations: Some(0),
+        adaptive_growth: false,
+        growth_rate: 0.0,
+        ..BoxSsoOptions::default()
+    };
+    let result = designopt_sso::optimize_box(
+        &mut acceptable_evaluator,
+        &initial,
+        &domain,
+        &options,
+        &mut ChaCha8Rng::seed_from_u64(1),
+    )?;
+    let metrics = postprocess_box(&result)?;
+    assert_eq!(metrics.domain_measure, Some(8.0));
+    assert_eq!(metrics.exploration_span, Some((0, 1)));
+    assert_eq!(metrics.consolidation_span, None);
+    assert!(!metrics.is_using_requirement_spaces);
+    let history = metrics.history.expect("history is retained by default");
+    assert_eq!(history[0].good_count, 4);
+    assert_eq!(history[0].normalized_measure_after_trim, Some(2.0 / 8.0));
+    assert_eq!(history[0].ratio_measure_change_after_trim, f64::INFINITY);
+    assert_eq!(history[1].ratio_measure_change_after_trim, 1.0);
+    assert_eq!(history[0].interval_size_after_trim, vec![1.0, 2.0]);
+    assert_eq!(
+        history[0].normalized_interval_size_after_trim,
+        vec![0.5, 0.5]
+    );
+    assert_eq!(
+        history[1].ratio_interval_size_change_after_trim,
+        vec![1.0, 1.0]
+    );
+    assert_eq!(history[1].cumulative_evaluations, 8);
+    Ok(())
+}
+
+/// A non-finite domain measure keeps the completed run, and the matching metrics are unavailable.
+/// Regression: this summary failure returned an error and ended the batch stream.
+#[test]
+fn unavailable_summary_measure_keeps_the_completed_run() -> Result<()> {
+    let domain = DesignBox::new(array![-1e308, -1e308], array![1e308, 1e308])?;
+    let initial = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0])?;
+    let options = BoxSsoOptions {
+        number_samples: 4,
+        maximum_exploration_iterations: Some(1),
+        maximum_consolidation_iterations: Some(0),
+        adaptive_growth: false,
+        growth_rate: 0.0,
+        ..BoxSsoOptions::default()
+    };
+    let result = designopt_sso::optimize_box(
+        &mut acceptable_evaluator,
+        &initial,
+        &domain,
+        &options,
+        &mut ChaCha8Rng::seed_from_u64(1),
+    )?;
+    let metrics = postprocess_box(&result)?;
+    assert_eq!(metrics.domain_measure, None);
+    assert_eq!(metrics.normalized_box_volume, None);
+    assert_eq!(metrics.final_box_volume, Some(1.0));
+    let history = metrics.history.expect("history is retained by default");
+    assert_eq!(history[0].normalized_measure_after_trim, None);
+    Ok(())
+}
+
+/// Component metrics hold total, normalized, ratio, and padding series, and keep the per-component uncertainty.
+/// Regression: component metrics held only the per-component measures of each iteration.
+#[test]
+fn component_metrics_hold_total_normalized_ratio_and_padding_series() -> Result<()> {
+    let domain = DesignBox::new(array![0.0, 0.0], array![2.0, 4.0])?;
+    let layout = ComponentLayout::new(vec![vec![0], vec![1]], 2)?;
+    let regions = vec![
+        Region::BoundingBox(
+            BoundingBoxRegion::from_box(
+                DesignBox::new(array![0.0], array![2.0])?,
+                DesignBox::new(array![0.0], array![2.0])?,
+            )
+            .unwrap(),
+        ),
+        Region::BoundingBox(
+            BoundingBoxRegion::from_box(
+                DesignBox::new(array![0.0], array![4.0])?,
+                DesignBox::new(array![0.0], array![4.0])?,
+            )
+            .unwrap(),
+        ),
+    ];
+    let options = ComponentSsoOptions {
+        number_samples: 4,
+        maximum_exploration_iterations: Some(2),
+        maximum_consolidation_iterations: Some(0),
+        adaptive_growth: false,
+        growth_rate: 0.0,
+        use_padding: false,
+        ..ComponentSsoOptions::default()
+    };
+    let result = designopt_sso::components::optimize_components_seeded(
+        &mut acceptable_evaluator,
+        &regions,
+        &domain,
+        &layout,
+        &options,
+        4,
+    )?;
+    let metrics = postprocess_components(&result)?;
+    let history = metrics.history.expect("iterations are retained by default");
+    assert_eq!(metrics.exploration_span, Some((0, 1)));
+    // The product runs in logarithms, so totals hold rounding.
+    let close = |value: Option<f64>, expected: f64| {
+        assert!((value.expect("available value") - expected).abs() < 1e-12);
+    };
+    close(history[0].measure_before_trim, 8.0);
+    close(history[0].normalized_measure_before_trim, 1.0);
+    close(history[0].normalized_component_measure_before_trim[1], 1.0);
+    assert_eq!(
+        history[0].ratio_measure_change_before_trim,
+        Some(f64::INFINITY)
+    );
+    close(history[1].ratio_measure_change_before_trim, 1.0);
+    close(
+        history[1].ratio_component_measure_change_before_trim[0],
+        1.0,
+    );
+    assert_eq!(history[0].padding_ratio, 0.0);
+    assert_eq!(history[0].good_count, 4);
+    assert_eq!(history[1].cumulative_evaluations, 8);
+    assert!(history[0].measures_before[0].exact);
+    Ok(())
+}
+
 /// One scale factor covers every case and resolved phase. Row and iteration caps stay independent.
 #[test]
 fn common_case_limits_scale_all_schedules_before_independent_phase_caps() -> Result<()> {

@@ -377,7 +377,14 @@ class DynamicRegionBehavior(unittest.TestCase):
         np.testing.assert_array_equal(design, [0.4])
         self.assertTrue(region.bounds.contains([design])[0])
         self.assertTrue(region.contains([design])[0])
-        unrestricted = analytical_region(DesignBox([0.0], [1.0]), consider_sampling_box=False)
+        # A region without a score and a box has unavailable scores: membership works, and score ranking raises an error.
+        # This protects against a host wrapper that hides the unavailable score, or that ranks rows on NaN.
+        scoreless = analytical_region(DesignBox([0.0], [1.0]), consider_sampling_box=False)
+        np.testing.assert_array_equal(scoreless.contains([[0.5]]), [True])
+        with self.assertRaisesRegex(RuntimeError, "non-NaN scores"):
+            group_regions([scoreless], method="random", options={"number_samples": 2}, seed=3)
+        unrestricted = analytical_region(DesignBox([0.0], [1.0]), score=DetachedAnalyticalScore(2.0),
+            consider_sampling_box=False)
         grouped = group_regions([unrestricted], method="random", options={"number_samples": 2}, seed=3)
         # Group bounds enforce the declared domain; they do not certify total proposal support.
         self.assertEqual(len(grouped["bounds"]), 1)

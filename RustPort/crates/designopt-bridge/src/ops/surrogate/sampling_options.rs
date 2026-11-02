@@ -22,7 +22,7 @@ fn distance_metric(dictionary: &Value) -> BridgeResult<DistanceMetric> {
         }
     }
     if (power.is_some() && name != "minkowski")
-        || (variance.is_some() && name != "standardized-euclidean")
+        || (variance.is_some() && name != "seuclidean")
         || (inverse_covariance.is_some() && name != "mahalanobis")
     {
         return Err(BridgeError::invalid(
@@ -31,17 +31,17 @@ fn distance_metric(dictionary: &Value) -> BridgeResult<DistanceMetric> {
     }
     Ok(match name.as_str() {
         "euclidean" => DistanceMetric::Euclidean,
-        "squared-euclidean" => DistanceMetric::SquaredEuclidean,
-        "manhattan" => DistanceMetric::Manhattan,
+        "sqeuclidean" => DistanceMetric::SquaredEuclidean,
+        "cityblock" => DistanceMetric::Manhattan,
         "chebyshev" => DistanceMetric::Chebyshev,
         "cosine" => DistanceMetric::Cosine,
         "correlation" => DistanceMetric::Correlation,
         "minkowski" => DistanceMetric::Minkowski {
             power: power.ok_or_else(|| BridgeError::invalid("minkowski requires power"))?,
         },
-        "standardized-euclidean" => DistanceMetric::StandardizedEuclidean {
+        "seuclidean" => DistanceMetric::StandardizedEuclidean {
             variance: variance
-                .ok_or_else(|| BridgeError::invalid("standardized_euclidean requires variance"))?,
+                .ok_or_else(|| BridgeError::invalid("seuclidean requires variance"))?,
         },
         "mahalanobis" => DistanceMetric::Mahalanobis {
             inverse_covariance: inverse_covariance

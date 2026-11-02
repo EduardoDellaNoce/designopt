@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- Add `workbook::read_cell_fills`: the resolved fill color of each cell of one worksheet, from `rgb`, `indexed`, and tinted `theme` colors.
+
 ## 0.1.0 - 2026-10-22
 
 - Add bounded spreadsheet literal parsing and typed literal formatting without expression execution.

@@ -1,6 +1,6 @@
 //! Read the five-sheet Box X-Ray schema and optional stored observations through the bounded XLSX reader.
 //! Native workbooks add a configuration sheet for settings absent from the shared five-sheet schema.
-//! Formatting and cell-fill colors are not available through this value-only reader.
+//! A blank violation color reads the fill of its cell, because the fill is the author's data.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -10,8 +10,10 @@ use crate::{
     Result, XRayConfig, XRayError, XRayResourceLimits,
 };
 use designopt_io::workbook::{
-    CellValue, Sheet, WorkbookData, WorkbookLimits, read_xlsx, read_xlsx_without_sheets, write_xlsx,
+    CellValue, Sheet, WorkbookData, WorkbookLimits, read_cell_fills, read_xlsx,
+    read_xlsx_without_sheets, write_xlsx,
 };
+use designopt_sso::BoxSsoOptions;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -19,6 +21,8 @@ use std::{
 
 /// Name of the sheet that holds stored observations.
 const STORED_SAMPLES_SHEET: &str = "Stored Samples";
+/// Name of the sheet that holds the performance quantities and their violation colors.
+const QUANTITIES_SHEET: &str = "Quantities of Interest";
 
 /// A workbook source with explicit compiled model identity and independent XLSX structural limits.
 pub struct WorkbookSource {
@@ -51,7 +55,8 @@ pub fn has_stored_samples(data: &WorkbookData) -> bool {
 /// Read a workbook and bind it to a registered Rust evaluator or its Stored Samples sheet.
 /// A blank evaluator ID selects stored rows. Supplying both a model ID and stored rows fails.
 /// Match headers after removing ASCII punctuation and case. Parse decimal commas and explicit infinity text.
-/// Reject unsupported nonempty computation options. Formula evaluation, fills, and Python literals are unavailable.
+/// Reject unsupported nonempty computation options. Formula evaluation and Python literals are unavailable.
+/// A blank `Color of points where violated` cell uses its cell fill, and red when it has no fill.
 pub fn read_xray_workbook(
     path: impl AsRef<Path>,
     evaluator_id: &str,
@@ -59,8 +64,9 @@ pub fn read_xray_workbook(
     limits: &XRayResourceLimits,
     workbook_limits: &WorkbookLimits,
 ) -> Result<XRayConfig> {
-    let data = read_xlsx(path, workbook_limits)?;
-    configuration_from_workbook(&data, evaluator_id, evaluator_version, limits)
+    let data = read_xlsx(&path, workbook_limits)?;
+    let fills = read_cell_fills(&path, QUANTITIES_SHEET, workbook_limits)?;
+    configuration_with_fills(&data, evaluator_id, evaluator_version, limits, None, &fills)
 }
 
 /// Read a workbook and use `sample_data` as the stored observations, without reading its Stored Samples sheet.
@@ -73,8 +79,9 @@ pub fn read_xray_workbook_with_samples(
     workbook_limits: &WorkbookLimits,
     sample_data: crate::XRaySampleData,
 ) -> Result<XRayConfig> {
-    let data = read_xlsx_without_sheets(path, workbook_limits, &[STORED_SAMPLES_SHEET])?;
-    configuration_from_workbook_with_samples(&data, "", "", limits, Some(sample_data))
+    let data = read_xlsx_without_sheets(&path, workbook_limits, &[STORED_SAMPLES_SHEET])?;
+    let fills = read_cell_fills(&path, QUANTITIES_SHEET, workbook_limits)?;
+    configuration_with_fills(&data, "", "", limits, Some(sample_data), &fills)
 }
 
 /// Parse native workbook values into a validated domain, with explicit evaluator identity and independently bounded input parsing.
@@ -92,12 +99,33 @@ pub fn configuration_from_workbook(
 /// A blank evaluator ID selects an available stored source. A nonblank ID and stored source conflict.
 /// Replacement observations ignore the Stored Samples values and their physical-column option.
 /// To avoid reading a large Stored Samples sheet from a file, use `read_xray_workbook_with_samples`.
+/// A value tree has no cell fills, so a blank violation color is red. `read_xray_workbook` reads the fills.
 pub fn configuration_from_workbook_with_samples(
     data: &WorkbookData,
     evaluator_id: &str,
     evaluator_version: &str,
     limits: &XRayResourceLimits,
     sample_data: Option<crate::XRaySampleData>,
+) -> Result<XRayConfig> {
+    configuration_with_fills(
+        data,
+        evaluator_id,
+        evaluator_version,
+        limits,
+        sample_data,
+        &BTreeMap::new(),
+    )
+}
+
+/// Parse workbook values with the cell fills of the quantity sheet, keyed by zero-based row and column.
+/// Return a validated configuration. A blank violation color uses its fill, and red when it has no fill.
+fn configuration_with_fills(
+    data: &WorkbookData,
+    evaluator_id: &str,
+    evaluator_version: &str,
+    limits: &XRayResourceLimits,
+    sample_data: Option<crate::XRaySampleData>,
+    fills: &BTreeMap<(usize, usize), [u8; 3]>,
 ) -> Result<XRayConfig> {
     limits.validate()?;
     let variables = Table::new(
@@ -127,7 +155,7 @@ pub fn configuration_from_workbook_with_samples(
     )?;
     let quantities = Table::new(
         data,
-        "Quantities of Interest",
+        QUANTITIES_SHEET,
         &[
             "Variable Name",
             "Display Name",
@@ -167,7 +195,8 @@ pub fn configuration_from_workbook_with_samples(
         vars.push(variable);
     }
     let mut qs = Vec::new();
-    for row in &quantities.rows {
+    let color_column = quantities.columns[&normalize("Color of points where violated")];
+    for (row, sheet_row) in quantities.rows.iter().zip(&quantities.sheet_rows) {
         let mut quantity = QuantityOfInterest::new(
             quantities.text(row, "Variable Name")?,
             quantities.number(row, "Critical Lower Value", Some(f64::NEG_INFINITY))?,
@@ -180,6 +209,8 @@ pub fn configuration_from_workbook_with_samples(
         let color = quantities.text(row, "Color of points where violated")?;
         if !color.trim().is_empty() {
             quantity.violation_color = parse_color(&color)?;
+        } else if let Some(fill) = fills.get(&(*sheet_row, color_column)) {
+            quantity.violation_color = *fill;
         }
         if let Some(cell) = quantities.optional(row, "Active") {
             quantity.active = parse_bool(cell)?;
@@ -245,6 +276,7 @@ pub fn configuration_from_workbook_with_samples(
     }
     let mut seen = BTreeSet::new();
     let mut physical_columns: Option<Vec<String>> = None;
+    let mut optimization_text = None;
     for row in &options.rows {
         let description = options.text(row, "Description")?;
         let key = normalize(&description);
@@ -292,14 +324,7 @@ pub fn configuration_from_workbook_with_samples(
                 };
             }
             "retainrawmeasures" => config.retain_raw_measures = parse_bool(value)?,
-            "optimizationoptions" => {
-                config.optimization_options =
-                    Some(serde_json::from_str(&cell_text(value)?).map_err(|e| {
-                        invalid(format!(
-                            "native optimization options require a JSON object: {e}"
-                        ))
-                    })?)
-            }
+            "optimizationoptions" => optimization_text = Some(cell_text(value)?),
             _ => {
                 return Err(invalid(format!(
                     "workbook option '{description}' has no native X-Ray implementation; remove it or leave it blank"
@@ -342,8 +367,41 @@ pub fn configuration_from_workbook_with_samples(
         config.evaluator_version.clear();
         config.align_stored_columns()?;
     }
+    if let Some(text) = optimization_text {
+        config.optimization_options = None;
+        config.optimization_options = Some(partial_optimization_options(&config, &text)?);
+    }
     config.validate()?;
     Ok(config)
+}
+
+/// Overlay a JSON object of native option fields on the defaults of the configuration source.
+/// `config` must hold no options, so that `effective_optimization_options` returns these defaults.
+/// A stored source therefore keeps reduced passes and the 200-pass cap for an unset key.
+/// Setting one key does not change the pass policy of the other keys.
+fn partial_optimization_options(config: &XRayConfig, text: &str) -> Result<BoxSsoOptions> {
+    let failure =
+        |error: serde_json::Error| invalid(format!("native optimization options: {error}"));
+    let partial: serde_json::Value = serde_json::from_str(text).map_err(failure)?;
+    if !partial.is_object() {
+        return Err(invalid("native optimization options require a JSON object"));
+    }
+    let mut options =
+        serde_json::to_value(config.effective_optimization_options()).map_err(failure)?;
+    overlay_json(&mut options, partial);
+    serde_json::from_value(options).map_err(failure)
+}
+
+/// Replace the values of `base` with those of `overlay`. Nested objects merge key by key.
+fn overlay_json(base: &mut serde_json::Value, overlay: serde_json::Value) {
+    match (base, overlay) {
+        (serde_json::Value::Object(base), serde_json::Value::Object(overlay)) => {
+            for (key, value) in overlay {
+                overlay_json(base.entry(key).or_insert(serde_json::Value::Null), value);
+            }
+        }
+        (base, overlay) => *base = overlay,
+    }
 }
 
 /// Convert a valid configuration to shared five-sheet values plus a native configuration extension.
@@ -665,6 +723,8 @@ struct Table<'a> {
     sheet: &'a Sheet,
     columns: BTreeMap<String, usize>,
     rows: Vec<&'a Vec<CellValue>>,
+    /// The zero-based sheet row of each entry of `rows`.
+    sheet_rows: Vec<usize>,
 }
 impl<'a> Table<'a> {
     /// Require one named sheet, unique normalized headers, and the complete shared column schema.
@@ -695,16 +755,18 @@ impl<'a> Table<'a> {
                 "worksheet {name} is missing required columns"
             )));
         }
-        let rows = sheet
+        let (sheet_rows, rows) = sheet
             .rows
             .iter()
+            .enumerate()
             .skip(1)
-            .filter(|r| r.iter().any(|x| !blank(x)))
-            .collect();
+            .filter(|(_, r)| r.iter().any(|x| !blank(x)))
+            .unzip();
         Ok(Self {
             sheet,
             columns,
             rows,
+            sheet_rows,
         })
     }
     /// Return a required column cell; a missing tail cell remains empty.

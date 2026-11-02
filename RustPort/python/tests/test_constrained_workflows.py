@@ -70,7 +70,7 @@ class NativeConstrainedBehavior(unittest.TestCase):
         def solvers(budget: int) -> dict[str, Callable[[Residual], Mapping[str, object]]]:
             """Return every host path that accepts omitted tolerances, under one evaluation budget."""
             common: ConstrainedOptions = {"common": {"max_evaluations": budget}}
-            methods: tuple[ConstrainedMethod, ...] = ("penalty", "log-barrier", "inverse-barrier",
+            methods: tuple[ConstrainedMethod, ...] = ("penalty", "barrier",
                 "augmented-lagrangian", "slp", "sqp", "mma")
             paths: dict[str, Callable[[Residual], Mapping[str, object]]] = {
                 method: (lambda residual, method=method: optimize_constrained(method, scalar, residual, [0.5], box, options=common))
@@ -174,9 +174,42 @@ class NativeConstrainedBehavior(unittest.TestCase):
         self.assertEqual(empty["status"], "max_evaluations")
         self.assertFalse(empty["success"] or empty["final_checked"])
 
+    def test_raw_nonfinite_values_are_errors_unless_rejection_is_selected(self) -> None:
+        """A failed model evaluation stops the run by default, and `reject` keeps the accepted design.
+
+        This protects against bindings that always raise, or that silently treat infinity as a rejection.
+        """
+        def scalar(point: FloatArray) -> float:
+            """Return a quadratic with a failed evaluation below 0.6."""
+            return float((point[0] - 1.0) ** 2) if point[0] >= 0.6 else float("inf")
+
+        def residuals(point: FloatArray) -> ConstraintResiduals:
+            """Return an inactive physical residual."""
+            return ConstraintResiduals([point[0] - 2.0])
+
+        box = DesignBox([0.0], [2.0])
+        tolerances = {"inequality_tolerances": [1e-6]}
+        with self.assertRaisesRegex(RuntimeError, "must be finite"):
+            optimize_constrained("sqp", scalar, residuals, [0.5], box, **tolerances)
+        rejected = optimize_constrained("sqp", scalar, residuals, [0.5], box, nonfinite_policy="reject", **tolerances)
+        self.assertFalse(rejected["success"])
+        self.assertGreater(rejected["rejected_evaluations"], 0)
+        with self.assertRaisesRegex(ValueError, "nonfinite_policy"):
+            optimize_constrained("sqp", scalar, residuals, [0.5], box, nonfinite_policy="ignore", **tolerances)
+
+    def test_constraint_jacobian_step_is_separate_from_the_gradient_step(self) -> None:
+        """A Jacobian step option is accepted and reaches the same optimum.
+
+        This protects against bindings that reject `jacobian_step` and `hessian_step`.
+        """
+        result = optimize_constrained("sqp", lambda x: float((x[0] - 1.0) ** 2), lambda x: ConstraintResiduals([x[0] - 0.5]),
+            [0.2], DesignBox([0.0], [2.0]), inequality_tolerances=[1e-6],
+            options={"common": {"gradient_step": 1e-7, "jacobian_step": 1e-5}, "hessian_step": 1e-3})
+        self.assertAlmostEqual(result["point"][0], 0.5, places=4)
+
     def test_transformations_keep_physical_objectives_and_verified_endpoints(self) -> None:
         """Native penalty, barrier, and multiplier updates reach the known active-constraint optimum."""
-        methods: tuple[ConstrainedMethod, ...] = ("penalty", "log-barrier", "augmented-lagrangian")
+        methods: tuple[ConstrainedMethod, ...] = ("penalty", "barrier", "augmented-lagrangian")
         for method in methods:
             objective_calls = 0
             constraint_calls = 0

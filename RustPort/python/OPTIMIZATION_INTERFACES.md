@@ -232,7 +232,7 @@ Standalone options omit `kind`; gradient-method nested options retain their exis
 ## Nested local line-search options
 
 The native `gradient.rs::line_options` parser reads the optional `kind` discriminator.
-Omitting it selects golden-section search. Armijo selection requires `kind="armijo"`.
+Omitting it selects golden-section search. Armijo selection requires `kind="backtracking_search"`.
 Standalone functions reject this discriminator because their function name already selects the policy.
 These complete records replace the previous `LocalOptions.line_search` union.
 This is a typing correction for existing native behavior. It changes no numerical defaults or runtime parser.
@@ -242,7 +242,7 @@ class LocalGoldenSectionOptions(GoldenSectionOptions, total=False):
     kind: Literal['golden-section']
 
 class LocalBacktrackingOptions(BacktrackingOptions):
-    kind: Literal['armijo']
+    kind: Literal['backtracking_search']
 
 class LocalOptions(TypedDict, total=False):
     max_iterations: int
@@ -349,6 +349,7 @@ class ConstrainedCommonOptions(TypedDict, total=False):
     max_iterations: int
     max_evaluations: int | None
     gradient_step: float
+    jacobian_step: float
     stationarity_tolerance: float
     complementarity_tolerance: float
     inner_solver: Literal['differential-evolution', 'quasi-newton', 'limited-memory-bfgs', 'pattern-search'] | None
@@ -379,6 +380,7 @@ class AugmentedLagrangianOptions(TypedDict, total=False):
     required_progress: float
 
 class SequentialOptions(TypedDict, total=False):
+    hessian_step: float
     common: ConstrainedCommonOptions
     move_limit: float
     relative_move_limit: bool
@@ -467,7 +469,7 @@ class ConstrainedOptimizationResult(TypedDict):
     mma_subproblem_failure: MmaSubproblemResult | None
     budget_exhausted: bool
 
-def find_feasible_start(constraints: Callable[[FloatArray], ConstraintResiduals], initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: FeasibleStartOptions | None=None, callbacks: ConstrainedCallbacks | None=None) -> FeasibleStartResult:
+def find_feasible_start(constraints: Callable[[FloatArray], ConstraintResiduals], initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: FeasibleStartOptions | None=None, callbacks: ConstrainedCallbacks | None=None) -> FeasibleStartResult:
     ...
 ```
 
@@ -536,6 +538,7 @@ class BruteForceOptions(TypedDict, total=False):
     max_evaluations: int
     batch_size: int | None
     objective_threshold: float | None
+    initial_designs: ArrayLike | None
     sampling: Literal['uniform', 'latin-hypercube']
     invalid_objective: Literal['error', 'positive-infinity', 'reject']
     retain_populations: bool
@@ -583,7 +586,7 @@ class ParetoResult(TypedDict):
     pareto_designs: FloatArray
     pareto_objectives: FloatArray
     objective_count: int | None
-    status: PopulationStop
+    status: OptimizationStatus
     solver_status: PopulationStop
     success: bool
     feasible: bool | None
@@ -640,12 +643,10 @@ DomainPopulationOptions: TypeAlias = DifferentialEvolutionOptions | ParticleSwar
 class PopulationFeasibilityOptions(TypedDict, total=False):
     max_constraint_evaluations: int
     integer_projection: Literal['ties-to-even', 'ties-away-from-zero']
-    violation_measure: Literal['maximum-excess', 'euclidean-excess', 'sum-excess']
     infeasible_spread: Literal['continue-search', 'stop-with-evidence']
 
 class DirectSamplingOptions(TypedDict, total=False):
     outside_points: Literal['reject', 'sweep']
-    initial_designs: ArrayLike | None
 
 class ParetoViolationTies(TypedDict, total=False):
     kind: Literal['exact', 'relative']
@@ -663,8 +664,6 @@ class PhysicalCandidateEvidence(TypedDict):
     physically_feasible: bool
     raw_violation: float
     violation: float
-    violation_scale: float
-    scaled_violation: float
 
 class FeasiblePopulationCandidate(PhysicalCandidateEvidence):
     objective_value: float | None
@@ -708,14 +707,13 @@ class PopulationDomainEvidence(TypedDict):
     random_algorithm: str
     feasible: bool | None
     success: bool
-    status: FeasiblePopulationStop
+    status: OptimizationStatus
     counts: EvaluationCounts
     invalid_objectives: int
     n_iterations: int
     bounds: DesignBox
     integer_variables: list[int]
     constraint_tolerances: ConstraintToleranceEvidence | None
-    violation_measure: Literal['maximum-excess', 'euclidean-excess', 'sum-excess']
     integer_projection: Literal['ties-to-even', 'ties-away-from-zero']
     elapsed_seconds: float
     qualification_available: bool
@@ -762,10 +760,10 @@ class FeasibleParetoResult(PopulationDomainEvidence):
     final_population: list[FeasibleParetoCandidate] | None
     history: list[FeasibleParetoIteration]
 
-def optimize_population_domain(method: ScalarDomainMethod, objective: Callable[[FloatArray], float], bounds: DesignBox, *, initial: ArrayLike | None=None, initial_mean: ArrayLike | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | None=None, inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, integer_variables: list[int] | None=None, seed: int=0, options: DomainPopulationOptions | None=None, feasibility: PopulationFeasibilityOptions | None=None, sampling: PopulationSampler | None=None, convergence: Callable[[PopulationConvergenceState], bool] | PopulationConvergenceCallback[ConvergenceOptionT] | None=None, convergence_options: dict[str, ConvergenceOptionT] | None=None, velocity_sampling: PopulationVelocitySampler[VelocityOptionT] | None=None, velocity_sampling_options: dict[str, VelocityOptionT] | None=None, operators: GeneticOperators | None=None, direct: DirectSamplingOptions | None=None, progress: Callable[[FeasiblePopulationIteration], bool] | None=None) -> FeasiblePopulationResult:
+def optimize_population_domain(method: ScalarDomainMethod, objective: Callable[[FloatArray], float], bounds: DesignBox, *, initial: ArrayLike | None=None, initial_mean: ArrayLike | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, integer_variables: list[int] | None=None, seed: int=0, options: DomainPopulationOptions | None=None, feasibility: PopulationFeasibilityOptions | None=None, sampling: PopulationSampler | None=None, convergence: Callable[[PopulationConvergenceState], bool] | PopulationConvergenceCallback[ConvergenceOptionT] | None=None, convergence_options: dict[str, ConvergenceOptionT] | None=None, velocity_sampling: PopulationVelocitySampler[VelocityOptionT] | None=None, velocity_sampling_options: dict[str, VelocityOptionT] | None=None, operators: GeneticOperators | None=None, direct: DirectSamplingOptions | None=None, progress: Callable[[FeasiblePopulationIteration], bool] | None=None) -> FeasiblePopulationResult:
     ...
 
-def pareto_search_domain(objective: Callable[[FloatArray], ArrayLike], bounds: DesignBox, *, initial: ArrayLike | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | None=None, inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, integer_variables: list[int] | None=None, seed: int=0, options: ParetoSearchOptions | None=None, feasibility: PopulationFeasibilityOptions | None=None, violation_ties: ParetoViolationTies | None=None, sampling: PopulationSampler | None=None, progress: Callable[[FeasibleParetoIteration], bool] | None=None) -> FeasibleParetoResult:
+def pareto_search_domain(objective: Callable[[FloatArray], ArrayLike], bounds: DesignBox, *, initial: ArrayLike | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, integer_variables: list[int] | None=None, seed: int=0, options: ParetoSearchOptions | None=None, feasibility: PopulationFeasibilityOptions | None=None, violation_ties: ParetoViolationTies | None=None, sampling: PopulationSampler | None=None, progress: Callable[[FeasibleParetoIteration], bool] | None=None) -> FeasibleParetoResult:
     ...
 ```
 
@@ -797,7 +795,12 @@ Pareto uses archive stall and exposes custom initialization sampling only.
 CMA requires `initial_mean` and rejects initial population rows.
 Other methods reject `initial_mean`. Only genetic methods accept `operators`.
 Only direct sampling accepts `direct` controls.
-Direct `initial` rows represent the explicit sample set. Otherwise native sampling fills after `direct.initial_designs`.
+Direct `initial` rows represent the explicit sample set. Otherwise `options.initial_designs` run first, and native sampling fills the rest of the same budget.
+The `invalid_objective` default is `error` in every method, also in the genetic algorithm.
+`nonfinite_policy` applies to constraint residuals. Its default `error` stops at a raw nonfinite residual, and `reject` selects explicit rejection.
+Each constrained method selects a feasible design first. A feasible design beats an infeasible one, feasible pairs compare the objective, and infeasible pairs compare the largest tolerance-adjusted excess, then the objective.
+Objective agreement cannot stop a population with infeasible members. Tradeoff: a run can use more evaluations than a scalar search.
+`status` has the names of the Python package, such as `converged` and `evaluations_completed`. `solver_status` keeps the test that stopped the run, such as `population_spread` or `samples_exhausted`.
 Sweep permits continuous explicit rows outside the original box and retains `domain_feasible=False` evidence.
 Explicit domain sweeps preserve raw supplied rows, including noninteger rows.
 Off-domain rows cannot establish feasible threshold success. Ordinary population candidates retain integer projection.
@@ -1205,7 +1208,7 @@ def optimize_least_squares(method: Literal['gauss-newton', 'levenberg-marquardt'
 def trust_region(objective: Callable[[FloatArray], float], initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, options: TrustRegionOptions | None=None, gradient: ScalarDerivativeProvider | None=None, hessian: ScalarDerivativeProvider | None=None, progress: Callable[[TrustRegionIteration], bool] | None=None) -> TrustRegionResult:
     ...
 
-def nelder_mead(objective: Callable[[FloatArray], float], initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, constraints: Callable[[FloatArray], ConstraintResiduals] | None=None, inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: NelderMeadOptions | None=None, progress: Callable[[NelderMeadIteration], bool] | None=None) -> NelderMeadResult:
+def nelder_mead(objective: Callable[[FloatArray], float], initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, constraints: Callable[[FloatArray], ConstraintResiduals] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: NelderMeadOptions | None=None, progress: Callable[[NelderMeadIteration], bool] | None=None) -> NelderMeadResult:
     ...
 ```
 
@@ -1343,7 +1346,7 @@ class MmaSubproblem:
     def equality_gradients(self) -> FloatArray:
         ...
 
-def optimize_constrained(method: ConstrainedMethod, objective: Callable[[FloatArray], float], constraints: Callable[[FloatArray], ConstraintResiduals], initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: ConstrainedOptions | AugmentedLagrangianOptions | SequentialOptions | MovingAsymptotesOptions | None=None, progress: Callable[[ConstrainedIteration], bool] | None=None, callbacks: ConstrainedCallbacks | None=None) -> ConstrainedOptimizationResult:
+def optimize_constrained(method: ConstrainedMethod, objective: Callable[[FloatArray], float], constraints: Callable[[FloatArray], ConstraintResiduals], initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: ConstrainedOptions | AugmentedLagrangianOptions | SequentialOptions | MovingAsymptotesOptions | None=None, progress: Callable[[ConstrainedIteration], bool] | None=None, callbacks: ConstrainedCallbacks | None=None) -> ConstrainedOptimizationResult:
     ...
 
 def mma_subproblem(problem: MmaSubproblem, *, options: MmaSubproblemOptions | None=None, solver: MmaSubproblemSolver | None=None) -> MmaSubproblemResult:
@@ -1460,7 +1463,7 @@ class ConstrainedPatternSearchResult(TypedDict):
     elapsed_seconds: float
     history: list[ConstrainedPatternSearchIteration]
 
-def pattern_search_with_constraints(objective: Callable[[FloatArray], float], initial_point: ArrayLike, bounds: DesignBox, constraints: Callable[[FloatArray], ConstraintResiduals], *, inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: ConstrainedPatternSearchOptions | None=None, progress: Callable[[ConstrainedPatternSearchIteration], bool] | None=None) -> ConstrainedPatternSearchResult:
+def pattern_search_with_constraints(objective: Callable[[FloatArray], float], initial_point: ArrayLike, bounds: DesignBox, constraints: Callable[[FloatArray], ConstraintResiduals], *, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: ConstrainedPatternSearchOptions | None=None, progress: Callable[[ConstrainedPatternSearchIteration], bool] | None=None) -> ConstrainedPatternSearchResult:
     ...
 ```
 

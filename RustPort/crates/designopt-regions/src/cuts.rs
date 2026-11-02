@@ -869,14 +869,18 @@ impl CandidateRegion for CornerRemovalRegion {
     fn classify(&self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
         self.classify_with_options(samples, true)
     }
-    /// Return the exact measure from the anchor-coordinate cells, or None when the cells exceed `maximum_cells`.
-    /// None selects the Monte Carlo estimate, which is the only measure that Python uses for cut regions.
-    /// The exact value has the same expectation and no sampling error.
+    /// Return the exact measure from the anchor-coordinate cells.
+    /// Return None when the cells exceed `maximum_cells`, or when the cell arithmetic is not representable: a width product or the total underflows or overflows.
+    /// None selects the Monte Carlo estimate. The exact value has the same expectation as that estimate and no sampling error.
     fn exact_measure(&self, policy: &GeometryWorkPolicy) -> RegionResult<Option<f64>> {
         if !self.measure_is_defined() {
             return Ok(None);
         }
-        let volume = checked_volume(&self.envelope)?;
+        let volume = match checked_volume(&self.envelope) {
+            Ok(value) => value,
+            Err(RegionError::GeometryUnavailable { .. }) => return Ok(None),
+            Err(error) => return Err(error),
+        };
         if volume == 0.0 || self.cuts.is_empty() {
             return Ok(Some(volume));
         }
@@ -919,10 +923,7 @@ impl CandidateRegion for CornerRemovalRegion {
                 cell_volume *= high - low;
             }
             if !cell_volume.is_finite() || cell_volume == 0.0 {
-                return Err(unavailable(
-                    GeometryStatus::ArithmeticUnavailable,
-                    "corner cell measure is unrepresentable",
-                ));
+                return Ok(None);
             }
             // Every cell is open for this measure calculation. Its boundary has zero measure.
             // Interval endpoints identify the strict side without requiring a representable midpoint.
@@ -942,13 +943,7 @@ impl CandidateRegion for CornerRemovalRegion {
                 total = next;
             }
         }
-        if !total.is_finite() {
-            return Err(unavailable(
-                GeometryStatus::ArithmeticUnavailable,
-                "corner measure overflowed",
-            ));
-        }
-        Ok(Some(total))
+        Ok(total.is_finite().then_some(total))
     }
     fn expanded(&self, rate: f64, _policy: &GeometryWorkPolicy) -> RegionResult<Self> {
         validate_rate(rate)?;
