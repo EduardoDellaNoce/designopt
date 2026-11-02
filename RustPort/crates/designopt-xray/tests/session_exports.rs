@@ -133,7 +133,7 @@ fn native_gui_renders_all_visible_cached_samples_without_a_window() {
     assert!(output.primitives > 0);
     assert!(!app.is_busy());
     assert!(app.last_error().is_none());
-    assert_eq!(output.displayed_columns, 2);
+    assert_eq!(output.displayed_columns, 3);
     let mut config = app.session.domain.config().clone();
     config.variables.truncate(2);
     config.desired_pairs = vec![[0, 1]];
@@ -195,5 +195,5 @@ fn monitor_and_grid_plans_preserve_requested_display_semantics() {
     assert!(placement.physical_position[0] > 1920.0);
     assert!(plan_monitor_placement(&monitors, 0).is_err());
     assert_eq!(projection_column_count(1000.0, 3, 6).unwrap(), 3);
-    assert_eq!(projection_column_count(600.0, 3, 6).unwrap(), 1);
+    assert_eq!(projection_column_count(600.0, 3, 6).unwrap(), 2);
 }

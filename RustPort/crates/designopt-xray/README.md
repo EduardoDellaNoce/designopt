@@ -197,7 +197,8 @@ Primary deficit matrices preserve raw normalized margins; duplicate raw-deficit 
 The default marker selects the largest violated active performance deficit.
 Ties select the first declared quantity.
 `MarkerCriterion::Random` selects a violated quantity using the run's native random generator.
-GUI and SVG categories use gray for physical infeasibility and amber for model rejection.
+GUI and SVG categories use green for valid designs, gray for physical infeasibility, and amber for model rejection.
+In the GUI, valid designs are dots, physically infeasible rows are rings, and violated or rejected rows are crosses.
 The categories are independent layers, drawn in the order infeasible, violated, rejected, valid, as in Python.
 A physically infeasible row that also violates a requirement shows both marks.
 A row with a physical response of positive infinity is both infeasible and rejected.
@@ -231,7 +232,7 @@ The engine also checks cancellation and elapsed time immediately after each samp
 For native background work, register custom policies in `EvaluatorRegistry::samplers`.
 `ProjectionSamplerRegistry::register` creates independent policy instances from copied numerical options.
 `register_with_inputs` also supplies frozen declared collaborator inputs to its factory.
-The GUI editor selects these registered policies and edits their JSON options.
+The GUI Settings tab selects these registered policies and edits their JSON options.
 The command-line demo accepts `--sampler ID` and `--sampler-options JSON` for its compiled policies.
 
 ## Configuration and session freshness
@@ -338,25 +339,62 @@ No partial, cancelled, or over-deadline candidate is committed.
 
 ## Native controls
 
-Use solution-bound sliders or drag a displayed rectangle face to change the selected box.
-These actions redraw geometry without evaluating the model.
-Use **Update** to replace historical projection evidence.
-Click a current sample to inspect its cached full design and quantities.
-Use **Edit** for outer bounds, exact solution bounds, parameters, quantity limits, activation, and colors.
-The editor also changes pairs, sampler policy/options, sample counts, batch size, SSO diagnostics, and the cooperative deadline.
-**Apply changes** validates the complete configuration before installing it.
-Numerical changes start an update. Display-only changes redraw retained evidence without evaluating the model.
-Use **Optimize** to run native box SSO, or the trim of stored rows for a stored source, then **Update** for current projections of its new box.
-Use **Discard optimization** before combining exports after unrelated later edits.
+The left side holds the tabs. The right side shows the projections. The lower row shows the outcome of the last operation and the commands.
 
-Keyboard shortcuts are `U` for update, `O` for optimization, `E` for editor, and `S` for export.
+| Tab | Content |
+| --- | --- |
+| Design Variable | One panel per variable: four fields and a range slider. From left to right, the fields are space lower, box lower, box upper, and space upper. Red text marks the design-space bounds. |
+| System Parameters | One row per constant parameter. |
+| Quantities of Interest | One panel per performance quantity: active status, limits, and violation color. Physical feasibility quantities follow without an active status. |
+| Values from Plot | The full design and the quantities of the selected sample, its response, and its physical feasibility. |
+| PostProcessing | The save path, **Save Figure and Data**, **Discard Optimization Result**, configuration files, and optimization diagnostics. |
+| Settings | The native run options: model, sampler, batch size, projection pairs, monitor, plots per row, optimization work, and the deadline. **Apply** validates them together. |
+
+The lower row holds these controls:
+
+- The status field shows the outcome of the last operation. The application opens no outcome dialogs.
+  Errors start with `Error:` and use red text. Warnings start with `Warning:` and use dark orange text.
+- **Update Plot** evaluates the current inputs.
+- **Optimize** runs native box SSO, or the trim of stored rows for a stored source, and then updates the projections of its new box.
+- **Cancel** requests that a running job stops.
+- A notice states whether the inputs changed since the last plot update.
+- **Points per Figure** sets the samples of each projection. A stored source shows `Data points: N` instead.
+
+The projections use a grid of square tiles with a separate legend tile, so the legend covers no sample.
+The grid scrolls when its tiles do not fit the panel, and it draws every sample without subsampling.
+`maximum_number_of_plots_per_row` sets the maximum column count. Narrow windows reduce the column count.
+The legend lists only the classes that some projection shows.
+
+Each projection holds two kinds of box lines:
+
+- The black dashed lines and the solid black box show the box of the shown samples.
+- The blue dashed lines show the current box. You can drag them.
+
+The two kinds separate when you move a bound. This shows that the samples do not describe the current box.
+
+Editing rules:
+
+- A field applies its value on Enter, on Tab, or when you click elsewhere. Escape discards the text.
+- Fields show the shortest decimal text that converts back to exactly the same number, so a field never rounds a value.
+- A box bound outside its allowed interval moves to the nearest end of that interval. The status reports `Input adjusted` as a warning.
+- A design-space bound that excludes part of the box also moves the box bound.
+- Rejected text returns to the accepted value. The status reports `Invalid Input` as an error.
+- Each slider track spans the design space of its variable, so moving one handle does not move the other handle.
+- Field edits, moved sliders, dragged lines, and requirement toggles do not evaluate the model. They leave the retained samples historical until **Update Plot**.
+- A violation color changes the display only, so current samples stay current.
+
+Open **Values from Plot**, then click a projection to inspect the nearest sample.
+On the other tabs, a press on a projection can only start a line drag, so one press has one meaning.
+Selection requires samples that describe the current inputs. After an input edit, a click shows a warning in the status field until **Update Plot** replaces the samples.
+The pointer shape shows when a press would grab a line.
+
+Keyboard shortcuts are `U` for update, `O` for optimization, and `S` for export.
 `Escape` requests cancellation.
-Variables and projection panels use pagination.
-The GUI draws complete visible sample sets and does not silently subsample them.
-Its default pagination shows four panels per page. There is no separate per-panel sample cap.
-`XRayApp::render_limits` controls the panel pagination.
-`maximum_number_of_plots_per_row` controls the maximum grid column count.
-Narrow windows reduce the column count without dropping samples.
+A text field that has the focus receives letter keys first, so typing never starts a command.
+
+Hovering and dragging stay fast with many samples, because the window converts the sample markers to triangles once.
+It repeats this only when the evidence, the plot size, or a color changes.
+
 `monitor` is a one-based native monitor ordinal.
 The interactive launcher orders monitors by primary status, desktop position, and native identifier.
 It uses the final available monitor when the requested ordinal exceeds the monitor count.

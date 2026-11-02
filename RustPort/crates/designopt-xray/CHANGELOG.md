@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Native window
+
+- The window has a new layout: tabs on the left, square projections with one legend tile on the right, and the status row below. A light color scheme replaces the dark one.
+- One range slider per variable replaces the separate lower and upper sliders. Its track spans the design space. The earlier sliders took their range from the other bound, so moving one handle moved the other handle on the screen.
+- Fields on the tabs replace the configuration editor window, and they apply each value when you leave the field. The Settings tab holds the other options. Applying it no longer starts an update.
+- Scrolling replaces projection and variable pagination. `GuiRenderLimits` and `XRayApp::render_limits` are removed.
+- A click selects a sample only on the Values from Plot tab. On the other tabs, a press can only start a line drag.
+- Black lines show the box of the shown samples, and blue lines show the current box.
+- Optimize now also updates the projections of its new box.
+- Save writes to a new timestamped folder below the save path, which defaults to `RESULTS/XRay`.
+- The sample markers are converted to triangles once, so a frame takes about 3 ms with 10 projections of 1000 samples while hovering or dragging.
+- The valid category uses a darker green in the GUI and the SVG export, because the light background needs more contrast.
+- Add `SelectedSample::response_states`.
+
 ### Agreement across Python and Rust
 
 - The default violation color is red. `read_xray_workbook` reads a blank color cell from its fill, including `rgb`, `indexed`, and tinted `theme` colors.

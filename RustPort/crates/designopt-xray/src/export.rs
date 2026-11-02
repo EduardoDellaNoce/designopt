@@ -43,7 +43,7 @@ pub(crate) const INFEASIBLE_COLOR: [u8; 3] = [125, 135, 150];
 /// Color of a row with a rejected model or stored response.
 pub(crate) const REJECTED_COLOR: [u8; 3] = [245, 175, 55];
 /// Color of a valid row: good performance, physically feasible, and not rejected.
-pub(crate) const VALID_COLOR: [u8; 3] = [65, 205, 155];
+pub(crate) const VALID_COLOR: [u8; 3] = [34, 136, 51];
 
 /// One independent drawing layer of a projection row.
 /// The categories are separate diagnostics. A row can belong to several, for example infeasible and violated.

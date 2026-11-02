@@ -249,6 +249,16 @@ impl SelectedSample {
     /// requirements, and otherwise `feasible` when every physical deficit is nonpositive.
     /// `stored` selects the word `Stored` instead of `Model` for the response, as Python does.
     pub fn response_summary(&self, stored: bool) -> String {
+        let (response, physical) = self.response_states();
+        format!(
+            "{} response: {response}; Physical feasibility: {physical}",
+            if stored { "Stored" } else { "Model" },
+        )
+    }
+
+    /// Return the response state and the physical feasibility state of the selected row.
+    /// `response_summary` documents their meanings.
+    pub fn response_states(&self) -> (&'static str, &'static str) {
         let rejected = self
             .performance_deficit
             .iter()
@@ -263,11 +273,7 @@ impl SelectedSample {
         } else {
             "infeasible"
         };
-        format!(
-            "{} response: {}; Physical feasibility: {physical}",
-            if stored { "Stored" } else { "Model" },
-            if rejected { "rejected" } else { "available" }
-        )
+        (if rejected { "rejected" } else { "available" }, physical)
     }
 }
 
