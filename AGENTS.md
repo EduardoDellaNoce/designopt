@@ -34,7 +34,6 @@ Always write in plain technical English, leaning toward Simplified Technical Eng
   Then explain the theory. Describe why the behavior occurs, including the relevant principles, mechanisms, assumptions, and limitations.
   Connect the theory directly to the behavior it explains.
 - State what each addition buys in correctness or capability.
-Make every report and question self-contained, with enough context for the user to understand it by itself. Identify the relevant file(s) and location(s), including relevant lines when available. Use file links and line numbers or section names.
 
 # Documentation
 
@@ -49,13 +48,6 @@ Make every report and question self-contained, with enough context for the user 
   Follow language-specific guidance on how to do so. 
 - Update CHANGELOG for behavior changes and new features or options.
 
-# Reports
-
-When you consider writing a report (when making a plan, or after an audit, or after long-running work, among others), write that as html inside a subfolder in the `.agent-docs` folder. Make it dark mode friendly and easy to navigate and parse.
-Make sure no folder with the same name is present. The naming scheme for the folder is `YYYY-MM-DD-<three-digit-index>_descriptive-name`, where `<three-digit-index>` is dependent on how many other folders were created in the same day (the first one should be 001, the second 002, and so on). 
-If the report references data or files present in `.artifacts`, copy those to the report folder. Reference those copies instead. If you use links to files, use relative links so that they work even if the folder is moved.
-Unless the user explicitly says otherwise, do not read files in `.agent-docs` you (or a subagent) did not write yourself.
-
 # Tests
 
 Keep tests to a minimum. Their goal is to increase confidence in changing code safely, not to create additional work.
@@ -69,6 +61,13 @@ Keep tests to a minimum. Their goal is to increase confidence in changing code s
 - Use small fixtures whenever possible. Create simple-to-understand tests that cover each one desired behavior.
 - If a product or dependency is missing, fail with a message that names it, or inject the dependency.
 - Do not show figures from automated tasks. Remove these figures after use.
+
+# Reports
+
+When you consider writing a report (when making a plan, or after an audit, or after long-running work, among others), write that as html inside a subfolder in the `.agent-docs` folder. Make it dark mode friendly, easy to navigate and parse, and comprehensive.
+Make sure no folder with the same name is present. The naming scheme for the folder is `YYYY-MM-DD-<three-digit-index>_descriptive-name`, where `<three-digit-index>` is dependent on how many other folders were created in the same day (the first one should be 001, the second 002, and so on). 
+If the report references data or files present in `.artifacts`, copy those to the report folder. Reference those copies instead. If you use links to files, use relative links so that they work even if the folder is moved.
+Unless the user explicitly says otherwise, do not read files in `.agent-docs` you (or a subagent) did not write yourself.
 
 # Quality Assurance
 
@@ -85,6 +84,17 @@ Keep tests to a minimum. Their goal is to increase confidence in changing code s
   Do not require unrelated manual inventory updates for changes.
   Do not add or restore coverage thresholds, exhaustive Python/Rust parity inventories,
   tracked verification totals, or asset-hash ratchets.
+  
+# Communicating with the user
+
+- Make every report and question self-contained, with enough context for the user to understand it by itself. 
+  Identify the relevant file(s) and location(s), including relevant lines when available. Use file links and line numbers or section names.
+  Tie every reported number to its source file, when available.
+- Check each claim when writing a report or asking a question.
+- Include representative pictures for visual decisions.
+  For comparisons, include pictures of the before and after.
+  For issues, include pictures with the current problem highlighted.
+- For necessary questions, ask one at a time, always go one per message. Describe the problem and suggested options (and recommendation) comprehensively. Use summary lists for reading only.
 
 # General Best Practices
 
@@ -96,6 +106,10 @@ Keep tests to a minimum. Their goal is to increase confidence in changing code s
 - A performance improvement can change solution quality. State that tradeoff explicitly.
   Do not silently replace a more thorough default with a cheaper search policy.
 - Indent each level with four spaces in every function, including local and test functions. Do not use tabs.
+- Treat result signals as behavior. A change that can alter a status or flag should ensure it remains the same, unless explicitly told otherwise.
+- When a numeric test decides a category (rank, membership, convergence), report `+inf` as unavailable. Where relevant, state the supported magnitudes of functions.
+- When there is a reasonable tradeoff between accuracy and speed, consider creating an option to allow the faster-but-less-accurate version to be used (with default off). 
+- If `help` must excuse a name, an unused input, or a constant field, report it as a code defect. Do not only document it.
 
 # Terminology
 
