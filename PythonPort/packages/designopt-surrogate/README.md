@@ -432,7 +432,7 @@ Two budgets and one fixed rule stop a learning run:
 | --- | --- | --- |
 | `iterations` | requested rounds | `iterations-completed` |
 | `max_evaluations` | new expensive evaluations, including initialization | `evaluation-budget` |
-| first round without a novel design (Bayesian, SVM, and `train_active` only) | rounds | `no-novel-designs` |
+| first round without a novel design (Bayesian, SVM, and `train_active`; top-down only with `stop_without_progress=True`) | rounds | `no-novel-designs` |
 
 `stop_reason` is a `LearningStopReason`, a string enumeration whose values are the strings in this table.
 `no-novel-designs` also reports a `train_top_down` initialization without a design.
@@ -441,8 +441,11 @@ Rounds without a novel design:
 
 - The Bayesian, SVM, and basic trainers stop at their first round without a novel design, also in the last round.
   Their next round would draw the same kind of proposal from the same model, so it is unlikely to find a novel design.
-- Top-down training continues after such a round. It keeps the record and logs a warning.
+- By default, top-down training continues after such a round. It keeps the record and logs a warning.
   Its cadences alternate the samplers and each round draws new starts or pools, so a later round can still find a novel design.
+- `train_top_down(..., stop_without_progress=True)` and `train_top_down_mapping(..., stop_without_progress=True)` stop after such a round instead, with `no-novel-designs`.
+  This saves the acquisition work of the later rounds. It can also miss designs that a later round would find, so the default is `False`.
+  A round without a scheduled request never triggers the stop. Rust `LearningWorkflowOptions.stop_without_progress` has the same meaning.
 - Top-down training also skips, with a warning, a round for which its cadences schedule no candidate request.
   Such a round makes no record.
   A run without any finite limit and with the default cadences therefore evaluates only its initial designs.

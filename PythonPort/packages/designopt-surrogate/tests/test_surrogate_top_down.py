@@ -462,6 +462,82 @@ def test_top_down_skips_rounds_without_a_scheduled_request() -> None:
     assert result.final_checkpoint.iteration == 6
 
 
+@pytest.mark.parametrize("stop_without_progress", [False, True])
+def test_top_down_stops_after_an_empty_requested_round_only_on_request(
+    stop_without_progress: bool,
+) -> None:
+    """An empty requested round ends the run only with ``stop_without_progress=True``.
+
+    Parameters
+    ----------
+    stop_without_progress : bool
+        Stop option of the run under test.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Exploration runs every second round, so rounds 1, 3, and 5 request nothing. Round 2
+    evaluates two novel designs, round 4 proposes the same two designs again, and round 6
+    proposes two novel designs. The default reaches round 6. The option stops after the
+    record of round 4 with ``no-novel-designs``. The unscheduled rounds never stop the run,
+    and the final checkpoint stays at the last update, round 2.
+
+    Regression: Prevent the option from ignoring an empty requested round, from stopping at
+    an unscheduled round, or from changing the default continuation.
+    """
+    proposals = {2: [0.1, 0.2], 4: [0.1, 0.2], 6: [0.8, 0.9]}
+
+    def explore(request: CandidateRequest) -> CandidateSelection:
+        """Return the next scripted design of the requested round.
+
+        Parameters
+        ----------
+        request : CandidateRequest
+            Candidate request; only its round number selects the design.
+
+        Returns
+        -------
+        CandidateSelection
+            One scripted design of that round.
+        """
+        return CandidateSelection(np.array([[proposals[request.iteration].pop(0)]]))
+
+    result = train_top_down(
+        CoordinateSurrogate,
+        response,
+        np.array([[0.5]]),
+        UNIT_BOX,
+        upper_limits=0.5,
+        iterations=6,
+        individual_limit_cadence=None,
+        pure_exploration_cadence=2,
+        exploration_strategy=explore,
+        stop_without_progress=stop_without_progress,
+        logging_level=None,
+    )
+    if stop_without_progress:
+        assert [record.iteration for record in result.iterations] == [2, 4]
+        assert result.stop_reason == "no-novel-designs"
+        assert result.evaluated_rows == 3
+        assert result.completed_rounds == 1
+    else:
+        assert [record.iteration for record in result.iterations] == [2, 4, 6]
+        assert result.stop_reason == "iterations-completed"
+        assert result.evaluated_rows == 5
+        assert result.completed_rounds == 2
+    assert result.iterations[1].selected_designs.shape == (0, 1)
+    assert result.final_checkpoint is not None
+    assert result.final_checkpoint.iteration == (2 if stop_without_progress else 6)
+    assert result.effective_options is not None
+    route_options = result.effective_options.route_options
+    assert route_options is not None
+    assert route_options["stop_without_progress"] is stop_without_progress
+
+
 def test_top_down_trains_on_finite_rows_and_records_a_rejected_design() -> None:
     """A mapping that returns +Inf for one new design trains on the other rows.
 

@@ -5,6 +5,9 @@
 First-release summary. No version of `designopt-core` has been released yet.
 This distribution is the shared foundation of the DesignOpt family. Import it through `designopt.core`.
 
+- `ConvexPolytope`, `convex_hull`, `compute_convex_hull`, and `find_convex_hull_facet_normal_inside` report a hull measure above the float64 range as `+inf`, as `box_measure` does. Before, the polytope raised `ValueError` although its facets were valid; for example, the six-dimensional simplex with edges `1e60` has representable facets and the volume `1e360 / 720`. A negative or NaN measure still raises.
+- `box_volumes` returns the plain sequential products when every partial product of every nonzero row is a finite normal number. These equal the binary split results bit for bit; other batches keep the binary split path. No value changes.
+
 - Requirements and deficits: `measure_to_deficit` converts raw measures into normalized, weighted deficits.
   A nonpositive deficit satisfies a requirement. `deficit_to_label_score` returns labels and ranking scores.
   `score_good` names `geometric-mean` or `worst-case`, and `score_bad` names `euclidean-norm` or `worst-case`, compared exactly.

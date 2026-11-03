@@ -88,6 +88,13 @@ class ComponentTrimResult(ImmutableArrayRecord):
     timings : TrimmingTimings | None
         Seconds of the propose, rank, and apply steps over all passes. The value is ``None``
         when the producer did not measure them, for example a custom trimmer.
+    shortcut_trials : int
+        Ranked trials whose membership came from a region shortcut,
+        ``shortcut_trial_membership``, without the full trial update. A repeated trial that
+        reuses such a membership counts again. The count is zero when no region offers a
+        shortcut, as with the default ``fast_trial_membership=False`` of
+        :class:`~designopt.sso.regions.ConvexHullRegion`. A complete search with a positive
+        count relied on the shortcuts: a fit that they skipped records no failure.
     """
 
     regions: tuple[CandidateRegion, ...]
@@ -105,6 +112,7 @@ class ComponentTrimResult(ImmutableArrayRecord):
     trimming_geometry_evidence: tuple[GeometryEvidence, ...] = ()
     viable_volume: float | None = None
     timings: TrimmingTimings | None = None
+    shortcut_trials: int = 0
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -933,12 +941,16 @@ class _TrialRegion:
 
 @dataclass(slots=True)
 class _TrimWork:
-    """Keep candidate-work counters and step times independently from optional cut history."""
+    """Keep candidate-work counters and step times independently from optional cut history.
+
+    ``shortcut_trials`` counts the ranked trials whose membership came from a region shortcut.
+    """
 
     retain_diagnostics: bool
     proposed: int = 0
     completed: int = 0
     diagnostics_generated: int = 0
+    shortcut_trials: int = 0
     trimming_unavailable: list[GeometryEvidence] = field(default_factory=list)
     propose_seconds: float = 0.0
     rank_seconds: float = 0.0
@@ -1029,17 +1041,103 @@ _INEXACT_MASK_MESSAGE = "applied cuts must remove exactly the rows of their prop
 
 @dataclass(slots=True)
 class _ProposalCache:
-    """Reuse exact-mask proposals only for the same region and identical numerical inputs.
+    """Reuse proposals and trial memberships only for the same region and identical inputs.
 
     ``entries`` maps region identity, component, target, membership, and protected rows to
-    removal masks and payloads. ``regions`` retains the objects so their identities cannot
-    be recycled during the search. Nonexact proposals are never stored.
+    the removal masks and payloads of exact-mask proposals. Nonexact proposals are never
+    stored. ``memberships`` maps region identity, component, and trial labels to the result
+    of :func:`_trial_membership`: the membership, ``None`` included, and whether a shortcut
+    gave it. ``regions`` retains the objects so their identities cannot be recycled during
+    the search.
     """
 
     entries: dict[tuple[int, int, int, bytes, bytes], tuple[BoolArray, tuple[object, ...]]] = field(
         default_factory=dict
     )
+    memberships: dict[tuple[int, int, bytes], tuple[BoolArray | None, bool]] = field(
+        default_factory=dict
+    )
     regions: dict[int, CandidateRegion] = field(default_factory=dict)
+
+
+def _trial_membership(
+    region: CandidateRegion,
+    component: int,
+    local: FloatArray,
+    labels: BoolArray,
+    cache: _ProposalCache | None,
+) -> tuple[BoolArray | None, bool]:
+    """Return the trial membership that a region states, reusing an identical earlier trial.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Component region. Its optional method ``trial_membership(samples, is_inside)`` gives
+        the exact membership of the trial ``apply_trimming(samples, is_inside, ...)``, or
+        ``None``. Its optional method ``shortcut_trial_membership(samples, is_inside)`` gives
+        a membership from a shortcut that skips part of that trial, or ``None``.
+    component : int
+        Zero-based component index of ``region``.
+    local : FloatArray, shape (n_samples, n_local)
+        Component-coordinate rows of the search. They are fixed for one search.
+    labels : BoolArray, shape (n_samples,)
+        Trial labels: the current members without the rows of one proposal.
+    cache : _ProposalCache or None
+        Search cache, or ``None`` to call the region every time.
+
+    Returns
+    -------
+    tuple[BoolArray or None, bool]
+        The membership, one Boolean per row, and True when a shortcut gave it. The membership
+        is ``None`` when the region has neither method or both return ``None``. The caller then
+        builds the trial region. The array is a read-only copy that this function owns, so a
+        region buffer cannot change it later.
+
+    Raises
+    ------
+    ValueError
+        If a method returns a mask that is not Boolean or has another length.
+
+    Notes
+    -----
+    The function asks the shortcut first and the exact method only when the shortcut gives no
+    membership. The shortcut flag lets the search count the trials that did not run the full
+    update (``ComponentTrimResult.shortcut_trials``), so a complete search states whether it
+    relied on them.
+
+    The methods receive the rows and their labels only, not the cuts. Their results are
+    therefore functions of the region object and the labels, because the rows are fixed for
+    one search. Anchored passes resume from the states of earlier passes, so they rank the
+    same proposals on the same regions again. This cache, a memoization, returns the stored
+    result of such a repeated trial. The ranking then reads the same membership without new
+    geometry work.
+    """
+    shortcut_membership = getattr(region, "shortcut_trial_membership", None)
+    trial_membership = getattr(region, "trial_membership", None)
+    if shortcut_membership is None and trial_membership is None:
+        return None, False
+    key = (id(region), component, labels.tobytes())
+    if cache is not None and key in cache.memberships:
+        return cache.memberships[key]
+    name = "shortcut_trial_membership"
+    raw_membership = None if shortcut_membership is None else shortcut_membership(local, labels)
+    if raw_membership is None and trial_membership is not None:
+        name = "trial_membership"
+        raw_membership = trial_membership(local, labels)
+    membership = None
+    if raw_membership is not None:
+        raw_membership = np.asarray(raw_membership)
+        if raw_membership.dtype.kind != "b":
+            raise ValueError(f"{name} must return a Boolean mask with one entry per sample")
+        # A region can return a view of its own reusable buffer. A private read-only copy keeps
+        # the stored result of this trial when the region writes the next result into it.
+        membership = _binary_labels(raw_membership, local.shape[0], name).copy()
+        membership.flags.writeable = False
+    result = membership, membership is not None and name == "shortcut_trial_membership"
+    if cache is not None:
+        cache.memberships[key] = result
+        cache.regions[id(region)] = region
+    return result
 
 
 def _product_measures(
@@ -1065,6 +1163,8 @@ def _product_measures(
 
     Raises
     ------
+    GeometryUnavailableError
+        A fitted hull has no measure (see :func:`_numeric_region_measure`).
     ValueError
         If a region measure is not a finite nonnegative real scalar.
     """
@@ -1201,12 +1301,17 @@ def _measure_on_demand(
 
 
 def _proposal_ranking(
-    strategy: CutCostStrategy | ComponentChoiceStrategy, diagnostic: CutDiagnostics, name: str
+    strategy: CutCostStrategy | ComponentChoiceStrategy,
+    diagnostic: CutDiagnostics,
+    name: str,
+    work: _TrimWork,
 ) -> tuple[float, ...] | None:
-    """Rank a proposal, or return None if a measure it reads has unavailable trial geometry.
+    """Rank a proposal, or return None if a measure it reads is unavailable.
 
-    The trial application records the unavailable reason in the shared work (see
-    ``_apply_region_trimming``), so the proposal leaves the search as an unavailable trial does.
+    The proposal then leaves the search as an unavailable trial does. An unavailable trial
+    geometry is already recorded by its application (see ``_apply_region_trimming``). A trial
+    region whose measure alone is unavailable, such as a fitted hull whose volume underflows,
+    is recorded here, so the search reports that it did not rank every proposal.
 
     Parameters
     ----------
@@ -1216,11 +1321,13 @@ def _proposal_ranking(
         Consequences of the proposal.
     name : str
         Strategy name used in error messages.
+    work : _TrimWork
+        Owner of the unavailable-geometry evidence of the search.
 
     Returns
     -------
     tuple[float, ...] | None
-        Nonempty finite ranking, or ``None`` for unavailable trial geometry.
+        Nonempty finite ranking, or ``None`` for an unavailable trial geometry or measure.
 
     Raises
     ------
@@ -1230,6 +1337,10 @@ def _proposal_ranking(
     try:
         return _strategy_ranking(strategy, diagnostic, name)
     except TrimmingGeometryUnavailableError:
+        return None
+    except GeometryUnavailableError as error:
+        if not any(item.status == error.status for item in work.trimming_unavailable):
+            work.trimming_unavailable.append(GeometryEvidence(None, False, error.status))
         return None
 
 
@@ -1284,7 +1395,8 @@ def _component_trim_pass(
     record_replay : bool, default=False
         Record this unanchored pass in ``replay`` for later anchored passes.
     proposal_cache : _ProposalCache or None
-        Optional cache of exact-mask proposals for identical inputs and region objects.
+        Optional cache of exact-mask proposals and of trial memberships for identical inputs
+        and region objects.
     measure_regions : bool, default=False
         Give the result the regions and measures of the pass, with temporary copies for
         accepted exact-mask cuts. A custom pass chooser can read them. The default chooser
@@ -1299,8 +1411,8 @@ def _component_trim_pass(
     Raises
     ------
     ValueError
-        If a ranking is invalid, or a ``trial_membership`` shortcut differs from the applied
-        membership.
+        If a ranking is invalid, or a stated trial membership (``trial_membership`` or
+        ``shortcut_trial_membership``) differs from the applied membership.
 
     Notes
     -----
@@ -1330,9 +1442,14 @@ def _component_trim_pass(
     planar regions and for corner regions without anchor detachment. The pass ranks such
     proposals on their masks, without a trial region. Other regions can refit their
     geometry, so the pass ranks each proposal on a trial copy, ``apply_trimming(...,
-    trial=True)``. Some regions, such as the built-in box region, give the exact trial
-    membership through ``trial_membership``. The pass ranks those proposals on that
-    membership and builds the trial copy only when a ranking reads a measure.
+    trial=True)``. Some regions, such as the built-in box and hull regions, give the exact
+    trial membership through ``trial_membership``. The pass ranks those proposals on that
+    membership and builds the trial copy only when a ranking reads a measure. A region can
+    also offer ``shortcut_trial_membership``, which skips part of the trial: the hull region
+    with ``fast_trial_membership=True``. The pass asks it first and counts each trial that it
+    decides in ``work.shortcut_trials``. With a ``proposal_cache``, a repeated trial of the
+    same region and labels reuses the stored membership; anchored passes repeat many trials
+    of earlier passes.
 
     **One update per trim.** A selected cut with an exact mask only joins the accepted cuts of
     the pass, because the proposals of such a region do not read its cuts. The region stays
@@ -1342,9 +1459,9 @@ def _component_trim_pass(
     applied in full at once, and the kept membership and diagnostics describe that applied
     region.
 
-    A shortcut mask contains one Boolean per sample. The selected shortcut equals the
-    full update on current members. A mismatch raises ValueError. Verification reuses
-    the existing classification.
+    A stated trial membership contains one Boolean per sample. For the selected proposal it
+    must equal the full update on current members. A mismatch raises ValueError. Verification
+    reuses the existing classification.
 
     **Measures.** A cut's region measures are computed only when a ranking reads them (see
     :class:`CutDiagnostics`). The default rankings use only counts, so mask ranking builds no
@@ -1406,14 +1523,13 @@ def _component_trim_pass(
         if not combined_inside[remove_index]:
             continue
         # Each offer holds a component, cut, diagnostics, labels, anchor status, and the
-        # expected membership when an exact trial shortcut was used.
+        # expected membership when the region stated the trial membership.
         component_proposals: list[
             tuple[int, object, CutDiagnostics, BoolArray, bool, BoolArray | None]
         ] = []
         regions_before = tuple(measured)
         for component, (region, local) in enumerate(zip(current, local_points, strict=True)):
             exact_masks = bool(getattr(region, "exact_proposal_masks", False))
-            trial_membership = getattr(region, "trial_membership", None)
             start = perf_counter()
             try:
                 key = None
@@ -1469,28 +1585,21 @@ def _component_trim_pass(
                     # The mask gives the trial membership; the region is built only on demand.
                     component_inside = labels
                 else:
-                    # A region that gives the exact trial membership defers its trial region.
-                    membership = (
-                        None if trial_membership is None else trial_membership(local, labels)
+                    # A region that states the trial membership defers its trial region.
+                    membership, from_shortcut = _trial_membership(
+                        region, component, local, labels, proposal_cache
                     )
-                    uses_trial_shortcut = membership is not None
+                    if from_shortcut:
+                        work.shortcut_trials += 1
+                    membership_is_stated = membership is not None
                     if membership is None:
                         proposal = trial()
                         if proposal is None:
                             continue
                         membership = proposal.classify(local).is_inside
-                    else:
-                        raw_membership = np.asarray(membership)
-                        if raw_membership.dtype.kind != "b":
-                            raise ValueError(
-                                "trial_membership must return a Boolean mask with one entry "
-                                "per sample"
-                            )
-                        membership = _binary_labels(
-                            raw_membership, local.shape[0], "trial_membership"
-                        )
                     component_inside = inside_component[:, component] & membership
-                    if uses_trial_shortcut:
+                    if membership_is_stated:
+                        # The full update of a selected proposal must confirm this membership.
                         expected_membership = component_inside
                     if component_inside[remove_index]:
                         continue
@@ -1512,7 +1621,7 @@ def _component_trim_pass(
                     points,
                     inside_component[:, component],
                 )
-                ranking = _proposal_ranking(cut_cost, diagnostic, "cut_cost")
+                ranking = _proposal_ranking(cut_cost, diagnostic, "cut_cost", work)
                 if ranking is None:
                     continue
                 # An exact tie keeps the earlier proposal (first-tie rule, see Notes).
@@ -1544,7 +1653,7 @@ def _component_trim_pass(
         ranked = [
             (ranking, item)
             for item in component_proposals
-            if (ranking := _proposal_ranking(component_choice, item[2], "component_choice"))
+            if (ranking := _proposal_ranking(component_choice, item[2], "component_choice", work))
             is not None
         ]
         work.rank_seconds += perf_counter() - start
@@ -1596,14 +1705,14 @@ def _component_trim_pass(
                 proposal_inside = (
                     inside_component[:, proposal_component] & applied.classify(local).is_inside
                 )
-                # Only the optional shortcut promises equality with this full-apply membership.
+                # Only a stated trial membership promises equality with this full update.
                 if expected_membership is not None and not np.array_equal(
                     proposal_inside, expected_membership
                 ):
                     work.apply_seconds += perf_counter() - start
                     raise ValueError(
-                        "trial_membership must match the applied region membership on current "
-                        "members"
+                        "trial_membership or shortcut_trial_membership must match the applied "
+                        "region membership on current members"
                     )
                 current[proposal_component] = applied
                 measuring = applied
@@ -1611,12 +1720,12 @@ def _component_trim_pass(
             work.diagnostics_generated += 1
             if work.retain_diagnostics:
                 # A retained history holds measured values, not functions. An unavailable
-                # temporary copy cannot change the search, so its measures are NaN.
+                # temporary copy or measure cannot change the search, so its measures are NaN.
                 try:
                     retained_measures = _measure_on_demand(
                         measuring, proposal_component, measured
                     )()
-                except TrimmingGeometryUnavailableError:
+                except (TrimmingGeometryUnavailableError, GeometryUnavailableError):
                     retained_measures = (float("nan"), float("nan"))
                 retained = _cut_diagnostic(
                     proposal_component,
@@ -1793,6 +1902,12 @@ def trim_components(
     TypeError
         If ``controls`` is not ``ComponentTrimmingControls``, or ``optimal_choice`` returns a
         value that is not Boolean.
+    GeometryUnavailableError
+        Status ``arithmetic-unavailable``: a returned region has no measure, such as a fitted
+        hull whose physical volume underflows or overflows. Its membership is available, but
+        ``component_measure`` cannot hold a value. Component SSO then keeps its last accepted
+        regions. A trial whose measure alone is unavailable leaves the ranking of a strategy
+        that reads measures, and ``trimming_geometry_evidence`` records it.
     ValueError
         If samples, labels, or orders are invalid. If ``passes`` is a string that names no
         ``TrimmingPasses`` value. If the region and component counts differ. If a region lacks
@@ -2022,6 +2137,7 @@ def trim_components(
         tuple(work.trimming_unavailable),
         _viable_box_volume(points, inside & viable),
         work.timings(),
+        work.shortcut_trials,
     )
 
 
@@ -2324,9 +2440,14 @@ def _leanness_diagnostics(
     Returns
     -------
     CutDiagnostics
-        Counts and measured values of the cut.
+        Counts and measured values of the cut. The measures are NaN when a region has no
+        measure, as in the retained trimming diagnostics.
     """
     excluded_inside = int(np.count_nonzero(inside & ~keep))
+    try:
+        measures = _product_measures(component, proposal, regions)
+    except GeometryUnavailableError:
+        measures = (float("nan"), float("nan"))
     return CutDiagnostics(
         component,
         cut,
@@ -2334,5 +2455,5 @@ def _leanness_diagnostics(
         excluded_inside,
         int(np.count_nonzero(~inside & ~keep)),
         int(np.count_nonzero(inside)) - excluded_inside,
-        _product_measures(component, proposal, regions),
+        measures,
     )

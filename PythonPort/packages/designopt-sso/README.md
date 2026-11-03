@@ -583,10 +583,27 @@ Planar regions, and corner regions with `detach_tolerance=0`, have exact proposa
 Trial copies for box and hull regions:
 
 - Box and hull regions refit their geometry to the kept rows, so component trimming applies each of their proposals to a separate trial copy before it ranks the proposal.
-- A built-in box region reports the exact trial membership with `trial_membership` instead, so its proposals are ranked without a trial copy.
-- A fitted hull skips its restriction fit only when supplied labels override every prior inside coordinate.
-  It then fits exactly the same inside coordinates as the final update. Other hull trials retain the full fit.
-  This narrower shortcut needs no assumed bound on floating-point facet errors.
+- Built-in box and hull regions report the exact trial membership with `trial_membership` instead, so their proposals are ranked without a trial copy.
+- A full hull trial costs two fits: one fit of the kept rows restricts the prior inside evidence, and one fit of the merged rows gives the membership.
+- By default (`fast_trial_membership=False`), every hull trial runs both fits.
+  A trial fit that fails therefore always drops its proposal and makes the search incomplete, also when another component wins.
+- A repeated trial of the same region and labels reuses its stored membership. Anchored passes repeat many trials of earlier passes.
+  The first trial established both the membership and the availability, so the reuse changes no result.
+
+Fast hull trial membership (`ConvexHullRegion(..., fast_trial_membership=True)`):
+
+- The option lets component trimming ask `shortcut_trial_membership` first. It tries two shortcuts, then the full trial.
+- The guarded shortcut fits the rows labeled inside once. It returns the labels when every other row lies beyond a support plane of that hull by more than a rounding band.
+  It skips both trial fits. It applies in at most three coordinates, with an automatic or zero `classification_tolerance` and no variant score.
+- The single-fit shortcut applies when the supplied labels override every prior inside coordinate. It fits the final inside coordinates once and skips the restriction fit.
+  Its membership is exact in coordinates. Without prior evidence (an uninitialized region or a flat pending box), the full trial is one fit already, so the shortcut does not apply.
+- Gain: `component_hull_4d` (component SSO of two 2-D hulls) runs about 3.3 times as fast (median 11.1 s to 3.3 s), with the same regions on the benchmark seeds.
+- Limit: the guarded shortcut assumes that a fit moves each facet outward by at most `1024*eps*E`, with `E` the domain diameter. Hull fitting does not certify this bound.
+- Limit: a fit that a shortcut skips records no failure. The preliminary fit of a trial can be unavailable while the single fit works.
+  For a proposal that is not selected, a search can then report complete when the full trials would report it incomplete.
+- Signal: `ComponentTrimResult.shortcut_trials` and `ComponentIterationRecord.trimming_shortcut_trials` count the trials that a shortcut decided. A complete search with a positive count relied on the shortcuts.
+- A selected proposal still receives the full update. Its failure is recorded, and a membership that differs from the shortcut raises `ValueError`.
+- Use the option for well-scaled hulls in few dimensions with many trimming passes. Keep it off when the complete-search signal must be exact.
 
 Cost of ranking:
 
@@ -647,6 +664,11 @@ Trimming passes and anchors:
 - `FULL` also tries each initially inside viable anchor.
 - Box trimming does not rerun an anchored pass when the unanchored pass for the same order kept that anchor.
   Such a pass gives the same box, so it counts as completed and every result is unchanged (see `trim_box`).
+- Box trimming also reuses the boundary moves of a state that an earlier pass reached: the same box, inside samples, and removal sample.
+  The anchor only restricts which moves are allowed, so the reused counts and volumes are exact.
+  The cache stores nothing when at most one pass can run, or when one state is larger than 32 MiB.
+  Otherwise it keeps at most 32 MiB of states and drops the least recently used state first.
+  A dropped state is computed again, so the bound changes only the run time.
 - Component trimming replays the unchanged prefix under the built-in cost and component selectors.
   It resumes at the first step that removes the anchor, or reuses the completed pass when the anchor survives.
   Custom selectors run complete passes because they can depend on their call history.
@@ -1516,7 +1538,16 @@ Outside the domain, a local check raises an error and never changes a membership
   Component trimming records the proposal as unavailable; it never treats it as a proposal that removes no rows.
   [Results and unavailable data](#results-and-unavailable-data) states the resulting termination reason.
 - A normalized `ConvexHullRegion.fit` raises `GeometryUnavailableError` with `arithmetic-unavailable` status
-  when a physical facet coefficient or the volume is not finite, or when either underflows to zero.
+  when a physical facet coefficient is not finite or underflows to zero, because the facets then decide another membership.
+- A `ConvexHullRegion.fit` whose physical volume underflows to zero or overflows keeps its facets and membership.
+  Its `volume` and `measure` are `None`: the measure is unavailable, not zero.
+  For example, on `[0, 1e-155]**2` a triangle of unit area 5e-17 has the physical area 5e-327.
+  In physical coordinates, the six-dimensional simplex with edges `1e60` has the volume `1e360 / 720`, above the float64 range.
+  A normalized fit multiplies the unit-domain volume by the domain measure with `box_measure`, which has no intermediate overflow:
+  on `[0, 1e155]**2` the hull area `5e299` stays available although the domain area `1e310` overflows.
+  Component trimming ranks such a trial by its membership. A ranking that reads a measure drops the trial and records `arithmetic-unavailable`.
+  A returned region without a measure makes `trim_components` raise `GeometryUnavailableError` (`arithmetic-unavailable`),
+  and component SSO then keeps its last accepted regions.
 - Geometry changes and containment checks raise `GeometryUnavailableError` with `arithmetic-unavailable`
   status when Qhull cannot build the hull of nearly flat convex vertices.
   `geometry_change_evidence` records this status instead of a result.

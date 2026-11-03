@@ -270,6 +270,8 @@ For opposite-sign bounds, it first divides the bounds and the point by `s = max(
 
 `box_volumes(lower, upper, factors=1.0)` measures many boxes at once, one per row, with unit weights and no reference box.
 Each entry equals `box_measure` for that box bit for bit, because the same steps act on all rows together.
+When every partial product `factor * length_0 * ...` of every nonzero row is a finite normal number, the function returns the plain products.
+They equal the binary split results bit for bit, so this shorter path changes no value.
 Factors must be real, finite, and nonnegative. They are checked before broadcasting to box rows.
 An empty batch cannot hide invalid scalar factors. Complex factors fail without discarding imaginary components.
 
@@ -300,6 +302,10 @@ Consistency checks of `ConvexPolytope`:
   Equations that fail a check raise `HullConsistencyError`, a `ValueError`.
 - These checks are local. They do not detect a missing facet, which lets classification accept points beyond that facet.
 - A caller that constructs `ConvexPolytope` directly must therefore supply the complete facet set, as `convex_hull` does.
+- The measure does not take part in these checks or in classification.
+  A measure above the float64 range is `+inf`, as in `box_measure`, and the facets stay valid.
+  For example, the six-dimensional simplex with edges `1e60` has representable facets and the volume `1e360 / 720`.
+  A negative or NaN measure raises `ValueError`.
 
 Facet planes from `convex_hull`:
 

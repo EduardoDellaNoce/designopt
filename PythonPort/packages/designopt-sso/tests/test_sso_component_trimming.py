@@ -1925,6 +1925,133 @@ def test_unavailable_individual_trials_do_not_certify_complete_trim_or_leanness(
         component_trimming_leanness(points, [True, False], [1], layout, regions)
 
 
+@pytest.mark.parametrize("fast_trial_membership", [False, True])
+def test_unavailable_hull_trial_fit_is_recorded_unless_a_shortcut_skips_it(
+    fast_trial_membership: bool,
+) -> None:
+    """A hull trial with an unavailable fit leaves the search incomplete with the default option.
+
+    Parameters
+    ----------
+    fast_trial_membership : bool
+        False uses the default hull, which runs every full trial. True enables the shortcuts.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The hull rows are ``a`` repeated 100 times, ``b``, ``c``, and the removed row ``d``. The kept
+    rows form a triangle of height 2.2e-15, with a smallest singular value of about 2e-15. The
+    rank tolerance of :func:`numpy.linalg.matrix_rank` is the row count times the spacing of the
+    largest singular value. The full trial first checks the 102 kept rows, with a tolerance of
+    about 1e-14, so its rank test fails and the trial is unavailable. The box component removes
+    ``d`` with the same counts, so it performs the cut, and the hull keeps every row.
+
+    With the shortcuts, the single-fit shortcut fits the three unique kept rows. Their tolerance
+    is about 3e-16, so the fit passes and decides the hull trial. No failure is then recorded,
+    and the search reports complete. The positive ``shortcut_trials`` count states that the
+    complete search relied on the shortcuts.
+
+    Regression: A hull trial shortcut ran by default. It hid the unavailable fit, and the trim
+    reported a complete search without a signal.
+    """
+    repeated = 100
+    a, b, c, d = [0.2, 0.5], [0.8, 0.5], [0.5, 0.5 + 2.2e-15], [0.9, 0.9]
+    hull_rows = np.array([a] * repeated + [b, c, d])
+    points = np.column_stack((np.r_[np.linspace(0.0, 0.5, repeated), 0.5, 0.5, 1.0], hull_rows))
+    viable = np.r_[np.ones(repeated + 2, dtype=bool), False]
+    unit = Box(np.zeros(1), np.ones(1))
+    box = BoundingBoxRegion(unit).initialize_from_box(unit)
+    hull = ConvexHullRegion.fit(Box(np.zeros(2), np.ones(2)), [a, b, c, d], np.ones(4, dtype=bool))
+    assert hull.fast_trial_membership is False
+    hull = replace(hull, fast_trial_membership=fast_trial_membership)
+    layout = ComponentLayout((np.array([0]), np.array([1, 2])), 3)
+    trimmed = trim_components(
+        points, viable, [repeated + 2], (box, hull), layout, passes=TrimmingPasses.SINGLE
+    )
+    assert trimmed.residual_exclusions == 0
+    assert np.all(trimmed.regions[1].classify(hull_rows).is_inside)
+    if fast_trial_membership:
+        assert trimmed.search_complete is True
+        assert trimmed.shortcut_trials > 0
+        assert trimmed.trimming_geometry_evidence == ()
+    else:
+        assert trimmed.search_complete is False
+        assert trimmed.shortcut_trials == 0
+        assert any(
+            item.status == "arithmetic-unavailable" for item in trimmed.trimming_geometry_evidence
+        )
+
+
+@pytest.mark.parametrize("fast_trial_membership", [False, True])
+def test_hull_trial_without_a_measure_keeps_its_membership(fast_trial_membership: bool) -> None:
+    """A hull trial whose physical volume underflows ranks by its membership, without a measure.
+
+    Parameters
+    ----------
+    fast_trial_membership : bool
+        False uses the default hull, which runs every full trial. True enables the shortcuts.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The hull lies on ``[0, 1e-155]**2`` and normalizes its variables. Its trial keeps three
+    closely spaced rows and removes the row at the far corner. Its physical facet coefficients
+    stay finite (about 1e155), but the positive physical triangle area, about 5e-327, underflows
+    to zero. The trial fit therefore keeps its facets and membership, and its measure is
+    ``None``. The search ranks the trial from that membership, so the trial is not dropped. The
+    box component also excludes the row, so it wins, and the search is complete with either
+    setting. With the hull as the only component, the hull cut is selected, and the trim raises
+    ``GeometryUnavailableError``: the returned region has no measure to report.
+
+    Regression: An underflowing volume made the whole trial fit unavailable, so a valid
+    membership was dropped and the search reported incomplete geometry.
+    """
+    width = 1e-155
+    corners = np.array([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]) * width
+    bounds = Box(np.zeros(2), np.full(2, width))
+    hull = ConvexHullRegion.fit(
+        bounds,
+        corners,
+        np.ones(4, dtype=bool),
+        normalize_variables=True,
+        fast_trial_membership=fast_trial_membership,
+    )
+    spacing = 1e-8
+    local = np.array([[0.2, 0.2], [0.2 + spacing, 0.2], [0.2, 0.2 + spacing], [1.0, 1.0]]) * width
+    labels = np.array([True, True, True, False])
+    trial = hull.apply_trimming(local, labels, (), trial=True)
+    assert trial.measure is None
+    assert np.array_equal(trial.classify(local).is_inside, labels)
+    points = np.column_stack(([0.0, 0.0, 0.0, 1.0], local))
+    unit = Box(np.zeros(1), np.ones(1))
+    box = BoundingBoxRegion(unit).initialize_from_box(unit)
+    layout = ComponentLayout((np.array([0]), np.array([1, 2])), 3)
+    trimmed = trim_components(
+        points, labels, [3], (box, hull), layout, passes=TrimmingPasses.SINGLE
+    )
+    assert trimmed.search_complete is True
+    assert trimmed.residual_exclusions == 0
+    assert trimmed.trimming_geometry_evidence == ()
+    with pytest.raises(GeometryUnavailableError) as caught:
+        trim_components(
+            local,
+            labels,
+            [3],
+            (hull,),
+            ComponentLayout((np.array([0, 1]),), 2),
+            passes=TrimmingPasses.SINGLE,
+        )
+    assert caught.value.status == "arithmetic-unavailable"
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class _UnavailableStatusRegion(PlanarRegion):
     """Controlled proposal or trial failure with an explicit unavailable reason."""

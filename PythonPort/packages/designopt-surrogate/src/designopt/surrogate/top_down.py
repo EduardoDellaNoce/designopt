@@ -1427,8 +1427,9 @@ class TopDownActiveLearningResult(ImmutableArrayRecord):
 
     ``completed_rounds`` counts rounds that evaluated at least one design and updated
     the model, also when the trace is not retained. A round that requested proposals
-    but evaluated none keeps its record in ``iterations`` but does not count, and the
-    run continues. ``stop_reason`` names the rule that stopped the run.
+    but evaluated none keeps its record in ``iterations`` but does not count. The run
+    continues after it unless ``stop_without_progress`` is true.
+    ``stop_reason`` names the rule that stopped the run.
     ``elapsed_seconds`` is the wall-clock time of the whole call, including
     initialization and, for :func:`train_top_down_mapping`, initial sampling. It is None
     only in a record that a caller built directly.
@@ -1532,6 +1533,7 @@ def train_top_down(
     rng: np.random.Generator | int | None = None,
     allow_repeated_evaluations: bool = False,
     max_evaluations: int | None = None,
+    stop_without_progress: bool = False,
     retain_trace: bool = True,
     trace_sink: Callable[[TopDownIteration], None] | None = None,
     logging_level: int | str | None = "info",
@@ -1595,6 +1597,14 @@ def train_top_down(
         Limit on new expensive evaluations, including initialization rows. Resumed
         observations do not count. The run truncates the final batch to the remaining
         budget.
+    stop_without_progress : bool, default=False
+        True stops the run after a round that requested proposals but found no novel design.
+        That round keeps its record, and ``stop_reason`` is ``no-novel-designs``. A round
+        without a scheduled request never triggers the stop. The option saves the
+        acquisition work of the later rounds, but those rounds draw new starts or pools and
+        can use other samplers. An early stop can therefore miss designs that a later round
+        would find and leave a less accurate model. The default continues to the iteration
+        count or the evaluation budget.
     retain_trace : bool, default=True
         True stores every TopDownIteration in the result. A record holds the selected
         designs and responses. With ``save_candidates=True`` a built-in strategy also
@@ -1635,17 +1645,18 @@ def train_top_down(
     -----
     The configured intervals select combined response limits, individual limits, and
     supplemental exploration. Each round combines eligible proposals, evaluates actual
-    responses, and updates the current model. Only the iteration count and the
-    evaluation budget stop the run.
+    responses, and updates the current model. By default, only the iteration count and
+    the evaluation budget stop the run.
 
     A round without a scheduled request is not a learning round. The run skips it with
     a warning. An update in the last round that requests proposals is the final update
     for snapshots.
 
     A round that requests proposals but finds no novel design keeps its record, which
-    shows what was requested, and the run continues. The cadences alternate the
+    shows what was requested. By default the run continues. The cadences alternate the
     samplers, and each round draws new starts or pools. One empty round therefore does
-    not show that later rounds are empty, and stopping there would end learning early.
+    not show that later rounds are empty, and stopping there can end learning early.
+    ``stop_without_progress=True`` accepts this risk and stops after such a round.
     Such a round does not count in ``completed_rounds``, because it changed neither the
     data nor the model, and its record holds no snapshot. Each record stores NaN as the
     acquisition value of a design whose strategy reported none.
@@ -1670,6 +1681,8 @@ def train_top_down(
     started = time.perf_counter()
     if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 0:
         raise ValueError("iterations must be a nonnegative integer")
+    if not isinstance(stop_without_progress, bool):
+        raise TypeError("stop_without_progress must be bool")
     resolved_snapshot_policy = _resolve_snapshot_policy(snapshot_policy)
     progress = ProgressLog(
         logging.getLogger(__name__) if logger is None else logger, _logging_level(logging_level)
@@ -1687,6 +1700,7 @@ def train_top_down(
             "snapshot_policy": resolved_snapshot_policy,
             "individual_limit_cadence": individual_limit_cadence,
             "pure_exploration_cadence": pure_exploration_cadence,
+            "stop_without_progress": stop_without_progress,
         },
     )
     for name, cadence in (
@@ -1932,7 +1946,7 @@ def train_top_down(
                 iteration,
                 evaluated_rows,
                 proposed.shape[0],
-                stop_without_progress=False,
+                stop_without_progress=stop_without_progress,
             )
             or iteration == last_requesting_round
         )
@@ -1954,9 +1968,12 @@ def train_top_down(
             evaluated_rows += proposed.shape[0]
             fits += 1
         else:
-            # Keep the record and continue: a later round can use another sampler.
+            # Keep the record. By default the run continues, because a later round can use
+            # another sampler; stop_without_progress stops after this record instead.
             progress.warning(
-                "No new points to evaluate found in iteration %d. Continuing.", iteration
+                "No new points to evaluate found in iteration %d. %s.",
+                iteration,
+                "Stopping" if stop_without_progress else "Continuing",
             )
             selected_measures = np.empty((0, measures.shape[1]), dtype=float)
         record = TopDownIteration(
@@ -1979,6 +1996,9 @@ def train_top_down(
             has_snapshot=model_before is not None or parameters_before is not None,
         )
         progress.report("Done with iteration %d!", iteration)
+        if stop_without_progress and not proposed.shape[0]:
+            stop_reason = LearningStopReason.NO_NOVEL_DESIGNS
+            break
     progress.report("Completed %d rounds; %s", history.completed_rounds, stop_reason)
     return TopDownActiveLearningResult(
         model,
@@ -2130,6 +2150,7 @@ def train_top_down_mapping(
     rng: np.random.Generator | int | None = None,
     allow_repeated_evaluations: bool = False,
     max_evaluations: int | None = None,
+    stop_without_progress: bool = False,
     retain_trace: bool = True,
     trace_sink: Callable[[TopDownIteration], None] | None = None,
 ) -> TopDownActiveLearningResult:
@@ -2257,6 +2278,10 @@ def train_top_down_mapping(
         Limit on new expensive evaluations, including initialization rows. Resumed
         observations do not count. The run truncates the final batch to the remaining
         budget.
+    stop_without_progress : bool, default=False
+        True stops after a round that requested proposals but found no novel design, with
+        ``stop_reason`` ``no-novel-designs``. The stop rule and its accuracy risk of
+        :func:`train_top_down` apply.
     retain_trace : bool, default=True
         True stores every TopDownIteration with its performance measures, physical
         feasibility measures, and response metadata. :func:`train_top_down` states the
@@ -2532,6 +2557,7 @@ def train_top_down_mapping(
         individual_limit_cadence=individual_limit_cadence,
         allow_repeated_evaluations=allow_repeated_evaluations,
         max_evaluations=max_evaluations,
+        stop_without_progress=stop_without_progress,
         retain_trace=retain_trace,
         trace_sink=trace_sink,
         _record_enricher=enrich_record,

@@ -20,6 +20,8 @@ from itertools import product
 
 import numpy as np
 from numpy.typing import ArrayLike
+from scipy.spatial import ConvexHull as ScipyConvexHull
+from scipy.spatial import QhullError
 
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
 from designopt.core.evaluation import DeficitScoringPolicy
@@ -27,6 +29,7 @@ from designopt.core.geometry import (
     Box,
     ConvexPolytope,
     HullConsistencyError,
+    box_measure,
     convex_hull,
     grow_box,
 )
@@ -82,15 +85,138 @@ def _spans_every_coordinate(rows: FloatArray, scale: FloatArray) -> bool:
     )
 
 
+def _removed_rows_leave_kept_hull(
+    kept: FloatArray, removed: FloatArray, scale: float, trial_rows: int
+) -> bool:
+    """Return whether a separation test shows that a hull trial keeps exactly its inside labels.
+
+    The test rests on an assumed bound on facet errors (see Notes). The function fits the
+    facets of the kept rows once. It uses each unit facet normal, turned away from the mean of
+    the kept rows, as a separating direction. It returns True when the mean lies far enough
+    inside every support plane and every removed row lies beyond one support plane by more
+    than a rounding band. It returns False in every other case, also when the fit of the kept
+    rows fails.
+
+    Parameters
+    ----------
+    kept : FloatArray, shape (n_kept, d)
+        Rows labeled inside, in the fit coordinates. ``d`` is 1, 2, or 3.
+    removed : FloatArray, shape (n_removed, d)
+        Rows not labeled inside, in the fit coordinates.
+    scale : float
+        Positive bound ``E`` on the distance between two domain points, in the fit coordinates.
+    trial_rows : int
+        Upper bound ``N`` of the row count of the trial fits.
+
+    Returns
+    -------
+    bool
+        True when the proof below applies to these rows.
+
+    Notes
+    -----
+    Notation of the proof, all in the fit
+    coordinates: ``K`` holds the kept rows, ``P`` is their exact hull, and ``c`` is their mean.
+    For a unit facet normal ``n`` of ``P``, the support value ``h(n)`` is the largest
+    ``(k - c) @ n`` over ``K``. The inradius ``R`` is the smallest ``h(n)``, so the ball of
+    radius ``R`` around ``c`` lies in ``P``. The radius ``D`` is the largest distance from ``c``
+    to a kept row. The gap of a removed row ``r`` is the largest ``(r - c) @ n - h(n)``, and the
+    distance from ``r`` to ``P`` is at least this gap. A support plane holds every kept row
+    whatever the accuracy of its normal, so a positive gap always proves that the row lies
+    outside the exact hull.
+
+    Assumption: the membership of a hull fit of a row set ``Q`` lies within the exact facets of
+    the hull of ``Q``, each moved outward by at most ``T = 1024 * eps * E``. ``T`` holds the
+    automatic classification tolerance (at most ``10 * eps * E``), the rounding of the
+    coordinate differences, and the rounding of the facet normals over the distance ``E``.
+    Hull fitting gives no certified bound, so this is a numerical allowance, not a proved
+    bound.
+
+    Proof. The guard requires ``R >= T``, ``R > 2 * N**1.5 * eps * E``, and a gap above
+    ``4 * T * D / R`` for every removed row.
+
+    1. Moving each facet of a hull outward by ``T`` scales the hull around ``c`` by at most
+       ``1 + T / R``, because each facet lies at distance ``h >= R`` from ``c``. A point of the
+       moved hull therefore lies within ``T * D / R`` of the hull.
+    2. The trial first fits ``K``. It keeps an earlier inside row only when that fit accepts
+       it, so by step 1 such a row lies within ``T * D / R`` of ``P``.
+    3. The trial then fits ``Q``, the union of ``K`` and those rows. A member of that fit lies
+       within ``2 * T * D / R`` of the hull of ``Q``, and within ``3 * T * D / R`` of ``P``.
+    4. A removed row lies farther than ``4 * T * D / R`` from ``P``, so it is not a member. The
+       margin from 3 to 4 holds the rounding of the gap.
+    5. A removed row differs from every kept row, because its gap is positive. The merge of
+       repeated rows therefore keeps every kept row inside, and each one is a member because
+       each classification plane lies at or beyond the outermost fitted row.
+    6. Each direction gives ``K`` a width of at least ``2 * R``, so the smallest singular value
+       of the row differences is at least ``R``. The rank tests allow at most
+       ``N**1.5 * eps * E``, so both trial fits pass them.
+
+    The trial membership therefore equals the labels, and the two trial fits are not needed
+    for the ranking. A selected proposal still receives the full update, and component
+    trimming compares its membership with the labels.
+
+    Limits: a removed row within the band, a thin hull, or more than three coordinates gives
+    False, so the full trial runs. Skipping the trial fits also skips their errors for a
+    proposal that is not selected. Step 6 excludes the rank error, but in three coordinates a
+    sliver facet of the fit of ``Q`` can still fail the hull consistency check of a full
+    trial. With the guard, that error appears only if the proposal is selected.
+    """
+    dimension = kept.shape[1]
+    measure = 0.0
+    if dimension == 1:
+        facets = np.array([[np.argmin(kept[:, 0])], [np.argmax(kept[:, 0])]])
+        normals = np.array([[-1.0], [1.0]])
+    else:
+        try:
+            hull = ScipyConvexHull(kept)
+        except (QhullError, ValueError):
+            # Rows without a hull and other fit failures belong to the full trial.
+            return False
+        facets = hull.simplices
+        measure = float(hull.volume)
+        first = kept[facets[:, 0]]
+        if dimension == 2:
+            edge = kept[facets[:, 1]] - first
+            normals = np.column_stack((edge[:, 1], -edge[:, 0]))
+        else:
+            normals = np.cross(kept[facets[:, 1]] - first, kept[facets[:, 2]] - first)
+    if not np.isfinite(measure):
+        return False
+    lengths = np.linalg.norm(normals, axis=1)
+    if np.any(lengths == 0.0):
+        return False
+    normals = normals / lengths[:, None]
+    center = np.mean(kept, axis=0)
+    # Turn each normal away from the mean of the kept rows.
+    inward = np.sum((kept[facets[:, 0]] - center) * normals, axis=1) < 0.0
+    normals[inward] = -normals[inward]
+    support = np.max((kept - center) @ normals.T, axis=0)
+    inradius = float(np.min(support))
+    radius = float(np.max(np.linalg.norm(kept - center, axis=1)))
+    eps = float(np.finfo(float).eps)
+    plane_allowance = 1024.0 * eps * scale
+    if inradius < plane_allowance or inradius <= 2.0 * trial_rows**1.5 * eps * scale:
+        return False
+    # The ratio comes first, so a tiny domain cannot underflow the band to zero.
+    band = 4.0 * plane_allowance * (radius / inradius)
+    if not (band > 0.0 and np.isfinite(band)):
+        return False
+    gap = np.max((removed - center) @ normals.T - support, axis=1)
+    return bool(np.all(gap > band))
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class ConvexHullRegion(ImmutableArrayRecord):
     """Convex candidate region represented by vertices and facet equations.
 
     Facet rows follow SciPy's ``normal @ point + offset <= 0`` convention.
-    ``vertices/equations/volume=None`` together denote an unfitted region. An unfitted region
-    with ``sampling_bounds`` is pending: it is that box. Its membership is the box, its measure
-    is the box measure, and growth moves the box faces. Without ``sampling_bounds`` it is
-    uninitialized: membership is the domain and the measure is unavailable.
+    ``vertices/equations=None`` together denote an unfitted region, and its ``volume`` is then
+    ``None`` too. An unfitted region with ``sampling_bounds`` is pending: it is that box. Its
+    membership is the box, its measure is the box measure, and growth moves the box faces.
+    Without ``sampling_bounds`` it is uninitialized: membership is the domain and the measure
+    is unavailable. A fitted region has vertices and equations. Its ``volume`` is ``None`` when
+    the physical volume is outside the floating-point range (see :meth:`fit`): the membership
+    is then available, but the measure is not.
     When ``normalize_variables`` is true, fitting occurs in unit-domain
     coordinates but stored equations are transformed back to physical space.
     A convex hull is the smallest convex set containing its vertices.
@@ -106,7 +232,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
     equations : FloatArray | None
         Hull half-space equations with shape ``(n_facets, dimension + 1)``.
     volume : float | None
-        Convex-hull volume, or ``None`` when no full-dimensional hull exists.
+        Positive finite physical volume of the fitted hull. ``None`` for an unfitted region,
+        and for a fitted hull whose physical volume underflows to zero or overflows.
     definition : RegionDefinition | None
         Retained region data. ``None`` means the region has not been generated.
     sampling_box_slack : float
@@ -137,6 +264,12 @@ class ConvexHullRegion(ImmutableArrayRecord):
         Weights and scorers of the variant score, used only when ``compute_variant_score`` is
         true. ``None``, the default, selects ``DeficitScoringPolicy()``, the default geometric
         mean and violation norm. A per-requirement weight vector needs one weight per facet.
+    fast_trial_membership : bool
+        Trial setting of component trimming. If false, the default, every trial membership
+        comes from the full trial update with two hull fits, so membership and availability
+        are exact. If true, :meth:`shortcut_trial_membership` first tries two shortcuts that
+        skip part of that work. They are faster, but a search can then report complete when
+        the full trials would make it incomplete. That method states the tradeoff.
     """
 
     bounds: Box
@@ -152,6 +285,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
     trimming_options: PlanarTrimmingOptions = field(default_factory=PlanarTrimmingOptions)
     compute_variant_score: bool = False
     variant_score_policy: DeficitScoringPolicy | None = None
+    fast_trial_membership: bool = False
     _classification_hull: ConvexPolytope | None = field(
         init=False,
         default=None,
@@ -166,8 +300,10 @@ class ConvexHullRegion(ImmutableArrayRecord):
 
         The method reads the hull bounds, evidence, controls, tolerance, normalization flags,
         and optional vertices/equations/volume. Tolerance is nonnegative finite or None; slack
-        lies in [0, 1]. Hull data must be supplied together with matching dimensions, finite
-        values, nonnegative volume, and bounded nonempty vertices. The method prepares facet
+        lies in [0, 1]. Vertices and equations must be supplied together with matching
+        dimensions, finite values, and bounded nonempty vertices. Their volume is a finite
+        nonnegative number, or ``None`` for an unavailable measure. An unfitted region has no
+        volume. The method prepares facet
         reference indices for stable relative-coordinate membership tests. An absent hull stays
         uninitialized; construction does not invent vertices.
 
@@ -201,21 +337,30 @@ class ConvexHullRegion(ImmutableArrayRecord):
             "compute_variant_score",
             _strict_logical(self.compute_variant_score, "compute_variant_score"),
         )
+        object.__setattr__(
+            self,
+            "fast_trial_membership",
+            _strict_logical(self.fast_trial_membership, "fast_trial_membership"),
+        )
         if self.variant_score_policy is not None and not isinstance(
             self.variant_score_policy, DeficitScoringPolicy
         ):
             raise TypeError("variant_score_policy must be DeficitScoringPolicy or None")
-        if self.vertices is None or self.equations is None or self.volume is None:
+        if self.vertices is None or self.equations is None:
             if not (self.vertices is None and self.equations is None and self.volume is None):
-                raise ValueError("vertices, equations, and volume must be supplied together")
+                raise ValueError(
+                    "vertices and equations must be supplied together, and only with a volume"
+                )
             ImmutableArrayRecord.__post_init__(self)
             return
         vertices = _points(self.vertices, self.bounds.dimension, "vertices")
         equations = as_float_array(self.equations, name="equations")
         if equations.ndim != 2 or equations.shape[1] != self.bounds.dimension + 1:
             raise ValueError("equations must have dimension + 1 columns")
-        if not np.isfinite(equations).all() or not np.isfinite(self.volume) or self.volume < 0:
-            raise ValueError("equations and volume must be finite and volume nonnegative")
+        if not np.isfinite(equations).all():
+            raise ValueError("equations must be finite")
+        if self.volume is not None and (not np.isfinite(self.volume) or self.volume < 0):
+            raise ValueError("volume must be finite and nonnegative, or None when unavailable")
         if not vertices.shape[0]:
             raise ValueError("vertices must contain at least one hull vertex")
         if np.any(vertices < self.bounds.lower) or np.any(vertices > self.bounds.upper):
@@ -228,6 +373,9 @@ class ConvexHullRegion(ImmutableArrayRecord):
         ].T
         object.__setattr__(self, "vertices", vertices)
         object.__setattr__(self, "equations", equations)
+        # Classification reads only the facets of this polytope, never its measure. An
+        # unavailable volume therefore passes 0.0, which the polytope requires; the region
+        # reports its measure from ``volume`` only.
         object.__setattr__(
             self,
             "_classification_hull",
@@ -235,7 +383,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
                 vertices,
                 reference_indices,
                 equations,
-                float(self.volume),
+                0.0 if self.volume is None else float(self.volume),
             ),
         )
 
@@ -255,6 +403,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         normalize_growth_direction: bool = False,
         compute_variant_score: bool = False,
         variant_score_policy: DeficitScoringPolicy | None = None,
+        fast_trial_membership: bool = False,
     ) -> ConvexHullRegion:
         """Fit a full-dimensional convex hull to labeled inside samples.
 
@@ -286,17 +435,21 @@ class ConvexHullRegion(ImmutableArrayRecord):
             Score rows with ``variant_score_policy`` instead of the largest facet deficit.
         variant_score_policy : DeficitScoringPolicy | None, default=None
             Variant scoring policy; ``None`` selects ``DeficitScoringPolicy()``.
+        fast_trial_membership : bool, default=False
+            Let component trimming use the trial shortcuts of
+            :meth:`shortcut_trial_membership`. False uses the full trial update.
 
         Returns
         -------
         ConvexHullRegion
-            Fitted hull and retained labeled evidence.
+            Fitted hull and retained labeled evidence. Its ``volume`` is ``None`` when the
+            physical volume underflows to zero or overflows; the membership is then available.
 
         Raises
         ------
         GeometryUnavailableError
             Status ``arithmetic-unavailable``: with ``normalize_variables=True``, a physical
-            facet coefficient or the physical volume is outside the floating-point range.
+            facet coefficient is outside the floating-point range.
             Status ``hull-consistency``: Qhull fails, or the facets disagree with the inside
             evidence by more than the rounding allowance of
             :class:`~designopt.core.geometry.ConvexPolytope`. The check applies in the fit
@@ -310,11 +463,25 @@ class ConvexHullRegion(ImmutableArrayRecord):
         ``(n / width) @ x + (c - (n / width) @ lower) <= 0``. A signed facet
         projection therefore scales with its stored normal. Only unit normals
         make that projection a signed physical distance.
-        Normalized fitting multiplies the unit-domain hull volume by the domain measure.
+        Normalized fitting multiplies the unit-domain hull volume by the domain measure with
+        :func:`~designopt.core.geometry.box_measure`. That product has no intermediate
+        overflow: on ``[0, 1e155]**2`` the plain side-length product ``1e310`` overflows, but
+        the hull area ``0.5e-10 * 1e310 = 5e299`` is representable and is stored.
         The supported domain is ordinary engineering magnitudes in double precision.
-        A coefficient that loses its nonzero direction or a volume that is not finite
-        or underflows to zero raises the error above. The fit never rescales the
-        planes, so an explicit absolute facet tolerance keeps its meaning.
+        A coefficient that loses its nonzero direction raises the error above, because the
+        facets then decide another membership. The fit never rescales the planes, so an
+        explicit absolute facet tolerance keeps its meaning.
+
+        The volume does not decide membership. A full-dimensional hull has a positive volume,
+        so a physical volume of zero means underflow, and a volume that is not finite means
+        overflow. For example, on ``[0, 1e-155]**2`` a triangle of unit area 5e-17 has the
+        physical area 5e-327, below the smallest subnormal number. In physical coordinates on
+        ``[0, 1e60]**6``, the simplex of the origin and the six axis points ``1e60`` has
+        representable facets and the volume ``1e360 / 720``, above the float64 range; the
+        Qhull volume is then ``+inf``. In both cases the fit keeps the
+        facets and their membership, and it stores ``volume=None``: the measure is unavailable,
+        not zero. Component trimming and SSO treat a region without a measure as unavailable
+        geometry (status ``arithmetic-unavailable``) and keep the last accepted regions.
 
         Qhull computes the facets in floating-point arithmetic. For nearly degenerate
         evidence, its rounding error can exceed the allowance of the consistency check.
@@ -346,21 +513,22 @@ class ConvexHullRegion(ImmutableArrayRecord):
                     physical_equations = np.column_stack(
                         (normal, equations[:, -1] - normal @ bounds.lower)
                     )
-                    # Multiply the plain side lengths so the check below reports an overflowing
-                    # volume as unavailable. Box.measure would raise ValueError instead.
-                    volume = hull.measure * float(np.prod(bounds.lengths))
+                # box_measure multiplies binary fractions and adds exponents, so the side
+                # lengths cannot overflow before the product is final. It returns +inf for a
+                # product above the float64 range; Box.measure would raise ValueError instead.
+                volume = box_measure(bounds, factor=hull.measure)
                 # A facet coefficient that underflows to zero would change membership.
-                if (
-                    not np.all(np.isfinite(physical_equations))
-                    or np.any((equations[:, :-1] != 0.0) & (normal == 0.0))
-                    or not np.isfinite(volume)
-                    or (hull.measure > 0.0 and volume == 0.0)
+                if not np.all(np.isfinite(physical_equations)) or np.any(
+                    (equations[:, :-1] != 0.0) & (normal == 0.0)
                 ):
                     raise GeometryUnavailableError(
                         "physical hull facet arithmetic is outside the floating-point range",
                         status="arithmetic-unavailable",
                     )
                 equations = physical_equations
+            # A full-dimensional hull has a positive volume, so zero means underflow and a
+            # value that is not finite means overflow. Only the measure is then unavailable.
+            measured_volume = volume if volume > 0.0 and np.isfinite(volume) else None
             hull_vertices = np.unique(hull.facets)
             shape = np.zeros(points.shape[0], dtype=bool)
             shape[np.flatnonzero(labels)[hull_vertices]] = True
@@ -368,7 +536,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
                 bounds,
                 selected[hull_vertices],
                 equations,
-                volume,
+                measured_volume,
                 RegionDefinition(points, labels, shape),
                 sampling_box_slack,
                 normalize_variables,
@@ -379,6 +547,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
                 else trimming_options,
                 compute_variant_score=compute_variant_score,
                 variant_score_policy=variant_score_policy,
+                fast_trial_membership=fast_trial_membership,
             )
         except HullConsistencyError as error:
             raise GeometryUnavailableError(
@@ -481,22 +650,24 @@ class ConvexHullRegion(ImmutableArrayRecord):
 
     @property
     def measure(self) -> float | None:
-        """Return the hull volume, the pending box measure, or ``None`` for an uninitialized region.
+        """Return the hull volume, the pending box measure, or ``None`` when it is unavailable.
 
         No call-time inputs.
 
         Returns
         -------
         float | None
-            Volume of a fitted hull. Before fitting, the exact measure of the pending box
-            ``sampling_bounds``, zero for a flat box. ``None`` when neither exists.
+            Volume of a fitted hull, or ``None`` when its physical volume is outside the
+            floating-point range (see :meth:`fit`). Before fitting, the exact measure of the
+            pending box ``sampling_bounds``, zero for a flat box, or ``None`` for an
+            uninitialized region without that box.
 
         Notes
         -----
         Before fitting, :meth:`classify` is the inclusive test of the pending box, so the box
         measure is the exact measure of the region.
         """
-        if self.volume is None and self.sampling_bounds is not None:
+        if self.vertices is None and self.sampling_bounds is not None:
             return self.sampling_bounds.measure
         return self.volume
 
@@ -548,6 +719,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
             classification_tolerance=self.classification_tolerance,
             compute_variant_score=self.compute_variant_score,
             variant_score_policy=self.variant_score_policy,
+            fast_trial_membership=self.fast_trial_membership,
         )
 
     def _with_pending_box_evidence(self) -> ConvexHullRegion:
@@ -848,7 +1020,10 @@ class ConvexHullRegion(ImmutableArrayRecord):
         return self.generated(points, labels)
 
     def trial_membership(self, samples: ArrayLike, is_inside: ArrayLike) -> BoolArray | None:
-        """Return exact trial membership when the evidence merge adds no inside coordinates.
+        """Return the exact membership of the trial region that the trial labels give.
+
+        The trial region is ``apply_trimming(samples, is_inside, ..., trial=True)``. The method
+        applies that full trial update and returns the membership of each trial row in it.
 
         Parameters
         ----------
@@ -860,31 +1035,206 @@ class ConvexHullRegion(ImmutableArrayRecord):
         Returns
         -------
         BoolArray or None
-            Membership of each trial row after trimming, or None when the shortcut cannot
-            prove that its single fit has exactly the final fit's inside coordinates.
+            Membership of each trial row after trimming. ``None`` for a subclass, which can
+            change the fit, and when the trial geometry is unavailable. The caller then builds
+            the trial region, which reports the reason.
+
+        Raises
+        ------
+        ValueError
+            For invalid rows or labels, as :meth:`apply_trimming` raises.
 
         Notes
         -----
-        A mixed-label update first fits the new inside rows to restrict prior inside evidence.
-        It then fits the merged inside rows. When every prior inside row occurs in the new
-        rows, the new labels override all of them. The sorted unique inside coordinates of the
-        final fit then depend only on the new rows. The shortcut fits those coordinates once
-        and classifies the original rows. It uses the same floating-point hull fit and tolerance
-        as a full trial. It assumes no bound on errors in the facet normals. A pending box
-        contributes its corners as prior evidence and must pass the same test. Other cases keep
-        the full trial path. The selected proposal still receives the ordinary full update.
+        A mixed-label update first fits the new inside rows to restrict the prior inside
+        evidence. It then fits the merged inside rows. A full trial therefore costs two hull
+        fits. This method runs both, so its membership and its availability are those of the
+        full trial. An unavailable fit returns ``None``, so the caller builds the trial, which
+        records the reason, and the search reports that it did not consider every proposal.
+
+        Component trimming ranks the proposal on this membership without a trial region. The
+        result depends only on this region, the rows, and the labels, so the trimming search
+        can reuse it for a repeated trial. With ``fast_trial_membership=True``, component
+        trimming first asks :meth:`shortcut_trial_membership`, which can skip the fits.
         """
         if type(self) is not ConvexHullRegion:
             return None
         points = _points(samples, self.bounds.dimension)
         labels = _binary_labels(is_inside, points.shape[0])
+        try:
+            return self.apply_trimming(points, labels, (), trial=True).classify(points).is_inside
+        except (TrimmingGeometryUnavailableError, GeometryUnavailableError):
+            # The caller's full trial raises the same error and records its reason.
+            return None
+
+    def shortcut_trial_membership(
+        self, samples: ArrayLike, is_inside: ArrayLike
+    ) -> BoolArray | None:
+        """Return a trial membership from a shortcut that skips part of the full trial update.
+
+        The method works only with ``fast_trial_membership=True``. It first tries the guarded
+        shortcut, then the single-fit shortcut. It returns ``None`` when neither applies, and
+        component trimming then uses the full trial of :meth:`trial_membership`.
+
+        Parameters
+        ----------
+        samples : array-like, shape (n_samples, dimension)
+            Finite local trial rows in the domain coordinates.
+        is_inside : array-like, shape (n_samples,)
+            Binary trial labels. Later repeated rows override earlier rows.
+
+        Returns
+        -------
+        BoolArray or None
+            Membership of each trial row in the trial region that a shortcut gives. ``None``
+            when ``fast_trial_membership`` is false, for a subclass, when no shortcut applies,
+            and when the single fit is unavailable.
+
+        Raises
+        ------
+        ValueError
+            For invalid rows or labels, as :meth:`apply_trimming` raises.
+
+        Notes
+        -----
+        A full trial costs two hull fits: one fit of the kept rows restricts the prior inside
+        evidence, and one fit of the merged rows gives the membership (see
+        :meth:`trial_membership`). The two shortcuts skip part of that work.
+
+        **Guarded shortcut.** It fits the rows labeled inside once and returns the labels when
+        every other row lies beyond a support plane of that hull by more than a rounding band
+        (see :func:`_removed_rows_leave_kept_hull`). It skips both trial fits. It applies only
+        to the built-in class, an automatic or zero ``classification_tolerance``, no variant
+        score, at most three coordinates, mixed labels, and rows in the domain.
+
+        **Single-fit shortcut.** When every prior inside row occurs in the new rows, the new
+        labels override all of them. The sorted unique inside coordinates of the final fit then
+        depend only on the new rows. The shortcut fits those coordinates once and classifies
+        the original rows. It skips the fit that restricts the prior evidence. It uses the same
+        floating-point hull fit and tolerance as the final fit of a full trial, so its
+        membership is exact in coordinates. A pending box contributes its corners as prior
+        evidence and must pass the same test. Without prior evidence (an uninitialized region,
+        or a pending flat box), a full trial has no restriction fit to skip, so the shortcut
+        does not apply and the full trial runs.
+
+        Speed: on the ``component_hull_4d`` benchmark (component SSO of two 2-D hulls), the
+        option makes the Python run about 3.3 times as fast (median 11.1 s to 3.3 s), with the
+        same regions.
+
+        Limits:
+
+        - The guarded shortcut assumes that a fit moves each facet outward by at most
+          ``1024 * eps * E``, with ``E`` the domain diameter in the fit coordinates. Hull
+          fitting gives no certified bound, so this is a numerical allowance, not a proof.
+        - A shortcut skips fits that a full trial runs, so it does not record their failures.
+          A skipped preliminary fit can be unavailable while the single fit works, and a
+          skipped fit in three coordinates can fail the hull consistency check. For a proposal
+          that is not selected, no failure is then recorded, so a search can report complete
+          when the exact rule would report it incomplete. A selected proposal still receives
+          the full update. Its failure is recorded, and component trimming raises
+          ``ValueError`` when the full update gives another membership than the shortcut.
+          Component trimming counts the trials that a shortcut decided in
+          ``ComponentTrimResult.shortcut_trials``.
+
+        The option is a reasonable choice for well-scaled hulls in few dimensions with many
+        trimming passes, where the trial fits dominate the run time. Keep it off when a
+        complete-search signal must be exact.
+        """
+        if not self.fast_trial_membership or type(self) is not ConvexHullRegion:
+            return None
+        points = _points(samples, self.bounds.dimension)
+        labels = _binary_labels(is_inside, points.shape[0])
+        if self._guard_proves_trial_labels(points, labels):
+            return labels.copy()
+        try:
+            return self._single_fit_trial_membership(points, labels)
+        except GeometryUnavailableError:
+            # The full trial of trial_membership then runs and records its own result.
+            return None
+
+    def _guard_proves_trial_labels(self, points: FloatArray, labels: BoolArray) -> bool:
+        """Return whether the guarded shortcut shows that the trial keeps the labels.
+
+        Parameters
+        ----------
+        points : FloatArray, shape (n_samples, dimension)
+            Validated finite trial rows.
+        labels : BoolArray, shape (n_samples,)
+            Validated trial labels.
+
+        Returns
+        -------
+        bool
+            True when :func:`_removed_rows_leave_kept_hull` shows that the trial membership
+            equals ``labels``. False without a test for a variant score, a positive
+            ``classification_tolerance``, more than three coordinates, labels that are not
+            mixed, and a row outside the domain. Each of these cases can change the fit or
+            raise an error in the fit.
+
+        Notes
+        -----
+        The fit coordinates are the unit coordinates with ``normalize_variables``, and the
+        physical coordinates otherwise. ``E`` bounds the distance between two domain points in
+        those coordinates: ``2 * sqrt(d)`` in unit coordinates, and twice the norm of the
+        largest absolute bound of each coordinate otherwise. The trial fits hold at most the
+        trial rows, the definition rows, and the ``2**d`` corners of a pending box. A zero
+        tolerance accepts fewer points than the automatic one, so the test holds for it too.
+        """
+        tolerance = self.classification_tolerance
+        dimension = self.bounds.dimension
+        if self.compute_variant_score or (tolerance is not None and tolerance != 0.0):
+            return False
+        if dimension > 3 or not np.any(labels) or np.all(labels):
+            return False
+        if not np.all(self.bounds.contains(points)):
+            # The trial fit raises the error for such a row.
+            return False
+        if self.normalize_variables:
+            fit_points = self.bounds.unit_coordinates(points)
+            scale = 2.0 * float(np.sqrt(dimension))
+        else:
+            fit_points = points
+            largest = np.maximum(np.abs(self.bounds.lower), np.abs(self.bounds.upper))
+            scale = 2.0 * float(np.linalg.norm(largest))
+        definition_rows = 0 if self.definition is None else self.definition.samples.shape[0]
+        trial_rows = points.shape[0] + definition_rows + 2**dimension
+        return _removed_rows_leave_kept_hull(
+            fit_points[labels], fit_points[~labels], scale, trial_rows
+        )
+
+    def _single_fit_trial_membership(
+        self, points: FloatArray, labels: BoolArray
+    ) -> BoolArray | None:
+        """Return the trial membership with one hull fit when the evidence merge adds no rows.
+
+        Parameters
+        ----------
+        points : FloatArray, shape (n_samples, dimension)
+            Validated finite trial rows.
+        labels : BoolArray, shape (n_samples,)
+            Validated trial labels.
+
+        Returns
+        -------
+        BoolArray or None
+            Membership of each trial row in the trial region, or None without prior evidence
+            and when the shortcut cannot prove that its single fit has exactly the final fit's
+            inside coordinates (see :meth:`shortcut_trial_membership`).
+
+        Raises
+        ------
+        GeometryUnavailableError
+            The single fit is unavailable. :meth:`fit` states the statuses.
+        """
         if not np.any(labels) or not np.any(~labels) or not np.all(self.bounds.contains(points)):
             return None
         prior = self._with_pending_box_evidence()
-        if prior.definition is not None:
-            for row in prior.definition.samples[prior.definition.is_inside]:
-                if not np.any(np.all(points == row, axis=1)):
-                    return None
+        if prior.definition is None or prior.definition.samples.shape[0] == 0:
+            # Without prior evidence, the full trial is one fit already: no shortcut applies.
+            return None
+        for row in prior.definition.samples[prior.definition.is_inside]:
+            if not np.any(np.all(points == row, axis=1)):
+                return None
         _, last = np.unique(points[::-1], axis=0, return_index=True)
         indices = points.shape[0] - 1 - last
         merged_points, merged_labels = points[indices], labels[indices]
@@ -962,4 +1312,5 @@ class ConvexHullRegion(ImmutableArrayRecord):
             classification_tolerance=self.classification_tolerance,
             compute_variant_score=self.compute_variant_score,
             variant_score_policy=self.variant_score_policy,
+            fast_trial_membership=self.fast_trial_membership,
         )

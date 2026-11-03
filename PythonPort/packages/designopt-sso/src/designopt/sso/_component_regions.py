@@ -21,10 +21,12 @@ from designopt.core.arrays import FloatArray
 from designopt.core.geometry import Box
 
 from ._sample_contracts import _points
+from .geometry_policy import GeometryUnavailableError
 from .models import ComponentSamplingStrategy, ComponentSsoOptions, ShapeType, coerce_box
 from .regions import (
     CandidateRegion,
     ComponentLayout,
+    ConvexHullRegion,
     PlanarRegion,
     SamplingControls,
     SamplingLimitError,
@@ -115,7 +117,10 @@ def _numeric_region_measure(region: CandidateRegion) -> float:
     A region without a measure (``None``) uses the measure of its sampling box, so growth and
     trimming can compare it with measured regions. Built-in regions initialized from a box
     already report that exact box measure; the substitution serves custom regions and
-    uninitialized built-in regions.
+    uninitialized built-in regions. A fitted :class:`ConvexHullRegion` without a measure is
+    different: its physical volume is outside the floating-point range, and its membership
+    stays available. The sampling box of its evidence is not its measure, so the function
+    reports the measure as unavailable instead.
 
     Parameters
     ----------
@@ -129,11 +134,18 @@ def _numeric_region_measure(region: CandidateRegion) -> float:
 
     Raises
     ------
+    GeometryUnavailableError
+        Status ``arithmetic-unavailable``: a fitted hull has no measure.
     ValueError
         If the measure is not a finite nonnegative real scalar.
     """
 
     measure = region.measure
+    if measure is None and isinstance(region, ConvexHullRegion) and region.equations is not None:
+        raise GeometryUnavailableError(
+            "the physical volume of a fitted hull is outside the floating-point range",
+            status="arithmetic-unavailable",
+        )
     raw = np.asarray(region.sampling_box.measure if measure is None else measure)
     if raw.ndim != 0 or np.iscomplexobj(raw) or not np.isfinite(raw):
         raise ValueError("candidate-region measure must be a finite nonnegative real scalar")
@@ -155,6 +167,11 @@ def _component_measures(regions: Sequence[CandidateRegion]) -> FloatArray:
     -------
     FloatArray, shape (n_components,)
         Finite nonnegative measure of each region; see :func:`_numeric_region_measure`.
+
+    Raises
+    ------
+    GeometryUnavailableError
+        A fitted hull has no measure (see :func:`_numeric_region_measure`).
     """
     return np.asarray([_numeric_region_measure(region) for region in regions], dtype=float)
 

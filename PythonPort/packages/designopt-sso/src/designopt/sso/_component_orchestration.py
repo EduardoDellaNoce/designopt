@@ -76,6 +76,7 @@ from .models import (
 from .regions import (
     CandidateRegion,
     ComponentLayout,
+    ConvexHullRegion,
     CornerRemovalRegion,
     PlanarRegion,
     SamplingControls,
@@ -467,6 +468,7 @@ def _component_iteration_record(
         trimming_candidates_proposed=candidates[0],
         trimming_candidates_completed=candidates[1],
         trimming_diagnostics_generated=candidates[2],
+        trimming_shortcut_trials=trimming_result.shortcut_trials if trimming_result else 0,
         trimming_timings=trimming_result.timings if trimming_result else None,
         growth_rate_update=growth_rate_update,
         growth_rate_after_rollback=growth_rate_after_rollback,
@@ -1562,9 +1564,12 @@ def optimize_components(
     final_values: list[float | None] = []
     for final_region in regions:
         value = final_region.measure
-        if value is None and not (
+        # Cut planes or fitted hull facets make the region differ from its sampling box, so
+        # a missing measure of such a region stays unavailable.
+        has_own_geometry = (
             isinstance(final_region, (PlanarRegion, CornerRemovalRegion)) and final_region.cuts
-        ):
+        ) or (isinstance(final_region, ConvexHullRegion) and final_region.equations is not None)
+        if value is None and not has_own_geometry:
             value = final_region.sampling_box.measure
         final_values.append(value)
     final_components = (

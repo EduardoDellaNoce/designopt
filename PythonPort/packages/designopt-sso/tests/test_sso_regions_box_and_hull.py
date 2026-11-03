@@ -600,6 +600,58 @@ def test_balanced_simplex_has_analytic_normalized_measure() -> None:
     assert hull.classify((widths / 8.0)[None, :]).is_inside[0]
 
 
+def test_normalized_hull_keeps_a_representable_area_in_an_overflowing_domain() -> None:
+    """A hull area of 5e299 stays available although the domain area 1e310 overflows.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The triangle with legs 1e150 lies in ``[0, 1e155]**2``. Its unit-domain area is 5e-11,
+    and the physical area is 5e-11 * 1e310 = 5e299.
+
+    Regression: Prevents the plain side-length product 1e310 from overflowing to infinity
+    and reporting the representable hull area as unavailable (``measure=None``).
+    """
+    points = np.array([[0.0, 0.0], [1e150, 0.0], [0.0, 1e150]])
+    hull = ConvexHullRegion.fit(
+        Box(np.zeros(2), np.full(2, 1e155)), points, [True] * 3, normalize_variables=True
+    )
+    assert hull.measure == pytest.approx(5e299, rel=1e-12)
+
+
+def test_physical_hull_with_an_overflowing_volume_keeps_its_membership() -> None:
+    """A physical-coordinate hull whose volume overflows fits, without a measure.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The simplex of the origin and the six axis points 1e60 has representable facets and the
+    volume 1e360 / 720, above the float64 range. A point inside the simplex has coordinates
+    whose sum is at most 1e60.
+
+    Regression: Prevents the default physical-coordinate fit from raising ValueError for the
+    infinite Qhull volume instead of storing ``volume=None`` and keeping the membership.
+    """
+    points = np.vstack((np.zeros(6), 1e60 * np.eye(6)))
+    hull = ConvexHullRegion.fit(Box(np.zeros(6), np.full(6, 1e60)), points, [True] * 7)
+    assert hull.measure is None
+    np.testing.assert_array_equal(
+        hull.classify(np.array([np.full(6, 1e59), np.full(6, 5e59)])).is_inside, [True, False]
+    )
+
+
 def test_subnormal_normalized_hull_reports_unrepresentable_physical_facets() -> None:
     """The finite length cannot justify infinite inverse-width facet coefficients.
 

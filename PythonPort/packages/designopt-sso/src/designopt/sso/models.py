@@ -992,6 +992,11 @@ class ComponentIterationRecord(SsoIterationRecord):
         Proposed cut descriptions and completed candidate-cut work.
     trimming_diagnostics_generated : int
         Applied-cut diagnostic count, also when the history is not retained.
+    trimming_shortcut_trials : int
+        Trials of the trimming search whose membership came from a region shortcut without the
+        full trial update (``ComponentTrimResult.shortcut_trials``). Zero unless a region
+        enables one, such as ``ConvexHullRegion(fast_trial_membership=True)``. A complete
+        trimming search with a positive count relied on the shortcuts.
     trimming_timings : TrimmingTimings | None
         Seconds of the propose, rank, and apply steps of the trimming search. ``None`` when
         the iteration did not trim or the trimming function does not report the steps, such
@@ -1029,6 +1034,7 @@ class ComponentIterationRecord(SsoIterationRecord):
     trimming_candidates_proposed: int = 0
     trimming_candidates_completed: int = 0
     trimming_diagnostics_generated: int = 0
+    trimming_shortcut_trials: int = 0
     trimming_timings: TrimmingTimings | None = None
     geometry_evidence: tuple[GeometryEvidence, ...] = ()
     trimming_geometry_evidence: tuple[GeometryEvidence, ...] = ()

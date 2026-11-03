@@ -702,6 +702,15 @@ def box_volumes(lower: ArrayLike, upper: ArrayLike, factors: ArrayLike = 1.0) ->
     on all boxes at once, so the arithmetic and its rounding are the same as box by box. A
     result below the normal float64 range uses :func:`math.ldexp`, as :func:`box_measure` does,
     because NumPy ``ldexp`` can round such a result differently.
+
+    Ordinary boxes take a shorter path. The function first forms the plain sequential product
+    ``factor * length_0 * length_1 * ...``, one partial product per dimension. When every
+    partial product of every box with a nonzero volume is a finite normal float64 number, it
+    returns these products. A product of two normal numbers rounds the same significand at
+    every power-of-two scale, so each partial product is the running binary fraction times an
+    exact power of two. The plain products therefore equal the binary split results bit for
+    bit. Any infinite side length, overflow, or partial product below the normal range sends
+    every box through the binary split steps above.
     """
 
     lows = as_samples(lower, name="lower")
@@ -714,6 +723,16 @@ def box_volumes(lower: ArrayLike, upper: ArrayLike, factors: ArrayLike = 1.0) ->
         raise ValueError("factors must be nonnegative and finite")
     scale = np.broadcast_to(raw_factors, (lows.shape[0],))
     zero = (scale == 0.0) | np.any(lows == highs, axis=1)
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        # Column 0 holds the factor; the accumulation multiplies in dimension order.
+        partial = np.multiply.accumulate(np.column_stack((scale, highs - lows)), axis=1)
+    smallest_normal = np.finfo(np.float64).tiny
+    largest = np.finfo(np.float64).max
+    in_normal_range = np.all((partial >= smallest_normal) & (partial <= largest), axis=1)
+    if np.all(zero | in_normal_range):
+        volumes = partial[:, -1].copy()
+        volumes[zero] = 0.0
+        return volumes
     fraction, exponent = np.frexp(scale)
     exponent = exponent.astype(np.int64)
     with np.errstate(over="ignore", invalid="ignore"):

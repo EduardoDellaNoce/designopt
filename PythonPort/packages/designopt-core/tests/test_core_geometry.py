@@ -175,10 +175,15 @@ def test_box_measure_compensates_extreme_widths_and_scales_by_a_reference() -> N
     assert box_measure(box, factor=0.0) == 0.0
 
 
-def test_box_volumes_equal_box_measure_row_by_row() -> None:
+@pytest.mark.parametrize("rows", [slice(None), [0, 2]], ids=["range-limits", "ordinary"])
+def test_box_volumes_equal_box_measure_row_by_row(rows: slice | list[int]) -> None:
     """Check box volumes equal box measure row by row.
 
-    No input arguments.
+    Parameters
+    ----------
+    rows : slice or list of int
+        Selected rows of the fixture. All rows include range limits. Rows 0 and 2 form an
+        ordinary batch, which takes the plain-product path of ``box_volumes``.
 
     Returns
     -------
@@ -192,11 +197,13 @@ def test_box_volumes_equal_box_measure_row_by_row() -> None:
     The rows cover an ordinary box, compensating widths 1e-200 and 1e200, a zero width,
     opposite-sign bounds whose width overflows, and a product below the normal range.
 
-    Regression: Batched box volumes must match individual measures at numerical range limits.
+    Regression: Batched box volumes must match individual measures at numerical range limits,
+    and the plain-product path of an ordinary batch must match them too.
     """
-    lower = np.array([[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [-1.7e308, -1.0], [0.0, 0.0]])
+    lower = np.array([[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [-1.7e308, -1.0], [0.0, 0.0]])[rows]
     upper = np.array([[2.0, 3.0], [1e-200, 1e200], [0.0, 1.0], [1.7e308, 1.0], [1e-160, 1e-160]])
-    factors = np.array([0.5, 1.0, 1.0, 0.25, 1.0])
+    upper = upper[rows]
+    factors = np.array([0.5, 1.0, 1.0, 0.25, 1.0])[rows]
     expected = [
         box_measure(Box(low, high), factor=factor)
         for low, high, factor in zip(lower, upper, factors, strict=True)

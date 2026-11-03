@@ -342,12 +342,15 @@ def scipy_internal_acquisition_optimizer(
         convergence/status and actual query/iteration work. ``optimizer_iterations`` is
         None and ``status_codes`` is empty when SciPy reports no iteration count or
         status, for example on a fixed box whose lower and upper bounds are equal.
+        A finite endpoint outside the box is returned as its nearest box point, with the
+        negative acquisition of that point (see Notes).
 
     Raises
     ------
     ValueError
         If the start is invalid, or if a constraint is given with a method that ignores
-        constraints. The method check runs before any acquisition call.
+        constraints. The method check runs before any acquisition call. Also if SciPy
+        returns coordinates that are not finite or a nonfinite objective.
     TypeError
         If an option is unsupported or has the wrong type.
 
@@ -365,11 +368,19 @@ def scipy_internal_acquisition_optimizer(
     status. The result reports them as unavailable instead of failing.
 
     Each call is one plain bounded local solve from the given start. No feasibility
-    repair runs before it, and no best-feasible point replaces its endpoint. The returned
-    convergence flag, status, and work counts therefore describe the returned design. A
+    repair runs before it, and no best-feasible point replaces its endpoint. A
     replacement point would carry the convergence evidence of another point. The callers
     keep robustness through several independent trial starts, and the exploration sampler
     applies a region check and a fallback after optimization.
+
+    A failed constrained solve can stop outside the bounds. For example, COBYLA maximizing
+    ``x`` on ``[0, 1]`` under ``2 - x <= 0`` returns ``x = 1.5`` with ``success=False``.
+    Every caller proposes designs inside the box only. The function therefore clips each
+    coordinate of a finite endpoint to its bounds; for a box, this gives the nearest box
+    point (the Euclidean projection). It then evaluates the acquisition again at that
+    point, so the objective describes the returned design. The convergence flag and the
+    status still describe the solve, so a failed solve stays a nonconverged candidate.
+    ``predictor_rows`` counts actual objective queries and includes this extra query.
     """
 
     del rng
@@ -443,14 +454,21 @@ def scipy_internal_acquisition_optimizer(
     point = _real_numeric_array(result.x, "x")
     if point.shape != initial_design.shape or not np.all(np.isfinite(point)):
         raise ValueError("optimizer returned invalid design coordinates")
-    if not bool(design_space.classify(point[None, :])[0][0]) or not np.isfinite(result.fun):
-        raise ValueError("optimizer returned an out-of-domain design or nonfinite objective")
+    objective_value = float(result.fun)
+    # Box projection: a finite endpoint outside the bounds moves to the nearest box point,
+    # and its acquisition is evaluated again. The convergence evidence still describes the solve.
+    projected = np.clip(point, design_space.lower, design_space.upper)
+    if np.any(projected != point):
+        point = projected
+        objective_value = objective(point)
+    if not np.isfinite(objective_value):
+        raise ValueError("optimizer returned a nonfinite objective")
     # A fixed box has no free coordinate; SciPy then omits ``nit`` and ``status``.
     iterations = getattr(result, "nit", None)
     status = getattr(result, "status", None)
     return AcquisitionOptimizationResult(
         point[None, :],
-        np.array([result.fun]),
+        np.array([objective_value]),
         bool(result.success),
         "converged" if result.success else "nonconvergence",
         predictor_rows,
@@ -1417,6 +1435,11 @@ def sample_limit_line_search(
     The function projects selected training starts into the proposal box without
     changing observations.
     A ray extends from this bounded start along one normalized direction.
+    A ray point ``start + step * direction`` at the box-boundary step can round past the
+    box face by one unit in the last place. The function clips each ray point to the box,
+    so every candidate is a valid proposal. The line search evaluates each returned ray
+    point and raises for a point that is not finite, so the clip removes only this rounding
+    excess.
     Maximin chooses the candidate farthest from its nearest training design. The first
     output index is zero.
     A mapping stores option names and their values.
@@ -1471,8 +1494,16 @@ def sample_limit_line_search(
         design_space,
         max_iterations=max_line_search_iterations,
     )
-    candidates = np.vstack(
-        (starts + positive[:, None] * directions, starts + negative[:, None] * -directions)
+    # Rounding at the box-boundary step can put a ray point one unit in the last place
+    # past a box face, so the points are clipped to the box. The line search has already
+    # evaluated each of these ray points and rejected any that is not finite, so the clip
+    # cannot hide an overflow.
+    candidates = np.clip(
+        np.vstack(
+            (starts + positive[:, None] * directions, starts + negative[:, None] * -directions)
+        ),
+        design_space.lower,
+        design_space.upper,
     )
     candidates = candidates[_novel(candidates, known)]
     if not candidates.shape[0]:
@@ -1570,7 +1601,8 @@ def sample_exploration_line_search(
     ------
     ValueError
         If both limits are missing. If the ray count, a limit, the norm order, the model
-        data, the ledger, the selected indices, or the directions are invalid.
+        data, the ledger, the selected indices, or the directions are invalid. If a chord
+        point is not finite, which can occur only for a box face near the float64 limit.
     TypeError
         If ``measure_index`` or the ray count is not an integer.
 
@@ -1592,7 +1624,16 @@ def sample_exploration_line_search(
     Membership uses predictions; new evaluations can disagree with them.
 
     A chord is the segment joining predicted-region endpoints along a sampled line.
-    Project selected training starts into the proposal box without changing observations.
+    The function projects selected training starts into the proposal box without changing
+    observations. A chord point with the fraction ``t`` in ``[0, 1)`` is the weighted sum
+    ``(1 - t) * first + t * second`` of the endpoints. Each term is at most the larger
+    endpoint magnitude, so the sum cannot overflow before its final rounding. The equal form
+    ``first + t * (second - first)`` can overflow in the difference: on the box
+    ``[-1e308, 1e308]`` the difference is ``-2e308``, outside the float64 range. The weighted
+    sum is also the form of the Rust port. A chord point that is still not finite raises
+    instead of being clipped. Rounding of a ray point at the box-boundary step, or of the
+    chord interpolation, can leave the box by one unit in the last place. The function clips
+    each finite chord point to the box, so every candidate is a valid proposal.
     Maximin chooses the candidate farthest from its nearest training design. The first
     output index is zero.
     A mapping stores option names and their values.
@@ -1650,7 +1691,15 @@ def sample_exploration_line_search(
     first = starts + positive[:, None] * directions
     second = starts + negative[:, None] * -directions
     fraction = generator.random(size=(starts.shape[0], 1))
-    candidates = first + fraction * (second - first)
+    # The weighted sum cannot overflow before its final rounding; second - first can.
+    with np.errstate(over="ignore"):
+        candidates = (1.0 - fraction) * first + fraction * second
+    if not np.all(np.isfinite(candidates)):
+        raise ValueError(
+            "a chord point is not finite, outside the float64 range; rescale the coordinates"
+        )
+    # Rounding can put a chord point one unit in the last place past a box face.
+    candidates = np.clip(candidates, design_space.lower, design_space.upper)
     candidates = candidates[_novel(candidates, known)]
     if not candidates.shape[0]:
         return CandidateSelection(candidates, used_region_fallback=False)

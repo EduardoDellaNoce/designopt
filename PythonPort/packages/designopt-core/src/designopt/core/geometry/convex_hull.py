@@ -311,7 +311,8 @@ class ConvexPolytope(ImmutableArrayRecord):
         Outward hyperplane coefficients ``[normal, offset]``. Interior points satisfy
         ``point @ normal + offset <= 0``.
     measure : float
-        Nonnegative length, area, volume, or higher-dimensional hypervolume.
+        Nonnegative length, area, volume, or higher-dimensional hypervolume, in ``[0, +inf]``.
+        ``+inf`` means that the measure exceeds the float64 range; the facets stay valid.
 
     Raises
     ------
@@ -320,7 +321,7 @@ class ConvexPolytope(ImmutableArrayRecord):
         point has a positive residual larger than the allowance.
     ValueError
         If the arrays do not describe facets of the point dimension, a normal is zero, or the
-        measure is negative or not finite.
+        measure is negative or NaN.
 
     Notes
     -----
@@ -339,6 +340,12 @@ class ConvexPolytope(ImmutableArrayRecord):
     by construction, also with zero tolerance and in any batch, because each projection adds
     its coordinate products in a fixed order. The two positions differ by at most the
     allowance, because the checks above bound both residuals.
+
+    The measure does not take part in classification. Facet validation and the measure are
+    therefore separate: the measure of finite points can overflow, for example the volume
+    ``1e360 / 720`` of the six-dimensional simplex with edges ``1e60``, while every facet is
+    representable. Such a polytope stores ``measure=+inf``, as :func:`box_measure` returns
+    ``+inf`` for a box volume above the float64 range.
 
     The checks are local: each facet plane must pass through its own vertices and keep every
     stored point inside. A facet set with a missing facet passes these checks, because each
@@ -373,7 +380,8 @@ class ConvexPolytope(ImmutableArrayRecord):
         ------
         ValueError
             If arrays are not finite and dimensionally consistent, indices are invalid, a
-            normal is zero, or ``measure`` is not finite and nonnegative.
+            normal is zero, or ``measure`` is NaN or negative. A measure of ``+inf`` is
+            accepted: it states a volume above the floating-point range.
         HullConsistencyError
             If facet vertices disagree with their equations or a hull point lies outside a
             declared plane beyond the floating-point allowance.
@@ -417,8 +425,9 @@ class ConvexPolytope(ImmutableArrayRecord):
             raise HullConsistencyError("equations must agree with their facet vertices")
         if np.any(residuals > allowance):
             raise HullConsistencyError("equations must orient every hull point inward")
-        if not np.isfinite(self.measure) or self.measure < 0.0:
-            raise ValueError("measure must be nonnegative and finite")
+        # +inf records a measure above the float64 range; the facets do not depend on it.
+        if np.isnan(self.measure) or self.measure < 0.0:
+            raise ValueError("measure must be nonnegative and not NaN")
         # Place each classification plane at the stored plane or at the outermost stored point,
         # whichever lies farther out along the normal. Projections start at the first vertex.
         # The placement uses only the projections, so no rounding allowance is formed.
@@ -624,7 +633,8 @@ def convex_hull(points: ArrayLike) -> ConvexPolytope:
     -------
     ConvexPolytope
         Hull facets, outward equations, and measure. One-dimensional input uses the extrema
-        as facets; higher dimensions use SciPy/Qhull.
+        as facets; higher dimensions use SciPy/Qhull. The measure is ``+inf`` when it
+        exceeds the float64 range.
 
     Raises
     ------
@@ -690,7 +700,7 @@ def compute_convex_hull(points: ArrayLike) -> tuple[IntArray, float]:
         Vertex indices starting at zero for the first point, with one row per facet
         (boundary face).
     measure : float
-        Hull length, area, volume, or hypervolume.
+        Hull length, area, volume, or hypervolume; ``+inf`` above the float64 range.
 
     Raises
     ------
@@ -831,7 +841,7 @@ def find_convex_hull_facet_normal_inside(
     facet_indices : numpy.ndarray
         Hull-facet vertex indices starting at zero for the first vertex.
     measure : float
-        Hull measure in the input coordinate units.
+        Hull measure in the input coordinate units; ``+inf`` above the float64 range.
     facet_offsets : numpy.ndarray
         Nonnegative outward plane shift of each facet in projection units,
         ``max(0, max over input points x of -(x - p) @ n)`` for facet reference ``p`` and

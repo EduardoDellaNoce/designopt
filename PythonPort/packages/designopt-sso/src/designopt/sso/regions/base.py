@@ -1028,7 +1028,15 @@ class TrimmableCandidateRegion(CandidateRegion, Protocol):
     An optional method ``trial_membership(samples, is_inside)`` returns the exact membership of
     the trial that ``apply_trimming(samples, is_inside, ...)`` would give, or ``None``. Component
     trimming then ranks the proposal on that membership and builds the trial copy only when a
-    ranking reads a measure. The built-in box region provides it.
+    ranking reads a measure. The built-in box and hull regions provide it. The method receives no
+    cuts, so component trimming can reuse its result for a repeated trial of the same region
+    object and labels.
+
+    An optional method ``shortcut_trial_membership(samples, is_inside)`` has the same inputs. It
+    returns a membership from a shortcut that skips part of the trial update, or ``None``.
+    Component trimming asks it first, and it counts each trial that it decides in
+    ``ComponentTrimResult.shortcut_trials``. The built-in hull region provides it, active only
+    with ``fast_trial_membership=True``.
     """
 
     def initialize_from_box(self, initial_box: Box) -> Self:

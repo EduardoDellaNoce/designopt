@@ -522,34 +522,71 @@ def _is_better_box_trim(
     return viable_candidate > viable_current
 
 
-def _best_boundary_move(
+# Storage bound of the boundary-move cache of one trim_box call (see the Notes of trim_box).
+_BOUNDARY_MOVE_CACHE_BYTES = 32 * 2**20
+# Python object headers of one stored state; about 1.2 to 1.4 KiB were measured.
+_BOUNDARY_MOVE_STATE_HEADER_BYTES = 1536
+
+
+@dataclass(frozen=True, slots=True)
+class _BoundaryMoves:
+    """Hold the anchor-independent data of the boundary moves of one trimming state.
+
+    A trimming state is the current box, its inside samples, and the removal sample. Move
+    ``2k`` moves the lower face of dimension ``k``, and move ``2k + 1`` its upper face. An
+    anchor only restricts which moves are allowed, so this data does not depend on it.
+
+    Attributes
+    ----------
+    new_lower, new_upper : FloatArray, shape (n_variables,)
+        Face position of the lower and of the upper move in each dimension.
+    fits : BoolArray, shape (2 * n_variables,)
+        Moves that do not cross the opposite face.
+    fractions : FloatArray, shape (2 * n_variables,)
+        Viable share of the inside samples of each moved box, zero without inside samples.
+    viable_counts, excluded_counts : IntArray, shape (2 * n_variables,)
+        Viable samples and samples requested for exclusion inside each moved box.
+    volumes : FloatArray or None
+        Built-in volume measure of each fitting move, NaN for the other moves. ``None`` for
+        another measure, which :func:`_best_boundary_move` calls for each allowed move.
+    """
+
+    new_lower: FloatArray
+    new_upper: FloatArray
+    fits: BoolArray
+    fractions: FloatArray
+    viable_counts: IntArray
+    excluded_counts: IntArray
+    volumes: FloatArray | None
+
+
+def _boundary_moves(
     points: FloatArray,
     viable: BoolArray,
-    requested: BoolArray,
+    count_weights: IntArray,
     inside: BoolArray,
     current: Box,
     remove_index: int,
     slack: float,
-    anchor: int | None,
     measure: BoxMeasure,
-) -> tuple[Box, BoolArray] | None:
-    """Return the best boundary move that excludes one removal sample, or ``None``.
+) -> _BoundaryMoves:
+    """Return the boundary moves that exclude one removal sample, with their counts.
 
     In each dimension, the lower face can move up and the upper face down to the removal
     sample. Take ``slack`` below one and a viable inside sample on the retained side. The
     new face then lies between the removal sample and the nearest such sample:
     ``remove * slack + nearest * (1 - slack)``. This weighted average is linear interpolation.
-    A move must keep ``anchor`` inside and must not cross the opposite face. The allowed moves
-    are ranked as :func:`_is_better_box_trim` ranks them, and the first best move in dimension
-    order, lower face first, wins.
 
     Parameters
     ----------
-    points : FloatArray
+    points : FloatArray, shape (n_samples, n_variables)
         Samples, one per row.
-    viable, requested : BoolArray
-        Viable samples, and samples requested for exclusion.
-    inside : BoolArray
+    viable : BoolArray, shape (n_samples,)
+        Viable samples.
+    count_weights : IntArray, shape (3, n_samples)
+        Integer rows: all ones, the viable samples, and the samples requested for exclusion.
+        One matrix product with the move masks counts all three per move.
+    inside : BoolArray, shape (n_samples,)
         Samples inside ``current``.
     current : Box
         Current box.
@@ -557,29 +594,21 @@ def _best_boundary_move(
         Zero-based index of the sample to exclude; it lies inside ``current``.
     slack : float
         Interpolation fraction in ``[0, 1]``.
-    anchor : int or None
-        Zero-based index of a protected sample, or ``None``.
     measure : BoxMeasure
-        Measure function called as ``measure(box, viable_fraction)``.
+        Measure function. Only the built-in :func:`box_measure_volume` is evaluated here.
 
     Returns
     -------
-    tuple of Box and BoolArray, or None
-        The moved box and the samples inside it, or ``None`` when no move is allowed.
-
-    Raises
-    ------
-    ValueError
-        If a measure is not a finite nonnegative real scalar.
+    _BoundaryMoves
+        Face positions, fitting moves, viable fractions, counts, and built-in volumes.
 
     Notes
     -----
     Each move changes one bound, so its membership is one inclusive comparison per sample.
     All moves of one removal sample are built as arrays. The built-in
-    :func:`box_measure_volume` measures them in one
+    :func:`box_measure_volume` measures every fitting move in one
     :func:`~designopt.core.geometry.box_volumes` call, which repeats the arithmetic of
-    :func:`~designopt.core.geometry.box_measure` exactly. Another measure is called once per
-    allowed move, in ranking order.
+    :func:`~designopt.core.geometry.box_measure` exactly for each box.
     """
     dimension_count = points.shape[1]
     remove = points[remove_index]
@@ -606,51 +635,145 @@ def _best_boundary_move(
             upper_term = closest_upper[has_upper] * (1 - slack)
         new_lower[has_lower] = remove[has_lower] * slack + lower_term
         new_upper[has_upper] = remove[has_upper] * slack + upper_term
-    # Move 2k moves the lower face of dimension k, and move 2k + 1 its upper face.
-    allowed = np.empty(2 * dimension_count, dtype=bool)
-    allowed[0::2] = new_lower <= current.upper
-    allowed[1::2] = current.lower <= new_upper
-    if anchor is not None:
-        allowed[0::2] &= points[anchor] >= new_lower
-        allowed[1::2] &= points[anchor] <= new_upper
+    fits = np.empty(2 * dimension_count, dtype=bool)
+    fits[0::2] = new_lower <= current.upper
+    fits[1::2] = current.lower <= new_upper
     masks = np.empty((points.shape[0], 2 * dimension_count), dtype=bool)
     masks[:, 0::2] = points >= new_lower
     masks[:, 1::2] = points <= new_upper
     masks &= inside[:, None]
-    inside_counts = np.count_nonzero(masks, axis=0)
-    viable_counts = np.count_nonzero(masks[viable], axis=0)
-    excluded_counts = np.count_nonzero(masks[requested], axis=0)
+    # One exact integer product counts the inside, viable, and requested samples of each move.
+    inside_counts, viable_counts, excluded_counts = count_weights @ masks
     fractions = np.where(inside_counts > 0, viable_counts / np.maximum(inside_counts, 1), 0.0)
-    lowers = np.repeat(current.lower[None, :], 2 * dimension_count, axis=0)
-    uppers = np.repeat(current.upper[None, :], 2 * dimension_count, axis=0)
-    diagonal = np.arange(dimension_count)
-    lowers[2 * diagonal, diagonal] = new_lower
-    uppers[2 * diagonal + 1, diagonal] = new_upper
-    moves = np.flatnonzero(allowed)
+    volumes = None
     if measure is box_measure_volume:
-        values = box_volumes(lowers[moves], uppers[moves], fractions[moves])
+        lowers = np.repeat(current.lower[None, :], 2 * dimension_count, axis=0)
+        uppers = np.repeat(current.upper[None, :], 2 * dimension_count, axis=0)
+        diagonal = np.arange(dimension_count)
+        lowers[2 * diagonal, diagonal] = new_lower
+        uppers[2 * diagonal + 1, diagonal] = new_upper
+        fitting = np.flatnonzero(fits)
+        volumes = np.full(2 * dimension_count, np.nan)
+        volumes[fitting] = box_volumes(lowers[fitting], uppers[fitting], fractions[fitting])
+    # The count rows are views of one product matrix. Copies let a cached state release the
+    # unused row of inside counts, so the stored bytes match the cache estimate of trim_box.
+    return _BoundaryMoves(
+        new_lower,
+        new_upper,
+        fits,
+        fractions,
+        viable_counts.copy(),
+        excluded_counts.copy(),
+        volumes,
+    )
+
+
+def _moved_box(current: Box, moves: _BoundaryMoves, move: int) -> Box:
+    """Return the current box with the face of one boundary move at its new position.
+
+    Parameters
+    ----------
+    current : Box
+        Current box.
+    moves : _BoundaryMoves
+        Boundary moves of the current trimming state.
+    move : int
+        Move index: ``2k`` moves the lower face of dimension ``k``, ``2k + 1`` its upper face.
+
+    Returns
+    -------
+    Box
+        Box with one bound replaced.
+    """
+    dimension, is_upper = divmod(move, 2)
+    lower, upper = current.lower.copy(), current.upper.copy()
+    if is_upper:
+        upper[dimension] = moves.new_upper[dimension]
+    else:
+        lower[dimension] = moves.new_lower[dimension]
+    return Box(lower, upper)
+
+
+def _best_boundary_move(
+    points: FloatArray,
+    inside: BoolArray,
+    current: Box,
+    moves: _BoundaryMoves,
+    anchor: int | None,
+    measure: BoxMeasure,
+) -> tuple[Box, BoolArray] | None:
+    """Return the best boundary move that excludes one removal sample, or ``None``.
+
+    A move must keep ``anchor`` inside and must not cross the opposite face. The allowed moves
+    are ranked as :func:`_is_better_box_trim` ranks them, and the first best move in dimension
+    order, lower face first, wins.
+
+    Parameters
+    ----------
+    points : FloatArray, shape (n_samples, n_variables)
+        Samples, one per row.
+    inside : BoolArray, shape (n_samples,)
+        Samples inside ``current``.
+    current : Box
+        Current box.
+    moves : _BoundaryMoves
+        Boundary moves of the removal sample, from :func:`_boundary_moves`.
+    anchor : int or None
+        Zero-based index of a protected sample, or ``None``.
+    measure : BoxMeasure
+        Measure function called as ``measure(box, viable_fraction)``.
+
+    Returns
+    -------
+    tuple of Box and BoolArray, or None
+        The moved box and the samples inside it, or ``None`` when no move is allowed.
+
+    Raises
+    ------
+    ValueError
+        If a measure is not a finite nonnegative real scalar.
+
+    Notes
+    -----
+    ``moves`` holds the built-in volume of each move. Another measure is called once per
+    allowed move, in ranking order.
+    """
+    allowed = moves.fits.copy()
+    if anchor is not None:
+        allowed[0::2] &= points[anchor] >= moves.new_lower
+        allowed[1::2] &= points[anchor] <= moves.new_upper
+    candidates = np.flatnonzero(allowed)
+    if moves.volumes is not None:
+        values = moves.volumes[candidates]
         if not np.all(np.isfinite(values)):
             raise ValueError("measure must return a finite nonnegative real scalar")
     else:
         values = np.array(
             [
-                _measure_value(measure, Box(lowers[move], uppers[move]), float(fractions[move]))
-                for move in moves
+                _measure_value(
+                    measure, _moved_box(current, moves, int(move)), float(moves.fractions[move])
+                )
+                for move in candidates
             ],
-            dtype=float,
+            dtype=np.float64,
         )
-    if moves.size == 0:
+    if candidates.size == 0:
         return None
     # The ranking of _is_better_box_trim is lexicographic: larger measure, then fewer requested
     # exclusions, then more viable samples. Narrow the moves in that order; the first remaining
     # move is the first best, as in a sequential scan.
     top = values == np.max(values)
-    excluded = excluded_counts[moves]
+    excluded = moves.excluded_counts[candidates]
     top &= excluded == np.min(excluded[top])
-    retained = viable_counts[moves]
+    retained = moves.viable_counts[candidates]
     top &= retained == np.max(retained[top])
-    best = int(moves[np.argmax(top)])
-    return Box(lowers[best], uppers[best]), masks[:, best].copy()
+    best = int(candidates[np.argmax(top)])
+    dimension, is_upper = divmod(best, 2)
+    if is_upper:
+        kept = inside & (points[:, dimension] <= moves.new_upper[dimension])
+    else:
+        kept = inside & (points[:, dimension] >= moves.new_lower[dimension])
+    return _moved_box(current, moves, best), kept
 
 
 def trim_box(
@@ -738,6 +861,20 @@ def trim_box(
     count are the same as if every pass had run from the start. The skipped removals make no
     ``measure`` calls, so this reuse requires a measure that returns the same value for the
     same box and fraction.
+
+    Different anchors often reach the same trimming state: the same box, inside samples, and
+    removal sample. The face positions, the sample counts, and the built-in volumes of the
+    boundary moves depend only on that state. The anchor only restricts which moves are
+    allowed. The function therefore stores the moves of each state and reuses them when a pass
+    reaches the state again, which is memoization. Another measure is still called for every
+    allowed move. A stored state holds its packed inside mask (``n_samples / 8`` bytes), about
+    ``98 * n_variables`` bytes of box and move arrays, and about 1.5 KiB of Python object
+    headers. The cache keeps at most 32 MiB of such states, and it stores nothing when one
+    state is larger than that. When it is full, it drops the state that a pass used least
+    recently, which is least-recently-used (LRU) eviction. A dropped state is computed again
+    when a pass reaches it, so the bound changes only the run time, not the result. One pass
+    reaches a state again only when its order repeats a sample, so the cache stores nothing
+    when at most one pass can run.
     """
 
     points, viable, removal = _trim_inputs(
@@ -771,10 +908,26 @@ def trim_box(
     best_excluded_count = points.shape[0] + 1
     requested = np.zeros(points.shape[0], dtype=bool)
     requested[removal.ravel()] = True
+    count_weights = np.vstack((np.ones(points.shape[0]), viable, requested)).astype(np.int64)
     pass_count = 0
     search_complete = True
     anchor_candidates = np.flatnonzero(viable & initial_inside)
     order_length = removal.shape[0]
+    # Boundary moves of the states reached so far (box, inside samples, removal sample), in
+    # the order of their last use. One pass reaches a state again only when its order repeats
+    # a sample, so the cache needs two passes. Its states fill at most
+    # _BOUNDARY_MOVE_CACHE_BYTES (see Notes).
+    moves_by_state: dict[tuple[bytes, bytes, bytes, int], _BoundaryMoves] = {}
+    pass_limit = removal.shape[1] * (
+        1 + (anchor_candidates.size if passes is not TrimmingPasses.SINGLE else 0)
+    )
+    if maximum_passes is not None:
+        pass_limit = min(pass_limit, maximum_passes)
+    state_bytes = (
+        -(-points.shape[0] // 8) + 98 * points.shape[1] + _BOUNDARY_MOVE_STATE_HEADER_BYTES
+    )
+    # A state larger than the budget gives capacity zero, so the cache then stores nothing.
+    cache_capacity = 0 if pass_limit < 2 else _BOUNDARY_MOVE_CACHE_BYTES // state_bytes
     # Final box, inside mask, measure, viable count, and excluded count of each unanchored
     # pass, in order-column order.
     unanchored: list[tuple[Box, BoolArray, float, int, int]] = []
@@ -840,17 +993,35 @@ def trim_box(
                     boxes.append(current)
                 if not inside[remove_index]:
                     continue
-                move = _best_boundary_move(
-                    points,
-                    viable,
-                    requested,
-                    inside,
-                    current,
-                    int(remove_index),
-                    slack,
-                    anchor,
-                    measure,
-                )
+                # Anchored passes often reach the same state; reuse its moves (see Notes).
+                state: tuple[bytes, bytes, bytes, int] | None = None
+                moves: _BoundaryMoves | None = None
+                if cache_capacity > 0:
+                    state = (
+                        np.packbits(inside).tobytes(),
+                        current.lower.tobytes(),
+                        current.upper.tobytes(),
+                        int(remove_index),
+                    )
+                    # Take the state out, so that it goes back in last as the latest used.
+                    moves = moves_by_state.pop(state, None)
+                if moves is None:
+                    moves = _boundary_moves(
+                        points,
+                        viable,
+                        count_weights,
+                        inside,
+                        current,
+                        int(remove_index),
+                        slack,
+                        measure,
+                    )
+                if state is not None:
+                    if len(moves_by_state) >= cache_capacity:
+                        # Drop the least recently used state, the first in insertion order.
+                        del moves_by_state[next(iter(moves_by_state))]
+                    moves_by_state[state] = moves
+                move = _best_boundary_move(points, inside, current, moves, anchor, measure)
                 if move is not None:
                     if record:
                         exits[inside & ~move[1]] = position

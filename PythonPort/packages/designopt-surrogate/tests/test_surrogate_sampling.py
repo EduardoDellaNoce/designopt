@@ -416,6 +416,99 @@ def test_line_search_limit_route_finds_a_limit_boundary() -> None:
     assert float(np.min(np.abs(boundary - np.array([0.25, 0.75])))) < 1e-3
 
 
+def test_line_search_limit_route_keeps_box_face_points_inside_the_box() -> None:
+    """A ray that ends at the box faces returns a design inside the box.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The limits hold every prediction, so both rays end at the box-boundary step. For this
+    start and direction, ``start + step * direction`` rounds one unit in the last place past
+    a face on both rays.
+
+    Regression: Prevent the line-search limit sampler from returning a design just outside
+    the box, which made top-down training stop with "regional sampling returned invalid
+    designs".
+    """
+    box = Box(np.full(2, -6.0), np.full(2, 6.0))
+    samples = np.array([[0.1, 0.1]])
+    model = CoordinateModel().fit(samples, samples[:, :1])
+
+    def fixed_direction(count: int, dimension: int, rng: np.random.Generator) -> FloatArray:
+        """Return the direction (-20, -21) on every row.
+
+        Parameters
+        ----------
+        count : int
+            Number of rays.
+        dimension : int
+            Number of design coordinates; this fixture supports two.
+        rng : np.random.Generator
+            Caller-owned NumPy random generator; this fixture leaves it unused.
+
+        Returns
+        -------
+        FloatArray
+            Array of shape (count, 2) with (-20, -21) in every row.
+        """
+        del dimension, rng
+        return np.tile([-20.0, -21.0], (count, 1))
+
+    designs = sample_limit_line_search(
+        model,
+        box,
+        0,
+        -100.0,
+        100.0,
+        {"NumberOfCandidates": 1},
+        initial_point_selector=first_point,
+        direction_sampling_function=fixed_direction,
+    ).designs
+    assert designs.shape == (1, 2)
+    assert np.all(box.classify(designs)[0])
+
+
+def test_exploration_line_search_interpolates_a_chord_whose_width_overflows() -> None:
+    """A chord from 1e308 to -1e308 returns its interpolated point, not a box face.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Every prediction lies in the requested interval, so the chord spans the whole box
+    ``[-1e308, 1e308]``. Its width 2e308 exceeds the float64 range. With the first draw ``t``
+    of seed 0, the chord point is ``(1 - t) * 1e308 + t * (-1e308)``, about -2.739e307.
+
+    Regression: Prevent the overflowing difference ``second - first`` from giving an
+    infinite chord point that the box clip then hides as the face -1e308.
+    """
+    box = Box(np.array([-1e308]), np.array([1e308]))
+    fraction = np.random.default_rng(0).random()
+    designs = sample_exploration_line_search(
+        coordinate_model(0.0),
+        box,
+        0,
+        -np.inf,
+        np.inf,
+        1,
+        initial_point_selector=first_point,
+        direction_sampling_function=positive_direction,
+        rng=0,
+    ).designs
+    assert_allclose(designs, [[(1.0 - fraction) * 1e308 - fraction * 1e308]], rtol=1e-12)
+
+
 @pytest.mark.parametrize(
     "lower,upper,inside",
     [

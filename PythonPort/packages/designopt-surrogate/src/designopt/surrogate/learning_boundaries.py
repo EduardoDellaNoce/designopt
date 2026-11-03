@@ -49,16 +49,20 @@ class LearningStopReason(StrEnum):
         :func:`~designopt.surrogate.top_down.train_top_down` received an empty initial
         design matrix. In the Bayesian, support-vector machine (SVM), and basic
         ``train_active`` trainers, also a round that found no novel design to evaluate.
+        In the top-down trainers, also such a round when ``stop_without_progress`` is
+        true.
 
     Notes
     -----
     The Bayesian, SVM, and basic trainers stop at their first round without a novel
     design, also when it is the last round. Their next round would draw the same kind of
-    proposal from the same model, so it is unlikely to find a novel design. The top-down
-    trainers do not stop there. Their cadences alternate the samplers, and each round
-    draws new starts or pools, so a later round can still find a novel design. A top-down
-    run therefore ends by the iteration count or the evaluation budget; it reports
-    ``NO_NOVEL_DESIGNS`` only for an empty initial design matrix.
+    proposal from the same model, so it is unlikely to find a novel design. By default
+    the top-down trainers do not stop there. Their cadences alternate the samplers, and
+    each round draws new starts or pools, so a later round can still find a novel design.
+    A default top-down run therefore ends by the iteration count or the evaluation budget.
+    With ``stop_without_progress=True`` it also stops after a round that requested
+    proposals but found no novel design. That saves the later acquisition work at the
+    risk of missing designs that a later round would find.
     """
 
     ITERATIONS_COMPLETED = "iterations-completed"
@@ -814,8 +818,9 @@ def _is_final_round(
         Rows that the current round evaluates.
     stop_without_progress : bool
         True for a trainer that stops at its first round without a novel design (the
-        Bayesian, SVM, and basic trainers). False for the top-down trainer, which
-        continues after such a round.
+        Bayesian, SVM, and basic trainers). The top-down trainers pass their
+        ``stop_without_progress`` option, which is False by default: they then continue
+        after such a round.
 
     Returns
     -------

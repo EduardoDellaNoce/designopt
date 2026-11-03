@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from itertools import product
 
 import numpy as np
@@ -146,8 +147,13 @@ def test_corner_pruning_keeps_removal_on_a_flat_envelope() -> None:
 
 
 @pytest.mark.parametrize("tolerance", [None, 0.0, 1e-6])
-def test_hull_single_fit_trial_matches_the_full_merge(tolerance: float | None) -> None:
-    """Overridden prior evidence permits one fit with exactly the full trial's labels.
+def test_hull_trial_shortcuts_match_the_full_merge(tolerance: float | None) -> None:
+    """Hull trial memberships equal the membership of the full trial on every path.
+
+    The shortcuts are off by default. With ``fast_trial_membership=True``, an automatic or zero
+    tolerance lets the guarded shortcut return the labels. The positive tolerance excludes the
+    guard, and overridden prior evidence then permits the single fit. Missing prior inside
+    coordinates leave that tolerance without a shortcut.
 
     Parameters
     ----------
@@ -157,17 +163,48 @@ def test_hull_single_fit_trial_matches_the_full_merge(tolerance: float | None) -
     Returns
     -------
     None
-        Regression: the shortcut must match the full numerical fit, including boundary rows.
+        Regression: each shortcut must match the full numerical fit, including the boundary
+        row (0.5, 0.5), and ``trial_membership`` must return the full trial's membership.
     """
     bounds = Box([0.0, 0.0], [1.0, 1.0])
     points = np.asarray([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0], [0.5, 0.5]])
+    labels = np.array([True, True, True, False, True])
     region = ConvexHullRegion.fit(
         bounds, points, np.ones(5, dtype=bool), classification_tolerance=tolerance
     )
-    labels = np.array([True, True, True, False, True])
-    membership = region.trial_membership(points, labels)
-    assert membership is not None
-    expected = region.apply_trimming(points, labels, ()).classify(points).is_inside
-    np.testing.assert_array_equal(membership, expected)
-    # Missing prior inside coordinates requires the ordinary full merge.
-    assert region.trial_membership(points[:-1], labels[:-1]) is None
+    assert region.shortcut_trial_membership(points, labels) is None
+    region = replace(region, fast_trial_membership=True)
+    assert region.shortcut_trial_membership(points, labels) is not None
+    for rows, row_labels in ((points, labels), (points[:-1], labels[:-1])):
+        expected = region.apply_trimming(rows, row_labels, ()).classify(rows).is_inside
+        np.testing.assert_array_equal(region.trial_membership(rows, row_labels), expected)
+        shortcut = region.shortcut_trial_membership(rows, row_labels)
+        if shortcut is not None:
+            np.testing.assert_array_equal(shortcut, expected)
+
+
+def test_hull_trial_without_prior_evidence_takes_no_shortcut() -> None:
+    """An uninitialized hull has no prior evidence, so no shortcut decides its trial.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The region on ``[0, 1]**4`` is uninitialized. Four coordinates exclude the guarded
+    shortcut. Without prior evidence, the full trial is one fit already, so the single-fit
+    shortcut has no preliminary fit to skip. The full trial gives the membership instead.
+
+    Regression: The single-fit shortcut applied without prior evidence, so component trimming
+    counted an ordinary one-fit trial as a shortcut trial.
+    """
+    bounds = Box(np.zeros(4), np.ones(4))
+    rows = np.vstack((np.zeros(4), np.eye(4), np.ones(4)))
+    labels = np.array([True, True, True, True, True, False])
+    region = ConvexHullRegion(bounds, fast_trial_membership=True)
+    assert region.shortcut_trial_membership(rows, labels) is None
+    np.testing.assert_array_equal(region.trial_membership(rows, labels), labels)

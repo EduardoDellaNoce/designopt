@@ -45,6 +45,7 @@ from designopt.sso import (
     SamplingResult,
     ShapeSamplingControls,
     ShapeType,
+    TrimmingPasses,
     optimize_components,
     postprocess_components,
     sample_individual_feasible,
@@ -1021,6 +1022,77 @@ def test_growth_that_cannot_refit_a_hull_stops_with_the_supplied_region() -> Non
     assert evaluated == []
     assert result.iterations == ()
     assert result.candidate_regions == (region,)
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 3, 4])
+def test_fast_hull_trial_membership_keeps_the_regions_and_counts_its_shortcuts(seed: int) -> None:
+    """Hull shortcuts give the same component regions as the full trials and report their count.
+
+    Parameters
+    ----------
+    seed : int
+        Seed of the run, one of the seeds of the ``component_hull_4d`` benchmark.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The run is a reduced ``component_hull_4d`` benchmark: two 2-D hull components of a 4-D
+    ellipsoid requirement, with 16 samples and one iteration per phase. It runs once with the
+    default ``fast_trial_membership=False`` and once with True. The well-scaled 2-D hulls let the
+    shortcuts decide many trials without changing a membership, so the regions are identical.
+    Only the run with the option reports shortcut trials.
+
+    Regression: The fast trial option changes the regions of a well-scaled run, or its trims
+    do not report that they used shortcuts.
+    """
+    scales = np.array([0.9, 0.8, 0.7, 0.6])
+    evaluator = MappingEvaluator(
+        lambda designs: np.sum((designs / scales) ** 2, axis=1, keepdims=True),
+        performance_upper=np.array([1.0]),
+    )
+    runs = []
+    for fast_trial_membership in (False, True):
+        options = ComponentSsoOptions(
+            number_samples=16,
+            maximum_exploration_iterations=1,
+            maximum_consolidation_iterations=1,
+            fixed_exploration_iterations=True,
+            fixed_consolidation_iterations=True,
+            growth_rate=0.1,
+            apply_leanness=LeannessPolicy.ALWAYS,
+            trimming_passes=TrimmingPasses.REDUCED,
+            reuse_previous_samples=False,
+            candidate_factories=partial(
+                ConvexHullRegion, fast_trial_membership=fast_trial_membership
+            ),
+        )
+        runs.append(
+            optimize_components(
+                evaluator,
+                Box(np.full(4, -0.5), np.full(4, 0.5)),
+                Box(np.full(4, -1.0), np.full(4, 1.0)),
+                ComponentLayout((np.array([0, 1]), np.array([2, 3])), 4),
+                options=options,
+                rng=seed,
+            )
+        )
+    exact, fast = runs
+    for exact_region, fast_region in zip(
+        exact.candidate_regions, fast.candidate_regions, strict=True
+    ):
+        assert isinstance(exact_region, ConvexHullRegion)
+        assert isinstance(fast_region, ConvexHullRegion)
+        np.testing.assert_array_equal(fast_region.vertices, exact_region.vertices)
+        np.testing.assert_array_equal(fast_region.equations, exact_region.equations)
+    assert [record.trimming_search_complete for record in fast.iterations] == [
+        record.trimming_search_complete for record in exact.iterations
+    ]
+    assert sum(record.trimming_shortcut_trials for record in exact.iterations) == 0
+    assert sum(record.trimming_shortcut_trials for record in fast.iterations) > 0
 
 
 def test_previous_evaluations_are_reused_without_reevaluation() -> None:

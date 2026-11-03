@@ -319,6 +319,40 @@ def test_internal_optimizer_rejects_a_method_that_ignores_constraints() -> None:
         )
 
 
+def test_scipy_acquisition_optimizer_projects_a_failed_endpoint_into_the_box() -> None:
+    """A failed COBYLA solve that stops at x = 1.5 returns the box point x = 1, unconverged.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The acquisition is ``x`` on ``[0, 1]`` under the constraint ``2 - x <= 0``, which no box
+    point meets. COBYLA stops at ``x = 1.5`` with ``success=False``. The nearest box point is
+    1, with acquisition 1, so the objective is -1.
+
+    Regression: Prevent the adapter from raising for a finite endpoint outside the box, which
+    made a failed solve stop the sampler instead of giving a nonconverged candidate.
+    """
+    result = scipy_internal_acquisition_optimizer(
+        lambda designs: designs[:, 0],
+        Box(np.array([0.0]), np.array([1.0])),
+        np.array([0.5]),
+        lambda designs: 2.0 - designs[:, 0],
+        np.random.default_rng(0),
+        method="COBYLA",
+    )
+    assert_allclose(result.designs, [[1.0]])
+    assert result.objective is not None
+    assert_allclose(result.objective, [-1.0])
+    assert result.converged is False
+    assert result.termination_reason == "nonconvergence"
+
+
 def test_directional_line_optimizer_refines_acquisition_starts() -> None:
     """A positive ray from -0.8 reaches the maximum of -(x - 0.3)² at x = 0.3.
 
