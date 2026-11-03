@@ -197,14 +197,15 @@ def test_grown_stored_optimum_on_an_envelope_face_keeps_the_sampling_box() -> No
     Returns
     -------
     None
-        Assertions compare the sampling box after the update with the grown envelope.
+        Assertions compare the sampling box after the update with the grown sampling box.
 
     Notes
     -----
     Plane-direction growth moves each stored coordinate optimum by the growth step, and it
-    computes the grown envelope separately. In this region, the moved optimum lies one rounding
-    step outside the grown envelope. A later update that keeps the optimum reads its unit
-    coordinates, which are then slightly below zero.
+    computes the grown envelope separately. In this region, moved optima lie one rounding step
+    outside the grown envelope. A later update that keeps the optima reads their unit
+    coordinates, which are then slightly outside ``[0, 1]``. The added cut keeps the whole
+    domain, so the update keeps the grown sampling box exactly.
 
     Regression: Prevents ``ValueError: unit_samples must have box width and lie in [0, 1]``
     from the sampling box, which stopped component SSO with planar regions.
@@ -219,10 +220,7 @@ def test_grown_stored_optimum_on_an_envelope_face_keeps_the_sampling_box() -> No
     _ = region.sampling_box
     grown = region.expanded(0.1)
     updated = grown.updated((PlanarCut([-1.0, -1.0], [1.0, 1.0], np.ones(2)),))
-    sampling = updated.sampling_box
-    envelope = grown.sampling_box
-    assert np.all(sampling.lower >= envelope.lower)
-    assert np.all(sampling.upper <= envelope.upper)
+    np.testing.assert_array_equal(updated.sampling_box.as_array(), grown.sampling_box.as_array())
 
 
 @pytest.mark.parametrize("scale", [1e-200, 1.0, 1e200])
