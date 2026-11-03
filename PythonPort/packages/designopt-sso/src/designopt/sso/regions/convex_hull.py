@@ -37,6 +37,7 @@ from designopt.core.geometry import (
 from ..geometry_policy import GeometryUnavailableError
 from ._planar_geometry import face_limited_steps, unit_directions
 from .base import (
+    RankDeficientEvidenceError,
     RegionClassification,
     RegionDefinition,
     TrimmingGeometryUnavailableError,
@@ -75,14 +76,54 @@ def _spans_every_coordinate(rows: FloatArray, scale: FloatArray) -> bool:
     Returns
     -------
     bool
-        True when ``n_rows > d`` and the scaled differences have numerical rank d, as
-        :func:`numpy.linalg.matrix_rank` computes it with its default singular-value
-        tolerance.
+        True when ``n_rows > d`` and the scaled differences have numerical rank d. For one
+        coordinate, rank 1 means two distinct values. For more coordinates, the rank counts
+        the singular values above the default tolerance of :func:`numpy.linalg.matrix_rank`,
+        ``max(n_rows, d) * eps * largest singular value``.
+
+    Raises
+    ------
+    GeometryUnavailableError
+        Status ``arithmetic-unavailable``: a coordinate width, the interval length of one
+        coordinate, a scaled difference, or a singular value is not finite. Finite rows can
+        overflow there, for example ten copies of ``8e307`` in one column. A false result
+        would then call representable evidence rank-deficient, so the rank is reported as
+        unavailable instead.
+
+    Notes
+    -----
+    The one-coordinate test compares the smallest and the largest value. For a finite
+    interval length it gives the same answer as the singular-value test, because the offsets
+    then have one singular value, which is positive exactly when two values differ. It needs
+    no singular value, so repeated rows cannot overflow it. The interval length itself can
+    overflow, for example on ``[-1e308, 0, 1e308]``; the test then reports unavailable
+    arithmetic, because the fit uses that length. The Rust hull uses the same endpoint test.
     """
-    dimension = rows.shape[1]
-    return rows.shape[0] > dimension and bool(
-        np.linalg.matrix_rank((rows - rows[0]) / scale) == dimension
+    dimension = int(rows.shape[1])
+    if rows.shape[0] <= dimension:
+        return False
+    unavailable = GeometryUnavailableError(
+        "hull rank arithmetic is outside the floating-point range",
+        status="arithmetic-unavailable",
     )
+    with np.errstate(over="ignore", invalid="ignore"):
+        if dimension == 1:
+            # The fit takes the interval length, so that length must be finite too.
+            if not np.isfinite(np.max(rows) - np.min(rows)):
+                raise unavailable
+            return bool(np.min(rows) < np.max(rows))
+        # An infinite width would divide a coordinate to zero and hide its direction.
+        if not np.all(np.isfinite(scale)):
+            raise unavailable
+        offsets = (rows - rows[0]) / scale
+        singular = (
+            np.linalg.svd(offsets, compute_uv=False) if np.all(np.isfinite(offsets)) else None
+        )
+    if singular is None or not np.all(np.isfinite(singular)):
+        raise unavailable
+    # The small factor comes first, so the product cannot overflow for a finite singular value.
+    tolerance = singular[0] * (max(offsets.shape) * np.finfo(float).eps)
+    return int(np.count_nonzero(singular > tolerance)) == dimension
 
 
 def _removed_rows_leave_kept_hull(
@@ -984,8 +1025,10 @@ class ConvexHullRegion(ImmutableArrayRecord):
 
         Raises
         ------
-        TrimmingGeometryUnavailableError
-            Remaining inside evidence cannot span a full-dimensional hull.
+        RankDeficientEvidenceError
+            The new inside rows of a mixed-label update, or the merged inside evidence, cannot
+            span a full-dimensional hull (see Notes). The error is a
+            ``TrimmingGeometryUnavailableError``.
         GeometryUnavailableError
             Status ``work-limit``: the pending box has more than 100,000 corners. Other
             statuses: the refit hull is unavailable; :meth:`fit` states them.
@@ -998,6 +1041,17 @@ class ConvexHullRegion(ImmutableArrayRecord):
         A pending full-width box supplies its corners as the prior inside evidence, so a
         refresh with labels that agree with the box keeps the box instead of shrinking it to
         the sample hull. Only outside labels can remove volume.
+
+        **Rank test.** Each hull fit needs rows that span a full-dimensional hull: more than
+        ``d`` rows whose differences have numerical rank ``d`` (see
+        :func:`_spans_every_coordinate`). The update tests the new inside rows of a mixed-label
+        update, which the restriction fit uses, and then the merged inside evidence. Rows that
+        fail the test span a lower-dimensional set with zero measure. That set is well defined,
+        but a hull region cannot represent it, so the update raises
+        :class:`~designopt.sso.regions.base.RankDeficientEvidenceError` instead of a hull.
+        Component trimming rejects a proposal trial with this error and counts it (see
+        :func:`~designopt.sso.trim_components`). The test runs before Qhull, so a Qhull or
+        consistency failure on rows that pass it stays an unavailable fit.
         """
         points = _points(samples, self.bounds.dimension)
         labels = _binary_labels(is_inside, points.shape[0])
@@ -1006,17 +1060,13 @@ class ConvexHullRegion(ImmutableArrayRecord):
         )
         prior = self._with_pending_box_evidence()
         # Mixed labels make the merge fit a hull to the new inside rows alone. Check those rows
-        # first, so that a degenerate fit reports unavailable trimming geometry.
+        # first, so that a rank-deficient fit is reported as such and not as a Qhull failure.
         needs_fresh_fit = prior.definition is None or (np.any(labels) and np.any(~labels))
         if needs_fresh_fit and not _spans_every_coordinate(points[labels], fit_scale):
-            raise TrimmingGeometryUnavailableError(
-                "hull trimming needs full-dimensional inside evidence"
-            )
+            raise RankDeficientEvidenceError("hull trimming needs full-dimensional inside evidence")
         points, labels = _merge_labeled_evidence(prior, points, labels)
         if not _spans_every_coordinate(points[labels], fit_scale):
-            raise TrimmingGeometryUnavailableError(
-                "hull trimming needs full-dimensional inside evidence"
-            )
+            raise RankDeficientEvidenceError("hull trimming needs full-dimensional inside evidence")
         return self.generated(points, labels)
 
     def trial_membership(self, samples: ArrayLike, is_inside: ArrayLike) -> BoolArray | None:
@@ -1036,8 +1086,9 @@ class ConvexHullRegion(ImmutableArrayRecord):
         -------
         BoolArray or None
             Membership of each trial row after trimming. ``None`` for a subclass, which can
-            change the fit, and when the trial geometry is unavailable. The caller then builds
-            the trial region, which reports the reason.
+            change the fit, when the trial evidence is rank-deficient, and when the trial
+            geometry is unavailable. The caller then builds the trial region, which raises the
+            error.
 
         Raises
         ------
@@ -1049,8 +1100,11 @@ class ConvexHullRegion(ImmutableArrayRecord):
         A mixed-label update first fits the new inside rows to restrict the prior inside
         evidence. It then fits the merged inside rows. A full trial therefore costs two hull
         fits. This method runs both, so its membership and its availability are those of the
-        full trial. An unavailable fit returns ``None``, so the caller builds the trial, which
-        records the reason, and the search reports that it did not consider every proposal.
+        full trial. A failed trial returns ``None``, so the caller builds the trial and sees
+        its error. Component trimming rejects a rank-deficient trial
+        (:class:`~designopt.sso.regions.base.RankDeficientEvidenceError`) and counts it. For
+        another unavailable fit, it records the reason, and the search reports that it did not
+        consider every proposal.
 
         Component trimming ranks the proposal on this membership without a trial region. The
         result depends only on this region, the rows, and the labels, so the trimming search
@@ -1088,7 +1142,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
         BoolArray or None
             Membership of each trial row in the trial region that a shortcut gives. ``None``
             when ``fast_trial_membership`` is false, for a subclass, when no shortcut applies,
-            and when the single fit is unavailable.
+            when the trial evidence fails a rank test of the full trial, and when the single
+            fit is unavailable.
 
         Raises
         ------
@@ -1105,7 +1160,9 @@ class ConvexHullRegion(ImmutableArrayRecord):
         every other row lies beyond a support plane of that hull by more than a rounding band
         (see :func:`_removed_rows_leave_kept_hull`). It skips both trial fits. It applies only
         to the built-in class, an automatic or zero ``classification_tolerance``, no variant
-        score, at most three coordinates, mixed labels, and rows in the domain.
+        score, at most three coordinates, mixed labels, and rows in the domain. Its guard
+        requires an inradius that makes both rank tests of the full trial pass (step 6 of that
+        proof), so it never decides a rank-deficient trial.
 
         **Single-fit shortcut.** When every prior inside row occurs in the new rows, the new
         labels override all of them. The sorted unique inside coordinates of the final fit then
@@ -1115,7 +1172,12 @@ class ConvexHullRegion(ImmutableArrayRecord):
         membership is exact in coordinates. A pending box contributes its corners as prior
         evidence and must pass the same test. Without prior evidence (an uninitialized region,
         or a pending flat box), a full trial has no restriction fit to skip, so the shortcut
-        does not apply and the full trial runs.
+        does not apply and the full trial runs. The shortcut also applies both rank tests of
+        the full trial to the same rows: the new inside rows with their repeats, and the unique
+        inside coordinates. The tolerance of the rank test grows with the row count, so repeated
+        rows can fail the first test while the unique rows pass it. When a test fails, the
+        shortcut does not apply, and the full trial rejects the rank-deficient trial. No
+        shortcut therefore gives a membership to a trial that the full trial rejects.
 
         Speed: on the ``component_hull_4d`` benchmark (component SSO of two 2-D hulls), the
         option makes the Python run about 3.3 times as fast (median 11.1 s to 3.3 s), with the
@@ -1127,7 +1189,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
           ``1024 * eps * E``, with ``E`` the domain diameter in the fit coordinates. Hull
           fitting gives no certified bound, so this is a numerical allowance, not a proof.
         - A shortcut skips fits that a full trial runs, so it does not record their failures.
-          A skipped preliminary fit can be unavailable while the single fit works, and a
+          A skipped preliminary fit can fail in Qhull while the single fit works (its rank
+          test is not skipped), and a
           skipped fit in three coordinates can fail the hull consistency check. For a proposal
           that is not selected, no failure is then recorded, so a search can report complete
           when the exact rule would report it incomplete. A selected proposal still receives
@@ -1217,14 +1280,22 @@ class ConvexHullRegion(ImmutableArrayRecord):
         Returns
         -------
         BoolArray or None
-            Membership of each trial row in the trial region, or None without prior evidence
-            and when the shortcut cannot prove that its single fit has exactly the final fit's
-            inside coordinates (see :meth:`shortcut_trial_membership`).
+            Membership of each trial row in the trial region, or None without prior evidence,
+            when the shortcut cannot prove that its single fit has exactly the final fit's
+            inside coordinates, and when the rows fail a rank test of the full trial (see
+            :meth:`shortcut_trial_membership`).
 
         Raises
         ------
         GeometryUnavailableError
             The single fit is unavailable. :meth:`fit` states the statuses.
+
+        Notes
+        -----
+        The labels are mixed and prior evidence exists, so the full trial first tests the new
+        inside rows, repeats included, and then the merged inside evidence (see
+        :meth:`apply_trimming`). Every prior inside row occurs in the new rows, so the merged
+        inside evidence is the unique new inside coordinates. The method tests both row sets.
         """
         if not np.any(labels) or not np.any(~labels) or not np.all(self.bounds.contains(points)):
             return None
@@ -1241,6 +1312,10 @@ class ConvexHullRegion(ImmutableArrayRecord):
         fit_scale = (
             self.bounds.lengths if self.normalize_variables else np.ones(self.bounds.dimension)
         )
+        # The full trial rejects rows that fail either rank test, so the shortcut must not
+        # give them a membership.
+        if not _spans_every_coordinate(points[labels], fit_scale):
+            return None
         if not _spans_every_coordinate(merged_points[merged_labels], fit_scale):
             return None
         return self.generated(merged_points, merged_labels).classify(points).is_inside

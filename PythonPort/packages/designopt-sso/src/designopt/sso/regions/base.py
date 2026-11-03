@@ -56,6 +56,25 @@ class TrimmingGeometryUnavailableError(ValueError):
     """
 
 
+class RankDeficientEvidenceError(TrimmingGeometryUnavailableError):
+    """Report hull evidence that cannot span a full-dimensional hull.
+
+    :meth:`~designopt.sso.regions.ConvexHullRegion.apply_trimming` raises this error when
+    the rows that its hull fit needs have at most ``d`` rows, or their differences have a
+    numerical rank below ``d``, in ``d`` coordinates. Those rows are the new inside rows of a
+    mixed-label update and the merged inside evidence.
+
+    Such rows span a lower-dimensional set: a point, a segment, or a flat polygon. The set is
+    well defined, but its measure is zero, and a hull region in ``d`` coordinates cannot
+    represent it. The error therefore marks a rank-deficient region, not a failure of the
+    floating-point arithmetic. Component trimming rejects a proposal trial that raises it and
+    counts the trial in ``rank_deficient_trials`` (see
+    :class:`~designopt.sso.ComponentTrimResult`). Every other caller sees
+    the parent class, so evidence refresh and the update of a selected proposal keep the
+    unavailable-geometry path.
+    """
+
+
 def _binary_logical(value: object, name: str) -> bool:
     """Normalize a scalar Boolean or a numeric zero or one to a Boolean.
 

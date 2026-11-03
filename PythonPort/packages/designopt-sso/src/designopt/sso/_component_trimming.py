@@ -32,7 +32,11 @@ from .regions import (
     CandidateRegion,
     ComponentLayout,
 )
-from .regions.base import TrimmableCandidateRegion, TrimmingGeometryUnavailableError
+from .regions.base import (
+    RankDeficientEvidenceError,
+    TrimmableCandidateRegion,
+    TrimmingGeometryUnavailableError,
+)
 
 type SelectionCriterion = str | Callable[..., object]
 
@@ -79,7 +83,8 @@ class ComponentTrimResult(ImmutableArrayRecord):
     trimming_geometry_evidence : tuple[GeometryEvidence, ...]
         Unavailable proposal or individual-trial geometry during the search. Each
         reason has change=None and complete=False. Available proposals remain
-        eligible, but the incomplete search cannot certify convergence.
+        eligible, but the incomplete search cannot certify convergence. A rejected
+        rank-deficient trial adds no reason (see ``rank_deficient_trials``).
     viable_volume : float | None
         Sample estimate of the viable volume that the full product keeps, in full-design
         units (see :func:`_viable_box_volume`). It is the ``VolumeInsideViable`` value of
@@ -95,6 +100,14 @@ class ComponentTrimResult(ImmutableArrayRecord):
         shortcut, as with the default ``fast_trial_membership=False`` of
         :class:`~designopt.sso.regions.ConvexHullRegion`. A complete search with a positive
         count relied on the shortcuts: a fit that they skipped records no failure.
+    rank_deficient_trials : int
+        Ranked proposal trials that the search rejected because their inside evidence cannot
+        span a full-dimensional hull
+        (:class:`~designopt.sso.regions.base.RankDeficientEvidenceError`). Such a trial region
+        is lower-dimensional, with zero measure, so a hull region cannot represent it. The
+        search skips the proposal and records no unavailable geometry, so the count does not
+        make the search incomplete. A repeated trial counts again, as in ``shortcut_trials``.
+        Zero when no hull trial is rank-deficient.
     """
 
     regions: tuple[CandidateRegion, ...]
@@ -113,6 +126,7 @@ class ComponentTrimResult(ImmutableArrayRecord):
     viable_volume: float | None = None
     timings: TrimmingTimings | None = None
     shortcut_trials: int = 0
+    rank_deficient_trials: int = 0
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -816,8 +830,9 @@ def _apply_region_trimming(
     *,
     work: _TrimWork | None = None,
     trial: bool = False,
+    individual_trial: bool = False,
 ) -> CandidateRegion | None:
-    """Apply a proposal and optionally record unavailable individual-trial geometry.
+    """Apply a proposal, and record unavailable geometry or count a rejected trial.
 
     Parameters
     ----------
@@ -828,31 +843,53 @@ def _apply_region_trimming(
     information : sequence of object
         Geometry descriptions from the region's proposal operation.
     work : _TrimWork or None
-        Optional owner of unavailable individual-trial evidence.
+        Optional owner of the unavailable-geometry evidence and of the rejected-trial count.
     trial : bool, default=False
         Request a copy that only ranks the proposal (see ``apply_trimming``).
+    individual_trial : bool, default=False
+        The call fits one proposal alone, so that the search can rank it (a trimming trial)
+        or test it (an individual leanness proposal). A rank-deficient result then rejects
+        the proposal (see Notes).
 
     Returns
     -------
     CandidateRegion or None
         Applied geometry, or None when that geometry cannot be represented.
 
+    Notes
+    -----
     Evidence refresh and combined leanness trials omit work. Their safe fallback
     can preserve geometry without omitting an individual proposal from ranking.
+
+    **Rejected trials.** An individual trial with ``work`` that raises
+    :class:`~designopt.sso.regions.base.RankDeficientEvidenceError` adds one to
+    ``work.rank_deficient_trials`` and records no unavailable geometry. The inside evidence of
+    such a trial spans a lower-dimensional set with zero measure. That set is well defined,
+    but a hull region cannot represent it, so the search can never apply the proposal as its
+    best one. Its rejection therefore loses no representable proposal, and the search can
+    stay complete.
+    Every other error, and the same error outside an individual trial, records the
+    unavailable status: such a failure means that the search could not decide a proposal.
+    The update of a selected proposal is not an individual trial, so its failure stays an
+    unavailable update.
     """
     try:
         return cast(TrimmableCandidateRegion, region).apply_trimming(
             points, labels, information, trial=trial
         )
     except (TrimmingGeometryUnavailableError, GeometryUnavailableError) as error:
-        if work is not None:
-            status = (
-                error.status
-                if isinstance(error, GeometryUnavailableError)
-                else "arithmetic-unavailable"
-            )
-            if not any(item.status == status for item in work.trimming_unavailable):
-                work.trimming_unavailable.append(GeometryEvidence(None, False, status))
+        if work is None:
+            return None
+        if individual_trial and isinstance(error, RankDeficientEvidenceError):
+            work.rank_deficient_trials += 1
+            return None
+        status = (
+            error.status
+            if isinstance(error, GeometryUnavailableError)
+            else "arithmetic-unavailable"
+        )
+        if not any(item.status == status for item in work.trimming_unavailable):
+            work.trimming_unavailable.append(GeometryEvidence(None, False, status))
         return None
 
 
@@ -906,10 +943,12 @@ def _refresh_region_evidence(
 class _TrialRegion:
     """Build a temporary copy of a region with some cuts once, when it is first needed.
 
-    Calling the object returns the copy, or None when its geometry is unavailable. The first
-    call applies ``cuts`` with ``trial=True``; later calls reuse that result. A ``work`` record
-    receives the unavailable reason. A copy that only supplies a retained diagnostic has no
-    ``work``, so history retention cannot change a search status.
+    Calling the object returns the copy, or None when its geometry is unavailable or
+    rank-deficient. The first call applies ``cuts`` with ``trial=True`` as an individual trial
+    (see :func:`_apply_region_trimming`); later calls reuse that result. A ``work`` record
+    receives the unavailable reason or counts the rejected rank-deficient trial. A copy that
+    only supplies a retained diagnostic has no ``work``, so history retention cannot change a
+    search status or a count.
     """
 
     region: CandidateRegion
@@ -933,7 +972,13 @@ class _TrialRegion:
         """
         if not self.built:
             self.result = _apply_region_trimming(
-                self.region, self.local, self.labels, self.cuts, work=self.work, trial=True
+                self.region,
+                self.local,
+                self.labels,
+                self.cuts,
+                work=self.work,
+                trial=True,
+                individual_trial=True,
             )
             self.built = True
         return self.result
@@ -944,6 +989,9 @@ class _TrimWork:
     """Keep candidate-work counters and step times independently from optional cut history.
 
     ``shortcut_trials`` counts the ranked trials whose membership came from a region shortcut.
+    ``rank_deficient_trials`` counts the individual trials that the search rejected because
+    their inside evidence cannot span a full-dimensional hull (see
+    :func:`_apply_region_trimming`).
     """
 
     retain_diagnostics: bool
@@ -951,6 +999,7 @@ class _TrimWork:
     completed: int = 0
     diagnostics_generated: int = 0
     shortcut_trials: int = 0
+    rank_deficient_trials: int = 0
     trimming_unavailable: list[GeometryEvidence] = field(default_factory=list)
     propose_seconds: float = 0.0
     rank_seconds: float = 0.0
@@ -1049,6 +1098,11 @@ class _ProposalCache:
     of :func:`_trial_membership`: the membership, ``None`` included, and whether a shortcut
     gave it. ``regions`` retains the objects so their identities cannot be recycled during
     the search.
+
+    A stored ``None`` makes the caller build the trial again. A repeated rank-deficient hull
+    trial is therefore rejected and counted again, as a repeated shortcut trial counts again.
+    Each ranked trial thus adds one to its count, whether it is new or a repeat. The repeat is
+    cheap: the hull rank test fails before any hull fit.
     """
 
     entries: dict[tuple[int, int, int, bytes, bytes], tuple[BoolArray, tuple[object, ...]]] = field(
@@ -1309,7 +1363,8 @@ def _proposal_ranking(
     """Rank a proposal, or return None if a measure it reads is unavailable.
 
     The proposal then leaves the search as an unavailable trial does. An unavailable trial
-    geometry is already recorded by its application (see ``_apply_region_trimming``). A trial
+    geometry is already recorded by its application, and a rank-deficient trial is already
+    counted there (see ``_apply_region_trimming``). A trial
     region whose measure alone is unavailable, such as a fitted hull whose volume underflows,
     is recorded here, so the search reports that it did not rank every proposal.
 
@@ -1478,6 +1533,12 @@ def _component_trim_pass(
 
     **Unavailable geometry.** Unavailable proposals retain safe work and prevent a completion
     certificate. Candidate counters remain available when detailed cut history is disabled.
+
+    **Rank-deficient trials.** A hull trial whose inside evidence cannot span a
+    full-dimensional hull is rejected, not unavailable. The pass skips the proposal and adds
+    one to ``work.rank_deficient_trials`` (see :func:`_apply_region_trimming`). The trial
+    region would have zero measure, and a hull region cannot represent it, so the rejection
+    leaves the search complete when every other trial is available.
     """
     current = list(regions)
     measured: list[CandidateRegion | _TrialRegion] = list(regions)
@@ -1949,6 +2010,16 @@ def trim_components(
     trimming_geometry_evidence. Other proposals and requested passes still run.
     The final search_complete value is False when any individual geometry is unavailable.
     This differs from a completed proposal search that finds no useful cut.
+
+    A rank-deficient hull trial is a different outcome. Its inside evidence has at most ``d``
+    rows, or a numerical affine rank below ``d``, in ``d`` coordinates
+    (:class:`~designopt.sso.regions.base.RankDeficientEvidenceError`). The trial region is
+    then lower-dimensional, with zero measure. That geometry is well defined, but a hull
+    region cannot represent it, so it can never be the best proposal. The search rejects such
+    a trial: it skips the proposal, counts it in ``rank_deficient_trials``, and records no
+    unavailable geometry. The search therefore stays complete when every other trial is
+    available. The rejection applies only to trials that rank a proposal. Evidence refresh and
+    the update of the selected pass keep the unavailable path.
     """
 
     if not isinstance(controls, ComponentTrimmingControls):
@@ -2138,6 +2209,7 @@ def trim_components(
         _viable_box_volume(points, inside & viable),
         work.timings(),
         work.shortcut_trials,
+        work.rank_deficient_trials,
     )
 
 
@@ -2202,6 +2274,14 @@ def component_trimming_leanness(
     The guarantee concerns evaluated protected samples; it does not certify performance of every
     unsampled design.
 
+    A hull proposal whose inside evidence cannot span a full-dimensional hull
+    (:class:`~designopt.sso.regions.base.RankDeficientEvidenceError`) is rejected like a cut
+    that is not safe. Its region would be lower-dimensional, with zero measure, and a hull
+    region cannot represent it. The rejection does not raise, because no representable
+    proposal is lost. Component SSO reports the count of such trials in
+    ``ComponentIterationRecord.leanness_rank_deficient_trials``; this tuple-only interface
+    does not return it.
+
     Parameters
     ----------
     samples : object
@@ -2227,7 +2307,8 @@ def component_trimming_leanness(
         If the samples, mask, order, or region count are inconsistent.
     TrimmingGeometryUnavailableError
         A proposal cannot preserve finite geometry. This tuple-only interface
-        cannot report incomplete geometry evidence in its returned value.
+        cannot report incomplete geometry evidence in its returned value. A rejected
+        rank-deficient trial does not raise it.
     """
 
     work = _TrimWork(False)
@@ -2263,6 +2344,10 @@ def _component_leanness_pass(
     then cover both stages.
     Unavailable proposal arithmetic preserves the affected component and records
     work.trimming_unavailable. Other available component proposals still run.
+    The full update of each individual proposal is its trial. A rank-deficient hull trial
+    (:class:`~designopt.sso.regions.base.RankDeficientEvidenceError`) is rejected: it adds one
+    to ``work.rank_deficient_trials`` and records no unavailable geometry. The combined update
+    of the safe proposals has no work, so it keeps its fallback to the first safe trial.
 
     Parameters
     ----------
@@ -2271,7 +2356,8 @@ def _component_leanness_pass(
     collect_diagnostics : bool, default=True
         If True, return one :class:`CutDiagnostics` per applied cut.
     work : _TrimWork | None, optional
-        Work counters to update. ``None`` creates new counters.
+        Work counters to update, including ``rank_deficient_trials``. ``None`` creates new
+        counters.
 
     Returns
     -------
@@ -2348,7 +2434,11 @@ def _component_leanness_pass(
             for candidate_index, cut in enumerate(payloads):
                 work.completed += 1
                 labels = inside_component[:, component] & ~removal_masks[:, candidate_index]
-                proposal = _apply_region_trimming(region, local, labels, (cut,), work=work)
+                # The full update of one proposal is its trial, because a safe proposal can
+                # become the update (see the fallback below). A rank-deficient one is rejected.
+                proposal = _apply_region_trimming(
+                    region, local, labels, (cut,), work=work, individual_trial=True
+                )
                 if proposal is None:
                     continue
                 actual_inside = proposal.classify(local).is_inside

@@ -1925,11 +1925,134 @@ def test_unavailable_individual_trials_do_not_certify_complete_trim_or_leanness(
         component_trimming_leanness(points, [True, False], [1], layout, regions)
 
 
+def test_rank_deficient_hull_trials_are_rejected_without_an_incomplete_trim_or_leanness() -> None:
+    """A hull trial that keeps fewer than three rows in two coordinates is rejected and counted.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A box component on the first coordinate and a 2-D hull component share four rows. Only the
+    first row is viable, and the second row is the rejected target. Each hull proposal that
+    removes the target also removes one more row, so its trial keeps two rows. Two rows span a
+    segment in two coordinates, a region with zero measure that a hull cannot represent. The
+    trim rejects both hull trials, counts them, and records no unavailable geometry. The box
+    cut removes the target, so the search is complete. Leanness rejects the same proposals and
+    returns its regions.
+
+    Regression: The rank-deficient trials were recorded as ``arithmetic-unavailable``, so the
+    trim reported an incomplete search, component SSO ended ``geometry-unavailable``, and
+    ``component_trimming_leanness`` raised ``TrimmingGeometryUnavailableError``.
+    """
+    hull_rows = np.array([[0.5, 0.5], [0.9, 0.9], [0.1, 0.9], [0.9, 0.1]])
+    points = np.column_stack(([0.2, 1.0, 0.3, 0.4], hull_rows))
+    viable = np.array([True, False, False, False])
+    unit = Box(np.zeros(1), np.ones(1))
+    box = BoundingBoxRegion(unit).initialize_from_box(unit)
+    corners = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+    hull = ConvexHullRegion.fit(Box(np.zeros(2), np.ones(2)), corners, np.ones(4, dtype=bool))
+    layout = ComponentLayout((np.array([0]), np.array([1, 2])), 3)
+    trimmed = trim_components(
+        points, viable, [1], (box, hull), layout, passes=TrimmingPasses.SINGLE
+    )
+    assert trimmed.search_complete is True
+    assert trimmed.residual_exclusions == 0
+    assert trimmed.rank_deficient_trials == 2
+    assert trimmed.trimming_geometry_evidence == ()
+    lean = component_trimming_leanness(points, viable, [1], layout, (box, hull))
+    assert np.all(lean[1].classify(hull_rows).is_inside)
+
+
+class _FailingTrialHull(ConvexHullRegion):
+    """Controlled hull whose proposal trials fail although their evidence spans the plane."""
+
+    def apply_trimming(
+        self,
+        samples: ArrayLike,
+        is_inside: ArrayLike,
+        information: Sequence[object],
+        *,
+        trial: bool = False,
+    ) -> ConvexHullRegion:
+        """Refresh evidence normally, but fail every trial that applies a proposal.
+
+        Parameters
+        ----------
+        samples : array-like
+            Finite local rows with one column per coordinate.
+        is_inside : array-like
+            Boolean labels of sample membership after the proposal.
+        information : Sequence[object]
+            Proposal descriptions; an empty sequence requests evidence refresh.
+        trial : bool
+            Whether the workflow requests a trial copy. Default: False.
+
+        Returns
+        -------
+        ConvexHullRegion
+            The refreshed hull for an empty ``information``.
+
+        Raises
+        ------
+        TrimmingGeometryUnavailableError
+            For a nonempty ``information``. The parent class of the rank-deficient error
+            stands for a fit failure on evidence that passes the rank test.
+        """
+        if information:
+            raise TrimmingGeometryUnavailableError("controlled full-rank fit failure")
+        return super().apply_trimming(samples, is_inside, information, trial=trial)
+
+
+def test_hull_trial_failure_on_full_rank_evidence_stays_unavailable() -> None:
+    """A hull trial that fails on evidence of full rank still makes the search incomplete.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The rows match those of
+    :func:`test_rank_deficient_hull_trials_are_rejected_without_an_incomplete_trim_or_leanness`,
+    with one more viable row, so each hull trial keeps three rows that span the plane. The
+    controlled hull fails these trials with the parent error class, as a Qhull or consistency
+    failure does. The box cut still removes the target, but the search reports the failure.
+
+    Regression: The rejection of rank-deficient trials caught every trimming error of a trial,
+    so a real fit failure was counted as rank-deficient and the search reported complete.
+    """
+    hull_rows = np.array([[0.5, 0.5], [0.9, 0.9], [0.1, 0.9], [0.9, 0.1], [0.6, 0.4]])
+    points = np.column_stack(([0.2, 1.0, 0.3, 0.4, 0.1], hull_rows))
+    viable = np.array([True, False, False, False, True])
+    unit = Box(np.zeros(1), np.ones(1))
+    box = BoundingBoxRegion(unit).initialize_from_box(unit)
+    corners = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+    hull = _FailingTrialHull.fit(Box(np.zeros(2), np.ones(2)), corners, np.ones(4, dtype=bool))
+    layout = ComponentLayout((np.array([0]), np.array([1, 2])), 3)
+    trimmed = trim_components(
+        points, viable, [1], (box, hull), layout, passes=TrimmingPasses.SINGLE
+    )
+    assert trimmed.residual_exclusions == 0
+    assert trimmed.search_complete is False
+    assert trimmed.rank_deficient_trials == 0
+    assert [item.status for item in trimmed.trimming_geometry_evidence] == [
+        "arithmetic-unavailable"
+    ]
+
+
 @pytest.mark.parametrize("fast_trial_membership", [False, True])
-def test_unavailable_hull_trial_fit_is_recorded_unless_a_shortcut_skips_it(
+def test_numerically_flat_hull_trial_is_rejected_also_with_trial_shortcuts(
     fast_trial_membership: bool,
 ) -> None:
-    """A hull trial with an unavailable fit leaves the search incomplete with the default option.
+    """A hull trial that fails the rank test by rounding is rejected, with or without shortcuts.
 
     Parameters
     ----------
@@ -1947,16 +2070,17 @@ def test_unavailable_hull_trial_fit_is_recorded_unless_a_shortcut_skips_it(
     rows form a triangle of height 2.2e-15, with a smallest singular value of about 2e-15. The
     rank tolerance of :func:`numpy.linalg.matrix_rank` is the row count times the spacing of the
     largest singular value. The full trial first checks the 102 kept rows, with a tolerance of
-    about 1e-14, so its rank test fails and the trial is unavailable. The box component removes
-    ``d`` with the same counts, so it performs the cut, and the hull keeps every row.
+    about 1e-14, so its rank test fails and the trial is rank-deficient. The trim rejects it and
+    counts it. The box component removes ``d`` with the same counts, so it performs the cut, the
+    hull keeps every row, and the search is complete.
 
-    With the shortcuts, the single-fit shortcut fits the three unique kept rows. Their tolerance
-    is about 3e-16, so the fit passes and decides the hull trial. No failure is then recorded,
-    and the search reports complete. The positive ``shortcut_trials`` count states that the
-    complete search relied on the shortcuts.
+    The single-fit shortcut fits the three unique kept rows, whose tolerance is about 3e-16. Its
+    own rank test passes, but it also applies the rank test of the full trial to the 102 rows.
+    That test fails, so the shortcut gives no membership, and the full trial rejects the trial.
 
-    Regression: A hull trial shortcut ran by default. It hid the unavailable fit, and the trim
-    reported a complete search without a signal.
+    Regression: The rank-deficient trial was recorded as ``arithmetic-unavailable``. With the
+    shortcuts, the single-fit shortcut gave a membership to the trial that the full trial
+    rejects.
     """
     repeated = 100
     a, b, c, d = [0.2, 0.5], [0.8, 0.5], [0.5, 0.5 + 2.2e-15], [0.9, 0.9]
@@ -1974,16 +2098,10 @@ def test_unavailable_hull_trial_fit_is_recorded_unless_a_shortcut_skips_it(
     )
     assert trimmed.residual_exclusions == 0
     assert np.all(trimmed.regions[1].classify(hull_rows).is_inside)
-    if fast_trial_membership:
-        assert trimmed.search_complete is True
-        assert trimmed.shortcut_trials > 0
-        assert trimmed.trimming_geometry_evidence == ()
-    else:
-        assert trimmed.search_complete is False
-        assert trimmed.shortcut_trials == 0
-        assert any(
-            item.status == "arithmetic-unavailable" for item in trimmed.trimming_geometry_evidence
-        )
+    assert trimmed.search_complete is True
+    assert trimmed.rank_deficient_trials > 0
+    assert trimmed.shortcut_trials == 0
+    assert trimmed.trimming_geometry_evidence == ()
 
 
 @pytest.mark.parametrize("fast_trial_membership", [False, True])

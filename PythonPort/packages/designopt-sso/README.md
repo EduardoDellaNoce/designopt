@@ -587,8 +587,24 @@ Trial copies for box and hull regions:
 - A full hull trial costs two fits: one fit of the kept rows restricts the prior inside evidence, and one fit of the merged rows gives the membership.
 - By default (`fast_trial_membership=False`), every hull trial runs both fits.
   A trial fit that fails therefore always drops its proposal and makes the search incomplete, also when another component wins.
+  A rank-deficient trial is the exception (see below).
 - A repeated trial of the same region and labels reuses its stored membership. Anchored passes repeat many trials of earlier passes.
   The first trial established both the membership and the availability, so the reuse changes no result.
+
+Rank-deficient hull trials:
+
+- A hull fit in `d` coordinates needs more than `d` inside rows whose differences have numerical rank `d`.
+  `ConvexHullRegion.apply_trimming` tests the new inside rows of a mixed-label update and the merged inside evidence before it fits.
+  When a test fails, it raises `RankDeficientEvidenceError` (in `designopt.sso.regions.base`), a subclass of `TrimmingGeometryUnavailableError`.
+- Such rows span a lower-dimensional set: a point, a segment, or a flat polygon. The set has zero measure.
+  The geometry is well defined, but a hull region cannot represent it, so the proposal can never be the best one.
+- Component trimming and leanness therefore reject such a trial. They skip the proposal, count it, and record no unavailable geometry.
+  The search stays complete when every other trial is available.
+- Counts: `ComponentTrimResult.rank_deficient_trials`, `ComponentIterationRecord.trimming_rank_deficient_trials`, and `ComponentIterationRecord.leanness_rank_deficient_trials`.
+  The last record also counts the final leanness. A repeated trial counts again, as in `shortcut_trials`.
+- The rejection applies only to the trials that rank or test one proposal.
+  Evidence refresh, the update of a selected proposal, and direct `apply_trimming` calls keep the unavailable-geometry path.
+- A fit failure on rows that pass the rank test stays unavailable: a Qhull or `hull-consistency` failure, a facet coefficient outside the floating-point range, or an unavailable measure.
 
 Fast hull trial membership (`ConvexHullRegion(..., fast_trial_membership=True)`):
 
@@ -599,8 +615,10 @@ Fast hull trial membership (`ConvexHullRegion(..., fast_trial_membership=True)`)
   Its membership is exact in coordinates. Without prior evidence (an uninitialized region or a flat pending box), the full trial is one fit already, so the shortcut does not apply.
 - Gain: `component_hull_4d` (component SSO of two 2-D hulls) runs about 3.3 times as fast (median 11.1 s to 3.3 s), with the same regions on the benchmark seeds.
 - Limit: the guarded shortcut assumes that a fit moves each facet outward by at most `1024*eps*E`, with `E` the domain diameter. Hull fitting does not certify this bound.
-- Limit: a fit that a shortcut skips records no failure. The preliminary fit of a trial can be unavailable while the single fit works.
+- Limit: a fit that a shortcut skips records no failure. The preliminary fit of a trial can fail in Qhull while the single fit works.
   For a proposal that is not selected, a search can then report complete when the full trials would report it incomplete.
+- Neither shortcut decides a rank-deficient trial. The guard implies both rank tests of the full trial.
+  The single-fit shortcut applies both tests to the same rows as the full trial, repeated rows included, so the full trial then rejects the trial.
 - Signal: `ComponentTrimResult.shortcut_trials` and `ComponentIterationRecord.trimming_shortcut_trials` count the trials that a shortcut decided. A complete search with a positive count relied on the shortcuts.
 - A selected proposal still receives the full update. Its failure is recorded, and a membership that differs from the shortcut raises `ValueError`.
 - Use the option for well-scaled hulls in few dimensions with many trimming passes. Keep it off when the complete-search signal must be exact.
@@ -886,6 +904,7 @@ Records and exports:
 Incomplete trimming and unavailable geometry:
 
 - `trimming_geometry_evidence` retains proposal or application failures that prevent a complete trimming search.
+- A rejected rank-deficient hull trial adds no evidence, because its zero-measure region is well defined (see "Rank-deficient hull trials" in [Trimming and candidate selection](#trimming-and-candidate-selection)). The record counts it in `trimming_rank_deficient_trials` or `leanness_rank_deficient_trials`.
 - A dropped proposal sets the search incomplete and blocks convergence. Iteration leanness still runs, because the regions and the evidence stay valid. Only a trim that kept its regions, because a trimmed region was unavailable, skips leanness.
 - Evidence with any status except `work-limit` yields `GEOMETRY_UNAVAILABLE`. Exclusively budget-limited evidence yields `WORK_LIMIT`.
 - The unavailable cut could still improve the region, so `GEOMETRY_UNAVAILABLE` cannot certify convergence.

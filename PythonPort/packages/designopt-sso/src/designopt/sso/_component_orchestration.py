@@ -396,8 +396,10 @@ def _component_iteration_record(
     growth_rate_after_rollback : float | None, optional
         Reduced rate after an adaptive rollback, or ``None``.
     leanness_work : _TrimWork | None, optional
-        Work of the iteration leanness of a batch without trim, or ``None``. It is used only
-        when ``trimming_result`` is ``None``. Unavailable leanness geometry then reports
+        Work of the iteration leanness, or ``None`` when no leanness ran. Its
+        ``rank_deficient_trials`` gives ``leanness_rank_deficient_trials``. Its candidate counts
+        and unavailable geometry are used only when ``trimming_result`` is ``None``, because a
+        trim result already holds them. Unavailable leanness geometry then reports
         ``trimming_search_complete=False``.
 
     Returns
@@ -469,6 +471,12 @@ def _component_iteration_record(
         trimming_candidates_completed=candidates[1],
         trimming_diagnostics_generated=candidates[2],
         trimming_shortcut_trials=trimming_result.shortcut_trials if trimming_result else 0,
+        trimming_rank_deficient_trials=(
+            trimming_result.rank_deficient_trials if trimming_result else 0
+        ),
+        leanness_rank_deficient_trials=(
+            leanness_work.rank_deficient_trials if leanness_work else 0
+        ),
         trimming_timings=trimming_result.timings if trimming_result else None,
         growth_rate_update=growth_rate_update,
         growth_rate_after_rollback=growth_rate_after_rollback,
@@ -688,7 +696,8 @@ def _apply_component_leanness(
         Generator passed to the removal orderer.
     work : _TrimWork
         Candidate-work counters. Unavailable geometry is appended to
-        ``work.trimming_unavailable``.
+        ``work.trimming_unavailable``. A rejected rank-deficient hull trial adds one to
+        ``work.rank_deficient_trials`` instead.
 
     Returns
     -------
@@ -1220,7 +1229,7 @@ def optimize_components(
             shape_samples = np.empty((0, design_space.dimension), dtype=float)
             trim = None
             trim_kept_regions = False
-            pure_lean_work: _TrimWork | None = None
+            lean_work: _TrimWork | None = None
             reused_count = 0
             # An accepted batch replaces the regions: a trimmed batch, or a pure
             # consolidation batch whose regions iteration leanness may make leaner.
@@ -1375,7 +1384,7 @@ def optimize_components(
                     previous_labels = considered_labels
                 if config.apply_leanness is LeannessPolicy.ALWAYS:
                     start = perf_counter()
-                    pure_lean_work = _TrimWork(config.save_trimming_diagnostics)
+                    lean_work = _TrimWork(config.save_trimming_diagnostics)
                     after_regions, lean_measure, lean_diagnostics, measure_time = (
                         _apply_component_leanness(
                             *last_trimming_data,
@@ -1383,21 +1392,20 @@ def optimize_components(
                             component_layout,
                             config,
                             generator,
-                            pure_lean_work,
+                            lean_work,
                         )
                     )
                     leanness_time = max(perf_counter() - start - measure_time, 0.0)
                     if lean_measure is not None:
                         after_measure = lean_measure
                     trimming_diagnostics = lean_diagnostics
-                    if pure_lean_work.trimming_unavailable:
+                    if lean_work.trimming_unavailable:
                         # The leaner regions are unavailable; the run keeps the measured
                         # regions and reports the incomplete search.
                         geometry_unavailable = incomplete_trim_reason is (
                             SsoTerminationReason.GEOMETRY_UNAVAILABLE
                         ) or any(
-                            item.status != "work-limit"
-                            for item in pure_lean_work.trimming_unavailable
+                            item.status != "work-limit" for item in lean_work.trimming_unavailable
                         )
                         incomplete_trim_reason = (
                             SsoTerminationReason.GEOMETRY_UNAVAILABLE
@@ -1493,7 +1501,7 @@ def optimize_components(
                     reused_samples=reused_count,
                     growth_rate_update=growth_rate_update,
                     growth_rate_after_rollback=growth_rate_after_rollback,
-                    leanness_work=pure_lean_work,
+                    leanness_work=lean_work,
                 )
             )
             if config.allows_logging(logging.INFO):
@@ -1530,6 +1538,7 @@ def optimize_components(
             proposed=last_record.trimming_candidates_proposed,
             completed=last_record.trimming_candidates_completed,
             diagnostics_generated=last_record.trimming_diagnostics_generated,
+            rank_deficient_trials=last_record.leanness_rank_deficient_trials,
         )
         regions, _, final_lean_diagnostics, _ = _apply_component_leanness(
             *last_trimming_data,
@@ -1544,6 +1553,7 @@ def optimize_components(
             trimming_candidates_proposed=final_lean_work.proposed,
             trimming_candidates_completed=final_lean_work.completed,
             trimming_diagnostics_generated=final_lean_work.diagnostics_generated,
+            leanness_rank_deficient_trials=final_lean_work.rank_deficient_trials,
             trimming_diagnostics=last_record.trimming_diagnostics + final_lean_diagnostics,
             trimming_geometry_evidence=last_record.trimming_geometry_evidence
             + tuple(final_lean_work.trimming_unavailable),

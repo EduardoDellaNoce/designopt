@@ -28,6 +28,7 @@ from designopt.sso import (
     PlanarRegion,
     RegionDefinition,
 )
+from designopt.sso.regions.base import RankDeficientEvidenceError
 from designopt.sso.regions.geometry import (
     GeometryUnavailableError,
 )
@@ -1260,3 +1261,50 @@ def test_component_layout_stores_read_only_snapshots() -> None:
     assert not layout.indices[0].flags.writeable
     with pytest.raises(ValueError):
         layout.indices[0][0] = 1
+
+
+def test_hull_rank_overflow_is_reported_as_unavailable_not_rank_deficient() -> None:
+    """A hull trial whose rank arithmetic overflows is never called rank-deficient.
+
+    Returns
+    -------
+    None
+        Assertions check the trial result of a one-variable and a two-variable hull.
+
+    Notes
+    -----
+    Component trimming rejects a rank-deficient trial and keeps the search complete, so a
+    false rank-deficient answer would hide an arithmetic failure. On ``[0, 1e308]``, one row
+    at zero and ten rows at ``1e308`` span an interval of length ``1e308``, but the largest
+    singular value of their offsets, ``sqrt(10) * 1e308``, overflows. The one-variable trial
+    must give the interval. In two variables, offsets of ``2e308`` overflow, and the trial
+    must report unavailable geometry. Three more cases overflow later in the arithmetic: the
+    triangle ``(0, 0), (8e307, 0), (0, 8e307)``, whose rank tolerance overflowed when the row
+    count was multiplied first; the interval ``[-1e308, 1e308]``, whose length overflows; and a
+    normalized fit whose domain width is infinite. None is called rank-deficient, and none
+    raises a plain ``ValueError``.
+
+    Regression: Prevents an overflowing singular value, tolerance, width, or interval length
+    from giving a low rank, which made trimming report a complete search with a rejected
+    trial instead of unavailable geometry.
+    """
+    line = ConvexHullRegion(Box([0.0], [1e308]))
+    rows = np.array([[0.0]] + [[1e308]] * 10)
+    trial = line.apply_trimming(rows, np.ones(rows.shape[0], dtype=bool), (), trial=True)
+    assert trial.measure == 1e308
+    plane = ConvexHullRegion(Box([-1e308, -1.0], [1e308, 1.0]))
+    rows = np.array([[-1e308, 0.0], [1e308, 0.0], [0.0, 1.0]])
+    with pytest.raises(GeometryUnavailableError) as unavailable:
+        plane.apply_trimming(rows, np.ones(3, dtype=bool), (), trial=True)
+    assert unavailable.value.status == "arithmetic-unavailable"
+    assert not isinstance(unavailable.value, RankDeficientEvidenceError)
+    late_overflows = (
+        (Box([0.0, 0.0], [1e308, 1e308]), [[0.0, 0.0], [8e307, 0.0], [0.0, 8e307]], False),
+        (Box([-1e308], [1e308]), [[-1e308], [0.0], [1e308]], False),
+        (Box([-1e308, -1.0], [1e308, 1.0]), [[-1e307, 0.0], [1e307, 0.0], [0.0, 1.0]], True),
+    )
+    for bounds, case_rows, normalized in late_overflows:
+        region = ConvexHullRegion(bounds, normalize_variables=normalized)
+        with pytest.raises(GeometryUnavailableError) as unavailable:
+            region.apply_trimming(np.array(case_rows), np.ones(3, dtype=bool), (), trial=True)
+        assert not isinstance(unavailable.value, RankDeficientEvidenceError)

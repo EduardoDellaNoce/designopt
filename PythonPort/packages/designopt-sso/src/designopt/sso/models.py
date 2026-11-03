@@ -997,6 +997,16 @@ class ComponentIterationRecord(SsoIterationRecord):
         full trial update (``ComponentTrimResult.shortcut_trials``). Zero unless a region
         enables one, such as ``ConvexHullRegion(fast_trial_membership=True)``. A complete
         trimming search with a positive count relied on the shortcuts.
+    trimming_rank_deficient_trials : int
+        Trials of the trimming search that it rejected because their inside evidence cannot
+        span a full-dimensional hull (``ComponentTrimResult.rank_deficient_trials``). Such a
+        trial region is lower-dimensional, with zero measure, so a hull region cannot represent
+        it. A rejected trial records no unavailable geometry and does not make the search
+        incomplete. Zero when the iteration did not trim.
+    leanness_rank_deficient_trials : int
+        Individual leanness proposals that leanness rejected for the same reason. The count
+        covers the iteration leanness. The last record also counts the final leanness, as its
+        candidate counts do. Zero when no leanness ran.
     trimming_timings : TrimmingTimings | None
         Seconds of the propose, rank, and apply steps of the trimming search. ``None`` when
         the iteration did not trim or the trimming function does not report the steps, such
@@ -1010,7 +1020,9 @@ class ComponentIterationRecord(SsoIterationRecord):
         Unavailable changes are ``None`` and cannot certify convergence.
     trimming_geometry_evidence : tuple[GeometryEvidence, ...]
         Reasons trimming or leanness could not represent requested geometry.
-        Nonempty evidence makes the trimming search incomplete.
+        Nonempty evidence makes the trimming search incomplete. A rejected rank-deficient
+        trial adds no reason, because its zero-measure region is well defined (see
+        ``trimming_rank_deficient_trials``).
     """
 
     component_measure_before_trim: FloatArray = field(
@@ -1035,6 +1047,8 @@ class ComponentIterationRecord(SsoIterationRecord):
     trimming_candidates_completed: int = 0
     trimming_diagnostics_generated: int = 0
     trimming_shortcut_trials: int = 0
+    trimming_rank_deficient_trials: int = 0
+    leanness_rank_deficient_trials: int = 0
     trimming_timings: TrimmingTimings | None = None
     geometry_evidence: tuple[GeometryEvidence, ...] = ()
     trimming_geometry_evidence: tuple[GeometryEvidence, ...] = ()

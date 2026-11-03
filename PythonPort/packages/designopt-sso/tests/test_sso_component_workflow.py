@@ -1095,6 +1095,80 @@ def test_fast_hull_trial_membership_keeps_the_regions_and_counts_its_shortcuts(s
     assert sum(record.trimming_shortcut_trials for record in fast.iterations) > 0
 
 
+def test_rank_deficient_hull_trials_are_counted_and_do_not_end_the_run_unavailable() -> None:
+    """Component SSO records rejected rank-deficient hull trials and keeps its searches complete.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The run has two 2-D hull components, 16 samples, and one iteration per phase. The design
+    must lie in an ellipsoid and below the plane ``x0 + x2 = 0.2``. The plane is a physical
+    feasibility requirement, so leanness removes the rows above it. With seed 5, some trimming
+    and leanness proposals keep fewer than three inside rows of a hull, so their trial regions
+    have zero measure. Trimming and leanness reject them and count them in the iteration
+    records, and every search reports complete.
+
+    Regression: The rejected trials were recorded as ``arithmetic-unavailable``, so this seeded
+    run ended ``geometry-unavailable``. A count that is not carried into the iteration records
+    also fails the test.
+    """
+    scales = np.array([0.9, 0.8, 0.7, 0.6])
+
+    def ellipsoid_below_plane(designs: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Return the ellipsoid performance measure and the plane feasibility measure.
+
+        Parameters
+        ----------
+        designs : FloatArray, shape (n_samples, 4)
+            Full design rows.
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            Column of ``sum((x / scales)**2)``, good at or below 1, and column of
+            ``x0 + x2 - 0.2``, physically feasible at or below 0.
+        """
+        performance = np.sum((designs / scales) ** 2, axis=1, keepdims=True)
+        feasibility = designs[:, [0]] + designs[:, [2]] - 0.2
+        return performance, feasibility
+
+    options = ComponentSsoOptions(
+        number_samples=16,
+        maximum_exploration_iterations=1,
+        maximum_consolidation_iterations=1,
+        fixed_exploration_iterations=True,
+        fixed_consolidation_iterations=True,
+        growth_rate=0.1,
+        apply_leanness=LeannessPolicy.ALWAYS,
+        trimming_passes=TrimmingPasses.REDUCED,
+        reuse_previous_samples=False,
+        candidate_factories=ConvexHullRegion,
+    )
+    result = optimize_components(
+        MappingEvaluator(
+            ellipsoid_below_plane,
+            performance_upper=np.array([1.0]),
+            physical_upper=np.array([0.0]),
+        ),
+        Box(np.full(4, -0.5), np.full(4, 0.5)),
+        Box(np.full(4, -1.0), np.full(4, 1.0)),
+        ComponentLayout((np.array([0, 1]), np.array([2, 3])), 4),
+        options=options,
+        rng=5,
+    )
+    assert sum(record.trimming_rank_deficient_trials for record in result.iterations) > 0
+    assert sum(record.leanness_rank_deficient_trials for record in result.iterations) > 0
+    assert all(record.trimming_search_complete for record in result.iterations)
+    assert all(record.trimming_geometry_evidence == () for record in result.iterations)
+    assert SsoTerminationReason.GEOMETRY_UNAVAILABLE not in result.termination_reasons
+
+
 def test_previous_evaluations_are_reused_without_reevaluation() -> None:
     """Combine prior labels for trimming while evaluating only new rows.
 
