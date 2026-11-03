@@ -771,7 +771,12 @@ class PlanarRegion(ImmutableArrayRecord):
                 # Normalized linear programs may remain representable when the raw
                 # projection does not. The ordinary complete solve remains available.
                 reuse[:] = False
-            unit_points[reuse] = envelope.unit_coordinates(previous_points[reuse])
+            # The stored points replace these rows after the interpolation below. Growth moves a
+            # stored point to the grown envelope face only up to rounding, so it can lie one
+            # rounding step outside. The clip keeps these placeholder rows in [0, 1].
+            unit_points[reuse] = np.clip(
+                envelope.unit_coordinates(previous_points[reuse]), 0.0, 1.0
+            )
         solved = np.ones((2, self.bounds.dimension), dtype=bool)
         for column, axis in enumerate(active):
             objective = np.eye(active.size)[column]

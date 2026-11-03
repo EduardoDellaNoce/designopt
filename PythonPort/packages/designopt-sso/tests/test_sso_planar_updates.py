@@ -191,6 +191,40 @@ def test_stored_optimum_stays_when_it_satisfies_the_cuts_added_since_its_solve(
     np.testing.assert_array_equal(updated.sampling_box.as_array(), solved)
 
 
+def test_grown_stored_optimum_on_an_envelope_face_keeps_the_sampling_box() -> None:
+    """A stored optimum that growth moves to an envelope face stays usable after an update.
+
+    Returns
+    -------
+    None
+        Assertions compare the sampling box after the update with the grown envelope.
+
+    Notes
+    -----
+    Plane-direction growth moves each stored coordinate optimum by the growth step, and it
+    computes the grown envelope separately. In this region, the moved optimum lies one rounding
+    step outside the grown envelope. A later update that keeps the optimum reads its unit
+    coordinates, which are then slightly below zero.
+
+    Regression: Prevents ``ValueError: unit_samples must have box width and lie in [0, 1]``
+    from the sampling box, which stopped component SSO with planar regions.
+    """
+    domain = Box([-1.0, -1.0], [1.0, 1.0])
+    cuts = (
+        PlanarCut([-0.08, 0.1], [0.485, -0.235], np.ones(2)),
+        PlanarCut([0.29, 0.55], [0.965, -0.195], np.ones(2)),
+    )
+    region = PlanarRegion(domain, cuts=cuts, sampling_bounds=Box([-0.3, -0.69], [0.42, 0.43]))
+    # Reading the sampling box solves its programs and stores one optimum per coordinate bound.
+    _ = region.sampling_box
+    grown = region.expanded(0.1)
+    updated = grown.updated((PlanarCut([-1.0, -1.0], [1.0, 1.0], np.ones(2)),))
+    sampling = updated.sampling_box
+    envelope = grown.sampling_box
+    assert np.all(sampling.lower >= envelope.lower)
+    assert np.all(sampling.upper <= envelope.upper)
+
+
 @pytest.mark.parametrize("scale", [1e-200, 1.0, 1e200])
 @pytest.mark.parametrize("membership_tolerance", [None, 0.0, 1e-8])
 def test_shifted_proposal_masks_equal_installed_plane_membership(
