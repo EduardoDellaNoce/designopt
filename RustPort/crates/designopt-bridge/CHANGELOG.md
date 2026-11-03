@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Component trimming, leanness, and iteration records report `rank_deficient_trials`, `trimming_rank_deficient_trials`, and
+  `leanness_rank_deficient_trials`: hull trials rejected because their inside rows cannot span a full-dimensional hull.
+  They are not unavailable trials, so they keep `search_complete` true.
 - The hull options accept `fast_trial_membership` (default false). Component trimming, leanness, and iteration records report `shortcut_trials`, `trimming_shortcut_trials`, and `leanness_shortcut_trials`.
 - `train_active` defaults `exploration_factor` to 0, as the Python binding and Python `train_active` do. It was 1.
 - `train_active` with `strategy="bayesian-uncertainty"` rejects `batch_size`, because each round evaluates one proposal per output.

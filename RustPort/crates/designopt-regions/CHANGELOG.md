@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Rank-deficient hull trials
+
+- Add `Region::trimming_trial_is_rank_deficient`. It returns whether the inside rows of a hull trial update cannot span a
+  full-dimensional hull: at most `dimension` rows, or rows that fail the rank test of a hull fit (`has_full_affine_rank`).
+  It follows the update in order. It tests the kept rows of the preliminary fit first, and then the merged rows.
+  Other variants return false. Component trimming calls it only after a `Degenerate` trial failure.
+- The single-fit shortcut of `fast_trial_membership` runs the rank test of the skipped preliminary fit on the kept rows
+  in trial order. A failure returns `None`, so the full trial decides. Before, the shortcut could give a membership to a
+  rank-deficient trial, because its own fit sees the rows in sorted order. The guarded shortcut already excluded this case
+  with its inradius bound. The extra rank test did not change the five-seed `component_hull_4d` time with the option (1.63 s to 1.60 s, median of three).
+- `ConvexHullRegion::refit` keeps its behavior. Its evidence merge is now a separate private step, so the query uses the same rows.
+
 ### Hull trial shortcuts become one option
 
 - Add `HullRegionOptions::fast_trial_membership`, default false. Without it, every hull trial runs the exact full update.

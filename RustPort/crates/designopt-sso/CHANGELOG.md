@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Rank-deficient hull trials are rejected
+
+- Trimming and leanness reject a hull proposal trial whose inside rows cannot span a full-dimensional hull, and count it in
+  `rank_deficient_trials` (`ComponentTrimResult`, `ComponentLeannessResult`) and in `trimming_rank_deficient_trials` and
+  `leanness_rank_deficient_trials` (`ComponentIterationRecord`). Such a trial records no unavailable status, so the search
+  stays complete. Before, it added to `unavailable_trials`, made the search incomplete, and gave `GeometryUnavailable`.
+- The rule applies to trials that rank a proposal. Proposal generation, evidence refresh, and the update of a selected
+  proposal keep their failures. A `Degenerate` failure on full-rank rows, such as a construction tolerance, stays unavailable.
+- The counts count executed trial attempts, as `shortcut_trials` does. Trimming skips a repeated retained mask before its trial, so the repeat adds to no count; a custom cut ranker turns that skip off. Leanness does not skip repeated masks, so each repeated leanness trial counts.
+- Five seeds of the `component_hull_4d` settings (release, median of four runs): the 7, 6, 3, 3, and 3 unavailable trials of
+  seeds 0 to 4 are all rank-deficient. All trims are now complete. Seed 1 ends with `IterationLimit` instead of
+  `GeometryUnavailable`. Final measures and `trimming_candidates` are bit-identical. The five-seed time went from 4.45 s to 4.29 s, within noise.
+
 ### Hull trial shortcuts become one option
 
 - Component trimming and leanness use hull trial shortcuts only with `HullRegionOptions::fast_trial_membership`, which is

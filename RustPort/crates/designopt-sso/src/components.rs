@@ -325,6 +325,7 @@ pub struct ComponentTrimResult {
     pub candidates_evaluated: usize,
     /// True when every configured pass completed and no proposal was dropped.
     /// A pass cap, a geometry work limit, or a dropped proposal makes it false. A false value blocks convergence.
+    /// A rejected rank-deficient trial is not a dropped proposal, so it keeps this value true.
     pub search_complete: bool,
     /// Machine-readable search outcome.
     pub status: ComponentTrimStatus,
@@ -336,6 +337,12 @@ pub struct ComponentTrimResult {
     /// The shortcuts skip fits, and failures of skipped fits are not recorded. A positive count with
     /// `search_complete=true` therefore states that the completion relies on the shortcuts. Zero without the option.
     pub shortcut_trials: usize,
+    /// Hull trials rejected because their inside rows cannot span a full-dimensional hull: at most `dimension`
+    /// rows, or rows that fail the rank test of a hull fit. Their geometry has zero measure, so they can never be
+    /// the best proposal. They are not unavailable trials, and they keep the search complete.
+    /// The count holds executed trial attempts. A repeated mask that trimming skips before its trial adds nothing;
+    /// a custom cut ranker turns that skip off, and then each repeat counts.
+    pub rank_deficient_trials: usize,
     /// Selected-cut records from the winning pass, or None when disabled.
     pub diagnostics: Option<Vec<ComponentCutRecord>>,
 }
@@ -791,7 +798,12 @@ pub struct ComponentLeannessResult {
     /// Proposals whose hull membership came from a `fast_trial_membership` shortcut without the full update.
     /// A positive count with `search_complete=true` states that the completion relies on the shortcuts.
     pub shortcut_trials: usize,
+    /// Proposals rejected because their hull trial's inside rows cannot span a full-dimensional hull.
+    /// Their geometry has zero measure. They are not unavailable trials, and they keep the search complete.
+    /// Leanness has no repeated-mask skip, so each repeated proposal counts.
+    pub rank_deficient_trials: usize,
     /// False when a proposal was dropped, or when the leaner regions could not be measured.
+    /// A rejected rank-deficient proposal is not a dropped proposal.
     pub search_complete: bool,
     /// Ordinary completion, work limit, or unavailable geometry.
     pub status: ComponentTrimStatus,
@@ -815,6 +827,9 @@ pub struct ComponentLeannessResult {
 /// Combine all proposals that remove an unprotected row and no protected row in one update.
 /// If the combination loses a protected row, retains the target, or is unavailable, use the first safe proposal.
 /// A proposal that a `trial=false` update measured keeps that update. A mask or a helper membership must match its update, otherwise this returns a numerical error.
+/// A proposal whose hull update is rank-deficient (its inside rows cannot span a full-dimensional hull) is rejected
+/// and counted in `rank_deficient_trials`. It has zero measure, so it is not unavailable, and the search stays complete.
+/// Other unavailable proposal updates are dropped, counted in `unavailable_trials`, and make the search incomplete.
 /// The guarantee concerns supplied protected rows. It does not certify unsampled performance.
 pub fn make_components_lean(
     regions: &[Region],
@@ -926,6 +941,7 @@ pub fn make_components_lean_with_ordering(
         cuts_applied: 0,
         unavailable_trials: 0,
         shortcut_trials: 0,
+        rank_deficient_trials: 0,
         search_complete: true,
         status: ComponentTrimStatus::Complete,
         geometry_status: None,
@@ -1018,7 +1034,18 @@ pub fn make_components_lean_with_ordering(
                 let (actual, applied) = match observed {
                     Ok(value) => value,
                     Err(RegionError::GeometryUnavailable { status, .. }) => {
-                        note_leanness_unavailable(&mut result, status);
+                        // A rank-deficient hull trial has zero measure. It is rejected, not unavailable.
+                        if crate::component_strategies::failed_trial_is_rank_deficient(
+                            status,
+                            &current[component],
+                            local_all.view(),
+                            labels.view(),
+                            &options.geometry_work,
+                        ) {
+                            result.rank_deficient_trials += 1;
+                        } else {
+                            note_leanness_unavailable(&mut result, status);
+                        }
                         continue;
                     }
                     Err(error) => return Err(region_error(error)),
@@ -1743,6 +1770,8 @@ pub struct ComponentIterationRecord {
     pub leanness_cuts: usize,
     /// Per-iteration leanness proposals whose hull membership came from a `fast_trial_membership` shortcut.
     pub leanness_shortcut_trials: usize,
+    /// Per-iteration leanness proposals rejected because their hull trial's inside rows cannot span a full-dimensional hull.
+    pub leanness_rank_deficient_trials: usize,
     /// Optional complete per-iteration leanness result, controlled by retain_trimming.
     pub leanness: Option<ComponentLeannessResult>,
     /// One-based phase iteration number.
@@ -1800,6 +1829,9 @@ pub struct ComponentIterationRecord {
     /// Trials of this iteration whose hull membership came from a `fast_trial_membership` shortcut.
     /// A positive count with `trimming_search_complete=Some(true)` states that the completion relies on the shortcuts.
     pub trimming_shortcut_trials: usize,
+    /// Trials of this iteration rejected because their hull inside rows cannot span a full-dimensional hull.
+    /// They are not unavailable trials, and they keep `trimming_search_complete` true.
+    pub trimming_rank_deficient_trials: usize,
     /// Local proposal/filler rows plus full-design minimum-padding supplements used during this iteration.
     pub sampler_proposals: usize,
     /// Measured stage durations.
@@ -2860,6 +2892,9 @@ fn run_components(
                 leanness_shortcut_trials: lean_result
                     .as_ref()
                     .map_or(0, |value| value.shortcut_trials),
+                leanness_rank_deficient_trials: lean_result
+                    .as_ref()
+                    .map_or(0, |value| value.rank_deficient_trials),
                 leanness: if options.retain_trimming {
                     lean_result
                 } else {
@@ -2900,6 +2935,9 @@ fn run_components(
                 trimming_passes: trim.as_ref().map_or(0, |value| value.passes_completed),
                 trimming_candidates: trim.as_ref().map_or(0, |value| value.candidates_evaluated),
                 trimming_shortcut_trials: trim.as_ref().map_or(0, |value| value.shortcut_trials),
+                trimming_rank_deficient_trials: trim
+                    .as_ref()
+                    .map_or(0, |value| value.rank_deficient_trials),
                 trimming: if options.retain_trimming { trim } else { None },
                 sampler_proposals: iteration_proposals,
                 timings,

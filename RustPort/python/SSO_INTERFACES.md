@@ -287,6 +287,7 @@ class ComponentTrimResult(TypedDict):
     diagnostics: list[ComponentCutRecord] | None
     unavailable_trials: int
     shortcut_trials: int
+    rank_deficient_trials: int
 
 class ComponentTrimData(TypedDict):
     samples: FloatArray
@@ -310,6 +311,7 @@ class ComponentLeannessResult(TypedDict):
     elapsed_seconds: float
     unavailable_trials: int
     shortcut_trials: int
+    rank_deficient_trials: int
 
 class ComponentGeometryEvidence(TypedDict):
     change: float | None
@@ -369,6 +371,7 @@ class ComponentIterationRecord(TypedDict):
     leanness_candidates: int
     leanness_cuts: int
     leanness_shortcut_trials: int
+    leanness_rank_deficient_trials: int
     leanness: ComponentLeannessResult | None
     iteration: int
     phase: Literal["exploration", "consolidation"]
@@ -395,6 +398,7 @@ class ComponentIterationRecord(TypedDict):
     trimming_passes: int
     trimming_candidates: int
     trimming_shortcut_trials: int
+    trimming_rank_deficient_trials: int
     sampler_proposals: int
     timings: ComponentIterationTimings
 
@@ -1941,4 +1945,12 @@ The default `False` keeps this evidence unavailable as `None`.
 `ComponentLeannessResult` has the same count, and each iteration record holds `trimming_shortcut_trials` and `leanness_shortcut_trials`.
 The count is zero with the default `HullRegionOptions(fast_trial_membership=False)`.
 A shortcut skips fits, so the failure of a skipped fit is not recorded. A positive count with `search_complete=True` states that the completion relies on the shortcuts.
+`rank_deficient_trials` counts hull trials rejected because their inside rows cannot span a full-dimensional hull:
+at most `dimension` rows, or rows that fail the rank test of a hull fit. Such a trial is a point, a segment, or another set of zero measure.
+A hull region cannot represent it, and it can never be the best proposal. The search rejects it and does not record it as unavailable.
+These trials therefore keep `search_complete=True` and do not give the `geometry-unavailable` status.
+`ComponentLeannessResult` has the same count, and each iteration record holds `trimming_rank_deficient_trials` and `leanness_rank_deficient_trials`.
+The rule applies to trials that rank a proposal. Proposal generation, evidence refresh, and the update of a selected proposal keep their failures.
+A hull fit failure on full-rank rows, such as a construction tolerance or a consistency check, stays an unavailable trial.
+The counts count executed trial attempts. Trimming skips a repeated retained mask before its trial, so the repeat adds to no count; a custom cut ranker turns that skip off. Leanness does not skip repeated masks, so each repeated leanness trial counts. No shortcut gives a membership to a rank-deficient trial.
 These counters do not describe private work inside a custom whole-trimmer callback. That work remains unavailable unless reported separately.

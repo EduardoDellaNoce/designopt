@@ -157,4 +157,5 @@ The coordinator cannot inspect arbitrary captured code.
 `ComponentStrategyWork` holds simple counts of passes, proposals, region constructions, measures, containment proofs, and ranker calls.
 These counts are metadata. No count stops the search, because logical design budgets are the only caps of a run.
 An unavailable proposal is dropped, and `unavailable` keeps its status in encounter order.
+A rank-deficient hull trial is rejected instead. It adds no status to `unavailable`, and the trim result counts it in `rank_deficient_trials`.
 Opaque provider work stays in the separate optional provider observations.

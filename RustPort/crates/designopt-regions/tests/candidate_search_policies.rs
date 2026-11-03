@@ -5,9 +5,9 @@
 
 use designopt_core::DesignBox;
 use designopt_regions::{
-    CandidateRegion, ConvexHullRegion, CornerCut, CornerRegionOptions, CornerRemovalRegion,
-    GeometryWorkPolicy, HullRegionOptions, PlanarCut, PlanarRegion, PlanarRegionOptions,
-    PlanarTrimmingOptions, Region, ShapeDefinition, TrialMembershipRule,
+    BoundingBoxRegion, CandidateRegion, ConvexHullRegion, CornerCut, CornerRegionOptions,
+    CornerRemovalRegion, GeometryWorkPolicy, HullRegionOptions, PlanarCut, PlanarRegion,
+    PlanarRegionOptions, PlanarTrimmingOptions, Region, ShapeDefinition, TrialMembershipRule,
     planar_trimming_candidates,
 };
 use ndarray::{Array1, Array2, array};
@@ -225,6 +225,50 @@ fn hull_without_earlier_evidence_gives_no_single_fit_shortcut() {
         .trimming_trial_membership(rows.view(), labels.view(), &GeometryWorkPolicy::default())
         .unwrap();
     assert_eq!(trial, None);
+}
+
+/// A hull trial update is rank-deficient when its inside rows cannot span a full-dimensional hull.
+///
+/// The prior hull holds the unit-square corners, and the trial rows add the center. One kept corner is a point,
+/// two kept corners are a segment, and two corners with the center lie on one line. Those trials are rank-deficient.
+/// Three corners span a triangle, so that trial is not rank-deficient. A box has no rank-deficient trials.
+/// Regression: component trimming could not separate these zero-measure trials from unavailable geometry.
+#[test]
+fn hull_trial_rank_deficiency_follows_the_rank_test_of_its_fits() {
+    let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
+    let corners = array![[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
+    let policy = GeometryWorkPolicy::default();
+    let hull = Region::ConvexHull(
+        ConvexHullRegion::fit(
+            bounds.clone(),
+            corners.view(),
+            Array1::from_elem(4, true).view(),
+            &policy,
+        )
+        .unwrap(),
+    );
+    let rows = array![[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0], [0.5, 0.5]];
+    let cases = [
+        (array![true, false, false, false, false], true),
+        (array![true, true, false, false, false], true),
+        (array![true, false, false, true, true], true),
+        (array![true, true, true, false, false], false),
+    ];
+    for (labels, expected) in cases {
+        let rank_deficient = hull
+            .trimming_trial_is_rank_deficient(rows.view(), labels.view(), &policy)
+            .unwrap();
+        assert_eq!(rank_deficient, expected, "labels {labels}");
+        let update = hull.apply_trimmings_trial(rows.view(), labels.view(), &[], true, &policy);
+        assert_eq!(update.is_err(), expected, "labels {labels}");
+    }
+    let unit = Region::BoundingBox(BoundingBoxRegion::from_box(bounds.clone(), bounds).unwrap());
+    let labels = array![true, false, false, false, false];
+    assert!(
+        !unit
+            .trimming_trial_is_rank_deficient(rows.view(), labels.view(), &policy)
+            .unwrap()
+    );
 }
 
 /// Exact masks equal the applied membership of current members, without a trial region.

@@ -470,7 +470,8 @@ pub enum TrialMembershipRule {
     /// Failures of the skipped trial fits are not recorded.
     HullGuard,
     /// The single-fit hull shortcut of `fast_trial_membership`. One fit of the sorted unique inside rows
-    /// replaces the two fits of the full update. A failure of the skipped preliminary fit is not recorded.
+    /// replaces the two fits of the full update. The skipped preliminary fit's rank test still runs, so a
+    /// rank-deficient trial gets no membership. Another failure of the skipped fit is not recorded.
     HullSingleFit,
 }
 
@@ -490,6 +491,7 @@ impl Region {
     /// and it names its rule. `None` requires the ordinary full trial. It does not mean empty geometry.
     /// A box gives the exact membership of its full trial. A hull gives a membership only with
     /// `fast_trial_membership`, and then from a shortcut that does not record failures of skipped fits.
+    /// A hull never gives a membership for a rank-deficient trial (see `trimming_trial_is_rank_deficient`).
     /// Other variants return `None` without validation or provider queries.
     /// A selected proposal still needs its ordinary full update, which retains evidence.
     pub fn trimming_trial_membership(
@@ -509,6 +511,33 @@ impl Region {
             }
             Self::ConvexHull(region) => region.trial_membership(samples, retained, policy),
             _ => Ok(None),
+        }
+    }
+
+    /// Return whether a hull trial update is rank-deficient: its inside rows cannot span a full-dimensional hull.
+    ///
+    /// `samples` and `retained` are the rows and labels of the trial update, as passed to
+    /// `apply_trimmings_trial` or `trimming_trial_membership`. True means that the inside rows of one fit of the
+    /// update number at most `dimension`, or fail the rank test of a hull fit. The fits are the preliminary fit
+    /// of the new inside rows and the fit of the merged inside rows (see `ConvexHullRegion::refit`).
+    /// False means that both fits pass that test. Other variants return false without validation.
+    /// Invalid rows or labels, and an unavailable preliminary fit, return errors.
+    /// The query fits nothing when the new inside rows fail the test. Otherwise it repeats the preliminary fit.
+    ///
+    /// Theory. Rank-deficient inside rows describe a point, a segment, or another set of zero measure.
+    /// The trial geometry is then well defined, but a hull region needs a positive volume, so the fit returns
+    /// `Degenerate`. Such a trial can never be the best proposal. Component trimming and leanness call this query
+    /// after a degenerate trial failure. They reject a rank-deficient trial and count it, instead of recording
+    /// unavailable geometry. Real arithmetic failures on full-rank rows keep the unavailable signal.
+    pub fn trimming_trial_is_rank_deficient(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        retained: ArrayView1<'_, bool>,
+        policy: &GeometryWorkPolicy,
+    ) -> RegionResult<bool> {
+        match self {
+            Self::ConvexHull(region) => region.refit_is_rank_deficient(samples, retained, policy),
+            _ => Ok(false),
         }
     }
 

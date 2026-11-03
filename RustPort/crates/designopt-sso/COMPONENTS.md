@@ -20,6 +20,19 @@ Its guarded and single-fit shortcuts skip fits whose failures are then not recor
 `trimming_shortcut_trials` and `leanness_shortcut_trials` count those trials.
 A complete search with a positive count therefore relies on the shortcuts.
 
+A hull trial whose inside rows cannot span a full-dimensional hull is a rank-deficient trial: its fits see at most
+`dimension` inside rows, or rows that fail the rank test of a hull fit. Its geometry is a point, a segment, or another
+set of zero measure. A hull region cannot represent it, and it can never be the best proposal.
+Trimming and leanness reject such a trial and count it in `rank_deficient_trials` of `ComponentTrimResult` and
+`ComponentLeannessResult`, and in `trimming_rank_deficient_trials` and `leanness_rank_deficient_trials` of each iteration record.
+It is not an unavailable trial, so it keeps the search complete and gives no geometry-unavailable status.
+Only a `Degenerate` trial failure is tested, because the rank test of a hull fit gives that status.
+A degenerate failure on full-rank rows, such as a construction tolerance, stays unavailable.
+The rule applies to trials that rank a proposal. Proposal generation, evidence refresh, and the update of a selected proposal keep their failures.
+The counts count executed trial attempts. Trimming skips a repeated retained mask before its trial, so the repeat adds to no count; a custom cut ranker turns that skip off. Leanness does not skip repeated masks, so each repeated leanness trial counts. `shortcut_trials` follows the same rule.
+On the `component_hull_4d` benchmark case, every unavailable trial was rank-deficient: it kept 1 or 2 of about
+100 inside rows of a 2-variable component. Seed 1 ended with the geometry-unavailable status before this rule.
+
 Default anchored passes reuse the earlier unanchored prefix while that prefix retains their anchor.
 The first cut that excludes the anchor ends the reusable prefix. The anchored search resumes before that cut.
 Custom rankers and dynamic providers retain every call.
@@ -470,6 +483,7 @@ Finite sample evidence does not certify every continuous design or every unsampl
 Anchor searches can be expensive. A pass cap is available and reports an incomplete search honestly.
 An unavailable proposal is dropped, and the search continues. The regions stay valid, so iteration leanness still runs.
 A dropped proposal or a geometry work limit makes the search incomplete, blocks convergence, and appears in the run status.
+A rejected rank-deficient hull trial is not a dropped proposal. It keeps the search complete.
 General-dimensional hull and planar arithmetic can be unavailable for nearly degenerate evidence.
 Planar and corner regions use explicit membership envelopes.
 Custom whole-trimmer and independent cut/component/pass rankings use the checked strategy dispatcher.

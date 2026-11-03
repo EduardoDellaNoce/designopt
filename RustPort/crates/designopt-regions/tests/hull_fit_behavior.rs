@@ -237,3 +237,31 @@ fn hull_refit_with_mixed_labels_restricts_prior_inside_rows() {
         .is_inside;
     assert_eq!(labels, array![false, true]);
 }
+
+/// Rows whose singular values overflow give unavailable arithmetic, not a rank-deficient fit.
+/// Ten rows at `(8e307, 0)` with `(0, 0)` and `(0, 8e307)` have finite differences, but the largest
+/// singular value, about `sqrt(10) * 8e307`, overflows.
+/// Regression: the infinite singular value lowered the computed rank, the fit failed as `Degenerate`, and
+/// component trimming rejected the trial as rank-deficient instead of recording unavailable geometry.
+#[test]
+fn hull_rank_overflow_is_unavailable_arithmetic_not_rank_deficiency() {
+    let domain = DesignBox::new(array![0.0, 0.0], array![1e308, 1e308]).unwrap();
+    let mut rows = vec![[0.0, 0.0]];
+    rows.extend(std::iter::repeat_n([8e307, 0.0], 10));
+    rows.push([0.0, 8e307]);
+    let points = ndarray::Array2::from(rows);
+    let policy = GeometryWorkPolicy::default();
+    let fit = ConvexHullRegion::fit(
+        domain,
+        points.view(),
+        Array1::from_elem(points.nrows(), true).view(),
+        &policy,
+    );
+    assert!(matches!(
+        fit,
+        Err(RegionError::GeometryUnavailable {
+            status: GeometryStatus::ArithmeticUnavailable,
+            ..
+        })
+    ));
+}

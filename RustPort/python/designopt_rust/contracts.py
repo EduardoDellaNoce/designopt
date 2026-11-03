@@ -2439,6 +2439,8 @@ class ComponentTrimResult(TypedDict):
     unavailable_trials counts proposals dropped because their trial geometry was unavailable.
     shortcut_trials counts trials whose hull membership came from a fast_trial_membership shortcut.
     A positive count with search_complete=True states that the completion relies on the shortcuts.
+    rank_deficient_trials counts hull trials rejected because their inside rows cannot span a
+    full-dimensional hull. Such a trial has zero measure. It is not unavailable, so search_complete stays True.
     """
     timings: TrimmingTimings | None
     candidate_regions: list[CandidateRegion]
@@ -2455,6 +2457,7 @@ class ComponentTrimResult(TypedDict):
     viable_volume: float | None
     unavailable_trials: int
     shortcut_trials: int
+    rank_deficient_trials: int
 
 class ComponentTrimData(TypedDict):
     """Describe checked native fields for ComponentTrimData."""
@@ -2480,6 +2483,7 @@ class ComponentLeannessResult(TypedDict):
     elapsed_seconds: float
     unavailable_trials: int
     shortcut_trials: int
+    rank_deficient_trials: int
 
 class ComponentGeometryEvidence(TypedDict):
     """Describe checked native fields for ComponentGeometryEvidence."""
@@ -2530,6 +2534,7 @@ class ComponentIterationRecord(TypedDict):
     leanness_candidates: int
     leanness_cuts: int
     leanness_shortcut_trials: int
+    leanness_rank_deficient_trials: int
     leanness: ComponentLeannessResult | None
     iteration: int
     phase: Literal['exploration', 'consolidation']
@@ -2554,6 +2559,7 @@ class ComponentIterationRecord(TypedDict):
     trimming_passes: int
     trimming_candidates: int
     trimming_shortcut_trials: int
+    trimming_rank_deficient_trials: int
     sampler_proposals: int
     timings: ComponentIterationTimings
     growth_rate_update: GrowthRateUpdate | None

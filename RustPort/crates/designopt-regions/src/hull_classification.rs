@@ -36,12 +36,16 @@ pub struct HullRegionOptions {
     ///    It returns the labels when every other row lies beyond one facet plane by more than a rounding band.
     ///    It applies in at most three coordinates, with an automatic or zero tolerance and no variant score.
     /// 2. The single-fit shortcut applies when earlier evidence rows exist and every earlier inside row occurs
-    ///    among the trial rows. It fits the sorted unique inside rows once. Its coordinates equal those of the full update.
+    ///    among the trial rows, and when the kept rows in trial order pass the rank test of the preliminary fit.
+    ///    It fits the sorted unique inside rows once. Its coordinates equal those of the full update.
+    ///
+    /// No shortcut gives a membership to a rank-deficient trial, whose inside rows cannot span a full-dimensional
+    /// hull. Component trimming rejects such a trial in both modes and counts it in `rank_deficient_trials`.
     ///
     /// Limits. The guard assumes that a hull fit moves each facet outward by at most `1024 * eps * E`,
     /// where `E` bounds the distance between two domain points. Hull fitting gives no certified bound.
-    /// Both shortcuts skip fits of the full update, so failures of those fits are not recorded.
-    /// The preliminary fit of the kept rows in trial order can fail its rank test, while the single fit passes.
+    /// Both shortcuts skip fits of the full update, so other failures of those fits are not recorded:
+    /// a construction tolerance or a consistency check on full-rank rows, for example.
     /// A search can therefore report complete where the exact rule reports incomplete.
     /// The trimming results count these trials in `shortcut_trials`. A selected proposal still receives the full update.
     ///
@@ -332,8 +336,14 @@ impl ConvexHullRegion {
     ///    A zero tolerance accepts fewer points than the automatic one, so the proof holds for it too.
     /// 2. The single-fit shortcut applies when every prior inside row occurs in `samples`. The new labels then replace
     ///    all of them, so the inside rows of the merged fit depend only on `samples`.
-    ///    One fit of those sorted unique rows gives the same hull. It skips the preliminary fit,
-    ///    whose rank test sees the rows in trial order and can fail where the single fit passes.
+    ///    One fit of those sorted unique rows gives the same hull. It skips the preliminary fit.
+    ///    That fit's rank test sees the rows in trial order and can fail where the single fit passes.
+    ///    The shortcut therefore runs that rank test first. A failure returns None, so the full trial decides the
+    ///    rank-deficient trial, and component trimming rejects it as the exact rule does.
+    ///
+    /// Neither shortcut returns a membership for a rank-deficient trial. The guard requires an inradius that makes
+    /// both trial fits pass the rank test (step 6 of `removed_rows_leave_kept_hull`). The single-fit shortcut tests
+    /// the preliminary rows itself, and its own fit has the inside rows of the merged fit, in the same sorted order.
     pub(crate) fn trial_membership(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -370,6 +380,17 @@ impl ConvexHullRegion {
             if *inside && !samples.rows().into_iter().any(|point| point == row) {
                 return Ok(None);
             }
+        }
+        // The full update first fits the kept rows in trial order. When they fail the rank test of that fit,
+        // the trial is rank-deficient, and the full trial must decide it. The single fit sees the rows in sorted
+        // order, so its rank test could pass, and it would give a membership to a rank-deficient trial.
+        if !super::inside_rows_span(
+            &self.bounds,
+            samples,
+            retained,
+            self.options.normalize_variables,
+        )? {
+            return Ok(None);
         }
         let dimension = self.bounds.dimension();
         let (points, labels) = merge_labeled_rows(
@@ -452,6 +473,29 @@ impl ConvexHullRegion {
         retained: ArrayView1<'_, bool>,
         policy: &GeometryWorkPolicy,
     ) -> RegionResult<Self> {
+        let (points, labels) = self.refit_evidence(samples, retained, policy)?;
+        Self::fit_with_options(
+            self.bounds.clone(),
+            points.view(),
+            labels.view(),
+            policy,
+            self.options.clone(),
+        )
+    }
+    /// Return the merged rows and labels that `refit` fits. This is the first part of `refit`.
+    ///
+    /// `samples` holds finite rows of the domain dimension, and `retained` holds one new label per row.
+    /// The prior rows are the definition rows and the corners of a pending box. When prior rows exist and
+    /// the new labels are mixed, a fresh hull of the new inside rows restricts the prior inside rows: a prior
+    /// row stays inside only when that hull accepts it. The fresh fit is the preliminary fit of a mixed-label update.
+    /// The merge then sorts the unique rows, and the latest label wins at a duplicate row.
+    /// A failure of the preliminary fit returns its error.
+    fn refit_evidence(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        retained: ArrayView1<'_, bool>,
+        policy: &GeometryWorkPolicy,
+    ) -> RegionResult<(Array2<f64>, Array1<bool>)> {
         validate_points(samples, self.bounds.dimension())?;
         if samples.nrows() != retained.len() {
             return Err(RegionError::InvalidInput(
@@ -459,10 +503,7 @@ impl ConvexHullRegion {
             ));
         }
         let (prior, mut prior_labels) = self.refit_prior()?;
-        if prior.nrows() > 0
-            && retained.iter().any(|value| *value)
-            && retained.iter().any(|value| !*value)
-        {
+        if prior.nrows() > 0 && has_mixed_labels(retained) {
             let fresh = Self::fit_with_options(
                 self.bounds.clone(),
                 samples,
@@ -475,16 +516,56 @@ impl ConvexHullRegion {
                 *value &= allowed[i];
             }
         }
-        let (points, labels) =
-            merge_labeled_rows(prior.view(), prior_labels.view(), samples, retained)?;
-        Self::fit_with_options(
-            self.bounds.clone(),
+        merge_labeled_rows(prior.view(), prior_labels.view(), samples, retained)
+    }
+    /// Return whether the update `refit(samples, retained)` is rank-deficient.
+    ///
+    /// `samples` holds finite rows of the domain dimension, and `retained` holds one new label per row.
+    /// The result is true when the inside rows of one of the update's fits cannot span a full-dimensional hull:
+    /// at most `dimension` rows, or rows that fail the rank test of a hull fit in the fit coordinates.
+    /// The fits are the preliminary fit of the new inside rows (prior rows and mixed labels only) and the fit of
+    /// the merged inside rows. The checks follow the update in order: the new inside rows first, then the merged rows.
+    /// False means that both fits pass the test, so a failure of such an update has another cause.
+    /// Invalid rows or labels, and an unavailable prior set, return errors. When the new inside rows pass the
+    /// rank test, the merged rows need the preliminary fit again, and a failure of that fit returns its error.
+    ///
+    /// Theory. Rank-deficient rows describe a point, a segment, or another set of zero measure. A hull region
+    /// must have a positive volume, so it cannot represent that set. The fit therefore returns `Degenerate`,
+    /// although the geometry is well defined. Component trimming uses this query to separate that case from
+    /// real arithmetic failures, which keep the unavailable signal.
+    pub(crate) fn refit_is_rank_deficient(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        retained: ArrayView1<'_, bool>,
+        policy: &GeometryWorkPolicy,
+    ) -> RegionResult<bool> {
+        validate_points(samples, self.bounds.dimension())?;
+        if samples.nrows() != retained.len() {
+            return Err(RegionError::InvalidInput(
+                "hull labels must match rows".into(),
+            ));
+        }
+        let normalize = self.options.normalize_variables;
+        let (prior, _) = self.refit_prior()?;
+        if prior.nrows() > 0
+            && has_mixed_labels(retained)
+            && !super::inside_rows_span(&self.bounds, samples, retained, normalize)?
+        {
+            return Ok(true);
+        }
+        let (points, labels) = self.refit_evidence(samples, retained, policy)?;
+        Ok(!super::inside_rows_span(
+            &self.bounds,
             points.view(),
             labels.view(),
-            policy,
-            self.options.clone(),
-        )
+            normalize,
+        )?)
     }
+}
+
+/// Return whether the labels hold at least one inside row and at least one outside row.
+fn has_mixed_labels(labels: ArrayView1<'_, bool>) -> bool {
+    labels.iter().any(|value| *value) && labels.iter().any(|value| !*value)
 }
 
 /// Return whether a separation proof shows that a hull trial keeps exactly the rows labeled inside.

@@ -11,6 +11,27 @@
 
 ## Unreleased
 
+### Rank-deficient hull trials are rejected, not unavailable
+
+- Component trimming and leanness reject a hull proposal trial whose inside rows cannot span a full-dimensional hull.
+  Such a rank-deficient trial has at most `dimension` inside rows, or rows that fail the rank test of a hull fit.
+  The search skips the proposal and counts it in `rank_deficient_trials`. It does not record an unavailable trial,
+  so it does not make the search incomplete and does not give the geometry-unavailable status.
+- Theory: rank-deficient rows describe a point, a segment, or another set of zero measure. That trial geometry is well
+  defined, but a hull region needs a positive volume, so it cannot represent it, and it can never be the best proposal.
+  Calling it unavailable was a false signal. Real failures on full-rank rows keep the unavailable path.
+- Seeded runs that ended with the geometry-unavailable status only because of such trials now continue.
+  On the `component_hull_4d` settings (five seeds, ellipsoid deficit), every one of the 22 unavailable trials was rank-deficient.
+  Seed 1 now ends with `IterationLimit` instead of `GeometryUnavailable`. Final measures and trimming construction counts are bit-identical.
+- The rank test returns `ArithmeticUnavailable` when a difference or a singular value is not finite. Finite rows can still
+  give an infinite singular value, for example ten rows at `(8e307, 0)` with `(0, 0)` and `(0, 8e307)`; that value lowered the
+  computed rank, so the fit failed as `Degenerate` and the trial counted as rank-deficient instead of unavailable.
+- With `fast_trial_membership`, the single-fit shortcut first runs the rank test of the skipped preliminary fit.
+  Before, it could give a membership to a trial whose kept rows fail that test in trial order.
+- New fields: `rank_deficient_trials` in `ComponentTrimResult` and `ComponentLeannessResult`, and
+  `trimming_rank_deficient_trials` and `leanness_rank_deficient_trials` in `ComponentIterationRecord`.
+  The bridge and the Python binding report them. See the `designopt-regions` and `designopt-sso` changelogs.
+
 ### Hull trial shortcuts become one option
 
 - `HullRegionOptions::fast_trial_membership` (default false) puts the guarded and the single-fit hull trial shortcuts

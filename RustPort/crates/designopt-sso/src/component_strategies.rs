@@ -419,6 +419,9 @@ pub struct ComponentStrategyOutcome {
 /// Read measures only when a ranker requests them or when recording the selected output.
 /// An unavailable trial drops only its proposal, and the regions stay valid. A dropped proposal makes the search incomplete, because
 /// a skipped proposal gives no completion certificate. The status is then `GeometryUnavailable`, or `WorkLimit` for a work limit. An original callback error propagates.
+/// A rank-deficient hull trial is different: its inside rows cannot span a full-dimensional hull, so its geometry has zero measure.
+/// The search rejects it as a candidate, counts it in `rank_deficient_trials`, and stays complete. Only trials that rank
+/// a proposal are rejected this way. Proposal generation, evidence refresh, and the selected update keep their failures.
 /// Whole-trimmer output must preserve domains, prove whole-set containment, and preserve protected rows.
 /// Unknown external completion remains explicit and cannot certify convergence.
 pub fn trim_components_with_strategies(
@@ -602,6 +605,7 @@ pub fn trim_components_with_strategies(
         geometry_status: tracker.work.unavailable.first().copied(),
         unavailable_trials: tracker.unavailable_trials,
         shortcut_trials: tracker.shortcut_trials,
+        rank_deficient_trials: tracker.rank_deficient_trials,
         diagnostics: options.retain_diagnostics.then_some(selected.diagnostics),
     };
     Ok(ComponentStrategyOutcome {
@@ -660,6 +664,8 @@ pub(crate) struct Tracker {
     unavailable_trials: usize,
     /// Trials whose hull membership came from a `fast_trial_membership` shortcut without the full update.
     shortcut_trials: usize,
+    /// Rejected hull trials whose inside rows cannot span a full-dimensional hull. They are not unavailable.
+    rank_deficient_trials: usize,
     /// A pass cap, a geometry work limit, or a dropped proposal stopped part of the configured search.
     search_incomplete: bool,
     /// A proposal was dropped for a reason other than a work limit.
@@ -677,6 +683,7 @@ impl Tracker {
             timings: TrimmingTimings::default(),
             unavailable_trials: 0,
             shortcut_trials: 0,
+            rank_deficient_trials: 0,
             search_incomplete: false,
             proposal_unavailable: false,
             validation_unavailable: false,
@@ -690,6 +697,35 @@ impl Tracker {
         if !self.work.unavailable.contains(&status) {
             self.work.unavailable.push(status);
         }
+    }
+    /// Record a proposal whose trial failed: reject a rank-deficient trial, or drop an unavailable one.
+    ///
+    /// `region` is the source region of the trial, and `samples` and `retained` are the rows and labels of its update.
+    /// A rank-deficient trial (see `failed_trial_is_rank_deficient`) adds to `rank_deficient_trials`.
+    /// It records no unavailable status, so the search stays complete.
+    /// Any other unavailable trial adds to `unavailable_trials` and makes the search incomplete. A callback error propagates.
+    fn failed_trial(
+        &mut self,
+        error: ComponentStrategyError,
+        region: &Region,
+        samples: ArrayView2<'_, f64>,
+        retained: ArrayView1<'_, bool>,
+    ) -> ComponentStrategyResult<()> {
+        if let ComponentStrategyError::GeometryUnavailable(status) = error
+            && failed_trial_is_rank_deficient(
+                status,
+                region,
+                samples,
+                retained,
+                &self.options.geometry_work,
+            )
+        {
+            self.rank_deficient_trials += 1;
+            return Ok(());
+        }
+        unavailable_or_error(error, self)?;
+        self.unavailable_trials += 1;
+        Ok(())
     }
     /// Return box labels, or hull labels from a `fast_trial_membership` shortcut, when the region offers them.
     /// The single-fit shortcut fits one region. The guard and the box rule fit none.
@@ -1250,6 +1286,7 @@ fn native_trim_with_initial(
                     // A box or hull trial refits the retained labels. It checks only the type and width of a planar cut.
                     // Two proposals with equal retained labels therefore give the same trial, membership, and built-in rank.
                     // An exact tie keeps the earlier proposal, so a repeated mask cannot be selected, and the search skips it.
+                    // The skip comes before the trial, so a repeated mask adds to no trial count: shortcut, unavailable, or rank-deficient.
                     // A custom cut ranker receives the cut itself, so it still ranks every proposal.
                     let skips_repeated_masks = rankers.cut.is_none()
                         && matches!(
@@ -1280,7 +1317,7 @@ fn native_trim_with_initial(
                         }
                         let mut candidate = match usable_candidate(
                             proposal.cut,
-                            retained,
+                            &retained,
                             component,
                             target,
                             anchor,
@@ -1291,8 +1328,12 @@ fn native_trim_with_initial(
                         ) {
                             Ok(value) => value,
                             Err(error) => {
-                                unavailable_or_error(error, tracker)?;
-                                tracker.unavailable_trials += 1;
+                                tracker.failed_trial(
+                                    error,
+                                    &state.regions[component],
+                                    local.view(),
+                                    retained.view(),
+                                )?;
                                 continue;
                             }
                         };
@@ -1309,8 +1350,12 @@ fn native_trim_with_initial(
                         ) {
                             Ok(value) => value,
                             Err(error) => {
-                                unavailable_or_error(error, tracker)?;
-                                tracker.unavailable_trials += 1;
+                                tracker.failed_trial(
+                                    error,
+                                    &state.regions[component],
+                                    local.view(),
+                                    retained.view(),
+                                )?;
                                 continue;
                             }
                         };
@@ -1592,7 +1637,7 @@ fn invalid_mask() -> DesignOptError {
 )]
 fn usable_candidate(
     cut: RegionCut,
-    retained: Array1<bool>,
+    retained: &Array1<bool>,
     component: usize,
     target: usize,
     anchor: Option<usize>,
@@ -1614,7 +1659,7 @@ fn usable_candidate(
         cut,
         component_inside: retained.clone(),
         inside: Array1::from_elem(rows, false),
-        retained,
+        retained: retained.clone(),
         source: if region.has_exact_proposal_masks() {
             MembershipSource::ExactMask
         } else if provider_masks {
@@ -1965,6 +2010,36 @@ fn summarize_measures(
         total,
         weighted,
     })
+}
+
+/// Return whether a failed proposal trial is rank-deficient, so the search rejects it instead of dropping it.
+///
+/// `status` is the unavailable status of the failed trial. `region` is the trial's source region, and `samples`
+/// and `retained` are the rows and labels of the trial update. True requires a `Degenerate` status and a hull
+/// update whose inside rows cannot span a full-dimensional hull (`Region::trimming_trial_is_rank_deficient`).
+/// The rank test of a hull fit gives `Degenerate`, so other statuses skip the query. A failed query returns false.
+/// False keeps the failure on the unavailable path, which makes the search incomplete.
+/// When the kept rows pass the rank test, the query repeats the preliminary fit to find the merged rows.
+/// The construction counts do not include that repeated fit. The failed trial itself stays counted as an attempt.
+///
+/// Theory. Rank-deficient inside rows describe a point, a segment, or another set of zero measure.
+/// That trial geometry is well defined, but a hull region cannot represent it, and its zero measure can never
+/// make it the best proposal. Rejecting it therefore loses no candidate, and the search can remain complete.
+/// Calling it unavailable would be a false signal: in the `component_hull_4d` benchmark case, such trials kept
+/// 1 or 2 of about 100 inside rows of a 2-variable component, and seed 1 ended with the geometry-unavailable status.
+/// A degenerate failure on full-rank rows, such as a construction tolerance, is a real failure and stays unavailable.
+pub(crate) fn failed_trial_is_rank_deficient(
+    status: GeometryStatus,
+    region: &Region,
+    samples: ArrayView2<'_, f64>,
+    retained: ArrayView1<'_, bool>,
+    policy: &designopt_regions::GeometryWorkPolicy,
+) -> bool {
+    status == GeometryStatus::Degenerate
+        && matches!(
+            region.trimming_trial_is_rank_deficient(samples, retained, policy),
+            Ok(true)
+        )
 }
 
 /// Record geometry that the search had to skip and continue; propagate a caller failure unchanged.

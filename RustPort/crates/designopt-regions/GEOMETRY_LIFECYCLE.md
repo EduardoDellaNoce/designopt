@@ -126,9 +126,17 @@ The single-fit shortcut then needs mixed labels, rows inside the domain, earlier
 Without earlier evidence rows, the full refit is one fit already, so no shortcut applies.
 The new labels then replace all prior inside rows, so the final inside rows depend only on the trial rows.
 It fits the sorted unique rows once and classifies the original rows. Its coordinates equal those of the full refit.
-Its availability can differ: the preliminary fit sees the kept rows in trial order, and its rank test can fail where the sorted fit passes.
-Neither shortcut records a failure of a fit that it skips. Other cases take the full refit path.
+The preliminary fit sees the kept rows in trial order, and its rank test can fail where the sorted fit passes.
+The single-fit shortcut therefore runs that rank test first. A failure takes the full refit path.
+Neither shortcut records another failure of a fit that it skips. Other cases take the full refit path.
 Selected proposals still use the complete merged update.
+
+A trial update is rank-deficient when the inside rows of one of its fits cannot span a full-dimensional hull:
+at most `dimension` rows, or rows that fail the rank test in the fit coordinates.
+`Region::trimming_trial_is_rank_deficient` follows the update in order: it tests the kept rows of a preliminary fit first,
+and the merged rows only when the kept rows pass. The merged rows depend on the preliminary fit, so the query repeats that fit in this case.
+No shortcut gives a membership to a rank-deficient trial. The guard's inradius bound makes both fits pass the rank test,
+and the single-fit shortcut tests the preliminary rows itself. Its own fit has the inside rows of the merged fit in the same sorted order.
 
 Fitted classification uses local supporting planes and fixed coordinate summation order.
 Outward offsets retain the fitted inside evidence at explicit zero tolerance.

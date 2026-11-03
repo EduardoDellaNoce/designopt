@@ -119,11 +119,19 @@ and one fit of the merged rows gives the membership. With it, the hull tries two
   It needs at most three coordinates, an automatic or zero tolerance, and no variant score.
 - The single-fit shortcut (`HullSingleFit`) needs every prior inside row among the trial rows.
   It fits the sorted unique rows once and classifies the original rows. Its coordinates equal those of the full update.
+  The preliminary fit of the full update sees the kept rows in trial order, and its rank test can fail where the
+  sorted single fit passes. The shortcut therefore runs that rank test first, and a failure leaves the trial to the full update.
 
-Both shortcuts need mixed labels and rows inside the domain. They skip fits of the full update, so a failure of a
-skipped fit is not recorded. The preliminary fit of the full update sees the kept rows in trial order, and its rank
-test can fail where the sorted single fit passes. The guard also assumes a facet bound that hull fitting does not certify.
+Both shortcuts need mixed labels and rows inside the domain. They skip fits of the full update, so other failures of a
+skipped fit are not recorded. The guard also assumes a facet bound that hull fitting does not certify.
 Component trimming counts the trials of both shortcuts in `shortcut_trials`.
+
+A hull trial is rank-deficient when the inside rows of one of its fits cannot span a full-dimensional hull:
+at most `dimension` rows, or rows that fail the rank test of a hull fit. The fits are the preliminary fit of the kept
+rows and the fit of the merged rows. The trial geometry is then a point, a segment, or another set of zero measure,
+and the fit returns `Degenerate`. `Region::trimming_trial_is_rank_deficient` answers this question for a failed trial.
+Component trimming and leanness use it to reject such a trial and count it in `rank_deficient_trials`, instead of
+recording unavailable geometry. No shortcut gives a membership to a rank-deficient trial.
 `Region::has_exact_proposal_masks` states when a proposal mask equals the removal that the applied cut performs.
 This holds for planar regions and for corner regions with zero `detach_tolerance`.
 `Region::proposal_membership` then returns the trial membership without a trial region.

@@ -11,6 +11,10 @@
 
 ## Unreleased
 
+- `ComponentTrimResult` and `ComponentLeannessResult` add `rank_deficient_trials`. `ComponentIterationRecord` adds
+  `trimming_rank_deficient_trials` and `leanness_rank_deficient_trials`. They count hull trials rejected because their
+  inside rows cannot span a full-dimensional hull (a point or a segment in 2D). Before, those trials were unavailable
+  trials, so `search_complete` was False and a seeded run could end with `geometry-unavailable`. Now the search stays complete.
 - `HullRegionOptions` accepts `fast_trial_membership` (default false). With it, component trimming takes hull trial
   memberships from a guarded or a single-fit shortcut. Without it, every hull trial runs the exact full update.
   Before, the single-fit shortcut was always on, and an unavailable preliminary fit could leave the search reported complete.

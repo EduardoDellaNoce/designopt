@@ -1,6 +1,7 @@
 //! Check the `fast_trial_membership` hull option: off by default with exact trials, and the same regions when on.
 //!
-//! An exact trial fits the kept rows in trial order before it fits the merged rows. The option can skip that fit.
+//! An exact trial fits the kept rows in trial order before it fits the merged rows. The option can skip that fit,
+//! but not its rank test: a rank-deficient trial is rejected in both modes.
 
 use designopt_core::{DesignBox, DesignEvaluation};
 use designopt_regions::{
@@ -28,9 +29,9 @@ fn with_fast_trials(hull: ConvexHullRegion, fast: bool) -> ConvexHullRegion {
 /// Trim one bad corner row from a box component and a 3D hull component of nearly flat kept rows.
 ///
 /// The seven kept rows differ by about 1e-14 in their last coordinate. In this row order, the preliminary fit of
-/// a full hull trial fails its rank test. The single fit of the same rows in sorted order passes it.
-/// The prior hull holds every row, so the hull proposals must remove the bad row by a trial.
-/// The input came from a seeded random search of such rows.
+/// a full hull trial fails its rank test, so the trial is rank-deficient. The single fit of the same rows in sorted
+/// order passes that test. The prior hull holds every row, so the hull proposals must remove the bad row by a trial.
+/// The box component removes the bad row without a hull trial. The input came from a seeded random search of such rows.
 fn trim_nearly_flat_hull(fast: bool) -> ComponentTrimResult {
     let rows = array![
         [0.776079673458083, 0.23875379557428375, 0.5000000000000084],
@@ -84,19 +85,26 @@ fn trim_nearly_flat_hull(fast: bool) -> ComponentTrimResult {
     .unwrap()
 }
 
-/// Exact trials are the default, so an unavailable preliminary fit makes the trimming search incomplete.
+/// Both modes reject the trial whose preliminary fit fails its rank test, and both searches stay complete.
 ///
-/// Protects against a default hull trial shortcut that hides the unavailable fit and reports a complete search.
-/// With the option on, the result counts the trials that came from a shortcut.
+/// Exact trials are the default. Their preliminary fit sees the kept rows in trial order, fails the rank test,
+/// and makes the trial rank-deficient. The single-fit shortcut must run the same test, so it gives no membership.
+/// Protects against a single-fit shortcut that gives a membership to a rank-deficient trial (its sorted rows pass
+/// the rank test), and against an exact search that records that trial as unavailable and reports an incomplete search.
 #[test]
-fn exact_hull_trials_keep_an_unavailable_preliminary_fit_visible() {
+fn hull_trials_with_a_rank_deficient_preliminary_fit_are_rejected_in_both_modes() {
     assert!(!HullRegionOptions::default().fast_trial_membership);
     let exact = trim_nearly_flat_hull(false);
-    assert!(!exact.search_complete);
-    assert!(exact.unavailable_trials > 0);
-    assert_eq!(exact.shortcut_trials, 0);
     let fast = trim_nearly_flat_hull(true);
-    assert!(fast.shortcut_trials > 0);
+    for result in [&exact, &fast] {
+        assert!(result.search_complete);
+        assert_eq!(result.unavailable_trials, 0);
+        assert!(result.rank_deficient_trials > 0);
+        assert_eq!(result.residual_exclusions, 0);
+    }
+    assert_eq!(exact.shortcut_trials, 0);
+    assert_eq!(fast.rank_deficient_trials, exact.rank_deficient_trials);
+    assert_eq!(fast.is_inside, exact.is_inside);
 }
 
 /// Return the deficit `sum((x_j / s_j)^2) - 1` of the benchmark model, with no physical feasibility columns.

@@ -67,6 +67,7 @@ impl ConvexHullRegion {
     /// Inputs have one row per sample and one column per domain coordinate.
     /// Require at least `dimension + 1` affine-independent inside rows within the domain.
     /// The rank test uses physical coordinates. Use `fit_with_options` to select domain-normalized coordinates.
+    /// Fewer rows or a failed rank test return `Degenerate`: such rank-deficient evidence has zero measure.
     /// Return retained evidence, boundary facets, and ambient volume.
     /// Near-degenerate facets and inconsistent boundaries return unavailable geometry.
     /// A physical volume that underflows or overflows leaves the fit and its membership available.
@@ -424,13 +425,53 @@ impl CandidateRegion for ConvexHullRegion {
     }
 }
 
+/// Return whether the rows labeled inside can span a full-dimensional hull, with the span checks of a hull fit.
+///
+/// `samples` holds finite rows of the domain dimension, and `inside` holds one label per row.
+/// The result is false when at most `dimension` rows are labeled inside, or when those rows fail the rank test
+/// (`has_full_affine_rank`) in the fit coordinates. `normalize_variables` selects those coordinates, as in a fit.
+/// Rows with these labels then describe a point, a segment, or another set of zero measure. Such rows are
+/// rank-deficient evidence: no hull fit accepts them, because a hull region must have a positive volume.
+/// The function runs the two span checks of `fit_native` in the same order and on the same rows, without the fit.
+/// Like the fit, it returns invalid input for unit coordinates that are not finite, and unavailable arithmetic
+/// when a coordinate difference is not finite. It does not repeat the earlier evidence-box check of the fit,
+/// so the caller must supply inside rows within the domain.
+fn inside_rows_span(
+    bounds: &DesignBox,
+    samples: ArrayView2<'_, f64>,
+    inside: ArrayView1<'_, bool>,
+    normalize_variables: bool,
+) -> RegionResult<bool> {
+    let dimension = bounds.dimension();
+    let selected: Vec<usize> = inside
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &v)| v.then_some(i))
+        .collect();
+    if selected.len() <= dimension {
+        return Ok(false);
+    }
+    let points = samples.select(Axis(0), &selected);
+    let widths = bounds.lengths();
+    let unit = Array2::from_shape_fn(points.dim(), |(i, j)| {
+        (points[[i, j]] - bounds.lower()[j]) / widths[j]
+    });
+    validate_points(unit.view(), dimension)?;
+    if normalize_variables {
+        has_full_affine_rank(unit.view())
+    } else {
+        has_full_affine_rank(points.view())
+    }
+}
+
 /// Return whether finite rows span every coordinate.
 ///
 /// One coordinate needs distinct extrema. More coordinates use the differences from the first row.
 /// A singular value counts when it exceeds `max(rows, columns) * eps * largest singular value`.
 /// Other common rank cutoffs differ from this one by less than a factor of two, a rounding-level difference.
 /// The tolerance follows the supplied coordinate scales, so strongly different units can hide an independent direction.
-/// Return unavailable arithmetic when a difference is not finite.
+/// Return unavailable arithmetic when a difference or a singular value is not finite. Finite differences can
+/// still give an infinite singular value, for example ten rows at `(8e307, 0)`, so both are checked.
 fn has_full_affine_rank(points: ArrayView2<'_, f64>) -> RegionResult<bool> {
     let (rows, dimension) = points.dim();
     if dimension == 1 {
@@ -446,6 +487,12 @@ fn has_full_affine_rank(points: ArrayView2<'_, f64>) -> RegionResult<bool> {
         ));
     }
     let singular_values = offsets.svd(false, false).singular_values;
+    if singular_values.iter().any(|value| !value.is_finite()) {
+        return Err(unavailable(
+            GeometryStatus::ArithmeticUnavailable,
+            "hull point singular values exceed the floating-point range",
+        ));
+    }
     let largest = singular_values
         .iter()
         .copied()
