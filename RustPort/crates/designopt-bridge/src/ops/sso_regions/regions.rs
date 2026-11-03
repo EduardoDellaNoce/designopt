@@ -258,6 +258,7 @@ fn hull_options(dictionary: Option<&Value>) -> BridgeResult<HullRegionOptions> {
                 "normalize_variables" => options.normalize_variables = read(value)?,
                 "normalize_growth_direction" => options.normalize_growth_direction = read(value)?,
                 "classification_tolerance" => options.classification_tolerance = read(value)?,
+                "fast_trial_membership" => options.fast_trial_membership = read(value)?,
                 "compute_variant_score" => options.scoring.enabled = read(value)?,
                 "variant_score_policy" => {
                     options.scoring = scoring_options(Some(value), options.scoring.enabled)?

@@ -151,7 +151,8 @@ fn cheap_box_trials_match_full_updates() {
     let membership = original
         .trimming_trial_membership(samples.view(), retained.view(), &policy)
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .is_inside;
     assert_eq!(membership, array![true, true, false]);
     if let Region::BoundingBox(region) = &original {
         assert_eq!(
@@ -222,7 +223,8 @@ fn signed_zero_equality_and_zero_bound_trial_fallback_preserve_full_results() {
     assert_eq!(
         original
             .trimming_trial_membership(samples.view(), retained.view(), &policy)
-            .unwrap(),
+            .unwrap()
+            .map(|trial| trial.is_inside),
         Some(array![true, true, false])
     );
     let full = original

@@ -434,25 +434,7 @@ impl XRayConfig {
     /// Return exact pair, row, and panel counts. The first evaluator batch adds its numeric channel layout.
     pub fn plan_workload(&self) -> Result<XRayWorkPlan> {
         if self.sample_data.is_some() {
-            let per_pair_counts = self
-                .desired_pairs
-                .iter()
-                .map(|&pair| crate::projection_row_indices(self, pair).map(|rows| rows.len()))
-                .collect::<Result<Vec<_>>>()?;
-            let sample_count = per_pair_counts.iter().try_fold(0usize, |total, count| {
-                total.checked_add(*count).ok_or_else(overflow)
-            })?;
-            return Ok(XRayWorkPlan {
-                pairs: self.desired_pairs.clone(),
-                samples_per_pair: 0,
-                sample_count,
-                evaluation_count: 0,
-                figure_count: self.desired_pairs.len(),
-                numeric_channel_layout: vec![],
-                retained_numeric_bytes: 0,
-                source_mode: crate::XRaySourceMode::Stored,
-                per_pair_counts,
-            });
+            return Ok(self.plan_stored_workload()?.0);
         }
         if self.samples_per_pair == 0 {
             return Err(XRayError::InvalidInput(
@@ -480,6 +462,30 @@ impl XRayConfig {
             source_mode: crate::XRaySourceMode::Model,
             per_pair_counts: vec![],
         })
+    }
+
+    /// Plan a stored-data request, and return the eligible source rows of each pair with the plan.
+    /// Output: the plan with the actual row count per pair, and one ascending row-index list per pair, in pair order.
+    /// The stored arrays are validated once for all pairs. `compute_stored_projections` keeps the row lists,
+    /// so one request selects the rows of each pair only once.
+    pub(crate) fn plan_stored_workload(&self) -> Result<(XRayWorkPlan, Vec<Vec<usize>>)> {
+        let pair_rows = crate::stored::pair_row_indices(self)?;
+        let per_pair_counts: Vec<usize> = pair_rows.iter().map(Vec::len).collect();
+        let sample_count = per_pair_counts.iter().try_fold(0usize, |total, count| {
+            total.checked_add(*count).ok_or_else(overflow)
+        })?;
+        let plan = XRayWorkPlan {
+            pairs: self.desired_pairs.clone(),
+            samples_per_pair: 0,
+            sample_count,
+            evaluation_count: 0,
+            figure_count: self.desired_pairs.len(),
+            numeric_channel_layout: vec![],
+            retained_numeric_bytes: 0,
+            source_mode: crate::XRaySourceMode::Stored,
+            per_pair_counts,
+        };
+        Ok((plan, pair_rows))
     }
 
     /// Return whether projections evaluate a model or select direct stored observations.
@@ -632,6 +638,8 @@ pub struct XRayWorkPlan {
 #[derive(Debug, Clone)]
 pub struct XRayDomain {
     config: XRayConfig,
+    /// The serialized text of `config` that each configuration stamp copies.
+    serialized: SerializedConfiguration,
     identity: u64,
     revision: u64,
     evaluator_inputs: InputSource,
@@ -643,8 +651,10 @@ impl XRayDomain {
     pub fn new(mut config: XRayConfig) -> Result<Self> {
         config.align_stored_columns()?;
         config.validate()?;
+        let serialized = SerializedConfiguration::new(&config, config.numerical_configuration()?)?;
         Ok(Self {
             config,
+            serialized,
             identity: NEXT_DOMAIN.fetch_add(1, Ordering::Relaxed),
             revision: 0,
             evaluator_inputs: InputSource::Undeclared,
@@ -697,12 +707,13 @@ impl XRayDomain {
         }
         config.align_stored_columns()?;
         config.validate()?;
-        let revision =
-            if config.numerical_configuration()? == self.config.numerical_configuration()? {
-                self.revision
-            } else {
-                self.revision.checked_add(1).ok_or_else(overflow)?
-            };
+        let numerical = config.numerical_configuration()?;
+        let revision = if numerical == self.serialized.numerical {
+            self.revision
+        } else {
+            self.revision.checked_add(1).ok_or_else(overflow)?
+        };
+        self.serialized = SerializedConfiguration::new(&config, numerical)?;
         self.config = config;
         self.revision = revision;
         Ok(())
@@ -856,13 +867,14 @@ impl XRayDomain {
     }
     /// Capture full producing metadata separately from numerical inputs used for freshness.
     /// Only declared collaborator values can be compared. Captures do not include runtime counters or caches unless misdeclared.
+    /// The configuration texts are copies of the serialization made when the configuration was installed.
+    /// They equal a new serialization, because the configuration changes only through `new` and `replace_config`.
     pub fn stamp(&self) -> Result<ConfigurationStamp> {
         Ok(ConfigurationStamp {
             domain_identity: self.identity,
             domain_revision: self.revision,
-            configuration: serde_json::to_string(&self.config)
-                .map_err(|e| XRayError::InvalidInput(e.to_string()))?,
-            numerical_configuration: self.config.numerical_configuration()?,
+            configuration: self.serialized.full.clone(),
+            numerical_configuration: self.serialized.numerical.clone(),
             evaluator_inputs: self.evaluator_input_snapshot()?,
             sampler_inputs: self.sampler_input_snapshot()?,
         })
@@ -878,6 +890,33 @@ impl XRayDomain {
         Ok(stamp)
     }
 }
+/// The serialized text of one installed configuration, kept with the domain.
+///
+/// A stored-data configuration holds every observation. Its serialization costs time in proportion to the data,
+/// and each projection request takes two stamps. The domain therefore serializes a configuration once, when it is
+/// installed, and each stamp copies the text. The configuration field of `XRayDomain` is private and changes only
+/// through `new` and `replace_config`, which both rebuild this record. So the text always equals a new serialization.
+/// The cost is memory: the domain keeps both texts, each about as large as the serialized configuration.
+#[derive(Debug, Clone)]
+struct SerializedConfiguration {
+    /// The complete configuration, as `serde_json::to_string`.
+    full: String,
+    /// The result-affecting configuration, as `XRayConfig::numerical_configuration`.
+    numerical: String,
+}
+
+impl SerializedConfiguration {
+    /// Serialize the complete configuration, and keep the numerical text that the caller made from the same value.
+    /// Input: the installed configuration and its `numerical_configuration` text. Output: both texts.
+    fn new(config: &XRayConfig, numerical: String) -> Result<Self> {
+        Ok(Self {
+            full: serde_json::to_string(config)
+                .map_err(|error| XRayError::InvalidInput(error.to_string()))?,
+            numerical,
+        })
+    }
+}
+
 /// Declared producing inputs for freshness checks. Model-internal hidden state is outside this contract.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigurationStamp {

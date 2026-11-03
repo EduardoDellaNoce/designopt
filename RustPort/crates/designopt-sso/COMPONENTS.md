@@ -14,11 +14,20 @@ Planar regions and corner regions with zero detachment rank from their proposal 
 Their accepted cuts wait, and those of the selected pass apply once with `trial=false`. One trim therefore adds one to the redundancy counter,
 and the detailed proof runs at the cadence boundary. Applied membership must equal the mask membership, otherwise the call returns a numerical error.
 Boxes and hulls rank from a membership helper when it applies. Other regions build one trial region per proposal.
+A hull offers its helper only with `HullRegionOptions::fast_trial_membership`, which is false by default.
+Its guarded and single-fit shortcuts skip fits whose failures are then not recorded.
+`ComponentTrimResult::shortcut_trials`, `ComponentLeannessResult::shortcut_trials`, and the iteration counts
+`trimming_shortcut_trials` and `leanness_shortcut_trials` count those trials.
+A complete search with a positive count therefore relies on the shortcuts.
 
 Default anchored passes reuse the earlier unanchored prefix while that prefix retains their anchor.
 The first cut that excludes the anchor ends the reusable prefix. The anchored search resumes before that cut.
 Custom rankers and dynamic providers retain every call.
 Exact planar/corner proposals are reused for equal component, target, membership, and viable-row masks.
+For one target, box and hull proposals often retain the same rows through different cuts.
+A box or hull trial depends only on the retained rows, so such a repeat has the same membership and built-in rank.
+An exact tie keeps the earlier proposal, so the search skips a repeated retained mask without a trial.
+A custom cut ranker receives the cut itself, so it still ranks every proposal.
 Logical pass counts include replayed passes. Construction counts describe actual attempts rather than replayed work.
 `candidates_evaluated` counts trial and selected-region construction attempts only.
 Box membership uses coordinate comparisons, so its scored-classification count is zero.
@@ -30,7 +39,7 @@ Dynamic providers retain the original per-component schedule. Every shape owner'
 Only components needed by another owner's rows receive complement draws.
 Pooling changes random-number consumption and can change later search geometry.
 
-The optional hull membership helper admits its fitted-construction and classification work before execution.
+The optional hull membership helper (`fast_trial_membership`) admits its fitted-construction and classification work before execution.
 Its returned labels rank a trial only. A selected trial receives its complete final update before publication.
 The component-local exclusion count credits only rejected rows that were inside before the proposed cut.
 

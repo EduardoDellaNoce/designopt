@@ -421,6 +421,65 @@ fn skipped_schedule_keeps_last_requesting_checkpoint_independent_of_updates() {
     );
 }
 
+/// Regression: top-down `stop_without_progress` must stop at an empty requested round, never at an unscheduled round.
+/// Rounds 2, 4, and 6 explore; round 4 repeats the design of round 2. The default reaches round 6.
+#[test]
+fn top_down_stop_without_progress_ends_only_at_an_empty_requested_round() {
+    let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
+    for stop_without_progress in [false, true] {
+        let mut selector = |request: &ScheduledRegionalRequest<'_, '_>, _: &mut dyn RngCore| {
+            Ok(proposal(if request.iteration == 6 { 0.75 } else { 0.25 }).into())
+        };
+        let mut strategy = ScheduledTopDownStrategy::new(
+            ResponseLimits::broadcast(f64::NEG_INFINITY, f64::INFINITY, 1).unwrap(),
+        );
+        strategy.individual_limit_cadence = IndividualLimitCadence::Disabled;
+        strategy.exploration_cadence = Some(2);
+        strategy.exploration_selector = Some(&mut selector);
+        let mut fitted = ResponseModel::default();
+        fitted
+            .fit(array![[0.0]].view(), array![[0.0]].view())
+            .unwrap();
+        let options = LearningWorkflowOptions {
+            run: LearningRunOptions {
+                iterations: 6,
+                ..Default::default()
+            },
+            snapshot: LearningSnapshotPolicy {
+                mode: LearningSnapshotMode::MetricsOnly,
+                ..Default::default()
+            },
+            stop_without_progress,
+            ..LearningWorkflowOptions::top_down()
+        };
+        let result = train_learning_workflow(
+            || Ok(ResponseModel::default()),
+            |x: ArrayView2<'_, f64>| Ok(x.to_owned()),
+            &bounds,
+            LearningWorkflowInitialization::Model(fitted),
+            &mut strategy,
+            &options,
+            &mut LearningWorkflowCallbacks::<ResponseModel>::default(),
+            &mut ChaCha8Rng::seed_from_u64(0),
+        )
+        .unwrap();
+        let expected = if stop_without_progress {
+            (2, 1, 1, LearningStopReason::NoNovelDesigns)
+        } else {
+            (3, 2, 2, LearningStopReason::IterationsCompleted)
+        };
+        assert_eq!(
+            (
+                result.proposal_rounds,
+                result.completed_rounds,
+                result.evaluated_rows,
+                result.stop_reason
+            ),
+            expected
+        );
+    }
+}
+
 /// Mean-only exploration honors an explicit 1000-row pool and selects interval and strict exterior members.
 #[test]
 fn default_scheduled_exploration_uses_point_model_distance_with_truthful_membership() {

@@ -571,6 +571,56 @@ class SurrogateLearningWorkflows(unittest.TestCase):
             train_active(Surrogate(), evaluate, DesignBox([0.0], [1.0]), strategy="distance",
                          options={"max_evaluations": 0, "retain_history": False})
 
+    def test_bayesian_uncertainty_learning_rejects_batch_size_before_evaluation(self) -> None:
+        """Bayesian uncertainty evaluates one proposal per output, so ``batch_size`` raises instead of being ignored.
+
+        This protects against a silently ignored row cap on the extension ``train_active`` route.
+        """
+        def evaluate(samples: FloatArray) -> FloatArray:
+            """Reject physical work, because the option check precedes initialization."""
+            raise AssertionError("a rejected option must prevent evaluation")
+
+        with self.assertRaisesRegex(ValueError, "batch_size does not apply"):
+            train_active(Surrogate(), evaluate, DesignBox([0.0], [1.0]), strategy="bayesian-uncertainty",
+                         options={"batch_size": 2})
+
+    def test_limit_learning_defaults_to_zero_exploration_factor(self) -> None:
+        """The default limit strategy ranks boundary proximity alone, as Python ``train_active`` does.
+
+        The model deviation ``10 x`` makes an exploration factor of one prefer designs near x = 1.
+        The default must select the design of an explicit factor of zero, near the limit x = 0.2.
+        This protects against the former extension default of one.
+        """
+        class WideRightModel:
+            """Predict the mean ``x`` with a latent deviation that grows to the right."""
+
+            def fit(self, samples: FloatArray, measures: FloatArray, *, weights: FloatArray | None = None) -> None:
+                """Accept copied observations; the prediction is a fixed formula."""
+
+            def predict(self, samples: FloatArray, *, latent: bool = False) -> Prediction:
+                """Return mean ``x`` and latent deviation ``10 x``."""
+                return Prediction(samples.copy(), 10.0 * samples, "latent")
+
+        def evaluate(samples: FloatArray) -> FloatArray:
+            """Return the response ``x`` that the model predicts."""
+            return samples.copy()
+
+        def selected(options: dict[str, float]) -> float:
+            """Run one limit round and return the selected design coordinate."""
+            result = train_active(CallbackSurrogate(WideRightModel, n_predictors=1), evaluate,
+                                  DesignBox([0.0], [1.0]), initial_designs=[[0.0], [1.0]],
+                                  initial_measures=[[0.0], [1.0]], strategy="limit",
+                                  limits=ResponseLimits([-np.inf], [0.2]),
+                                  options={"iterations": 1, "candidate_count": 20, **options}, seed=3)
+            history = result["history"]
+            assert history is not None
+            return float(history[0]["selection"]["designs"][0, 0])
+
+        default = selected({})
+        self.assertEqual(default, selected({"exploration_factor": 0.0}))
+        self.assertLess(abs(default - 0.2), 0.1)
+        self.assertGreater(selected({"exploration_factor": 1.0}), 0.5)
+
     def test_learning_evaluator_and_acquisition_preserve_original_python_errors(self) -> None:
         """Each native callback boundary returns its original exception instance instead of a replacement runtime error."""
         failure = LookupError("physical evaluator failure")

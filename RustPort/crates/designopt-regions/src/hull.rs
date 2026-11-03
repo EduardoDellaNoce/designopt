@@ -50,7 +50,8 @@ pub struct ConvexHullRegion {
     vertices: Array2<f64>,
     unit_vertices: Array2<f64>,
     facets: Vec<HullFacet>,
-    measure: f64,
+    /// Physical volume of a fitted hull. None before a fit, and when the volume lies outside the floating-point range.
+    measure: Option<f64>,
     definition: Option<RegionDefinition>,
     fitted: bool,
     initialized: bool,
@@ -68,6 +69,8 @@ impl ConvexHullRegion {
     /// The rank test uses physical coordinates. Use `fit_with_options` to select domain-normalized coordinates.
     /// Return retained evidence, boundary facets, and ambient volume.
     /// Near-degenerate facets and inconsistent boundaries return unavailable geometry.
+    /// A physical volume that underflows or overflows leaves the fit and its membership available.
+    /// Only its measure is then unavailable: `exact_measure` returns `ArithmeticUnavailable`.
     /// The policy limits live facets before each complete insertion; it does not approximate the hull.
     pub fn fit(
         bounds: DesignBox,
@@ -182,13 +185,11 @@ impl ConvexHullRegion {
             compensation = (next - scaled_measure) - adjusted;
             scaled_measure = next;
         }
-        let measure = physical_measure(scaled_measure, spans.view());
-        if !measure.is_finite() || measure <= 0.0 {
-            return Err(unavailable(
-                GeometryStatus::ArithmeticUnavailable,
-                "physical hull measure is unrepresentable",
-            ));
-        }
+        // The facets and the membership use evidence-box and unit coordinates, so they do not depend on this product.
+        // A volume outside the floating-point range therefore makes only the measure unavailable.
+        // A zero cone above is different: it is a degenerate facet, and it makes the fit unavailable.
+        let measure = Some(physical_measure(scaled_measure, spans.view()))
+            .filter(|volume| volume.is_finite() && *volume > 0.0);
         for face in &mut facets {
             // A plane normal transforms with the inverse of the coordinate scale.
             let normal =
@@ -342,9 +343,17 @@ impl CandidateRegion for ConvexHullRegion {
     fn measure_is_defined(&self) -> bool {
         self.fitted || self.initialized || self.definition.is_some()
     }
+    /// Return the fitted volume, the pending box measure, or None for an uninitialized hull.
+    /// A fitted volume outside the floating-point range returns `ArithmeticUnavailable`, because an estimate
+    /// in the same units cannot represent it either. Membership of that hull stays available.
     fn exact_measure(&self, _policy: &GeometryWorkPolicy) -> RegionResult<Option<f64>> {
         if self.fitted {
-            Ok(Some(self.measure))
+            self.measure.map(Some).ok_or_else(|| {
+                unavailable(
+                    GeometryStatus::ArithmeticUnavailable,
+                    "physical hull volume is outside the floating-point range",
+                )
+            })
         } else if self.initialized {
             Ok(Some(self.envelope.measure()?))
         } else {
@@ -598,28 +607,38 @@ fn physical_measure(scaled_measure: f64, spans: ArrayView1<'_, f64>) -> f64 {
 
 /// Select a full-dimensional initial simplex with pivoted, twice-orthogonalized residuals.
 /// Return `dimension + 1` indices, or unavailable geometry if affine rank is insufficient.
+/// Each step takes the row farthest from the span of the chosen rows, measured by its residual
+/// after Gram-Schmidt projection. Two reused buffers hold the residuals, so a scan of many rows allocates nothing.
 fn initial_simplex(points: ArrayView2<'_, f64>, tolerance: f64) -> RegionResult<Vec<usize>> {
+    let dimension = points.ncols();
     let mut chosen = vec![0usize];
     let origin = points.row(0);
     let mut basis: Vec<Array1<f64>> = Vec::new();
-    for _ in 0..points.ncols() {
+    let mut residual = Array1::zeros(dimension);
+    let mut best_residual = Array1::zeros(dimension);
+    for _ in 0..dimension {
         let mut best = None;
         let mut best_norm = 0.0;
         for (i, row) in points.rows().into_iter().enumerate() {
             if chosen.contains(&i) {
                 continue;
             }
-            let mut residual = &row - &origin;
+            for j in 0..dimension {
+                residual[j] = row[j] - origin[j];
+            }
             for _ in 0..2 {
                 for vector in &basis {
                     let projection = residual.dot(vector);
-                    residual -= &(vector * projection);
+                    for j in 0..dimension {
+                        residual[j] -= vector[j] * projection;
+                    }
                 }
             }
             let norm = residual.iter().fold(0.0_f64, |norm, &v| norm.hypot(v));
             if norm > best_norm {
                 best_norm = norm;
-                best = Some((i, residual));
+                best = Some(i);
+                best_residual.assign(&residual);
             }
         }
         if best_norm <= tolerance {
@@ -628,15 +647,14 @@ fn initial_simplex(points: ArrayView2<'_, f64>, tolerance: f64) -> RegionResult<
                 "inside hull evidence lacks reliable full affine rank",
             ));
         }
-        let (index, mut vector) = best.ok_or_else(|| {
+        let index = best.ok_or_else(|| {
             unavailable(
                 GeometryStatus::Degenerate,
                 "initial hull simplex is unavailable",
             )
         })?;
-        vector /= best_norm;
         chosen.push(index);
-        basis.push(vector);
+        basis.push(&best_residual / best_norm);
     }
     Ok(chosen)
 }

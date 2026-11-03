@@ -2,7 +2,36 @@
 
 ## Unreleased
 
+### Hull trial shortcuts become one option
+
+- Add `HullRegionOptions::fast_trial_membership`, default false. Without it, every hull trial runs the exact full update.
+  Before, the single-fit shortcut was the default. A seeded search found 6 of 199,975 nearly flat 3D inputs where it
+  returned a membership while the full trial raised `degenerate`: the preliminary fit sees the rows in trial order, and its
+  rank test failed. Trimming then reported a complete search where the exact rule reports an incomplete one.
+- With the option, the hull tries the guarded shortcut of the Python package (`removed_rows_leave_kept_hull`, with the same conditions
+  and thresholds), then the single-fit shortcut, then the full trial. The guard assumes a facet bound of `1024 * eps * E`
+  that hull fitting does not certify. Both shortcuts skip fits whose failures are then not recorded.
+- `Region::trimming_trial_membership` returns `TrialMembership`: the labels and the `TrialMembershipRule` that gave them.
+- The single-fit shortcut needs earlier evidence rows (a definition or pending box corners). Without them, the
+  full trial is one fit, and there is no preliminary fit to skip. Before, an uninitialized hull on `[0, 1]^4` with the trial
+  rows `[0; e1; e2; e3; e4; ones]` reported `HullSingleFit`, so component trimming counted an ordinary trial as a shortcut.
+- On `component_hull_4d`, the option gave the same regions on the five benchmark seeds, and the median time of the five
+  seeds went from 3.93 s to 1.42 s. The exact default took the same time as the former single-fit default (3.93 s),
+  because the single fit rarely applies when earlier evidence rows are not among the trial rows.
+
+### Performance with the same results
+
+- The initial simplex of a hull fit reuses two residual buffers instead of allocating vectors for every row and step. The arithmetic is unchanged.
+- Planar trimming proposals compute the scaled displacement of each row from the target once per target, instead of once per direction.
+  Their masks form the direction of each cut once, instead of once per row. The arithmetic is unchanged.
+  Proposal construction took about three quarters of the planar and box component trimming time before this change.
+
 ### Agreement across Python and Rust
+
+- A hull fit whose physical volume underflows or overflows now succeeds. Its membership is available, and `exact_measure`
+  returns `ArithmeticUnavailable`. Before, the fit itself returned `ArithmeticUnavailable`, so a component trial lost its
+  membership. Example: on the domain `[0, 1e-155]^2`, a triangle with legs `1e-163` has the volume `5e-327`.
+  A degenerate facet (a zero volume cone) still makes the fit unavailable.
 
 - Add `DynamicRegion::score_is_unavailable`, so a host wrapper keeps the unavailable score of its inner region.
 - `sample_rejection` returns `RegionError::SamplingLimit`, which holds the limit and the work counts, instead of a `WorkLimit` geometry error.

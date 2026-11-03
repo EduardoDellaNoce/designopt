@@ -181,15 +181,13 @@ impl BayesianWorkflowOptions {
     /// Return source Bayesian run policies: append updates, one proposal per output, all proposals within budget, and requested-round records.
     /// The configured start count stays separate from physical work. Callers can adjust the returned scientific budgets independently.
     pub fn learning_options(&self) -> LearningWorkflowOptions {
-        let mut options = LearningWorkflowOptions {
+        LearningWorkflowOptions {
             fit_policy: LearningFitPolicy::AppendUpdate,
             batch_policy: LearningBatchPolicy::AllProposals,
             retain_empty_rounds: true,
             retain_accepted_training_rows: true,
             ..Default::default()
-        };
-        options.run.batch_size = self.starts_per_output;
-        options
+        }
     }
 }
 

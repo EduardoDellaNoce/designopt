@@ -2437,6 +2437,8 @@ class ComponentTrimResult(TypedDict):
     Native timings remain available without diagnostics. Opaque trimmer timings remain None.
     candidates_evaluated counts actual construction attempts.
     unavailable_trials counts proposals dropped because their trial geometry was unavailable.
+    shortcut_trials counts trials whose hull membership came from a fast_trial_membership shortcut.
+    A positive count with search_complete=True states that the completion relies on the shortcuts.
     """
     timings: TrimmingTimings | None
     candidate_regions: list[CandidateRegion]
@@ -2452,6 +2454,7 @@ class ComponentTrimResult(TypedDict):
     diagnostics: list[ComponentCutRecord] | None
     viable_volume: float | None
     unavailable_trials: int
+    shortcut_trials: int
 
 class ComponentTrimData(TypedDict):
     """Describe checked native fields for ComponentTrimData."""
@@ -2476,6 +2479,7 @@ class ComponentLeannessResult(TypedDict):
     diagnostics: list[ComponentCutRecord] | None
     elapsed_seconds: float
     unavailable_trials: int
+    shortcut_trials: int
 
 class ComponentGeometryEvidence(TypedDict):
     """Describe checked native fields for ComponentGeometryEvidence."""
@@ -2525,6 +2529,7 @@ class ComponentIterationRecord(TypedDict):
     leanness_search_complete: bool | None
     leanness_candidates: int
     leanness_cuts: int
+    leanness_shortcut_trials: int
     leanness: ComponentLeannessResult | None
     iteration: int
     phase: Literal['exploration', 'consolidation']
@@ -2548,6 +2553,7 @@ class ComponentIterationRecord(TypedDict):
     residual_exclusions: int | None
     trimming_passes: int
     trimming_candidates: int
+    trimming_shortcut_trials: int
     sampler_proposals: int
     timings: ComponentIterationTimings
     growth_rate_update: GrowthRateUpdate | None
@@ -3898,7 +3904,7 @@ class SupportVectorRegressionOptions(TypedDict, total=False):
     coefficient: float
     standardize: bool
     maximum_iterations: int
-    objective_tolerance: float
+    tolerance: float
     allow_nonconvergence: bool
     retain_history: bool
 
@@ -3977,11 +3983,11 @@ class SupportVectorOutputDiagnostics(TypedDict):
     """Describe checked native fields for SupportVectorOutputDiagnostics."""
     converged: bool
     iterations: int
-    maximum_pair_improvement: float
+    maximum_violation: float
     dual_objective: float
     equality_residual: float
     support_vectors: int
-    improvement_history: list[float] | None
+    violation_history: list[float] | None
 
 class SupportVectorFitDiagnostics(TypedDict):
     """Describe checked native fields for SupportVectorFitDiagnostics."""
@@ -4240,7 +4246,12 @@ class PredictedRegion(TypedDict, total=False):
     allow_region_fallback: bool
 
 class ActiveLearningOptions(LearningRunOptions, total=False):
-    """Describe checked native fields for ActiveLearningOptions."""
+    """Describe checked native fields for ActiveLearningOptions.
+
+    ``exploration_factor`` applies to the limit and top-down strategies and defaults to 0.
+    A zero factor ranks boundary proximity alone. ``batch_size`` does not apply to
+    ``bayesian-uncertainty``: that strategy evaluates one novel proposal per output in each round.
+    """
     candidate_count: int
     retain_candidates: bool
     exploration_factor: float
@@ -5287,10 +5298,16 @@ class CornerRegionOptions(TypedDict, total=False):
     growth_direction_type: Literal['proportional', 'isotropic', 'corner-direction', 'diagonal']
 
 class HullRegionOptions(TypedDict, total=False):
-    """Control hull projection units, growth scaling, classification tolerance, and optional facet ranking."""
+    """Control hull projection units, growth scaling, classification tolerance, optional facet ranking, and trial shortcuts.
+
+    fast_trial_membership=True lets component trimming take a trial membership from a guarded or a single-fit
+    shortcut. The default False runs the exact full update for every trial. The shortcuts skip fits, so failures
+    of skipped fits are not recorded, and the trimming results count these trials in shortcut_trials.
+    """
     normalize_variables: bool
     normalize_growth_direction: bool
     classification_tolerance: float | None
+    fast_trial_membership: bool
     compute_variant_score: bool
     variant_score_policy: RegionScoringOptions
 

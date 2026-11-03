@@ -2,6 +2,117 @@
 
 ## Unreleased
 
+- `sample_exploration_line_search` returns a numerical error for a chord point that is not finite, before it clips the
+  point to the box. The clip turned an infinite point into a box face. The weighted sum `(1 - t) * first + t * second`
+  has no overflowing difference, and no case near the largest double overflowed in 2,000,000 trials, so seeded results
+  do not change. The Python package raises for such a point too.
+
+- Make `BayesianUncertaintyStrategy` evaluate the novel refined maximum of each output, in output order,
+  as the Python package `train_bayesian_uncertainty` and `train_bayesian_workflow` do. It ranked the per-output maxima
+  by raw deviation across outputs, which can have different scales, and kept only `batch_size` of them (default 1).
+  Add `CandidateStrategy::evaluates_all_proposals`. When it returns true, only the evaluation budget caps a round.
+  Runs with several outputs now evaluate up to one row per output in each round.
+
+- `BayesianWorkflowOptions::learning_options` no longer copies `starts_per_output` into `run.batch_size`.
+  The start count is not a physical batch, and all-proposal batching does not read `batch_size`.
+  The reported `run.batch_size` is now the default, 1.
+
+- Start network weights and biases from the Glorot uniform rule, as scikit-learn `MLPRegressor` does:
+  uniform on `[-b, b]` with `b = initial_weight_scale * sqrt(6 / (fan_in + fan_out))`. The output layer then
+  starts at its least-squares solution, as before. `initial_weight_scale` now multiplies this bound (default 1).
+  It was the standard deviation of a Gaussian start with zero biases (default 0.1).
+  Reason: that start made every unit an almost linear, odd function, and 1000 L-BFGS iterations did not leave it.
+  The optimizer was not the cause: with the old start, SciPy L-BFGS-B was as poor. Fitted networks change.
+  On the benchmark `network_fit_base` (200 rows, 8 variables), the 5-seed median test RMSE fell from 0.198 to 0.076.
+  The 10-seed median on two 4-variable responses fell 3 to 9 times. Tradeoff: on 40 rows with 4 variables,
+  the median rose from about 0.094 to 0.11.
+  The cascade-forward network uses the same start. On five 4- and 8-variable responses (40 to 200 rows),
+  its 10-seed median test RMSE fell 1.7 to 5 times. On a 20-row sine, the old start failed the line search on 9 of 10 seeds.
+
+- Solve support-vector regression with LIBSVM's algorithm: sequential minimal optimization with second-order
+  working-set selection (Fan, Chen, and Lin 2005) and an incremental gradient. Each update costs O(n), not O(n^2).
+  It stops when the maximal violating pair gap is at most `SupportVectorRegressionOptions.tolerance`, default 1e-6.
+  This replaces `objective_tolerance`, the bound on the largest exhaustive pair improvement.
+  Diagnostics rename `maximum_pair_improvement` to `maximum_violation` and `improvement_history` to `violation_history`.
+  The default `maximum_iterations` rises from 10000 to 10 million updates, as in LIBSVM, because one update is cheaper.
+  On 54 random problems, the 1e-6 default never left a larger dual objective than the old rule.
+  The old solver hit its limit on 6 of 60 problems (C = 100), which the default made an error. The new solver converged on all.
+  Fitted coefficients change within the stopping tolerances. On `svr_fit_500`, test RMSE moved from 0.15173497 to 0.15173469.
+  The release benchmark took 32 to 64 seconds and now takes 16 ms.
+  The gradient update uses the stored coefficient changes, as LIBSVM does, not the requested step.
+  Before it stops, the solver recomputes the gradient from the stored coefficients and selects again.
+  `converged` then requires the certificate of the next entry.
+  Reason: with C = 1e16 and two designs 1e-8 apart, rounded updates certified a gap of 4.3e-7 while the
+  equality residual was 0.89 and the fit missed its data by 1.2. That fit now reports nonconvergence.
+  On 61 problems, the median objective gap to scikit-learn at tolerance 1e-10 stayed 4.6e-12 and all converged.
+  Iteration counts changed on 24 problems, by rounding, for a 0.2% larger total. `svr_fit_500` keeps 2247 updates,
+  its test RMSE moved by 4e-16, and its release time did not change measurably.
+
+- Certify the convergence of the support-vector duals (`SupportVectorSurrogate`, two-class and one-class
+  `SvmClassifier`) with one shared check. A review found four inputs with false convergence certificates:
+  1. SVR, three zero designs, linear kernel, weights `[1e16, 1e16, 1]`: converged with intercept 0 and residual 1;
+     the unique optimal constant response is -1. The allowance `2 K_max r` was zero, because `K_max = 0`.
+  2. SVR, zero designs, radial kernel, weights `[1e16, 1, 1e16]`: coefficients `[1e16, -1, -1e16]` with exact sum -1
+     reported residual 0, because ordinary summation erased it.
+  3. Two-class, zero designs, weights `[1e16, 1, 1e16, 2]`, `C = 5e15`: converged with offset 0 and a reported residual
+     of 2 (exact 1); the unique optimal offset is +1.
+  4. One-class, three equal designs, `nu = 1`, tolerance 1e-20: converged with residual 0, although the gradient
+     rounds at about 1e-16 and three bounds of `fl(1/3)` cannot meet `sum(alpha) = 1`.
+  5. One-class, linear kernel, fifteen rows `sqrt(7 eta)` and one zero row (`eta = 2^-1074`), `nu = 0.5`, tolerance `eta`:
+     every kernel product underflowed to zero, so the allowance was zero, and the solver converged after zero updates.
+     The exact gap is `6.5625 eta`.
+
+  The check now uses an exact equality residual (error-free partials, correctly rounded as Python `math.fsum` does),
+  a gradient recomputed with compensated row sums, and a rounding allowance `2 E_G + 2 K_max r` with
+  `E_G = u (max|score| + 4 K_max sum(alpha)) + (n + 2) eta` for `n` dual variables and `K_max` the largest kernel entry.
+  The term `(n + 2) eta` bounds the absolute error of products that underflow, where the relative bound `u` fails. The residual must be absorbable: free coefficients with enough room keep the
+  stored point. Otherwise a bounded coefficient whose score keeps the gap moves off its bound for real (a feasibility
+  repair), and the intercept follows the repaired point. A repair must reduce the residual, so repairs cannot cycle.
+  A failed certificate reports nonconvergence; the error reports the gap, the residual, the allowance, and the
+  tolerance. Inputs 1 and 3 now converge with intercept -1 and offset +1; inputs 2, 4, and 5 report nonconvergence.
+  The classifier updates use the stored coefficient changes, as the regression updates do, and the classifier solvers
+  now recompute and continue at each candidate stop instead of once after the loop.
+  The one-class equality now requires the exact sum of the prior weights, which the start `alpha = weights` meets.
+  Results: on the 61 SVR problems, iteration counts are identical, and predictions moved by at most 8.9e-16.
+  On 40 fixed two-class fits, 26 iteration counts changed, decisions moved by at most 5.7e-6, and no label changed.
+  On 40 one-class fits, 11 iteration counts changed, and decisions moved by at most 1.1e-6.
+  The offset (and the one-class `rho`, and the SVR intercept) follows one rule. Free coefficients, strictly inside their
+  boxes as in LIBSVM and in the certificate, give the mean of their scores. The classifiers used a `1e-10` margin before.
+  Without free coefficients, the variable that the certificate names gives the offset. The middle of the interval that the
+  bounded coefficients allow, as in LIBSVM, is used only when the equality residual is exactly zero; then every offset in
+  that interval is optimal. A failed certificate reports nonconvergence.
+  Tradeoff: when every coefficient ends at a bound with a nonzero residual, the offset is now the exact optimum's, often
+  one end of that interval, chosen by the sign of a residual that can be pure rounding. Before, it was the middle of that
+  interval, or an end when rounding left one coefficient a unit below its bound. Such fits arise in search trials with
+  small `C` or wide kernels. On 39 searches with 8 trials, against the previous release, 7 selected pairs and 5 search
+  scores changed, and the test accuracy changed on 4 problems (0.56 to 0.035, 0.985 to 0.015, 0.15 to 0.85, 0.065 to
+  0.935); the mean moved from 0.696 to 0.698. The strict free set, the underflow term, and the correct rounding left
+  all 120 sweep fits bit-identical.
+  `svr_fit_500` keeps 2247 updates and converged status, its RMSE moved by 1e-16, and its release median time went from
+  18.4 to 18.7 ms (120 interleaved runs each), within noise. The compensated gradient runs only at candidate stops.
+
+- Compute the radial-basis distance of `kernel_matrix` as a direct sum of squared differences when every square is a
+  normal float. Subnormal or huge differences keep the scaled `hypot` norm. Kernel values change by rounding only.
+  The 500-row kernel took 30 ms and now takes 7 ms.
+
+- Condition Gaussian-process queries one row at a time with one forward substitution: `prior - ||L^-1 k||^2`.
+  Built-in kernels sum squared scaled differences directly when every square is a normal float.
+  Remove the guarded blocked predictor. Its mean-roundoff admission bound rejected `gp_predict_4096` (bound 1.1e-10
+  against a budget of 4.4e-11), and when it was admitted it was not faster than this loop.
+  A query now gets the same bits alone or in a batch, so acquisition ties need no runtime ordering check.
+  Predictions change by rounding only: on `gp_predict_4096`, the RMSE moved by 1e-16 and the mean deviation by 4e-16.
+  The release benchmark `gp_predict_4096` took 223 ms and now takes 76 ms.
+  The removed bound limited only the roundoff of the blocked sums against `k'alpha` with the stored `alpha`.
+  The error of the fitted `alpha` dominates on ill-conditioned fits, and both predictors share it.
+  Against a 50-digit reference on 30 rows with noise deviations 1e-2 to 1e-8, the largest mean errors of both
+  predictors agreed (for example 5.3e-10 at 1e-4). The squared norm `||L^-1 k||^2` uses compensated summation.
+  On the 192-row `gp_predict_4096` fit, a plain sum had a median variance error of 3.0e-16, three times
+  the 1.0e-16 of the old scalar predictor. Compensated summation reduces it to 5.4e-17 (largest 5.5e-16, old 7.3e-16).
+  On `gp_predict_4096`, it moved the mean latent deviation by 3e-16 and did not change the release time measurably.
+
+- Skip the rational-quadratic logarithm terms of the likelihood gradient for other kernels. They were computed and not used.
+  Results are bit-identical. The release benchmark `gp_fit_optimized` took 191 ms and now takes 148 ms.
+
 - Raise the `NeuralNetworkOptions` default iteration limit to 1000. The base stays 10 hidden hyperbolic-tangent units, zero L2,
   L-BFGS, and standardized inputs and outputs, now in the Python package and the Rust implementation, because a comparison on smooth responses favored it.
   The cascade network keeps its limit of 500 iterations.

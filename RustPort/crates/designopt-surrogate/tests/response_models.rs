@@ -628,3 +628,87 @@ fn network_defaults_follow_the_shared_base() {
     assert_eq!(cascade.maximum_iterations, 500);
     assert!(cascade.standardize_outputs);
 }
+
+/// Protects against a regression to a support-vector solver that stops at its iteration limit.
+/// With C = 100 and epsilon = 0.01 on 80 smooth rows, the earlier exhaustive pair solver used all
+/// 10000 iterations, and the default `allow_nonconvergence = false` turned that into an error.
+/// Second-order working-set selection reaches the default maximal violating pair gap.
+#[test]
+fn support_vector_regression_converges_with_a_large_penalty() {
+    let x = Array2::from_shape_fn((80, 2), |(i, j)| {
+        ((i * (j + 3)) as f64 * 0.618_033_988_75) % 1.0
+    });
+    let y = Array2::from_shape_fn((80, 1), |(i, _)| {
+        (6.0 * x[[i, 0]]).sin() + x[[i, 1]] * x[[i, 1]]
+    });
+    let options = SupportVectorRegressionOptions {
+        c: 100.0,
+        epsilon: 0.01,
+        ..SupportVectorRegressionOptions::default()
+    };
+    let tolerance = options.tolerance;
+    let mut model = SupportVectorSurrogate::new(options);
+    model.fit(x.view(), y.view()).unwrap();
+    let evidence = &model.diagnostics[0];
+    assert!(evidence.converged);
+    assert!(evidence.maximum_violation <= tolerance);
+    assert!(evidence.equality_residual < 1e-10);
+    let fitted = model.predict(x.view()).unwrap().mean;
+    let largest_error = (&fitted - &y).iter().fold(0.0_f64, |a, e| a.max(e.abs()));
+    assert!(largest_error < 0.05, "{largest_error}");
+}
+
+/// Protects against support-vector regression that reports convergence from a drifted gradient.
+/// Two designs 1e-8 apart and C = 1e16 make the dual variables near 1e15, so each rounded update
+/// changes the stored variables by a different amount than the requested step. The solver used to
+/// certify a gap of 4.3e-7 while the equality residual was 0.89 and the fit missed the data by 1.2.
+/// No point at this scale can meet the 1e-6 tolerance, so the fit must not report convergence.
+#[test]
+fn support_vector_regression_does_not_certify_a_gap_that_roundoff_hides() {
+    let x = array![[0.0], [1e-8], [0.5], [1.0]];
+    let y = array![[0.0], [1.0], [0.3], [0.2]];
+    let options = SupportVectorRegressionOptions {
+        c: 1e16,
+        epsilon: 0.0,
+        gamma: Some(1.0),
+        standardize: false,
+        ..SupportVectorRegressionOptions::default()
+    };
+    assert!(
+        SupportVectorSurrogate::new(options.clone())
+            .fit(x.view(), y.view())
+            .is_err()
+    );
+    let mut model = SupportVectorSurrogate::new(SupportVectorRegressionOptions {
+        allow_nonconvergence: true,
+        ..options
+    });
+    model.fit(x.view(), y.view()).unwrap();
+    assert!(!model.diagnostics[0].converged);
+}
+
+/// Protects against a regression of the network start to small Gaussian weights with zero biases.
+/// That start made every unit an almost linear, odd function, and the base network left that
+/// symmetric start too slowly: on this smooth two-coordinate response its holdout error was more than
+/// ten times larger. The Glorot uniform start with random biases reaches a small holdout error.
+#[test]
+fn base_network_start_fits_a_smooth_two_coordinate_response() {
+    let response = |a: f64, b: f64| (-3.0 * ((a - 0.3).powi(2) + (b - 0.6).powi(2))).exp() + a * b;
+    let x = Array2::from_shape_fn((60, 2), |(i, j)| {
+        ((i * (j + 3) + 1) as f64 * 0.618_033_988_75) % 1.0
+    });
+    let y = Array2::from_shape_fn((60, 1), |(i, _)| response(x[[i, 0]], x[[i, 1]]));
+    let grid = Array2::from_shape_fn((400, 2), |(i, j)| {
+        if j == 0 {
+            (i / 20) as f64 / 19.0
+        } else {
+            (i % 20) as f64 / 19.0
+        }
+    });
+    let truth = Array2::from_shape_fn((400, 1), |(i, _)| response(grid[[i, 0]], grid[[i, 1]]));
+    let mut model = NeuralNetworkSurrogate::new(NeuralNetworkOptions::default());
+    model.fit(x.view(), y.view()).unwrap();
+    let prediction = model.predict(grid.view()).unwrap().mean;
+    let rmse = ((&prediction - &truth).mapv(|e| e * e).sum() / 400.0).sqrt();
+    assert!(rmse < 0.02, "{rmse}");
+}

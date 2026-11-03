@@ -339,11 +339,39 @@ impl XRayDomain {
 /// Return source rows inside the design space and the hidden coordinates of the selected solution box.
 /// Displayed coordinates span the design space. Row order and duplicate observations remain unchanged.
 pub fn projection_row_indices(config: &XRayConfig, pair: [usize; 2]) -> Result<Vec<usize>> {
+    let data = validated_stored_data(config)?;
+    eligible_rows(data, config, pair)
+}
+
+/// Return the rows of `projection_row_indices` for every configured pair, in pair order.
+/// The stored arrays are validated once, not once per pair, because the pairs share one data set.
+pub(crate) fn pair_row_indices(config: &XRayConfig) -> Result<Vec<Vec<usize>>> {
+    let data = validated_stored_data(config)?;
+    config
+        .desired_pairs
+        .iter()
+        .map(|&pair| eligible_rows(data, config, pair))
+        .collect()
+}
+
+/// Return the stored observations of a configuration after the checks of `XRaySampleData::validate_for_config`.
+fn validated_stored_data(config: &XRayConfig) -> Result<&XRaySampleData> {
     let data = config
         .sample_data
         .as_ref()
         .ok_or_else(|| invalid("stored projection requires sample_data"))?;
     data.validate_for_config(config)?;
+    Ok(data)
+}
+
+/// Select the eligible rows of one pair from validated stored observations.
+/// A row is eligible when every coordinate lies in the design space and each hidden coordinate
+/// (a coordinate outside the pair) also lies in the selected solution box. Input: two distinct valid variable indices.
+fn eligible_rows(
+    data: &XRaySampleData,
+    config: &XRayConfig,
+    pair: [usize; 2],
+) -> Result<Vec<usize>> {
     if pair[0] == pair[1] || pair.iter().any(|index| *index >= config.variables.len()) {
         return Err(invalid(
             "projection pair requires two distinct valid variable indices",
@@ -364,6 +392,15 @@ pub fn projection_row_indices(config: &XRayConfig, pair: [usize; 2]) -> Result<V
                 })
         })
         .collect())
+}
+
+/// Copy the listed rows of a matrix, in list order, into a new matrix with the same columns.
+/// The result equals `matrix.select(Axis(0), rows)`. `select` builds one array view per row,
+/// and that cost is larger than the copy itself for many short rows. Input: row indices below `matrix.nrows()`.
+fn select_rows(matrix: ArrayView2<'_, f64>, rows: &[usize]) -> Array2<f64> {
+    Array2::from_shape_fn((rows.len(), matrix.ncols()), |(row, column)| {
+        matrix[(rows[row], column)]
+    })
 }
 
 /// Convert direct stored measures using the current declared inclusive limits and unit conversion weights.
@@ -394,6 +431,7 @@ pub(crate) fn stored_evaluation_for_config(config: &XRayConfig) -> Result<XRayEv
 /// Classify stored observations once, then retain each panel's eligible rows and original source indices.
 /// Return zero evaluator and sampler work. Empty panels are valid. Cancellation returns no partial result.
 /// The seed controls only random violation markers; it never generates a design or a response.
+/// The row lists of the work plan are the panel rows, so each pair selects its rows once per request.
 pub fn compute_stored_projections(
     domain: &XRayDomain,
     seed: u64,
@@ -401,10 +439,10 @@ pub fn compute_stored_projections(
 ) -> Result<ProjectionResult> {
     let config = domain.config();
     config.validate()?;
-    let mut plan = config.plan_workload()?;
     if config.source_mode() != XRaySourceMode::Stored {
         return Err(invalid("stored projections require sample_data"));
     }
+    let (mut plan, pair_rows) = config.plan_stored_workload()?;
     control.check()?;
     let start = Instant::now();
     let producing_configuration = domain.stamp_checked(control)?;
@@ -458,21 +496,17 @@ pub fn compute_stored_projections(
         })
         .collect();
     let mut projections = Vec::with_capacity(config.desired_pairs.len());
-    for &pair in &config.desired_pairs {
+    for (&pair, rows) in config.desired_pairs.iter().zip(pair_rows) {
         control.check()?;
-        let rows = projection_row_indices(config, pair)?;
         let select_flags = |flags: &[bool]| rows.iter().map(|index| flags[*index]).collect();
         projections.push(Projection {
             pair,
-            samples: data.design_samples.select(Axis(0), &rows),
-            performance_deficit: output
-                .evaluation
-                .performance_deficit()
-                .select(Axis(0), &rows),
-            physical_deficit: output
-                .evaluation
-                .physical_feasibility_deficit()
-                .select(Axis(0), &rows),
+            samples: select_rows(data.design_samples.view(), &rows),
+            performance_deficit: select_rows(output.evaluation.performance_deficit().view(), &rows),
+            physical_deficit: select_rows(
+                output.evaluation.physical_feasibility_deficit().view(),
+                &rows,
+            ),
             performance_active: config
                 .quantities
                 .iter()
@@ -483,10 +517,10 @@ pub fn compute_stored_projections(
             batch_metadata: vec![],
             performance_measure: config
                 .retain_raw_measures
-                .then(|| data.performance_measures.select(Axis(0), &rows)),
+                .then(|| select_rows(data.performance_measures.view(), &rows)),
             physical_measure: config
                 .retain_raw_measures
-                .then(|| data.physical_measures.select(Axis(0), &rows)),
+                .then(|| select_rows(data.physical_measures.view(), &rows)),
             score: rows.iter().map(|index| labels.score[*index]).collect(),
             is_good_performance: rows
                 .iter()

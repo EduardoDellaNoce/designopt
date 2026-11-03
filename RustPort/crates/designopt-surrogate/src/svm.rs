@@ -1,8 +1,10 @@
 //! Native support-vector fitting with class-prior scaling and pooled cross-validation search.
 //!
 //! Each fold computes its own weighted center and sample scale. Validation rows never set these values.
-//! The native dual solver retains its equality-preserving updates and explicit optimality evidence.
+//! The native dual solvers keep equality-preserving updates. Their convergence evidence comes from a certificate
+//! that widens the final gap by the rounding of the recomputed gradient and of the equality constraint.
 
+use crate::dual_certificate::{DualPoint, Verdict, certify, compensated_product};
 use crate::gaussian_process::transform;
 use crate::protocol::{unfitted, validate_query};
 use crate::{
@@ -62,10 +64,15 @@ impl Default for SvmClassifierOptions {
 /// Dual optimality and actual search work. Convergence is not predictive accuracy.
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct SvmFitDiagnostics {
+    /// True when a feasible point near the final coefficients has a KKT gap within the tolerance, after the rounding
+    /// allowance of the recomputed scores and of `equality_residual`.
     pub converged: bool,
     pub iterations: usize,
+    /// Final maximal violating pair gap of the stored coefficients, from scores recomputed with compensated sums.
     pub kkt_gap: f64,
     pub dual_objective: f64,
+    /// Size of the equality residual of the stored coefficients: `|sum(y alpha)|` for two classes, and
+    /// `|sum(alpha) - sum(prior weights)|` for one class. The sum is exact and then rounded once, so zero means exactly zero.
     pub equality_residual: f64,
     pub one_class_label: Option<bool>,
     pub gap_history: Option<Vec<f64>>,
@@ -424,12 +431,6 @@ fn fit_fixed_svm(
         }
         solve_two_class(kernel.view(), y.view(), upper.view(), options)?
     };
-    if !diagnostics.converged && !options.allow_nonconvergence {
-        return Err(DesignOptError::Numerical(format!(
-            "SVM dual reached its iteration limit with KKT gap {}",
-            diagnostics.kkt_gap
-        )));
-    }
     let support: Vec<usize> = (0..alpha.len()).filter(|&row| alpha[row] > 0.0).collect();
     let coefficients = Array1::from_iter(support.iter().map(|&row| {
         if one_class_label.is_some() {
@@ -533,7 +534,28 @@ fn validate_options(options: &SvmClassifierOptions) -> Result<()> {
 }
 
 /// Solve the binary C-SVM dual by equality-preserving pairwise working-set updates.
-/// Feasible upward/downward sets yield a KKT violation gap. Bias comes from free variables or the remaining interval.
+///
+/// Inputs: the kernel matrix of the active rows, labels of +1 or -1, positive finite upper bounds, and the options.
+/// Output: the dual coefficients `alpha`, the decision offset, and diagnostics. Without convergence and without
+/// `options.allow_nonconvergence`, it returns a numerical error that reports the gap, the equality residual,
+/// and the rounding allowance.
+///
+/// Behavior: each update moves the maximal violating pair by its optimal step within the boxes. The scores
+/// `h_i = y_i - sum_j alpha_j y_j K_ij` change with the stored coefficient changes. When the gap reaches the stopping
+/// gap (first `options.tolerance`), or after `options.maximum_iterations` updates, the solve recomputes `h` with
+/// compensated sums and selects again. A certificate check ([`certify`]) then decides, as in the regression solver:
+/// it converges, lowers the stopping gap by the rounding allowance, repairs the equality residual, or stops.
+/// The offset is the mean score of the free variables, strictly inside their boxes. Without them, it is the score
+/// of the variable that the certificate names, or, for a zero equality residual only, the middle of the interval that
+/// the bounded variables allow, as in LIBSVM. With a nonzero residual, the feasible point near the stored one frees a
+/// bounded variable, and that variable fixes the offset, often at one end of the interval.
+///
+/// Theory: the dual is `min 0.5 a'Qa - sum(a)` with `Q_ij = y_i y_j K_ij`, subject to `sum(y_i a_i) = 0` and
+/// `0 <= a_i <= U_i`. The score of variable `i` is `-y_i df/da_i = h_i`, which is also the offset that row `i`
+/// asks for. Moving `a_i` along `y_i` and `a_j` against `y_j` by `lambda` keeps the equality. The pair with the
+/// largest `h_i - h_j` is the maximal violating pair (first-order working-set selection), and no positive gap
+/// is the Karush-Kuhn-Tucker condition. Rounded updates leave a residual in `sum(y a) = 0`; [`certify`] explains
+/// why a stored gap then needs a rounding allowance and a variable that can absorb the residual.
 fn solve_two_class(
     kernel: ArrayView2<'_, f64>,
     labels: ArrayView1<'_, f64>,
@@ -541,39 +563,106 @@ fn solve_two_class(
     options: &SvmClassifierOptions,
 ) -> Result<(Array1<f64>, f64, SvmFitDiagnostics)> {
     let n = labels.len();
-    let mut alpha = Array1::zeros(n);
-    let mut h = labels.to_owned(); // h_i = y_i - sum_j alpha_j y_j K_ij is a candidate bias.
+    let mut alpha = vec![0.0; n];
+    // The scores are exact while every coefficient is zero. Each update adds roundoff to them.
+    let mut h = labels.to_vec();
+    let mut scores_are_exact = true;
+    let signs = labels.to_vec();
+    let bounds = upper.to_vec();
+    let largest_kernel = kernel
+        .iter()
+        .fold(0.0_f64, |largest, v| largest.max(v.abs()));
+    // I_up holds the coefficients that can move along their label. I_low holds those that can move against it.
+    let can_rise = |i: usize, value: f64| {
+        if labels[i] > 0.0 {
+            value < upper[i]
+        } else {
+            value > 0.0
+        }
+    };
+    let can_fall = |i: usize, value: f64| {
+        if labels[i] > 0.0 {
+            value > 0.0
+        } else {
+            value < upper[i]
+        }
+    };
     let mut history = options.retain_history.then(Vec::new);
     let mut iterations = 0;
-    for _ in 0..options.maximum_iterations {
+    let mut converged = false;
+    let mut gap;
+    let mut residual = 0.0_f64;
+    let mut allowance = 0.0;
+    // A gap at most this large triggers a certificate check: the tolerance, less the last rounding allowance.
+    let mut stopping_gap = options.tolerance;
+    // Residual size at the last feasibility repair. Each repair must reduce it, so repairs cannot cycle.
+    let mut repaired_residual = f64::INFINITY;
+    // A bounded variable whose score fixes the offset, when the certificate names one.
+    let mut intercept_variable = None;
+    loop {
         let up = (0..n)
-            .filter(|&i| {
-                if labels[i] > 0.0 {
-                    alpha[i] < upper[i]
-                } else {
-                    alpha[i] > 0.0
-                }
-            })
+            .filter(|&i| can_rise(i, alpha[i]))
             .max_by(|&i, &j| h[i].total_cmp(&h[j]));
         let low = (0..n)
-            .filter(|&i| {
-                if labels[i] > 0.0 {
-                    alpha[i] > 0.0
-                } else {
-                    alpha[i] < upper[i]
-                }
-            })
+            .filter(|&i| can_fall(i, alpha[i]))
             .min_by(|&i, &j| h[i].total_cmp(&h[j]));
-        let (Some(i), Some(j)) = (up, low) else {
-            break;
+        // With an empty I_up or I_low, no feasible pair exists, and the point is optimal.
+        gap = match (up, low) {
+            (Some(i), Some(j)) => (h[i] - h[j]).max(0.0),
+            _ => 0.0,
         };
-        let gap = (h[i] - h[j]).max(0.0);
+        let at_limit = iterations == options.maximum_iterations;
+        let stopping = gap <= stopping_gap || at_limit;
+        // Before the solve stops, recompute h from the stored coefficients and select again.
+        if stopping && !scores_are_exact {
+            h = two_class_scores(kernel, &alpha, labels);
+            scores_are_exact = true;
+            continue;
+        }
         if let Some(history) = &mut history {
             history.push(gap);
         }
-        if gap <= options.tolerance {
+        // Only exact scores can certify convergence. Here the scores are exact.
+        if stopping {
+            let check = certify(
+                &DualPoint {
+                    values: &alpha,
+                    upper: &bounds,
+                    signs: &signs,
+                    scores: &h,
+                    constant: &[],
+                    largest_kernel,
+                },
+                options.tolerance,
+            );
+            residual = check.residual;
+            allowance = check.allowance;
+            match check.verdict {
+                Verdict::Certified { intercept } => {
+                    converged = true;
+                    intercept_variable = intercept;
+                    break;
+                }
+                Verdict::Continue { target } => stopping_gap = target,
+                Verdict::Repair { moves } if residual.abs() < repaired_residual => {
+                    repaired_residual = residual.abs();
+                    for (variable, value) in moves {
+                        alpha[variable] = value;
+                    }
+                    h = two_class_scores(kernel, &alpha, labels);
+                    continue;
+                }
+                Verdict::Repair { .. } | Verdict::Failed => break,
+            }
+        }
+        if at_limit {
             break;
         }
+        let (Some(i), Some(j)) = (up, low) else {
+            return Err(DesignOptError::Numerical(
+                "SVM found a violating gap without a working pair".into(),
+            ));
+        };
         let cap_i = if labels[i] > 0.0 {
             upper[i] - alpha[i]
         } else {
@@ -595,66 +684,43 @@ fn solve_two_class(
                 "SVM working-set step is not positive and finite".into(),
             ));
         }
+        let (old_i, old_j) = (alpha[i], alpha[j]);
         alpha[i] = (alpha[i] + labels[i] * step).clamp(0.0, upper[i]);
         alpha[j] = (alpha[j] - labels[j] * step).clamp(0.0, upper[j]);
+        // Incremental scores: h_k -= y_i dA_i K_ki + y_j dA_j K_kj. The changes dA are the stored ones:
+        // rounding and the clamps can make them differ from the requested step.
+        let change_i = labels[i] * (alpha[i] - old_i);
+        let change_j = labels[j] * (alpha[j] - old_j);
         for k in 0..n {
-            h[k] -= step * (kernel[[k, i]] - kernel[[k, j]]);
+            h[k] -= change_i * kernel[[k, i]] + change_j * kernel[[k, j]];
         }
+        scores_are_exact = false;
         iterations += 1;
     }
-    // Recompute from accepted coefficients. Incremental working gradients can accumulate rounding error.
-    h = &labels - &kernel.dot(&(&alpha * &labels));
-    let maximum_up = (0..n)
-        .filter(|&i| {
-            if labels[i] > 0.0 {
-                alpha[i] < upper[i]
-            } else {
-                alpha[i] > 0.0
-            }
-        })
-        .map(|i| h[i])
-        .reduce(f64::max);
-    let minimum_low = (0..n)
-        .filter(|&i| {
-            if labels[i] > 0.0 {
-                alpha[i] > 0.0
-            } else {
-                alpha[i] < upper[i]
-            }
-        })
-        .map(|i| h[i])
-        .reduce(f64::min);
-    let gap = maximum_up
-        .zip(minimum_low)
-        .map_or(0.0, |(high, low)| (high - low).max(0.0));
-    let converged = gap <= options.tolerance;
-    if let Some(history) = &mut history {
-        history.push(gap);
+    if !converged && !options.allow_nonconvergence {
+        return Err(nonconvergence(
+            iterations, gap, residual, allowance, options,
+        ));
     }
+    // Offset (LIBSVM `calculate_rho`): a free coefficient, strictly inside its box, satisfies h_i = offset.
+    // These are the free coefficients of the certificate. Without them, a variable that the certificate names is free
+    // at the certified feasible point, so its score is the offset. A certified solve has neither only with a zero
+    // residual. Then every offset in the interval that the bounded coefficients allow is optimal, and the solve takes
+    // its middle. An unconverged solve applies the same rule to its stored point, without a certificate.
     let free: Vec<usize> = (0..n)
-        .filter(|&i| {
-            alpha[i] > 1e-10 * upper[i].max(1.0) && alpha[i] < upper[i] - 1e-10 * upper[i].max(1.0)
-        })
+        .filter(|&i| can_rise(i, alpha[i]) && can_fall(i, alpha[i]))
         .collect();
-    let offset = if free.is_empty() {
+    let offset = if !free.is_empty() {
+        free.iter().map(|&i| h[i] / free.len() as f64).sum()
+    } else if let Some(t) = intercept_variable {
+        h[t]
+    } else {
         let high = (0..n)
-            .filter(|&i| {
-                if labels[i] > 0.0 {
-                    alpha[i] < upper[i]
-                } else {
-                    alpha[i] > 0.0
-                }
-            })
+            .filter(|&i| can_rise(i, alpha[i]))
             .map(|i| h[i])
             .fold(f64::NEG_INFINITY, f64::max);
         let low = (0..n)
-            .filter(|&i| {
-                if labels[i] > 0.0 {
-                    alpha[i] > 0.0
-                } else {
-                    alpha[i] < upper[i]
-                }
-            })
+            .filter(|&i| can_fall(i, alpha[i]))
             .map(|i| h[i])
             .fold(f64::INFINITY, f64::min);
         if high.is_finite() && low.is_finite() {
@@ -662,28 +728,25 @@ fn solve_two_class(
         } else {
             0.0
         }
-    } else {
-        free.iter().map(|&i| h[i] / free.len() as f64).sum()
     };
     let norm: f64 = (0..n)
         .map(|i| alpha[i] * labels[i] * (labels[i] - h[i]))
         .sum();
-    let objective = alpha.sum() - 0.5 * norm;
-    let equality = alpha.dot(&labels).abs();
-    if !objective.is_finite() || !offset.is_finite() || !equality.is_finite() {
+    let objective = alpha.iter().sum::<f64>() - 0.5 * norm;
+    if !objective.is_finite() || !offset.is_finite() || !residual.is_finite() {
         return Err(DesignOptError::Numerical(
             "SVM dual evidence is not finite".into(),
         ));
     }
     Ok((
-        alpha,
+        Array1::from(alpha),
         offset,
         SvmFitDiagnostics {
             converged,
             iterations,
             kkt_gap: gap,
             dual_objective: objective,
-            equality_residual: equality,
+            equality_residual: residual.abs(),
             one_class_label: None,
             gap_history: history,
             support_vectors: 0,
@@ -692,35 +755,134 @@ fn solve_two_class(
     ))
 }
 
-/// Solve the one-class dual with nonnegative coefficients summing to one and nu-dependent upper bounds.
-/// Move mass from the largest gradient to the smallest feasible gradient until their gap meets tolerance.
+/// Return the two-class scores `h = y - K (alpha * y)`, recomputed with compensated row sums.
+///
+/// Inputs: the `n` by `n` kernel matrix, `n` finite coefficients, and `n` labels of +1 or -1. Output: `n` scores.
+fn two_class_scores(
+    kernel: ArrayView2<'_, f64>,
+    alpha: &[f64],
+    labels: ArrayView1<'_, f64>,
+) -> Vec<f64> {
+    let signed: Vec<f64> = alpha.iter().zip(labels).map(|(a, y)| a * y).collect();
+    compensated_product(kernel, &signed)
+        .into_iter()
+        .zip(labels)
+        .map(|(product, label)| label - product)
+        .collect()
+}
+
+/// Solve the one-class dual with nonnegative coefficients and nu-dependent upper bounds.
+///
+/// Inputs: the kernel matrix of the rows, their positive normalized prior weights `w`, and the options.
+/// Output: the coefficients `alpha`, the decision offset `-rho`, and diagnostics. Without convergence and without
+/// `options.allow_nonconvergence`, it returns a numerical error that reports the gap, the equality residual,
+/// and the rounding allowance.
+///
+/// Behavior: the coefficients start at `w`, inside the bounds `w / nu`. Each update moves mass from the variable
+/// with the largest gradient that can decrease to the one with the smallest gradient that can increase.
+/// The gradient `K alpha` changes with the stored coefficient changes. At the stopping gap or the iteration limit,
+/// the solve recomputes it with compensated sums and certifies the gap ([`certify`]) as the two-class solver does.
+/// `rho` follows the offset rule of the two-class solver: the mean gradient of the free coefficients, then the
+/// gradient of the variable that the certificate names, and the middle of the allowed interval only for a zero residual.
+///
+/// Theory: the dual is `min 0.5 a'Ka` subject to `sum(a) = sum(w)` and `0 <= a_i <= w_i / nu`, the weighted form
+/// of the one-class problem of Schoelkopf et al. (2001), scaled so that the mass is about one.
+/// The equality constant is the exact sum of the stored weights, not 1. Then the start `a = w` meets it exactly.
+/// With `nu = 1`, the bounds equal the weights, and `a = w` is the only feasible point. A constant of 1 could make
+/// that problem infeasible: three weights of `fl(1/3)` sum to `1 - 2^-54`. The sum of the weights differs from one
+/// only by rounding, and scaling the mass scales `alpha` and `rho` together, so the decisions do not depend on it.
 fn solve_one_class(
     kernel: ArrayView2<'_, f64>,
     weights: ArrayView1<'_, f64>,
     options: &SvmClassifierOptions,
 ) -> Result<(Array1<f64>, f64, SvmFitDiagnostics)> {
-    let mut alpha = &weights / weights.sum();
-    let upper = &alpha / options.nu;
-    let mut gradient = kernel.dot(&alpha);
+    let n = weights.len();
+    let mut alpha = weights.to_vec();
+    let upper: Vec<f64> = weights.iter().map(|weight| weight / options.nu).collect();
+    let constant: Vec<f64> = weights.iter().map(|weight| -weight).collect();
+    let signs = vec![1.0; n];
+    let largest_kernel = kernel
+        .iter()
+        .fold(0.0_f64, |largest, v| largest.max(v.abs()));
+    // The first gradient comes from compensated sums, so it is exact for the certificate.
+    let mut gradient = compensated_product(kernel, &alpha);
+    let mut gradient_is_exact = true;
     let mut iterations = 0;
+    let mut converged = false;
+    let mut gap;
+    let mut residual = 0.0_f64;
+    let mut allowance = 0.0;
+    // A gap at most this large triggers a certificate check: the tolerance, less the last rounding allowance.
+    let mut stopping_gap = options.tolerance;
+    // Residual size at the last feasibility repair. Each repair must reduce it, so repairs cannot cycle.
+    let mut repaired_residual = f64::INFINITY;
+    // A bounded variable whose score fixes the offset, when the certificate names one.
+    let mut intercept_variable = None;
     let mut history = options.retain_history.then(Vec::new);
-    for _ in 0..options.maximum_iterations {
-        let increase = (0..alpha.len())
+    loop {
+        let increase = (0..n)
             .filter(|&i| alpha[i] < upper[i])
             .min_by(|&i, &j| gradient[i].total_cmp(&gradient[j]));
-        let decrease = (0..alpha.len())
+        let decrease = (0..n)
             .filter(|&i| alpha[i] > 0.0)
             .max_by(|&i, &j| gradient[i].total_cmp(&gradient[j]));
-        let (Some(i), Some(j)) = (increase, decrease) else {
-            break;
+        // Without a coefficient that can increase or one that can decrease, no feasible pair exists.
+        gap = match (increase, decrease) {
+            (Some(i), Some(j)) => (gradient[j] - gradient[i]).max(0.0),
+            _ => 0.0,
         };
-        let gap = (gradient[j] - gradient[i]).max(0.0);
+        let at_limit = iterations == options.maximum_iterations;
+        let stopping = gap <= stopping_gap || at_limit;
+        if stopping && !gradient_is_exact {
+            gradient = compensated_product(kernel, &alpha);
+            gradient_is_exact = true;
+            continue;
+        }
         if let Some(history) = &mut history {
             history.push(gap);
         }
-        if gap <= options.tolerance {
+        if stopping {
+            // All signs are +1, so the score of a coefficient is its negative gradient.
+            let scores: Vec<f64> = gradient.iter().map(|value| -value).collect();
+            let check = certify(
+                &DualPoint {
+                    values: &alpha,
+                    upper: &upper,
+                    signs: &signs,
+                    scores: &scores,
+                    constant: &constant,
+                    largest_kernel,
+                },
+                options.tolerance,
+            );
+            residual = check.residual;
+            allowance = check.allowance;
+            match check.verdict {
+                Verdict::Certified { intercept } => {
+                    converged = true;
+                    intercept_variable = intercept;
+                    break;
+                }
+                Verdict::Continue { target } => stopping_gap = target,
+                Verdict::Repair { moves } if residual.abs() < repaired_residual => {
+                    repaired_residual = residual.abs();
+                    for (variable, value) in moves {
+                        alpha[variable] = value;
+                    }
+                    gradient = compensated_product(kernel, &alpha);
+                    continue;
+                }
+                Verdict::Repair { .. } | Verdict::Failed => break,
+            }
+        }
+        if at_limit {
             break;
         }
+        let (Some(i), Some(j)) = (increase, decrease) else {
+            return Err(DesignOptError::Numerical(
+                "one-class SVM found a violating gap without a working pair".into(),
+            ));
+        };
         let curvature = (kernel[[i, i]] + kernel[[j, j]] - 2.0 * kernel[[i, j]]).max(0.0);
         let maximum = (upper[i] - alpha[i]).min(alpha[j]);
         let step = if curvature > 0.0 {
@@ -733,38 +895,38 @@ fn solve_one_class(
                 "one-class SVM working-set step is not positive and finite".into(),
             ));
         }
+        let (old_i, old_j) = (alpha[i], alpha[j]);
         alpha[i] = (alpha[i] + step).min(upper[i]);
         alpha[j] = (alpha[j] - step).max(0.0);
-        for k in 0..alpha.len() {
-            gradient[k] += step * (kernel[[k, i]] - kernel[[k, j]]);
+        // Incremental gradient with the stored changes, which rounding and the bounds can make differ from the step.
+        let change_i = alpha[i] - old_i;
+        let change_j = alpha[j] - old_j;
+        for k in 0..n {
+            gradient[k] += change_i * kernel[[k, i]] + change_j * kernel[[k, j]];
         }
+        gradient_is_exact = false;
         iterations += 1;
     }
-    gradient = kernel.dot(&alpha);
-    let minimum_increase = (0..alpha.len())
-        .filter(|&i| alpha[i] < upper[i])
-        .map(|i| gradient[i])
-        .reduce(f64::min);
-    let maximum_decrease = (0..alpha.len())
-        .filter(|&i| alpha[i] > 0.0)
-        .map(|i| gradient[i])
-        .reduce(f64::max);
-    let gap = minimum_increase
-        .zip(maximum_decrease)
-        .map_or(0.0, |(low, high)| (high - low).max(0.0));
-    let converged = gap <= options.tolerance;
-    if let Some(history) = &mut history {
-        history.push(gap);
+    if !converged && !options.allow_nonconvergence {
+        return Err(nonconvergence(
+            iterations, gap, residual, allowance, options,
+        ));
     }
-    let free: Vec<usize> = (0..alpha.len())
-        .filter(|&i| alpha[i] > 1e-10 && alpha[i] < upper[i] - 1e-10)
+    // Rho follows the offset rule of the two-class solve: the free coefficients, strictly inside their boxes, then the
+    // variable that the certificate names, and the middle of the allowed interval only for a zero residual.
+    let free: Vec<usize> = (0..n)
+        .filter(|&i| alpha[i] > 0.0 && alpha[i] < upper[i])
         .collect();
-    let rho = if free.is_empty() {
-        let low = (0..alpha.len())
+    let rho = if !free.is_empty() {
+        free.iter().map(|&i| gradient[i] / free.len() as f64).sum()
+    } else if let Some(t) = intercept_variable {
+        gradient[t]
+    } else {
+        let low = (0..n)
             .filter(|&i| alpha[i] < upper[i])
             .map(|i| gradient[i])
             .fold(f64::INFINITY, f64::min);
-        let high = (0..alpha.len())
+        let high = (0..n)
             .filter(|&i| alpha[i] > 0.0)
             .map(|i| gradient[i])
             .fold(f64::NEG_INFINITY, f64::max);
@@ -773,29 +935,44 @@ fn solve_one_class(
         } else {
             high
         }
-    } else {
-        free.iter().map(|&i| gradient[i] / free.len() as f64).sum()
     };
-    let objective = 0.5 * alpha.dot(&gradient);
-    let equality = (alpha.sum() - 1.0).abs();
-    if !objective.is_finite() || !rho.is_finite() || !equality.is_finite() {
+    let objective = 0.5 * (0..n).map(|i| alpha[i] * gradient[i]).sum::<f64>();
+    if !objective.is_finite() || !rho.is_finite() || !residual.is_finite() {
         return Err(DesignOptError::Numerical(
             "one-class SVM evidence is not finite".into(),
         ));
     }
     Ok((
-        alpha,
+        Array1::from(alpha),
         -rho,
         SvmFitDiagnostics {
             converged,
             iterations,
             kkt_gap: gap,
             dual_objective: objective,
-            equality_residual: equality,
+            equality_residual: residual.abs(),
             one_class_label: None,
             gap_history: history,
             support_vectors: 0,
             ..SvmFitDiagnostics::default()
         },
+    ))
+}
+
+/// Return the numerical error of a dual solve that did not certify convergence.
+///
+/// Inputs: the update count, the final stored gap, the signed equality residual, the rounding allowance, and the options.
+/// Output: an error whose message reports these values and the tolerance.
+fn nonconvergence(
+    iterations: usize,
+    gap: f64,
+    residual: f64,
+    allowance: f64,
+    options: &SvmClassifierOptions,
+) -> DesignOptError {
+    DesignOptError::Numerical(format!(
+        "SVM dual did not converge after {iterations} updates: KKT gap {gap}, equality residual {}, rounding allowance {allowance}, tolerance {}",
+        residual.abs(),
+        options.tolerance
     ))
 }

@@ -312,7 +312,7 @@ fn corner_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<CornerRegi
     Ok(options)
 }
 
-/// Parse hull projection units, explicit tolerance, growth scaling, and optional built-in facet ranking.
+/// Parse hull projection units, explicit tolerance, growth scaling, optional built-in facet ranking, and fast trial membership.
 fn hull_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HullRegionOptions> {
     let mut options = HullRegionOptions::default();
     if let Some(dictionary) = dictionary {
@@ -325,6 +325,7 @@ fn hull_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HullRegionOp
                 "classification_tolerance" => {
                     options.classification_tolerance = checked_extract(&value)?
                 }
+                "fast_trial_membership" => options.fast_trial_membership = checked_extract(&value)?,
                 "compute_variant_score" => options.scoring.enabled = checked_extract(&value)?,
                 "variant_score_policy" => {
                     options.scoring =

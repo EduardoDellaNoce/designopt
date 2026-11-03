@@ -11,6 +11,37 @@
 
 ## Unreleased
 
+### Hull trial shortcuts become one option
+
+- `HullRegionOptions::fast_trial_membership` (default false) puts the guarded and the single-fit hull trial shortcuts
+  behind one option, as in the Python package. The exact full update is the default. Trimming results count shortcut
+  trials in `shortcut_trials`. See the `designopt-regions` and `designopt-sso` changelogs.
+  The single-fit shortcut needs earlier evidence rows, so an ordinary one-fit trial is not a shortcut.
+- A hull whose physical volume underflows or overflows keeps its fit and membership. Only `exact_measure` is unavailable.
+
+### Active learning follows one rule
+
+- Basic Bayesian uncertainty learning evaluates the novel maximum of each output in each round, as the Python package and the Rust workflow do.
+  It ranked raw deviations across outputs and kept one row. The extension and the bridge reject `batch_size` for it.
+- The Bayesian workflow reports the default `batch_size`, not the start count.
+- Exploration line search returns a numerical error for a chord point that is not finite, instead of clipping it to a box face.
+- The extension and bridge `train_active` default `exploration_factor` to 0, as Python `train_active` does.
+- The cascade-forward network also uses the Glorot uniform start. Its fits improved on every measured response.
+
+### Surrogate speed and network start
+
+- Support-vector regression uses LIBSVM's second-order SMO with a gap tolerance (`tolerance`, default 1e-6), not an exhaustive pair search.
+  `svr_fit_500` fell from about a minute to milliseconds. The option and diagnostic names change. See the `designopt-surrogate` changelog.
+- Support-vector regression and both SVM classifier solvers certify convergence soundly: an exact equality residual,
+  a compensated gradient with a stated rounding allowance, and a feasibility repair when only a bounded coefficient
+  can absorb the residual. Five extreme inputs, one with underflowing kernel products, no longer report false
+  convergence. Free coefficients are strictly inside their boxes. When every coefficient ends at a bound, the offset
+  is the middle of the allowed interval only for an exactly zero residual, and otherwise the exact optimum's
+  interval end. See the `designopt-surrogate` changelog.
+- Networks start from the Glorot uniform rule with random biases. `network_fit_base` test RMSE fell from 0.198 to 0.076 (5-seed median).
+- Gaussian-process prediction conditions each query alone with one forward substitution, and the guarded blocked predictor is removed.
+  Results change by rounding only, and a query gets the same bits alone or in a batch.
+
 ### Simplex formulation follows the Python package
 
 - Give `solve_linear_program` the tableau of the Python package: bound-width coordinate scales, lower-bound shifts, a split only for free coordinates, and row scales that exclude the right-hand side.

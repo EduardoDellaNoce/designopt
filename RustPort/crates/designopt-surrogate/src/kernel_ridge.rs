@@ -1016,8 +1016,18 @@ fn ridge_svd_arithmetic_range(
     matrix.iter().all(moderate) && response.iter().all(moderate)
 }
 
+/// Smallest nonzero coordinate difference that the radial-basis kernel squares directly: 2^-500.
+/// Its square, 2^-1000, is a normal float, so the direct sum keeps full relative accuracy.
+const SMALLEST_DIRECT_DIFFERENCE: f64 = 3.054936363499605e-151;
+/// Largest coordinate difference that the radial-basis kernel squares directly: 2^500.
+/// A sum of fewer than 2^23 such squares stays finite.
+const LARGEST_DIRECT_DIFFERENCE: f64 = 3.273390607896142e150;
+
 /// Evaluate a finite kernel matrix between equal-width finite coordinate batches.
 /// Radial-basis gamma multiplies squared Euclidean distance. Polynomial and sigmoid gamma multiply the dot product.
+/// The radial-basis distance is a direct sum of squares when every coordinate difference is zero or in
+/// `[2^-500, 2^500]`. Otherwise it is a scaled `hypot` norm, which is slower but stays accurate for subnormal
+/// and huge differences. Both sums have a relative rounding error of order width times machine epsilon.
 pub fn kernel_matrix(
     left: ArrayView2<'_, f64>,
     right: ArrayView2<'_, f64>,
@@ -1039,12 +1049,27 @@ pub fn kernel_matrix(
     let result = Array2::from_shape_fn((left.nrows(), right.nrows()), |(i, j)| match kernel {
         RegressionKernel::Linear => left.row(i).dot(&right.row(j)),
         RegressionKernel::RadialBasis => {
-            let distance = left
-                .row(i)
-                .iter()
-                .zip(right.row(j).iter())
-                .fold(0.0_f64, |norm, (&a, &b)| norm.hypot(a - b));
-            (-(gamma.sqrt() * distance).powi(2)).exp()
+            // Direct sum of squares when every square is a normal float and the sum cannot overflow.
+            // Otherwise the scaled `hypot` norm keeps relative accuracy for subnormal and huge differences.
+            let mut squared = 0.0;
+            let mut normal = true;
+            for (&a, &b) in left.row(i).iter().zip(right.row(j).iter()) {
+                let difference = (a - b).abs();
+                normal &= difference == 0.0
+                    || (SMALLEST_DIRECT_DIFFERENCE..=LARGEST_DIRECT_DIFFERENCE)
+                        .contains(&difference);
+                squared += difference * difference;
+            }
+            if normal && squared.is_finite() {
+                (-(gamma * squared)).exp()
+            } else {
+                let distance = left
+                    .row(i)
+                    .iter()
+                    .zip(right.row(j).iter())
+                    .fold(0.0_f64, |norm, (&a, &b)| norm.hypot(a - b));
+                (-(gamma.sqrt() * distance).powi(2)).exp()
+            }
         }
         RegressionKernel::Polynomial => {
             (gamma * left.row(i).dot(&right.row(j)) + coefficient).powi(degree as i32)

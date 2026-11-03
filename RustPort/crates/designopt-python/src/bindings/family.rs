@@ -663,6 +663,21 @@ fn grouping_to_python<'py>(
     Ok(output)
 }
 
+/// Return the box that contains every admissible shared design, or None when no shared design exists.
+/// The box intersects the declared bounds and every available membership box. A nonempty box is an
+/// outer envelope for nonconvex regions, not a witness of a shared design.
+#[pyfunction(name = "common_bounds", signature = (regions))]
+fn py_common_bounds(regions: &Bound<'_, PyAny>) -> PyResult<Option<PyDesignBox>> {
+    let owned = region_values(regions)?;
+    let refs = owned
+        .iter()
+        .map(|region| region as &dyn CandidateRegion)
+        .collect::<Vec<_>>();
+    Ok(common_bounds(&refs)
+        .map_err(native_error)?
+        .map(|inner| PyDesignBox { inner }))
+}
+
 /// Find a shared design with authoritative membership, one tolerance, and independent final verification.
 #[pyfunction(name = "find_common_design", signature = (regions, *, options=None, seed=0, constraint=None, constraint_options=None, cancellation=None, optimizer=None))]
 #[allow(
@@ -1402,6 +1417,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_restricted_assignments, module)?)?;
     module.add_function(wrap_pyfunction!(py_group_intervals, module)?)?;
     module.add_function(wrap_pyfunction!(py_group_boxes, module)?)?;
+    module.add_function(wrap_pyfunction!(py_common_bounds, module)?)?;
     module.add_function(wrap_pyfunction!(py_find_common_design, module)?)?;
     module.add_function(wrap_pyfunction!(group_regions, module)?)?;
     module.add_function(wrap_pyfunction!(py_component_commonality, module)?)?;

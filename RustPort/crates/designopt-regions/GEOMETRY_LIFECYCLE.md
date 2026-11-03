@@ -115,11 +115,20 @@ The first real refit preserves positive-width seed corners.
 That operation checks a fixed 100000-corner cap before allocation.
 Fitted hulls retain the native incremental visible-facet algorithm.
 Facet edge normalization improves rank decisions without replacing that algorithm.
+A degenerate facet (a zero volume cone in evidence-box coordinates) makes the fit unavailable.
+A physical volume that underflows or overflows makes only the measure unavailable: the fit and its membership stay available,
+and `exact_measure` returns `ArithmeticUnavailable`. The facets use evidence-box and unit coordinates, which do not depend on that volume.
 
-The exact hull trial helper needs mixed labels, rows inside the domain, and every prior inside row among the trial rows.
+A hull trial helper runs only with `HullRegionOptions::fast_trial_membership`, which is false by default.
+Without it, every trial takes the full refit path: a fit of the kept rows restricts the prior inside rows, then the merged rows are fitted.
+With it, the guarded shortcut first tries a separation proof from one facet fit of the kept rows.
+The single-fit shortcut then needs mixed labels, rows inside the domain, earlier evidence rows, and every prior inside row among the trial rows.
+Without earlier evidence rows, the full refit is one fit already, so no shortcut applies.
 The new labels then replace all prior inside rows, so the final inside rows depend only on the trial rows.
-The helper fits the sorted unique rows once and classifies the original rows. This equals the full refit.
-Other cases take the full refit path. Selected proposals still use the complete merged update.
+It fits the sorted unique rows once and classifies the original rows. Its coordinates equal those of the full refit.
+Its availability can differ: the preliminary fit sees the kept rows in trial order, and its rank test can fail where the sorted fit passes.
+Neither shortcut records a failure of a fit that it skips. Other cases take the full refit path.
+Selected proposals still use the complete merged update.
 
 Fitted classification uses local supporting planes and fixed coordinate summation order.
 Outward offsets retain the fitted inside evidence at explicit zero tolerance.

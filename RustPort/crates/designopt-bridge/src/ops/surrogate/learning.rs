@@ -37,12 +37,19 @@ fn train_active(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let mut run = LearningRunOptions::default();
     let mut candidate_count = 1000;
     let mut retain_candidates = false;
-    let mut exploration_factor = 1.0;
+    // Zero exploration ranks pure boundary proximity, as Python `train_active` and the acquisition function do.
+    let mut exploration_factor = 0.0;
     let mut region = None;
     let mut limit_count = 1;
     let mut bayesian = BayesianUncertaintyStrategy::default();
     if let Some(options) = args.optional("options") {
         for (name, value) in options.as_record()? {
+            // Bayesian uncertainty evaluates one proposal per output, so a row cap has no effect there.
+            if name == "batch_size" && strategy == "bayesian-uncertainty" {
+                return Err(BridgeError::invalid(format!(
+                    "active-learning option {name} does not apply to strategy {strategy}"
+                )));
+            }
             if run_option(&mut run, name, value)? {
                 continue;
             }

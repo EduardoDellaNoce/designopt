@@ -1,4 +1,4 @@
-//! Pending hull boxes, local supporting planes, and explicit or inferred facet tolerances.
+//! Pending hull boxes, local supporting planes, explicit or inferred facet tolerances, and trial shortcuts.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -7,10 +7,10 @@ use super::ConvexHullRegion;
 use crate::base::{merge_labeled_rows, unavailable, validate_domain, validate_points};
 use crate::{
     CandidateRegion, GeometryStatus, GeometryWorkPolicy, RegionError, RegionResult,
-    RegionScoringOptions,
+    RegionScoringOptions, TrialMembership, TrialMembershipRule,
 };
 use designopt_core::DesignBox;
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use serde::Serialize;
 
 /// Hull fit, membership, and growth choices. Fitting retains the native incremental hull algorithm.
@@ -26,6 +26,28 @@ pub struct HullRegionOptions {
     pub classification_tolerance: Option<f64>,
     /// Optional native deficit ranking policy and positive facet weights.
     pub scoring: RegionScoringOptions,
+    /// Let component trimming take the membership of a hull trial from a shortcut. Default false.
+    ///
+    /// False: every trial runs the exact full update. One fit of the kept rows restricts the earlier inside rows,
+    /// and one fit of the merged rows gives the membership. Its availability is that of a real update.
+    /// True: [`Region::trimming_trial_membership`](crate::Region::trimming_trial_membership) tries two shortcuts,
+    /// and then the full trial:
+    /// 1. The guarded shortcut needs no trial fit. It fits the facets of the rows labeled inside once.
+    ///    It returns the labels when every other row lies beyond one facet plane by more than a rounding band.
+    ///    It applies in at most three coordinates, with an automatic or zero tolerance and no variant score.
+    /// 2. The single-fit shortcut applies when earlier evidence rows exist and every earlier inside row occurs
+    ///    among the trial rows. It fits the sorted unique inside rows once. Its coordinates equal those of the full update.
+    ///
+    /// Limits. The guard assumes that a hull fit moves each facet outward by at most `1024 * eps * E`,
+    /// where `E` bounds the distance between two domain points. Hull fitting gives no certified bound.
+    /// Both shortcuts skip fits of the full update, so failures of those fits are not recorded.
+    /// The preliminary fit of the kept rows in trial order can fail its rank test, while the single fit passes.
+    /// A search can therefore report complete where the exact rule reports incomplete.
+    /// The trimming results count these trials in `shortcut_trials`. A selected proposal still receives the full update.
+    ///
+    /// The option is a reasonable choice for well-scaled hulls in few coordinates and many trimming passes.
+    /// On the `component_hull_4d` benchmark (two 2D hulls), it made the five-seed run about 2.8 times faster with the same regions.
+    pub fast_trial_membership: bool,
 }
 
 impl HullRegionOptions {
@@ -55,7 +77,7 @@ impl ConvexHullRegion {
             vertices: Array2::zeros((0, dimension)),
             unit_vertices: Array2::zeros((0, dimension)),
             facets: Vec::new(),
-            measure: 0.0,
+            measure: None,
             definition: None,
             fitted: false,
             initialized: false,
@@ -294,21 +316,33 @@ impl ConvexHullRegion {
             Array1::from_vec(labels),
         ))
     }
-    /// Return the membership of one mixed-label trial with one fit, or None when the shortcut does not apply.
+    /// Return the membership of one mixed-label trial from a shortcut, or None when the full trial must run.
     ///
-    /// `samples` holds finite rows, and `retained` holds one label per row. The result has one label per row.
-    /// None means that the labels are not mixed, a row lies outside the domain, or a prior inside row is missing from `samples`.
-    /// A fit or classification failure remains an error.
+    /// `samples` holds finite rows, and `retained` holds one label per row. The result has one label per row,
+    /// and it names the shortcut that gave it. None means that `fast_trial_membership` is false, that the labels
+    /// are not mixed, that a row lies outside the domain, or that neither shortcut applies. Without earlier evidence
+    /// rows (no definition and no pending box corners), the single-fit shortcut does not apply:
+    /// the full trial then runs one fit and no preliminary fit, so there is nothing to skip.
+    /// Invalid rows or labels, and a fit or classification failure of the single fit, remain errors.
     ///
-    /// A full refit also fits the new inside rows to restrict prior inside rows, and then it fits the merged rows.
-    /// When every prior inside row occurs in `samples`, the new labels replace all of them.
-    /// The inside rows of the merged fit then depend only on `samples`, so one fit of those sorted unique rows gives the same hull.
+    /// The full trial fits the new inside rows to restrict the prior inside rows, and then it fits the merged rows.
+    /// 1. The guarded shortcut (`removed_rows_leave_kept_hull`) proves that this trial keeps exactly the labels.
+    ///    It skips both trial fits. Its conditions are no variant score,
+    ///    an automatic or zero tolerance, and at most three coordinates. A score or a positive tolerance changes the fit.
+    ///    A zero tolerance accepts fewer points than the automatic one, so the proof holds for it too.
+    /// 2. The single-fit shortcut applies when every prior inside row occurs in `samples`. The new labels then replace
+    ///    all of them, so the inside rows of the merged fit depend only on `samples`.
+    ///    One fit of those sorted unique rows gives the same hull. It skips the preliminary fit,
+    ///    whose rank test sees the rows in trial order and can fail where the single fit passes.
     pub(crate) fn trial_membership(
         &self,
         samples: ArrayView2<'_, f64>,
         retained: ArrayView1<'_, bool>,
         policy: &GeometryWorkPolicy,
-    ) -> RegionResult<Option<Array1<bool>>> {
+    ) -> RegionResult<Option<TrialMembership>> {
+        if !self.options.fast_trial_membership {
+            return Ok(None);
+        }
         validate_points(samples, self.bounds.dimension())?;
         if samples.nrows() != retained.len() {
             return Err(RegionError::InvalidInput(
@@ -321,7 +355,17 @@ impl ConvexHullRegion {
         {
             return Ok(None);
         }
+        if self.guard_proves_trial_labels(samples, retained, policy)? {
+            return Ok(Some(TrialMembership {
+                is_inside: retained.to_owned(),
+                rule: TrialMembershipRule::HullGuard,
+            }));
+        }
         let (prior, prior_labels) = self.refit_prior()?;
+        // Without earlier rows, the full trial skips the preliminary fit, so it is one fit already.
+        if prior.nrows() == 0 {
+            return Ok(None);
+        }
         for (row, inside) in prior.rows().into_iter().zip(&prior_labels) {
             if *inside && !samples.rows().into_iter().any(|point| point == row) {
                 return Ok(None);
@@ -341,7 +385,64 @@ impl ConvexHullRegion {
             policy,
             self.options.clone(),
         )?;
-        Ok(Some(fitted.classify(samples)?.is_inside))
+        Ok(Some(TrialMembership {
+            is_inside: fitted.classify(samples)?.is_inside,
+            rule: TrialMembershipRule::HullSingleFit,
+        }))
+    }
+    /// Return whether the guarded trial membership proves that a trial keeps exactly `retained`.
+    ///
+    /// `samples` holds validated finite rows in the domain, and `retained` holds mixed labels.
+    /// Return false without a test for a variant score, a positive `classification_tolerance`, or more than three coordinates.
+    ///
+    /// The fit coordinates are the unit coordinates with `normalize_variables`, and the physical coordinates otherwise.
+    /// `E` bounds the distance between two domain points in those coordinates: `2 * sqrt(d)` in unit coordinates,
+    /// and twice the norm of the largest absolute bound of each coordinate otherwise.
+    /// The trial fits hold at most the trial rows, the definition rows, and the `2^d` corners of a pending box.
+    fn guard_proves_trial_labels(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        retained: ArrayView1<'_, bool>,
+        policy: &GeometryWorkPolicy,
+    ) -> RegionResult<bool> {
+        let dimension = self.bounds.dimension();
+        if self.options.scoring.enabled
+            || self
+                .options
+                .classification_tolerance
+                .is_some_and(|value| value != 0.0)
+            || dimension > 3
+        {
+            return Ok(false);
+        }
+        let lower = self.bounds.lower();
+        let upper = self.bounds.upper();
+        let (points, scale) = if self.options.normalize_variables {
+            let widths = self.bounds.lengths();
+            let unit = Array2::from_shape_fn(samples.dim(), |(i, j)| {
+                (samples[[i, j]] - lower[j]) / widths[j]
+            });
+            (unit, 2.0 * (dimension as f64).sqrt())
+        } else {
+            let largest = (0..dimension).fold(0.0_f64, |norm, j| {
+                norm.hypot(lower[j].abs().max(upper[j].abs()))
+            });
+            (samples.to_owned(), 2.0 * largest)
+        };
+        let definition_rows = self
+            .definition
+            .as_ref()
+            .map_or(0, |definition| definition.samples().nrows());
+        let trial_rows = samples.nrows() + definition_rows + (1_usize << dimension);
+        let kept: Vec<usize> = (0..samples.nrows()).filter(|&i| retained[i]).collect();
+        let removed: Vec<usize> = (0..samples.nrows()).filter(|&i| !retained[i]).collect();
+        Ok(removed_rows_leave_kept_hull(
+            points.select(Axis(0), &kept).view(),
+            points.select(Axis(0), &removed).view(),
+            scale,
+            trial_rows,
+            policy,
+        ))
     }
     /// Merge new labeled evidence, restricting prior inside rows by a fresh hull only for mixed new labels.
     /// Latest labels win at duplicate points. Preserve pending seed corners until the first real fit.
@@ -384,4 +485,175 @@ impl ConvexHullRegion {
             self.options.clone(),
         )
     }
+}
+
+/// Return whether a separation proof shows that a hull trial keeps exactly the rows labeled inside.
+///
+/// `kept` holds the rows labeled inside and `removed` the other rows, both in the fit coordinates, with 1 to 3 columns.
+/// `scale` is the bound `E` on the distance between two domain points in those coordinates.
+/// `trial_rows` bounds the row count `N` of the trial fits. The policy limits the facets of the one fit below.
+/// The function fits the facets of the kept rows once. It uses each unit facet normal, turned away from the
+/// mean of the kept rows, as a separating direction. It returns true when the mean lies far enough inside every
+/// support plane, and every removed row lies beyond one support plane by more than a rounding band.
+/// It returns false in every other case, also when the fit of the kept rows fails or is inconsistent.
+///
+/// This guarded trial membership uses the thresholds below. The Python package uses the same rule.
+/// One coordinate uses the extreme rows. Two and three coordinates use the native incremental facets
+/// (`build_facets`) in the box of the kept rows. The closed-boundary check
+/// (`validate_hull`) then rejects an inconsistent boundary. Each normal comes from the facet vertices
+/// in the fit coordinates.
+///
+/// Notation, all in the fit coordinates: `K` holds the kept rows, `P` is their exact hull, and `c` is their mean.
+/// For a unit facet normal `n` of `P`, the support value `h(n)` is the largest `(k - c) · n` over `K`.
+/// The inradius `R` is the smallest `h(n)`, so the ball of radius `R` around `c` lies in `P`.
+/// The radius `D` is the largest distance from `c` to a kept row. The gap of a removed row `r` is the largest
+/// `(r - c) · n - h(n)`, and the distance from `r` to `P` is at least this gap. A support plane holds every
+/// kept row whatever the accuracy of its normal, so a positive gap always proves that the row lies outside `P`.
+///
+/// Assumption: the membership of a hull fit of a row set `Q` lies within the exact facets of the hull of `Q`,
+/// each moved outward by at most `T = 1024 * eps * E`. `T` holds the automatic classification allowance
+/// (about `10 * eps * E`), the rounding of the coordinate differences, and the rounding of the facet normals
+/// over the distance `E`. Hull fitting gives no certified bound, so this is a numerical allowance, not a proof.
+///
+/// Proof. The guard requires `R >= T`, `R > 2 * N^1.5 * eps * E`, and a gap above `4 * T * D / R` for every removed row.
+/// 1. Moving each facet of a hull outward by `T` scales the hull around `c` by at most `1 + T / R`, because each
+///    facet lies at distance `h >= R` from `c`. A point of the moved hull therefore lies within `T * D / R` of the hull.
+/// 2. The trial first fits `K`. It keeps an earlier inside row only when that fit accepts it,
+///    so by step 1 such a row lies within `T * D / R` of `P`.
+/// 3. The trial then fits `Q`, the union of `K` and those rows. A member of that fit lies within
+///    `2 * T * D / R` of the hull of `Q`, and within `3 * T * D / R` of `P`.
+/// 4. A removed row lies farther than `4 * T * D / R` from `P`, so it is not a member.
+///    The margin from 3 to 4 holds the rounding of the gap.
+/// 5. A removed row differs from every kept row, because its gap is positive. The merge of repeated rows therefore
+///    keeps every kept row inside. Each one is a member, because each classification plane lies at or beyond
+///    the outermost fitted row.
+/// 6. Each direction gives `K` a width of at least `2 * R`, so the smallest singular value of the row differences
+///    is at least `R`. The rank test allows at most `N^1.5 * eps * E`, so both trial fits pass it.
+///
+/// Limits: a removed row within the band, a thin hull, or more than three coordinates gives false,
+/// and the next rule runs. Step 6 excludes the rank error. The native fit can still fail its construction
+/// tolerance or its consistency check for a sliver facet. With the guard, that failure is not recorded
+/// for a proposal that is not selected.
+fn removed_rows_leave_kept_hull(
+    kept: ArrayView2<'_, f64>,
+    removed: ArrayView2<'_, f64>,
+    scale: f64,
+    trial_rows: usize,
+    policy: &GeometryWorkPolicy,
+) -> bool {
+    let dimension = kept.ncols();
+    if kept.nrows() <= dimension {
+        return false;
+    }
+    // Each facet is given by its vertex rows in `kept`. Its normal follows from them.
+    let facets: Vec<Vec<usize>> = if dimension == 1 {
+        let column = kept.column(0);
+        let mut lowest = 0;
+        let mut highest = 0;
+        for (i, value) in column.iter().enumerate() {
+            if *value < column[lowest] {
+                lowest = i;
+            }
+            if *value > column[highest] {
+                highest = i;
+            }
+        }
+        vec![vec![lowest], vec![highest]]
+    } else {
+        // The incremental construction uses tolerances relative to the box of its points, as in a hull fit.
+        let mut lower = Array1::from_elem(dimension, f64::INFINITY);
+        let mut upper = Array1::from_elem(dimension, f64::NEG_INFINITY);
+        for row in kept.rows() {
+            for j in 0..dimension {
+                lower[j] = lower[j].min(row[j]);
+                upper[j] = upper[j].max(row[j]);
+            }
+        }
+        let spans = &upper - &lower;
+        if spans.iter().any(|span| !(span.is_finite() && *span > 0.0)) {
+            return false;
+        }
+        let scaled =
+            Array2::from_shape_fn(kept.dim(), |(i, j)| (kept[[i, j]] - lower[j]) / spans[j]);
+        let tolerance = 128.0 * f64::EPSILON * (dimension as f64).powf(1.5);
+        let Ok((facets, _)) = super::build_facets(scaled.view(), tolerance, policy) else {
+            // Rows without a hull and other fit failures belong to the next rule.
+            return false;
+        };
+        if super::validate_hull(scaled.view(), &facets, tolerance).is_err() {
+            return false;
+        }
+        facets.into_iter().map(|facet| facet.vertices).collect()
+    };
+    let mut normals = Array2::zeros((facets.len(), dimension));
+    for (f, vertices) in facets.iter().enumerate() {
+        let first = kept.row(vertices[0]);
+        match dimension {
+            1 => normals[[f, 0]] = if f == 0 { -1.0 } else { 1.0 },
+            2 => {
+                let edge = &kept.row(vertices[1]) - &first;
+                normals[[f, 0]] = edge[1];
+                normals[[f, 1]] = -edge[0];
+            }
+            _ => {
+                let a = &kept.row(vertices[1]) - &first;
+                let b = &kept.row(vertices[2]) - &first;
+                normals[[f, 0]] = a[1] * b[2] - a[2] * b[1];
+                normals[[f, 1]] = a[2] * b[0] - a[0] * b[2];
+                normals[[f, 2]] = a[0] * b[1] - a[1] * b[0];
+            }
+        }
+        let length = normals
+            .row(f)
+            .iter()
+            .fold(0.0_f64, |norm, value| norm.hypot(*value));
+        if !(length.is_finite() && length > 0.0) {
+            return false;
+        }
+        normals.row_mut(f).mapv_inplace(|value| value / length);
+    }
+    let center = kept.sum_axis(Axis(0)) / kept.nrows() as f64;
+    // The projection loops over the coordinates in a fixed order, so its rounding does not depend on the caller.
+    let projection = |normals: &Array2<f64>, point: ArrayView1<'_, f64>, f: usize| {
+        (0..dimension).fold(0.0, |total, j| {
+            total + (point[j] - center[j]) * normals[[f, j]]
+        })
+    };
+    // Turn each normal away from the mean of the kept rows.
+    for (f, vertices) in facets.iter().enumerate() {
+        if projection(&normals, kept.row(vertices[0]), f) < 0.0 {
+            normals.row_mut(f).mapv_inplace(|value| -value);
+        }
+    }
+    let support: Vec<f64> = (0..facets.len())
+        .map(|f| {
+            kept.rows()
+                .into_iter()
+                .fold(f64::NEG_INFINITY, |largest, row| {
+                    largest.max(projection(&normals, row, f))
+                })
+        })
+        .collect();
+    let inradius = support.iter().copied().fold(f64::INFINITY, f64::min);
+    let radius = kept.rows().into_iter().fold(0.0_f64, |largest, row| {
+        let distance = (0..dimension).fold(0.0_f64, |norm, j| norm.hypot(row[j] - center[j]));
+        largest.max(distance)
+    });
+    let plane_allowance = 1024.0 * f64::EPSILON * scale;
+    if inradius < plane_allowance
+        || inradius <= 2.0 * (trial_rows as f64).powf(1.5) * f64::EPSILON * scale
+    {
+        return false;
+    }
+    // The ratio comes first, so a tiny domain cannot underflow the band to zero.
+    let band = 4.0 * plane_allowance * (radius / inradius);
+    if !(band > 0.0 && band.is_finite()) {
+        return false;
+    }
+    removed.rows().into_iter().all(|row| {
+        let gap = (0..facets.len()).fold(f64::NEG_INFINITY, |largest, f| {
+            largest.max(projection(&normals, row, f) - support[f])
+        });
+        gap > band
+    })
 }

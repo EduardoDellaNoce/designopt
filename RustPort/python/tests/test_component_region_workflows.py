@@ -16,7 +16,7 @@ from designopt_rust import (
 )
 
 from designopt_rust import (
-    RegionMetadata, RegionRegistry, analytical_region, dynamic_region, find_common_design,
+    RegionMetadata, RegionRegistry, analytical_region, common_bounds, dynamic_region, find_common_design,
     apply_dynamic_trimmings, dynamic_region_with_evidence, dynamic_subset_evidence,
     dynamic_trimming_candidates, group_regions, initialize_dynamic_region, region_metadata,
     trim_components_with_strategies,
@@ -58,6 +58,21 @@ class ComponentRegionBehavior(unittest.TestCase):
         self.assertEqual(empty["is_inside"].shape, (0,))
         self.assertEqual(empty["is_inside"].dtype, np.dtype(bool))
         self.assertEqual(empty["score"].dtype, np.dtype(np.float64))
+
+    def test_common_bounds_intersect_regions_or_certify_no_shared_design(self) -> None:
+        """Common bounds are the intersection of the membership boxes, and None when it is empty.
+
+        Regression: the extension had no common_bounds, although native Rust and Python have it.
+        """
+        domain = DesignBox([-1.0], [2.0])
+        first = CandidateRegion.box_region(domain, DesignBox([-1.0], [1.0]))
+        second = CandidateRegion.box_region(domain, DesignBox([-0.9], [1.1]))
+        bounds = common_bounds([first, second])
+        assert bounds is not None
+        np.testing.assert_array_equal(bounds.lower, [-0.9])
+        np.testing.assert_array_equal(bounds.upper, [1.0])
+        apart = CandidateRegion.box_region(domain, DesignBox([1.5], [2.0]))
+        self.assertIsNone(common_bounds([first, apart]))
 
     def test_exhausted_proposal_cap_raises_without_a_partial_sample(self) -> None:
         """Protect the exhausted-cap signal: the sampler raises an error and returns no partial sample."""

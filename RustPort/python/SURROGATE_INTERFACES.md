@@ -19,7 +19,7 @@ The model argument accepts `Surrogate | CallbackSurrogate`.
 
 Initialization selects exactly one route. `sample` draws uniform initial designs or uses the supplied sampler.
 The configurable workflow draws initialization once. An empty distinct result is an input error.
-The older standalone initial-sampling helper retains its separate three-attempt policy.
+`train_active` also draws its uniform initialization once.
 An optional initial region must be a closed subset of the proposal box.
 `designs` evaluates supplied in-box designs. `observations` fits supplied finite historical designs and responses.
 `model` reuses the fitted model and its retained data with zero initialization fits or evaluations.
@@ -1058,7 +1058,7 @@ class SupportVectorRegressionOptions(TypedDict, total=False):
     coefficient: float
     standardize: bool
     maximum_iterations: int
-    objective_tolerance: float
+    tolerance: float
     allow_nonconvergence: bool
     retain_history: bool
 
@@ -1128,11 +1128,11 @@ class EnsembleFitDiagnostics(TypedDict):
 class SupportVectorOutputDiagnostics(TypedDict):
     converged: bool
     iterations: int
-    maximum_pair_improvement: float
+    maximum_violation: float
     dual_objective: float
     equality_residual: float
     support_vectors: int
-    improvement_history: list[float] | None
+    violation_history: list[float] | None
 
 class SupportVectorFitDiagnostics(TypedDict):
     kind: Literal['support-vector-regression']
@@ -1494,7 +1494,7 @@ def select_model(candidates: Sequence[tuple[str, Surrogate | CallbackSurrogate]]
 
 Initial designs without measures receive physical evaluations. They consume the evaluation budget.
 Initial designs with measures resume observations. They consume no new evaluation budget.
-Omitting both uses up to three native initial proposal batches and accepts the first nonempty novel batch.
+Omitting both draws one uniform batch of `initial_evaluations` designs and evaluates its distinct rows.
 The independent evaluation ledger retains all evaluated designs, including invalid numerical observations.
 Exact coordinate equality defines duplicates. Nearby designs remain distinct.
 Finite historical ledger rows and resumed observations can lie outside narrowed proposal bounds.
@@ -1506,6 +1506,12 @@ Work counts come from the native loops. Histories do not define those counts.
 Boundary classifier decisions rank proximity to a fitted decision boundary. They are not error probabilities.
 Physical response limits produce Boolean labels even for explicit infinite rejection responses.
 `strategy="custom"` invokes `acquisition(prediction, candidates)` with a native latent Prediction and owned candidate matrix.
+`exploration_factor` of the limit and top-down strategies defaults to 0, as in Python `train_active` and `gaussian_straddle_acquisition`.
+A zero factor ranks boundary proximity alone. A positive factor adds that multiple of the latent deviation.
+`strategy="bayesian-uncertainty"` evaluates the novel refined maximum of each output, in output order, within the evaluation budget.
+It does not rank deviations across outputs, because the outputs can have different units and scales.
+No row cap applies, so it rejects `batch_size`. Its `effective_options["batch_size"]` keeps the unused default of one.
+The Python package `train_bayesian_uncertainty` and `train_bayesian_workflow` use the same rule.
 No callback receives a borrowed native array. Returned arrays are copied before native use.
 
 ```python
@@ -2058,8 +2064,7 @@ The original-system rank and residual budgets remain required. Uncertain fits us
 This guarded route assumes ordinary-library relative errors within eight machine epsilons in its bounded domain.
 Built-in Gaussian fitting reuses symmetric stable kernel work and its existing coefficient solve.
 Guarded numerical routes retain the selected optimizer controls and success-only fit commitment.
-The shared support-vector kernel remains unchanged.
-Unit-signal built-in squared-exponential Gaussian queries can use covariance panels and blocked forward solves.
-Nonunit signal amplitudes retain the checked scalar prediction route. The amplitude-aware prediction extension is disabled.
-Scalar queries, custom callbacks, and sensitive uncertainty calculations retain the original predictor.
+The shared radial-basis kernel sums squared coordinate differences directly when every square is a normal float.
+Subnormal or huge differences keep the stable `hypot` distance.
+Gaussian prediction conditions each query row alone with one forward substitution, so a row gets the same bits alone or in a batch.
 These routes permit validated floating-point rounding differences. They preserve model options, objectives, and explicit error signals.

@@ -46,6 +46,15 @@ pub struct NeuralNetworkOptions {
     pub maximum_iterations: usize,
     pub gradient_tolerance: f64,
     pub loss_tolerance: f64,
+    /// Positive multiplier of the Glorot (Xavier) uniform bound `sqrt(6 / (fan_in + fan_out))`.
+    /// Every weight and bias of a layer starts uniform on `[-bound, bound]`. The default 1 is the
+    /// rule of scikit-learn `MLPRegressor`.
+    ///
+    /// Theory: for hyperbolic-tangent units, this bound keeps the variance of activations and
+    /// back-propagated derivatives about equal between layers. Units then start in their nonlinear
+    /// range. Random biases give each unit its own offset. A small start with zero biases makes every
+    /// unit an almost linear, odd function of the standardized inputs. The units are then almost
+    /// interchangeable, and L-BFGS needs many iterations to separate them.
     pub initial_weight_scale: f64,
     pub seed: u64,
     pub memory: usize,
@@ -61,6 +70,8 @@ impl Default for NeuralNetworkOptions {
     /// An untuned comparison on four smooth responses (1 to 8 variables, 20 to 200 rows) favored this
     /// base in 10 of 12 cases, often by a factor of 3 to 10 in holdout error against ReLU units on
     /// raw outputs. Tradeoff: 1000 iterations cost more than a smaller limit.
+    /// The start is the Glorot uniform rule with random biases (`initial_weight_scale = 1`), followed by a
+    /// least-squares solve of the output layer.
     fn default() -> Self {
         Self {
             hidden_layer_sizes: vec![10],
@@ -72,7 +83,7 @@ impl Default for NeuralNetworkOptions {
             maximum_iterations: 1000,
             gradient_tolerance: 1e-8,
             loss_tolerance: 1e-10,
-            initial_weight_scale: 0.1,
+            initial_weight_scale: 1.0,
             seed: 0,
             memory: 10,
             initialize_output_least_squares: true,
@@ -246,15 +257,15 @@ impl TrainableModel for NeuralNetworkSurrogate {
             .clone()
             .unwrap_or_else(|| Array1::ones(x.nrows()));
         let weights = &weights / weights.sum();
+        // Glorot (Xavier) uniform start: every weight and bias of a layer is uniform on [-b, b] with
+        // b = initial_weight_scale * sqrt(6 / (fan_in + fan_out)). Random biases give each unit its own offset.
         let mut rng = ChaCha8Rng::seed_from_u64(self.options.seed);
         let mut parameters = Array1::zeros(layout.parameter_count);
         for layer in layout.hidden.iter().chain(std::iter::once(&layout.output)) {
-            for k in 0..layer.input_count * layer.width {
-                let u = rng.random::<f64>().max(f64::MIN_POSITIVE);
-                let v = rng.random::<f64>();
-                parameters[layer.parameter_start + k] = self.options.initial_weight_scale
-                    * (-2.0 * u.ln()).sqrt()
-                    * (2.0 * std::f64::consts::PI * v).cos();
+            let bound = self.options.initial_weight_scale
+                * (6.0 / (layer.input_count + layer.width) as f64).sqrt();
+            for k in 0..(layer.input_count + 1) * layer.width {
+                parameters[layer.parameter_start + k] = bound * (2.0 * rng.random::<f64>() - 1.0);
             }
         }
         if self.options.initialize_output_least_squares {

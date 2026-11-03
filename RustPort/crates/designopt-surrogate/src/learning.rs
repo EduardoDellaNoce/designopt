@@ -29,6 +29,7 @@ pub enum LearningStopReason {
 pub struct LearningRunOptions {
     pub iterations: usize,
     pub initial_evaluations: usize,
+    /// Row cap of one round for pool strategies. A strategy that evaluates all proposals does not read it.
     pub batch_size: usize,
     pub max_evaluations: Option<usize>,
     pub allow_repeated_evaluations: bool,
@@ -106,6 +107,13 @@ pub trait CandidateStrategy {
     fn uses_append_updates(&self) -> bool {
         false
     }
+
+    /// Evaluate every novel proposal of a round within the evaluation budget, and ignore `batch_size`.
+    /// A strategy that proposes one design per output returns this value, because no row cap applies to it.
+    fn evaluates_all_proposals(&self) -> bool {
+        false
+    }
+
     /// Propose up to `requested_count` rows. Exclude ledger entries before ranking when repeats are disabled.
     fn select(
         &mut self,
@@ -391,6 +399,13 @@ impl CandidateStrategy for TopDownCandidateStrategy {
 }
 
 /// Optimize latent uncertainty separately for each response output using multiple uniform starts.
+///
+/// Each round proposes the novel refined maximum of each output, in output order.
+/// The runner evaluates every proposal within the evaluation budget, so `batch_size` has no effect.
+/// The proposals are not ranked across outputs. The outputs can have different units and scales,
+/// so a raw deviation of one output is not comparable to a raw deviation of another output.
+/// The the Python package functions `train_bayesian_uncertainty`
+/// and `train_bayesian_workflow` use the same rule.
 #[derive(Debug, Clone)]
 pub struct BayesianUncertaintyStrategy {
     pub starts_per_output: usize,
@@ -416,7 +431,11 @@ impl CandidateStrategy for BayesianUncertaintyStrategy {
     fn uses_append_updates(&self) -> bool {
         true
     }
-    /// Search each output's uncertainty and select novel maxima before final batch truncation.
+    fn evaluates_all_proposals(&self) -> bool {
+        true
+    }
+    /// Search each output's uncertainty and return the novel maximum of each output, in output order.
+    /// An output without a novel refinement, or whose maximum another output already proposed, adds no row.
     fn select(
         &mut self,
         request: &CandidateRequest<'_>,
@@ -508,14 +527,14 @@ impl CandidateStrategy for BayesianUncertaintyStrategy {
                 evidence = Some(search);
             }
         }
-        let mut selection = rank_candidates(
-            all_designs,
-            Array1::from_vec(all_scores),
-            request.requested_count,
-            false,
-        );
-        selection.optimizer_result = evidence;
-        Ok(selection)
+        Ok(CandidateSelection {
+            designs: all_designs,
+            acquisition: Some(Array1::from_vec(all_scores)),
+            candidates: None,
+            candidate_acquisition: None,
+            optimizer_result: evidence,
+            used_region_fallback: None,
+        })
     }
 }
 
@@ -760,9 +779,15 @@ where
                 stop_reason = LearningStopReason::EvaluationBudget;
                 break;
             }
-            let remaining = options.max_evaluations.map_or(options.batch_size, |limit| {
-                options.batch_size.min(limit - evaluated_rows)
-            });
+            // The budget always caps the round. `batch_size` caps it only for pool strategies.
+            let allowance = if strategy.evaluates_all_proposals() {
+                usize::MAX
+            } else {
+                options.batch_size
+            };
+            let remaining = options
+                .max_evaluations
+                .map_or(allowance, |limit| allowance.min(limit - evaluated_rows));
             let current = model.as_ref().ok_or_else(crate::protocol::unfitted)?;
             let request = CandidateRequest {
                 model: current,

@@ -183,6 +183,11 @@ fn gradient(
     let variance = signal * signal;
     let shape = settings.shape.unwrap_or(1.0);
     let mut result = Array1::<f64>::zeros(coordinates.len());
+    // The logarithmic distance terms serve only the rational-quadratic kernel and its shape derivative.
+    let rational = options.kernel == GaussianKernel::RationalQuadratic
+        || coordinates
+            .iter()
+            .any(|coordinate| matches!(coordinate, GaussianLogParameter::RationalQuadraticShape));
     for i in 0..n {
         for j in 0..n {
             let distance = (0..x.ncols()).fold(0.0_f64, |norm, k| {
@@ -197,17 +202,22 @@ fn gradient(
                 distance,
             );
             let prior = variance * correlation;
-            let log_u =
-                2.0 * if distance.is_finite() {
-                    distance.ln()
+            let (log_u, log_one_plus) = if rational {
+                let log_u =
+                    2.0 * if distance.is_finite() {
+                        distance.ln()
+                    } else {
+                        log_scaled_distance(x.row(i), x.row(j), settings.lengths.view())
+                    } - std::f64::consts::LN_2
+                        - shape.ln();
+                let log_one_plus = if log_u > 40.0 {
+                    log_u
                 } else {
-                    log_scaled_distance(x.row(i), x.row(j), settings.lengths.view())
-                } - std::f64::consts::LN_2
-                    - shape.ln();
-            let log_one_plus = if log_u > 40.0 {
-                log_u
+                    log_u.exp().ln_1p()
+                };
+                (log_u, log_one_plus)
             } else {
-                log_u.exp().ln_1p()
+                (f64::NAN, f64::NAN)
             };
             let length_factor = match options.kernel {
                 GaussianKernel::SquaredExponential => prior,
@@ -474,8 +484,6 @@ pub(super) fn fit_output(
             noise_standard_deviation_lower_bound: settings.lower,
             rational_quadratic_alpha: settings.shape,
             log_marginal_likelihood: -fit.value,
-            y_mean: Array1::zeros(1),
-            y_scale: Array1::ones(1),
             noise: settings.noise * settings.noise,
         },
         rank,

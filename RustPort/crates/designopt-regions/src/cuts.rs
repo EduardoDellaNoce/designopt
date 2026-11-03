@@ -117,7 +117,7 @@ impl PlanarCut {
     /// The caller must supply matching vector lengths and a finite nonnegative tolerance or None.
     /// Reuse the cut's scaled direction without changing coordinate order or projection arithmetic.
     /// Keep per-term underflow checks and the final finite-result check for every point.
-    fn deficit_prevalidated(
+    pub(crate) fn deficit_prevalidated(
         &self,
         point: ArrayView1<'_, f64>,
         direction: ArrayView1<'_, f64>,

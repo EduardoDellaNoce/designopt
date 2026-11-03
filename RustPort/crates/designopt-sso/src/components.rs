@@ -23,7 +23,7 @@ use designopt_regions::{
     CornerTrimmingOptions, DynamicWorkEvidence, GeometryMetric, GeometryStatus, GeometryWorkPolicy,
     MeasureEstimate, MeasureOptions, PlanarRegion, PlanarTrimmingOptions, Region, RegionCut,
     RegionError, RegionResult, RegionSamplingOptions, RegionSamplingResult,
-    RegionSamplingTermination, estimate_measure, sample_region,
+    RegionSamplingTermination, TrialMembershipRule, estimate_measure, sample_region,
 };
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use rand::{Rng, RngCore, SeedableRng};
@@ -332,6 +332,10 @@ pub struct ComponentTrimResult {
     pub geometry_status: Option<GeometryStatus>,
     /// Proposals dropped because their trial geometry was unavailable.
     pub unavailable_trials: usize,
+    /// Trials whose hull membership came from a `fast_trial_membership` shortcut without the full update.
+    /// The shortcuts skip fits, and failures of skipped fits are not recorded. A positive count with
+    /// `search_complete=true` therefore states that the completion relies on the shortcuts. Zero without the option.
+    pub shortcut_trials: usize,
     /// Selected-cut records from the winning pass, or None when disabled.
     pub diagnostics: Option<Vec<ComponentCutRecord>>,
 }
@@ -784,6 +788,9 @@ pub struct ComponentLeannessResult {
     pub cuts_applied: usize,
     /// Proposals dropped because their trial geometry was unavailable.
     pub unavailable_trials: usize,
+    /// Proposals whose hull membership came from a `fast_trial_membership` shortcut without the full update.
+    /// A positive count with `search_complete=true` states that the completion relies on the shortcuts.
+    pub shortcut_trials: usize,
     /// False when a proposal was dropped, or when the leaner regions could not be measured.
     pub search_complete: bool,
     /// Ordinary completion, work limit, or unavailable geometry.
@@ -918,6 +925,7 @@ pub fn make_components_lean_with_ordering(
         candidates_evaluated: 0,
         cuts_applied: 0,
         unavailable_trials: 0,
+        shortcut_trials: 0,
         search_complete: true,
         status: ComponentTrimStatus::Complete,
         geometry_status: None,
@@ -982,7 +990,14 @@ pub fn make_components_lean_with_ordering(
                     &options.geometry_work,
                 );
                 let observed = match helper {
-                    Ok(Some(value)) => Ok((value, None)),
+                    Ok(Some(trial)) => {
+                        // A hull shortcut skips fits of the full update. The single fit is one construction.
+                        let shortcut = trial.rule != TrialMembershipRule::BoxBounds;
+                        result.shortcut_trials += usize::from(shortcut);
+                        result.candidates_evaluated +=
+                            usize::from(trial.rule == TrialMembershipRule::HullSingleFit);
+                        Ok((trial.is_inside, None))
+                    }
                     Ok(None) => {
                         // The safety decision needs the membership of the final update, so this is not a trial=true update.
                         result.candidates_evaluated += 1;
@@ -1726,6 +1741,8 @@ pub struct ComponentIterationRecord {
     pub leanness_candidates: usize,
     /// Per-iteration leanness accepted cut count.
     pub leanness_cuts: usize,
+    /// Per-iteration leanness proposals whose hull membership came from a `fast_trial_membership` shortcut.
+    pub leanness_shortcut_trials: usize,
     /// Optional complete per-iteration leanness result, controlled by retain_trimming.
     pub leanness: Option<ComponentLeannessResult>,
     /// One-based phase iteration number.
@@ -1780,6 +1797,9 @@ pub struct ComponentIterationRecord {
     pub trimming_passes: usize,
     /// Actual trial and selected region constructions attempted by this iteration.
     pub trimming_candidates: usize,
+    /// Trials of this iteration whose hull membership came from a `fast_trial_membership` shortcut.
+    /// A positive count with `trimming_search_complete=Some(true)` states that the completion relies on the shortcuts.
+    pub trimming_shortcut_trials: usize,
     /// Local proposal/filler rows plus full-design minimum-padding supplements used during this iteration.
     pub sampler_proposals: usize,
     /// Measured stage durations.
@@ -2837,6 +2857,9 @@ fn run_components(
                     .as_ref()
                     .map_or(0, |value| value.candidates_evaluated),
                 leanness_cuts: lean_result.as_ref().map_or(0, |value| value.cuts_applied),
+                leanness_shortcut_trials: lean_result
+                    .as_ref()
+                    .map_or(0, |value| value.shortcut_trials),
                 leanness: if options.retain_trimming {
                     lean_result
                 } else {
@@ -2876,6 +2899,7 @@ fn run_components(
                 residual_exclusions: trim.as_ref().map(|value| value.residual_exclusions),
                 trimming_passes: trim.as_ref().map_or(0, |value| value.passes_completed),
                 trimming_candidates: trim.as_ref().map_or(0, |value| value.candidates_evaluated),
+                trimming_shortcut_trials: trim.as_ref().map_or(0, |value| value.shortcut_trials),
                 trimming: if options.retain_trimming { trim } else { None },
                 sampler_proposals: iteration_proposals,
                 timings,

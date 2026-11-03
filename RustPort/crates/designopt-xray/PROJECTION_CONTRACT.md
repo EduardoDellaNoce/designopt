@@ -12,6 +12,8 @@ Stored panels select rows inside the design space and inside the solution box on
 `source_indices` preserves original row provenance, including duplicate observations.
 `source_mode` is `stored`, `samples_per_pair` is zero, and `per_pair_counts` gives exact panel sizes.
 Stored projections run no sampler or evaluator. Their work counts remain zero.
+One stored request validates the stored arrays once and selects the rows of each pair once.
+The work plan and the panels share these row lists.
 Empty panels are valid and have zero-row matrices with their declared widths.
 Stored rows bypass the model-sampling work cap. Available memory still limits retained arrays.
 Session schema version 4 validates selected rows and converted deficits against the retained source.

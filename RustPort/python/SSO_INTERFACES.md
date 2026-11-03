@@ -65,6 +65,8 @@ It checks the effective growth options before converting the seed into regions. 
 The seed defines no earlier solution space, so the first accepted batch makes no geometry comparison and cannot converge.
 optimize_components accepts explicit region sequences. Those inputs have no numeric seed check.
 A hull needs full-dimensional inside evidence. Degenerate evidence raises RuntimeError with geometry_status.
+`HullRegionOptions(fast_trial_membership=True)` lets component trimming rank hull proposals from a guarded or a single-fit shortcut instead of the full update.
+It is off by default, because a skipped fit can fail without a record. See "Component trial-work counters" below.
 Planar cuts retain `(point - anchor) dot (inward_normal / normalization) >= 0`, with native roundoff allowance.
 Corner cuts remove a point only when every directed anchor inequality is strict.
 
@@ -284,6 +286,7 @@ class ComponentTrimResult(TypedDict):
     geometry_status: Literal["work-limit", "degenerate", "arithmetic-unavailable", "hull-consistency", "capability-unavailable", "membership-tolerance"] | None
     diagnostics: list[ComponentCutRecord] | None
     unavailable_trials: int
+    shortcut_trials: int
 
 class ComponentTrimData(TypedDict):
     samples: FloatArray
@@ -306,6 +309,7 @@ class ComponentLeannessResult(TypedDict):
     diagnostics: list[ComponentCutRecord] | None
     elapsed_seconds: float
     unavailable_trials: int
+    shortcut_trials: int
 
 class ComponentGeometryEvidence(TypedDict):
     change: float | None
@@ -364,6 +368,7 @@ class ComponentIterationRecord(TypedDict):
     leanness_search_complete: bool | None
     leanness_candidates: int
     leanness_cuts: int
+    leanness_shortcut_trials: int
     leanness: ComponentLeannessResult | None
     iteration: int
     phase: Literal["exploration", "consolidation"]
@@ -389,6 +394,7 @@ class ComponentIterationRecord(TypedDict):
     residual_exclusions: int | None
     trimming_passes: int
     trimming_candidates: int
+    trimming_shortcut_trials: int
     sampler_proposals: int
     timings: ComponentIterationTimings
 
@@ -851,6 +857,9 @@ def group_intervals(intervals: Sequence[Sequence[float]]) -> BoxGrouping:
     ...
 
 def group_boxes(boxes: Sequence[DesignBox], component_indices: Sequence[Sequence[int]] | None=None) -> list[BoxGrouping]:
+    ...
+
+def common_bounds(regions: Sequence[CandidateRegion]) -> DesignBox | None:
     ...
 
 def find_common_design(regions: Sequence[CandidateRegion], *, options: CommonDesignOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[CommonOptimizerOptionT] | None=None) -> CommonDesignResult:
@@ -1928,4 +1937,8 @@ The default `False` keeps this evidence unavailable as `None`.
 
 `ComponentTrimResult.candidates_evaluated` counts actual construction attempts. It does not count every cheap membership trial.
 `ComponentTrimResult.unavailable_trials` counts proposals dropped because their trial geometry was unavailable. The trim stays in use.
+`shortcut_trials` counts trials whose hull membership came from a `fast_trial_membership` shortcut without the full update.
+`ComponentLeannessResult` has the same count, and each iteration record holds `trimming_shortcut_trials` and `leanness_shortcut_trials`.
+The count is zero with the default `HullRegionOptions(fast_trial_membership=False)`.
+A shortcut skips fits, so the failure of a skipped fit is not recorded. A positive count with `search_complete=True` states that the completion relies on the shortcuts.
 These counters do not describe private work inside a custom whole-trimmer callback. That work remains unavailable unless reported separately.

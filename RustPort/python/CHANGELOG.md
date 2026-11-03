@@ -11,6 +11,20 @@
 
 ## Unreleased
 
+- `HullRegionOptions` accepts `fast_trial_membership` (default false). With it, component trimming takes hull trial
+  memberships from a guarded or a single-fit shortcut. Without it, every hull trial runs the exact full update.
+  Before, the single-fit shortcut was always on, and an unavailable preliminary fit could leave the search reported complete.
+- `ComponentTrimResult` and `ComponentLeannessResult` add `shortcut_trials`. `ComponentIterationRecord` adds
+  `trimming_shortcut_trials` and `leanness_shortcut_trials`.
+- `train_active` defaults `exploration_factor` to 0, as Python `train_active` and `gaussian_straddle_acquisition` do. It was 1.
+  Limit and top-down runs without this option now rank boundary proximity alone.
+- `train_active(strategy="bayesian-uncertainty")` evaluates the novel maximum of each output in each round, and rejects `batch_size`.
+  Before, it ranked the per-output maxima across outputs and evaluated only `batch_size` of them (default 1).
+- Add `common_bounds(regions)`: the box that contains every admissible shared design of native regions, or None when no shared design exists.
+  A nonempty box is an outer envelope for nonconvex regions, not a witness of a shared design.
+- `Surrogate("support-vector-regression")` takes `tolerance` (the maximal violating pair gap, default 1e-6) instead of `objective_tolerance`.
+  Its diagnostics report `maximum_violation` and `violation_history` instead of `maximum_pair_improvement` and `improvement_history`.
+  The native solver is now LIBSVM's second-order SMO. `initial_weight_scale` of the neural network now multiplies the Glorot uniform bound (default 1).
 - Follow the agreement with the Python package: `barrier` with `barrier_function`, `nonfinite_policy`, `jacobian_step`, `hessian_step`, `options.initial_designs`, `generations`, `crossover_fraction`, `Omega0` to `Omega3`, one batch-table schema, the metric fields, and the names of `RustPort/CHANGELOG.md`. Population `status` has the Python names, and `solver_status` keeps the detail. `violation_measure`, `violation_scale`, and `scaled_violation` are removed.
 - `optimize_constrained` applies the documented `1e-6` to every residual row when both tolerance families are omitted. Before, this call failed.
 - Follow the native audit remediation. Option values and native result names are hyphenated. `model_work`, the strategy limits, and `cross_validate_with_weights`, `select_model_with_weights`, and `select_model_with_policy` are gone. See the workspace changelog.

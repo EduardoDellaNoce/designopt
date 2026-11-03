@@ -268,6 +268,8 @@ Configuration stamps describe declared inputs. They cannot verify hidden model s
 Use an explicit evaluator version and declare all numerical inputs in the configuration.
 `ConfigurationStamp::configuration` retains full producing metadata.
 `numerical_configuration` and the optional collaborator declarations control numerical stamp comparisons.
+A domain serializes both configuration texts once, when it installs a configuration, and each stamp copies them.
+A stored configuration holds every observation, so this keeps a stamp cheap. The domain keeps both texts in memory.
 Do not compare full display JSON to decide numerical freshness.
 Native ChaCha8 seeds replay native draws for fixed versions and inputs.
 They do not reproduce NumPy random draws.

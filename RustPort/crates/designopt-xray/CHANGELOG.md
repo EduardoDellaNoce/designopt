@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Stored projection performance
+
+- A stored projection request validates the stored arrays once and selects the rows of each pair once. Before, it validated the arrays and selected the rows twice per pair: once for the work plan and once for the panel.
+- `XRayDomain` serializes its configuration once, when it installs it, and `stamp` copies the text. Before, each stamp serialized the complete configuration twice, with every stored observation, and a request takes two stamps. The domain now keeps both texts in memory.
+- Panel matrices copy their rows directly instead of through `ndarray::select`, which builds one view per row.
+- The results are the same. On the 50,000-row, 28-pair benchmark, the median of one recomputation went from 432 ms to 112 ms.
+
 ### Native window
 
 - The window has a new layout: tabs on the left, square projections with one legend tile on the right, and the status row below. A light color scheme replaces the dark one.

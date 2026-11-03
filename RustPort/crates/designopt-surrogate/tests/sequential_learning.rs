@@ -201,6 +201,8 @@ fn exhausted_initialization_keeps_model_unavailable() {
 }
 
 /// Native support-vector training separates binary labels and retains one-class support regions with oriented scores.
+/// The one-class query 0.05 lies inside the region between training points. The training points themselves lie on the
+/// boundary, where the margin is zero within the solver tolerance, so their sign does not show the orientation.
 #[test]
 fn support_vector_models_expose_binary_and_one_class_boundaries() {
     let mut binary = SvmClassifier::new(SvmClassifierOptions {
@@ -234,7 +236,7 @@ fn support_vector_models_expose_binary_and_one_class_boundaries() {
         Some(false)
     );
     assert!(one.classify(array![[100.0]].view()).unwrap().labels[0]);
-    assert!(one.classify(array![[0.0]].view()).unwrap().decision[0] < 0.0);
+    assert!(one.classify(array![[0.05]].view()).unwrap().decision[0] < 0.0);
 }
 
 /// Validation distinguishes observed-error envelopes from samples with no observed errors.
@@ -424,4 +426,69 @@ fn uncertainty_validation_policy_reproduces_positive_infinity_rejection() {
     let (deficits, _) =
         measure_to_deficit(observed.view(), &result.frozen_conversion_policy).unwrap();
     assert_eq!(deficits[[0, 0]], f64::INFINITY);
+}
+
+/// A two-output model whose deviation peaks at opposite ends, with output scales 1 and 100.
+#[derive(Default)]
+struct OppositeScaleModel {
+    data: Option<TrainingData>,
+}
+
+impl PredictionModel for OppositeScaleModel {
+    /// Output 0 deviation `1 - x` peaks at x = 0. Output 1 deviation `100 x` peaks at x = 1.
+    fn predict(&self, x: ArrayView2<'_, f64>) -> Result<Prediction> {
+        Prediction::new(
+            Array2::zeros((x.nrows(), 2)),
+            Some(Array2::from_shape_fn((x.nrows(), 2), |(row, column)| {
+                if column == 0 {
+                    1.0 - x[[row, 0]]
+                } else {
+                    100.0 * x[[row, 0]]
+                }
+            })),
+            Some(UncertaintyKind::Latent),
+        )
+    }
+}
+
+impl TrainableModel for OppositeScaleModel {
+    /// Retain paired rows so the strategy can read the response width.
+    fn fit(&mut self, x: ArrayView2<'_, f64>, y: ArrayView2<'_, f64>) -> Result<()> {
+        self.data = Some(TrainingData::from_arrays(x, y, None)?);
+        Ok(())
+    }
+}
+
+impl SurrogateModel for OppositeScaleModel {
+    /// Borrow the retained rows.
+    fn training_data(&self) -> Option<&TrainingData> {
+        self.data.as_ref()
+    }
+}
+
+/// One Bayesian round evaluates the maximum of each output, in output order, with the default batch size of one.
+/// This protects against ranking raw deviations across outputs with different scales and truncating to `batch_size`,
+/// which kept only the large-scale output's proposal.
+#[test]
+fn bayesian_uncertainty_evaluates_one_proposal_per_output_in_output_order() {
+    let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
+    let options = LearningRunOptions {
+        iterations: 1,
+        ..Default::default()
+    };
+    let result = train_from_observations(
+        OppositeScaleModel::default,
+        |x: ArrayView2<'_, f64>| -> Result<Array2<f64>> { Ok(Array2::zeros((x.nrows(), 2))) },
+        &bounds,
+        array![[0.5]].view(),
+        array![[0.0, 0.0]].view(),
+        &mut BayesianUncertaintyStrategy::default(),
+        &options,
+        &mut ChaCha8Rng::seed_from_u64(5),
+        None,
+    )
+    .unwrap();
+    assert_eq!(result.evaluated_rows, 2);
+    let designs = &result.history.unwrap()[0].selection.designs;
+    assert!(designs[[0, 0]] < 0.25 && designs[[1, 0]] > 0.75);
 }

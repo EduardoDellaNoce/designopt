@@ -191,3 +191,51 @@ fn acquisition_failure_preserves_first_host_message() -> BridgeResult<()> {
     assert_eq!(calls.get(), 1);
     Ok(())
 }
+
+/// Bayesian uncertainty learning evaluates one proposal per output, so a row cap has no effect there.
+/// This protects against a silently ignored `batch_size` option on the bridge `train_active` route.
+#[test]
+fn bayesian_uncertainty_learning_rejects_batch_size_before_evaluation() -> BridgeResult<()> {
+    let registry = Registry::standard();
+    let calls = Rc::new(Cell::new(0));
+    let evaluator = CallbackCell::new(FailingAcquisition {
+        calls: calls.clone(),
+    });
+    let model = registry
+        .new_object("Surrogate", &arguments(vec![], vec![]))?
+        .object;
+    let bounds = registry
+        .new_object(
+            "DesignBox",
+            &arguments(
+                vec![
+                    Value::real_array(vec![1], vec![0.0])?,
+                    Value::real_array(vec![1], vec![1.0])?,
+                ],
+                vec![],
+            ),
+        )?
+        .object;
+    let error = registry
+        .call(
+            "train_active",
+            &arguments(
+                vec![
+                    Value::Object(model),
+                    Value::Callback(evaluator),
+                    Value::Object(bounds),
+                ],
+                vec![
+                    ("strategy", Value::Text("bayesian-uncertainty".into())),
+                    (
+                        "options",
+                        Value::Record(vec![("batch_size".into(), Value::UInt(2))]),
+                    ),
+                ],
+            ),
+        )
+        .expect_err("batch_size does not apply to Bayesian uncertainty");
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+    assert_eq!(calls.get(), 0);
+    Ok(())
+}

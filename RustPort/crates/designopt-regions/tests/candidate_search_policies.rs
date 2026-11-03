@@ -6,10 +6,11 @@
 use designopt_core::DesignBox;
 use designopt_regions::{
     CandidateRegion, ConvexHullRegion, CornerCut, CornerRegionOptions, CornerRemovalRegion,
-    GeometryWorkPolicy, PlanarCut, PlanarRegion, PlanarRegionOptions, PlanarTrimmingOptions,
-    Region, ShapeDefinition, planar_trimming_candidates,
+    GeometryWorkPolicy, HullRegionOptions, PlanarCut, PlanarRegion, PlanarRegionOptions,
+    PlanarTrimmingOptions, Region, ShapeDefinition, TrialMembershipRule,
+    planar_trimming_candidates,
 };
-use ndarray::{Array2, array};
+use ndarray::{Array1, Array2, array};
 
 /// Protect the three shape policies and the cut-adding-only cadence from changing geometric labels.
 #[test]
@@ -133,8 +134,10 @@ fn neighbor_proofs_remove_only_fully_covered_corners() {
     );
 }
 
-/// A hull trial equals the full refit for unsorted and duplicate rows.
+/// With `fast_trial_membership`, the single-fit hull trial equals the full refit for unsorted and duplicate rows.
+/// Without the option, the hull gives no trial membership, so the full trial runs.
 /// Regression: the shortcut fired only for sorted unique inside rows, so a real workflow fitted twice.
+/// The removed rows lie inside the kept hull, so the guarded shortcut does not apply.
 #[test]
 fn hull_trial_membership_equals_the_full_refit_for_unsorted_and_duplicate_rows() {
     let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
@@ -164,14 +167,30 @@ fn hull_trial_membership_equals_the_full_refit_for_unsorted_and_duplicate_rows()
             array![true, true, true, true, true, false],
         ),
     ];
+    let exact = Region::ConvexHull(hull.clone());
+    let fast_options = HullRegionOptions {
+        fast_trial_membership: true,
+        ..hull.options().clone()
+    };
+    let hull = hull.with_options(fast_options).unwrap();
     let region = Region::ConvexHull(hull.clone());
     for (points, labels) in cases {
+        assert_eq!(
+            exact
+                .trimming_trial_membership(points.view(), labels.view(), &policy)
+                .unwrap(),
+            None
+        );
         let full = hull.refit(points.view(), labels.view(), &policy).unwrap();
         let trial = region
             .trimming_trial_membership(points.view(), labels.view(), &policy)
             .unwrap()
             .expect("every prior inside row occurs in the trial rows");
-        assert_eq!(trial, full.classify(points.view()).unwrap().is_inside);
+        assert_eq!(trial.rule, TrialMembershipRule::HullSingleFit);
+        assert_eq!(
+            trial.is_inside,
+            full.classify(points.view()).unwrap().is_inside
+        );
     }
     let missing = array![[0.0, 0.0], [0.5, 0.5], [1.0, 0.0], [0.0, 1.0]];
     let labels = array![true, false, true, true];
@@ -181,6 +200,31 @@ fn hull_trial_membership_equals_the_full_refit_for_unsorted_and_duplicate_rows()
             .unwrap(),
         None
     );
+}
+
+/// Without earlier evidence, a hull trial is one fit already, so the single-fit shortcut does not apply.
+/// Regression: an uninitialized hull on `[0, 1]^4` reported `HullSingleFit` for an ordinary one-fit trial,
+/// so component trimming counted it as a shortcut. Four coordinates exclude the guarded shortcut.
+#[test]
+fn hull_without_earlier_evidence_gives_no_single_fit_shortcut() {
+    let bounds = DesignBox::new(Array1::zeros(4), Array1::ones(4)).unwrap();
+    let mut rows = Array2::zeros((6, 4));
+    for j in 0..4 {
+        rows[[j + 1, j]] = 1.0;
+    }
+    rows.row_mut(5).fill(1.0);
+    let labels = array![true, true, true, true, true, false];
+    let hull = ConvexHullRegion::new(bounds)
+        .unwrap()
+        .with_options(HullRegionOptions {
+            fast_trial_membership: true,
+            ..HullRegionOptions::default()
+        })
+        .unwrap();
+    let trial = Region::ConvexHull(hull)
+        .trimming_trial_membership(rows.view(), labels.view(), &GeometryWorkPolicy::default())
+        .unwrap();
+    assert_eq!(trial, None);
 }
 
 /// Exact masks equal the applied membership of current members, without a trial region.

@@ -186,9 +186,7 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                         "maximum_iterations" => {
                             settings.maximum_iterations = checked_extract(value)?
                         }
-                        "objective_tolerance" => {
-                            settings.objective_tolerance = checked_extract(value)?
-                        }
+                        "tolerance" => settings.tolerance = checked_extract(value)?,
                         "allow_nonconvergence" => {
                             settings.allow_nonconvergence = checked_extract(value)?
                         }

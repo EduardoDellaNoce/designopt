@@ -19,9 +19,6 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use std::time::Instant;
 use std::{cell::RefCell, rc::Rc};
 
-#[path = "gaussian_prediction.rs"]
-mod gaussian_prediction;
-
 #[path = "gaussian_training.rs"]
 mod gaussian_training;
 
@@ -414,9 +411,7 @@ struct GaussianFit {
     noise_standard_deviation_lower_bound: f64,
     rational_quadratic_alpha: Option<f64>,
     log_marginal_likelihood: f64,
-    // Unit response transformation keeps the reviewed unit-signal helper's interface.
-    y_mean: Array1<f64>,
-    y_scale: Array1<f64>,
+    /// Observation noise variance, `noise_standard_deviation` squared.
     noise: f64,
 }
 
@@ -599,7 +594,24 @@ impl GaussianProcessSurrogate {
     }
 }
 
-/// Condition one output at finite query rows. Keep checked scalar conditioning for unsupported acceleration assumptions.
+/// Condition one output at finite query rows. Return original-unit means and deviations of the requested kind.
+///
+/// Behavior: each query row is conditioned alone, in row order, with one reused covariance buffer.
+/// For row `q`, the cross covariance `k` holds one value per training row. The mean is the trend plus
+/// `k'alpha`, with `alpha = K^-1 (y - trend)` from the fit. The latent variance is `prior - ||L^-1 k||^2`,
+/// where `L L'` is the fitted covariance `K`. Response variance adds the observation noise variance.
+/// Custom covariance callbacks receive one query row per call, in row order, as before.
+///
+/// Theory: `k' K^-1 k = k' L^-T L^-1 k = ||L^-1 k||^2`, so one forward substitution replaces the solve
+/// with `K`. Every row uses the same operations whatever the other rows are. A query therefore gets the
+/// same bits alone or in a batch, and identical queries tie exactly. A small negative variance is
+/// subtraction roundoff. The check allows `256*EPSILON*max(|prior|, |projection|)` and raises an error
+/// beyond it. The check does not certify an ill-conditioned covariance factor.
+///
+/// Accuracy: no admission bound guards this path. The removed blocked predictor bounded only the roundoff
+/// of its reordered sums against `k'alpha` with the stored `alpha`, and it fell back to this scalar formula.
+/// On ill-conditioned fits, the error of the fitted `alpha` dominates the mean error, and both paths share it.
+/// Against a 50-digit reference (30 rows, noise deviation 1e-4), both paths had a mean error of 5.3e-10.
 fn predict_output(
     fit: &GaussianFit,
     samples: ArrayView2<'_, f64>,
@@ -613,34 +625,35 @@ fn predict_output(
         ));
     }
     let mut means = array(&(dense(h.view()) * &fit.beta));
-    // Unit-signal posterior algebra is unchanged by profiling: beta enters only the shared trend array.
-    // The helper checks actual alpha norms and trend additions. Its unit covariance bounds need no response rescaling.
-    if fit.signal_standard_deviation == Some(1.0)
-        && let Some(prediction) = gaussian_prediction::try_predict(
-            fit,
-            queries.view(),
-            &means,
-            kind,
-            samples.as_slice().is_some(),
-        )
-    {
-        return Ok(prediction);
-    }
     let mut deviations = Array2::zeros((samples.nrows(), 1));
+    let (Some(training), Some(query_values), Some(scales)) = (
+        fit.scaled_samples.as_slice(),
+        queries.as_slice(),
+        fit.length_scales.as_slice(),
+    ) else {
+        return Err(DesignOptError::Numerical(
+            "Gaussian-process coordinates must be stored contiguously".into(),
+        ));
+    };
+    let dimensions = scales.len();
+    let lower = fit.factor.l_dirty().as_slice();
+    let alpha = fit.alpha.as_slice();
+    let mut covariance = vec![0.0; fit.scaled_samples.nrows()];
     for row in 0..samples.nrows() {
         let query = queries.slice_axis(ndarray::Axis(0), ndarray::Slice::from(row..row + 1));
-        let k = dense(
-            checked_covariance(
+        let prior = if fit.callbacks.covariance.is_some() {
+            let cross = checked_covariance(
                 fit.scaled_samples.view(),
                 query,
                 fit.length_scales.view(),
                 &fit.options,
                 &fit.callbacks,
                 false,
-            )?
-            .view(),
-        );
-        let prior = if fit.callbacks.covariance.is_some() {
+            )?;
+            covariance
+                .iter_mut()
+                .zip(cross.iter())
+                .for_each(|(target, &value)| *target = value);
             checked_covariance(
                 query,
                 query,
@@ -650,6 +663,19 @@ fn predict_output(
                 true,
             )?[[0, 0]]
         } else {
+            let amplitude = fit.options.signal_standard_deviation.unwrap_or(1.0).powi(2);
+            let query_row = &query_values[row * dimensions..(row + 1) * dimensions];
+            for (target, training_row) in
+                covariance.iter_mut().zip(training.chunks_exact(dimensions))
+            {
+                *target = prediction_kernel(
+                    fit.options.kernel,
+                    fit.options.rational_quadratic_alpha,
+                    training_row,
+                    query_row,
+                    scales,
+                ) * amplitude;
+            }
             fit.signal_standard_deviation
                 .ok_or_else(|| {
                     DesignOptError::Numerical(
@@ -658,8 +684,12 @@ fn predict_output(
                 })?
                 .powi(2)
         };
-        let correction = k.transpose() * &fit.alpha;
-        let projection = k.dot(&fit.factor.solve(&k));
+        let correction: f64 = covariance
+            .iter()
+            .zip(alpha)
+            .map(|(&value, &weight)| value * weight)
+            .sum();
+        let projection = forward_substitution_norm(lower, &mut covariance);
         let variance = prior - projection;
         // Both covariance terms use squared response units. A unit floor would change errors when response units change.
         // This preserves the established relative roundoff allowance without asserting a bound for an ill-conditioned solve.
@@ -675,10 +705,76 @@ fn predict_output(
             } else {
                 0.0
             };
-        means[[row, 0]] += correction[(0, 0)];
+        means[[row, 0]] += correction;
         deviations[[row, 0]] = variance.sqrt();
     }
     Prediction::new(means, Some(deviations), Some(kind))
+}
+
+/// Evaluate the built-in covariance between a training row and a query row in fitted coordinates, at unit signal.
+/// Inputs are aligned finite coordinates and positive length scales. Output is the kernel value in `[0, 1]`.
+/// The scaled distance is a direct sum of squares when every square is a normal float and the sum is finite.
+/// Otherwise the stable `hypot` distance of `kernel_value` keeps subnormal and huge differences accurate.
+/// The direct sum costs one multiplication per coordinate instead of one `hypot` call.
+fn prediction_kernel(
+    kernel: GaussianKernel,
+    alpha: f64,
+    training: &[f64],
+    query: &[f64],
+    scales: &[f64],
+) -> f64 {
+    let (left, right, scale_view) = (
+        ArrayView1::from(training),
+        ArrayView1::from(query),
+        ArrayView1::from(scales),
+    );
+    let mut squared = 0.0;
+    for ((&left_value, &right_value), &scale) in training.iter().zip(query).zip(scales) {
+        let difference = scaled_difference(left_value, right_value, scale);
+        let term = difference * difference;
+        if !term.is_finite() || (difference != 0.0 && term < f64::MIN_POSITIVE) {
+            return kernel_value(kernel, left, right, scale_view, alpha);
+        }
+        squared += term;
+    }
+    if !squared.is_finite() {
+        return kernel_value(kernel, left, right, scale_view, alpha);
+    }
+    kernel_from_distance(kernel, left, right, scale_view, alpha, squared.sqrt())
+}
+
+/// Replace `values` by `L^-1 values` and return its squared Euclidean norm.
+/// `lower` is the column-major storage of a square lower Cholesky factor with positive diagonal; its upper
+/// triangle is not read. Column-oriented forward substitution finishes pivot `i`, then subtracts its
+/// multiple of factor column `i` from the later entries. The later entries are contiguous in both arrays.
+///
+/// The norm is close to the prior variance when the posterior variance is small, so `prior - norm` cancels
+/// most digits. A plain running sum of `n` squares can lose about `sqrt(n)` units of roundoff before that
+/// subtraction. Each addition therefore keeps its exact rounding error, and the errors are added back at
+/// the end. This is Neumaier's compensated (Kahan-Babuska) summation. It costs a few operations per pivot,
+/// against `n` operations for the substitution of that pivot.
+fn forward_substitution_norm(lower: &[f64], values: &mut [f64]) -> f64 {
+    let count = values.len();
+    let mut squared_norm = 0.0;
+    let mut compensation = 0.0;
+    for pivot in 0..count {
+        let column = &lower[pivot * count..(pivot + 1) * count];
+        let solved = values[pivot] / column[pivot];
+        values[pivot] = solved;
+        let term = solved * solved;
+        let total = squared_norm + term;
+        // The smaller addend loses the low bits. This difference recovers them exactly.
+        compensation += if squared_norm >= term {
+            (squared_norm - total) + term
+        } else {
+            (term - total) + squared_norm
+        };
+        squared_norm = total;
+        for (value, &factor) in values[pivot + 1..].iter_mut().zip(&column[pivot + 1..]) {
+            *value -= factor * solved;
+        }
+    }
+    squared_norm + compensation
 }
 
 /// Return finite original-unit conditional means for family scoring. Do not calculate unused posterior variances.

@@ -16,6 +16,7 @@ mod bayesian_workflow;
 mod classification;
 mod classifier_learning;
 mod classifier_workflow;
+mod dual_certificate;
 mod gaussian_optimizer;
 mod gaussian_process;
 mod kernel_ridge;

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Hull trial shortcuts become one option
+
+- Component trimming and leanness use hull trial shortcuts only with `HullRegionOptions::fast_trial_membership`, which is
+  false by default. Without it, an unavailable preliminary fit drops its proposal and makes the search incomplete.
+- Add `shortcut_trials` to `ComponentTrimResult` and `ComponentLeannessResult`, and `trimming_shortcut_trials` and
+  `leanness_shortcut_trials` to `ComponentIterationRecord`. They count trials whose hull membership came from a shortcut.
+  A complete search with a positive count relies on the shortcuts.
+- `trial_regions` and leanness `candidates_evaluated` count a single-fit shortcut as one construction and a guarded
+  shortcut as none. With the exact default, a failed hull trial now counts as an attempted construction, so
+  `trimming_candidates` can be a few higher than before on the same run (807 to 812 on one benchmark iteration).
+  The seeded `component_hull_4d` regions, measures, and statuses are unchanged.
+
+### Component trimming performance
+
+- Box and hull trimming skips a proposal whose retained rows equal those of an earlier proposal for the same target and component.
+  Such a trial refits the same rows, so it has the same membership and built-in rank, and an exact tie keeps the earlier proposal.
+  The selected cuts, regions, and evaluated rows do not change. `candidates_evaluated`, `trimming_candidates`, and `trial_regions` count fewer trials, because fewer trials run.
+  A custom cut ranker still ranks every proposal. On the `component_hull_4d` benchmark, about 60 percent of the hull trials were such repeats.
+- Sample counts of a proposal use one pass over the rows, and a proposal counts its rows once instead of twice.
+- With the planar proposal change of `designopt-regions`, the benchmark medians went from 2.21 s to 0.84 s (`component_hull_4d`), 2.26 s to 0.56 s (`component_planar_8d`), and 3.74 s to 0.70 s (`component_box_4d_large`). The seeded regions and evaluated rows are the same.
+
 ### Agreement across Python and Rust
 
 - An exhausted region sampler stops the run with `work-limit`, charges the attempted work, keeps the last accepted regions, and runs final leanness. Before, the run ended with an error. `sample_individual_feasible` reports the limit in `termination`.

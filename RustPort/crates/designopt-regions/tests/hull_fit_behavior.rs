@@ -42,6 +42,46 @@ fn normalize_variables_selects_the_coordinates_of_the_rank_test() {
     assert!((normalized.exact_measure(&policy).unwrap().unwrap() - 0.5).abs() < 1e-12);
 }
 
+/// A hull whose physical volume underflows keeps its fit and membership. Only its measure is unavailable.
+/// Regression: on the domain `[0, 1e-155]^2`, a triangle with legs `1e-163` has the volume `5e-327`, which
+/// underflows to zero. The fit returned `ArithmeticUnavailable`, so a component trial lost its membership,
+/// although the facets live in evidence-box coordinates and do not use that volume.
+#[test]
+fn hull_with_an_underflowing_volume_keeps_membership_and_reports_an_unavailable_measure() {
+    let width = 1e-155;
+    let domain = DesignBox::new(array![0.0, 0.0], array![width, width]).unwrap();
+    let delta = 1e-8;
+    let points = array![
+        [0.2, 0.2],
+        [0.2 + delta, 0.2],
+        [0.2, 0.2 + delta],
+        [1.0, 1.0]
+    ] * width;
+    let policy = GeometryWorkPolicy::default();
+    let hull = ConvexHullRegion::fit_with_options(
+        domain,
+        points.view(),
+        array![true, true, true, false].view(),
+        &policy,
+        HullRegionOptions {
+            normalize_variables: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        hull.classify(points.view()).unwrap().is_inside,
+        array![true, true, true, false]
+    );
+    assert!(matches!(
+        hull.exact_measure(&policy),
+        Err(RegionError::GeometryUnavailable {
+            status: GeometryStatus::ArithmeticUnavailable,
+            ..
+        })
+    ));
+}
+
 /// Evidence in a small part of a large domain is full-dimensional.
 /// Regression: an absolute unit-domain tolerance rejected it, although the three points span a triangle of area 0.5e-16.
 #[test]

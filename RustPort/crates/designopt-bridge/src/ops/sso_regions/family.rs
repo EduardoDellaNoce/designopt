@@ -881,6 +881,15 @@ fn common_workflow(
         }
     }
 }
+/// Intersect the declared bounds and membership boxes of native regions. None certifies no shared design.
+fn common_box(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    let owned = prepared_regions(args.required("regions")?, context)?;
+    let refs = owned
+        .iter()
+        .map(|region| region as &dyn CandidateRegion)
+        .collect::<Vec<_>>();
+    Ok(common_bounds(&refs)?.map_or(Value::None, |bounds| box_value(&bounds)))
+}
 /// Find a shared design with authoritative membership, one tolerance, and native final verification.
 fn find_common(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     common_workflow(args, context, CommonWorkflow::Find)
@@ -1207,6 +1216,13 @@ pub(super) fn register(registry: &mut Registry) {
                 doc: "Greedily group native boxes per ordered component. Only one-dimensional groups have a minimum-count certificate.",
                 params: &[p("boxes", List), o("component_indices", Any, "None")],
                 run: box_groups,
+            },
+            Operation {
+                name: "common_bounds",
+                family: "sso_regions",
+                doc: "Return the box that contains every admissible shared design, or None when no shared design exists.",
+                params: &[p("regions", List)],
+                run: common_box,
             },
             Operation {
                 name: "find_common_design",

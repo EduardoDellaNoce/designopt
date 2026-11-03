@@ -77,7 +77,8 @@ pub struct LearningWorkflowOptions {
     /// Keep or stream requested rounds that return no novel design. Required final checkpoints remain available independently.
     /// Skipped schedules never produce records.
     pub retain_empty_rounds: bool,
-    /// Stop at an empty requested round. Top-down keeps sampling later rounds.
+    /// Stop after a scheduled round that yields no novel design. Unscheduled rounds never trigger it.
+    /// The top-down preset keeps sampling later rounds, which can still find novel designs.
     pub stop_without_progress: bool,
     /// Return the model's accepted rows instead of all raw refit inputs.
     pub retain_accepted_training_rows: bool,

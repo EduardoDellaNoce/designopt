@@ -328,6 +328,11 @@ pub fn sample_limit_line_search(
 }
 
 /// Search both regional rays, interpolate one point per chord, and choose the novel in-region point with largest nearest-training distance.
+/// A chord point with the fraction `t` in `[0, 1)` is the weighted sum `(1 - t) * first + t * second` of the chord endpoints.
+/// Each term is at most the larger endpoint magnitude, so the sum cannot overflow before its final rounding.
+/// The equal form `first + t * (second - first)` overflows in the difference on the box `[-1e308, 1e308]`.
+/// A chord point that is still not finite returns a numerical error instead of being clipped to a box face.
+/// Rounding can leave the box by one unit in the last place, so each finite chord point is clipped to the box.
 /// If no novel point belongs to the region, choose its largest signed regional margin and label the fallback.
 /// Two limits include their boundaries. Only an upper limit selects values above it; only a lower limit selects values below it.
 /// Selected membership describes the prediction, not the unevaluated physical truth.
@@ -466,9 +471,20 @@ fn sample_rays(
     )?;
     let fractions = exploration.then(|| Array1::from_shape_fn(ray_count, |_| rng.random::<f64>()));
     let proposals = if let Some(fractions) = &fractions {
+        // The weighted sum cannot overflow before its final rounding; second - first can.
+        let chord = Array2::from_shape_fn(starts.dim(), |(i, j)| {
+            (1.0 - fractions[i]) * first[[i, j]] + fractions[i] * second[[i, j]]
+        });
+        // The clip below would turn an infinite chord point into a box face, so it raises first.
+        if !chord.iter().all(|value| value.is_finite()) {
+            return Err(DesignOptError::Numerical(
+                "a chord point is not finite, outside the f64 range; rescale the coordinates"
+                    .into(),
+            ));
+        }
+        // Rounding can put a chord point one unit in the last place past a box face.
         Array2::from_shape_fn(starts.dim(), |(i, j)| {
-            ((1.0 - fractions[i]) * first[[i, j]] + fractions[i] * second[[i, j]])
-                .clamp(request.bounds.lower()[j], request.bounds.upper()[j])
+            chord[[i, j]].clamp(request.bounds.lower()[j], request.bounds.upper()[j])
         })
     } else {
         ndarray::concatenate(Axis(0), &[first.view(), second.view()])

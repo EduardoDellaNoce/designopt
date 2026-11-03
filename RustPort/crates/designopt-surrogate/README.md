@@ -60,11 +60,20 @@ Changing public options affects the next fit. It does not change an existing fit
   Its observation weights retain their absolute scale relative to regularization.
 - `RegressionTreeSurrogate` and `EnsembleTreeSurrogate` fit weighted squared-error trees.
   The explicit ensemble constructor defaults to 100 bootstrap trees.
-- `SupportVectorSurrogate` solves epsilon-insensitive regression by bounded dual pair updates.
-  Its stopping tolerance bounds remaining pairwise improvement and differs from LIBSVM's optimality tolerance.
+- `SupportVectorSurrogate` solves epsilon-insensitive regression with LIBSVM's algorithm: sequential minimal
+  optimization with second-order working-set selection (Fan, Chen, and Lin 2005) and an incremental gradient.
+  It stops when the maximal violating pair gap is at most `tolerance`, which is LIBSVM's optimality tolerance.
+  The default 1e-6 is tighter than the LIBSVM and scikit-learn default of 1e-3. LIBSVM's shrinking heuristic is omitted.
+  Before it stops, it recomputes the gradient from the stored coefficients with compensated sums and certifies the gap.
+  The certificate widens the gap by the rounding of that gradient and by `2 * K_max * equality_residual`, with `K_max`
+  the largest kernel entry, and it requires variables that can absorb the residual without widening the gap.
+  The residual is an exact sum, rounded once. When only a bounded variable can absorb it, the solver moves that
+  variable off its bound (a feasibility repair), because it then fixes the intercept of the exact optimum.
+  Coefficients so large that their rounding exceeds the tolerance, for example with C = 1e16, report nonconvergence.
 - `NeuralNetworkSurrogate` uses native limited-memory BFGS with analytic chain-rule gradients.
   The default base has 10 hidden hyperbolic-tangent units, zero L2, 1000 iterations, and standardized inputs and outputs, so L2 acts in standardized output units.
   An untuned comparison on four smooth responses favored this base in 10 of 12 cases, often by a factor of 3 to 10 in holdout error against ReLU units on raw outputs. Automatic factory search still draws its own activation and sizes.
+  Weights and biases start from the Glorot uniform rule, as in scikit-learn, and the output layer then starts at its least-squares solution.
   `NeuralNetworkOptions::cascade_forward` keeps its own limit of 500 iterations.
   Feed-forward and cascade-forward connections remain distinct choices.
   `cascade_forward` defaults omitted L2 regularization to zero. Explicit values remain authoritative.
@@ -136,7 +145,7 @@ Replacement fitting commits only after every output succeeds.
 
 Response uncertainty includes independent observation noise. Latent uncertainty excludes that noise.
 Both exclude uncertainty in fitted trend coefficients and hyperparameters.
-The scalar predictor checks `variance = prior - projection` in squared response units.
+The predictor checks `variance = prior - projection` in squared response units.
 Its negative-roundoff allowance is `256*EPSILON*max(abs(prior),abs(projection))`, without an absolute unit floor.
 It clamps only accepted roundoff-sized negative values to zero. Larger negative or nonfinite variances raise errors.
 This subtraction allowance does not certify an ill-conditioned covariance solve.
@@ -216,6 +225,8 @@ If the maximum cutoff finds no endpoint, it keeps the closest finite endpoint an
 This fallback can exceed the maximum cutoff. Boundary sampling reports no requested-region membership or acquisition score.
 
 Exploration interpolates one random point across each two-endpoint chord.
+The point is the weighted sum `(1 - t) * first + t * second`, which cannot overflow before its final rounding.
+A chord point that is still not finite returns a numerical error; a finite point is clipped to the box against rounding.
 Two supplied limits define an inclusive interval. Only an upper limit selects its strict upper exterior.
 Only a lower limit selects its strict lower exterior. Boundary points do not belong to a one-sided region.
 After novelty filtering, exploration maximizes nearest-training distance among predicted regional candidates.
@@ -365,6 +376,8 @@ Actual physical calls/rows, trainer calls, proposal rounds, and prediction work 
 
 Candidate strategies expose random acquisitions, boundary margins, regional uncertainty, and top-down combinations.
 Boundary and exploration quotas rank independently; their scores can have different units.
+`BayesianUncertaintyStrategy` evaluates the novel maximum of each output in output order, within the evaluation budget.
+It ignores `batch_size` and does not rank deviations across outputs, because the outputs can have different scales.
 `gaussian_straddle_acquisition` is a response-unit margin, not a probability.
 The removed Gaussian misclassification-probability interface has no alias.
 General binding calls default its exploration factor to zero; optimal limit sampling defaults to 0.5.
@@ -391,6 +404,9 @@ Basic fresh workflows default `retain_accepted_training_rows=false`.
 Bayesian and top-down append workflows retain accepted rows.
 Basic, Bayesian, and classifier routes stop at an empty requested round.
 Top-down defaults `stop_without_progress=false`, allowing later scheduled proposals.
+Setting it true stops after a scheduled round that yields no novel design; an unscheduled round never triggers the stop.
+It saves later acquisition work but can miss designs that a later round would find.
+Python `stop_without_progress` of the top-down trainers has the same meaning.
 
 Snapshots default to `FullModels`, cadence one, and final retention.
 Each snapshot occurs before physical evaluation and model update.
@@ -422,6 +438,18 @@ Signed-infinite responses remain raw observations and become exact Boolean label
 
 `LogisticClassifier` uses weighted damped Newton fitting.
 `SvmClassifier` uses native two-class dual fitting and one-class occupied-region bootstrap.
+Both dual solvers certify convergence as support-vector regression does: recomputed scores, a rounding allowance,
+an exact equality residual, and a feasibility repair when only a bounded coefficient can absorb that residual.
+The one-class equality requires the exact sum of the prior weights, which the starting coefficients meet.
+When every coefficient ends at a bound, the bounded coefficients allow an interval of offsets, and two cases set
+the offset. The offset is optimal within the convergence tolerance, not exactly.
+With a nonzero equality residual, the certificate names the bounded variable that absorbs it at the nearby feasible
+point. That variable is free there, so its score is the offset of the nearby feasible point, often one end of the
+interval.
+Without a named variable, the solver takes the middle of the interval, as LIBSVM does. When the interval is unbounded
+on one side, for example with identical labels and `nu=1`, it takes the finite end. A loose tolerance can also leave
+no valid interval, for example a gap of 2 accepted with tolerance 3; the result is then only as good as that tolerance.
+An unconverged solve without a named variable also takes the middle, without a certificate.
 Two-class defaults include balanced class priors and 50 hyperparameter trials with search seed zero.
 Fixed `C` or gamma requires `hyperparameter_trials=None`; defaults are `C=1` and `gamma=1/dimensions`.
 Minority classes with fewer than two rows bypass search. Each represented class needs positive total weight.
@@ -484,21 +512,17 @@ The objective reads the fitted factor diagonal directly and reuses its existing 
 Custom covariance callbacks retain their full matrix calls and evaluation order.
 The symmetric route retains the current likelihood formula and its fitted-factor checks.
 
-Unit-signal built-in squared-exponential Gaussian prediction can process query panels with native matrix products.
-Nonunit signal amplitudes retain the checked scalar predictor. The amplitude-aware prediction extension is disabled.
-It computes posterior variance from `||L^-1 k||^2`, where `L L^T` is the fitted covariance matrix.
-This identity needs one triangular solve instead of two. Block updates reduce repeated scalar work.
-Covariance rounding must also satisfy variance checks, including for zero training responses.
-Mean checks include covariance, matrix-product, trend-addition, and output-rounding errors.
-Distinct-query uncertainty intervals must establish their ordering. Ambiguous cases use the original predictor.
-Identical queries retain ties only when their computed means and uncertainties also agree exactly.
-Small batches, custom covariance or trend callbacks, and numerically sensitive cases retain the original predictor.
-This keeps scalar acquisition searches and callback sequences on their existing numerical path.
-Covariance uses direct coordinate differences in one uniform mode for the whole call.
-Ordinary contiguous inputs reuse reciprocal length scales after one safe-range check.
-Strided and extreme inputs use guarded coordinate calculations. The shared numerical budgets remain unchanged.
-Covariance and solve storage is bounded by query panels. Scale, factor, and ordering checks use linear working storage.
-No prediction phase timer runs inside coordinate loops. High-level workflow timings remain available.
+Gaussian prediction conditions each query row alone, in row order, with one reused covariance buffer.
+It computes the posterior projection as `||L^-1 k||^2`, where `L L^T` is the fitted covariance matrix.
+This identity needs one forward substitution instead of a forward and a backward solve.
+Every row uses the same operations whatever the other rows are. A query gets the same bits alone or in a batch,
+and identical queries tie exactly. Acquisition searches that evaluate one row therefore agree with batch scores.
+Built-in kernels sum squared scaled coordinate differences directly when every square is a normal float.
+Subnormal or huge differences use the stable `hypot` distance. Custom covariance callbacks receive one query row per call.
+Tradeoff: a blocked solve with matrix products is faster for large batches, but its result depends on the batch.
+The squared norm uses compensated summation, because `prior - ||L^-1 k||^2` cancels most digits when the variance is small.
+No admission bound guards this path. The error of the fitted `alpha` dominates the mean error on ill-conditioned fits.
+Against a 50-digit reference, its means and variances were at least as accurate as the earlier scalar predictor.
 
 These routes change floating-point formulas within validated numerical tolerances.
 Their admission checks preserve the stated mathematical objectives and explicit numerical-error signals.

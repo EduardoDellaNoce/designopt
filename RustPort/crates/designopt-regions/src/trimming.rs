@@ -11,7 +11,7 @@ use crate::{
     CandidateRegion, CornerCut, GeometryStatus, GeometryWorkPolicy, PlanarCut, Region, RegionError,
     RegionResult,
 };
-use ndarray::{Array1, ArrayView1, ArrayView2, Axis};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use serde::Serialize;
 use std::collections::BTreeSet;
 
@@ -181,14 +181,20 @@ pub fn planar_trimming_candidates_with_tolerance(
             "membership tolerance must be finite and nonnegative".into(),
         ));
     }
+    // `prepare_planar_cuts` checks finite rows of the cut width, so each row passes the checks of `PlanarCut::deficit`.
+    // The mask therefore uses the same prevalidated projection with the cut direction formed once per cut.
     prepare_planar_cuts(samples, target, keep, options)?
         .into_iter()
         .map(|cut| {
+            let direction = cut.direction();
             let removal = Array1::from_iter(
                 samples
                     .rows()
                     .into_iter()
-                    .map(|row| cut.deficit(row, tolerance).map(|value| value > 0.0))
+                    .map(|row| {
+                        cut.deficit_prevalidated(row, direction.view(), tolerance)
+                            .map(|value| value > 0.0)
+                    })
                     .collect::<RegionResult<Vec<_>>>()?,
             );
             Ok(TrimmingProposal {
@@ -255,6 +261,10 @@ fn prepare_planar_cuts(
         .ok_or_else(|| RegionError::InvalidInput("preferred keep rows are empty".into()))?;
     let scale = sample_spans(retained.view(), options.normalize_variables)?;
     let remove = samples.row(target);
+    // The scaled displacement from each row to the target does not depend on the direction, so it is computed once.
+    let displacements = Array2::from_shape_fn(samples.dim(), |(i, j)| {
+        (remove[j] - samples[[i, j]]) / scale[j]
+    });
     let mut normals: Vec<Array1<f64>> = Vec::new();
     for reference in references
         .iter()
@@ -286,8 +296,7 @@ fn prepare_planar_cuts(
     for normal in normals {
         let mut projections = Vec::with_capacity(samples.nrows());
         let mut allowances = Vec::with_capacity(samples.nrows());
-        for row in samples.rows() {
-            let displacement = (&remove - &row) / &scale;
+        for displacement in displacements.rows() {
             allowances.push(options.tolerance.unwrap_or_else(|| {
                 10.0 * f64::EPSILON
                     * displacement
@@ -452,11 +461,35 @@ fn prepare_corner_cuts(
     Ok(proposals)
 }
 
+/// Rule that gave a trial membership without a trial region.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrialMembershipRule {
+    /// The box rule. It gives the membership of the full trial without a fit. It is not a shortcut.
+    BoxBounds,
+    /// The guarded hull shortcut of `fast_trial_membership`. A separation proof gives the labels without a trial fit.
+    /// Failures of the skipped trial fits are not recorded.
+    HullGuard,
+    /// The single-fit hull shortcut of `fast_trial_membership`. One fit of the sorted unique inside rows
+    /// replaces the two fits of the full update. A failure of the skipped preliminary fit is not recorded.
+    HullSingleFit,
+}
+
+/// Membership of one trial that a region gives without its trial region.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrialMembership {
+    /// Membership of each trial row in the trial region.
+    pub is_inside: Array1<bool>,
+    /// Rule that gave the membership.
+    pub rule: TrialMembershipRule,
+}
+
 impl Region {
-    /// Return exact box or hull trial membership, or `None` when the shortcut does not apply.
+    /// Return box or hull trial membership without the trial region, or `None` when no rule applies.
     ///
-    /// `samples` holds finite rows, and `retained` holds one label per row. A result has one label per row.
-    /// `None` requires the ordinary full trial. It does not mean empty geometry.
+    /// `samples` holds finite rows, and `retained` holds one label per row. A result has one label per row,
+    /// and it names its rule. `None` requires the ordinary full trial. It does not mean empty geometry.
+    /// A box gives the exact membership of its full trial. A hull gives a membership only with
+    /// `fast_trial_membership`, and then from a shortcut that does not record failures of skipped fits.
     /// Other variants return `None` without validation or provider queries.
     /// A selected proposal still needs its ordinary full update, which retains evidence.
     pub fn trimming_trial_membership(
@@ -464,9 +497,16 @@ impl Region {
         samples: ArrayView2<'_, f64>,
         retained: ArrayView1<'_, bool>,
         policy: &GeometryWorkPolicy,
-    ) -> RegionResult<Option<Array1<bool>>> {
+    ) -> RegionResult<Option<TrialMembership>> {
         match self {
-            Self::BoundingBox(region) => region.trial_membership(samples, retained),
+            Self::BoundingBox(region) => {
+                Ok(region
+                    .trial_membership(samples, retained)?
+                    .map(|is_inside| TrialMembership {
+                        is_inside,
+                        rule: TrialMembershipRule::BoxBounds,
+                    }))
+            }
             Self::ConvexHull(region) => region.trial_membership(samples, retained, policy),
             _ => Ok(None),
         }

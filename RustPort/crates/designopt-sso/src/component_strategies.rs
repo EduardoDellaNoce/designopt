@@ -17,7 +17,7 @@ use crate::{BoxOrdering, TrimmingPasses, trimming_order_with};
 use designopt_core::{DesignOptError, Result};
 use designopt_regions::{
     CandidateRegion, DynamicWorkEvidence, GeometryStatus, MeasureEstimate, Region, RegionCut,
-    RegionError, TrimmingProposal, estimate_measure, geometry_is_subset,
+    RegionError, TrialMembershipRule, TrimmingProposal, estimate_measure, geometry_is_subset,
 };
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use rand::RngCore;
@@ -601,6 +601,7 @@ pub fn trim_components_with_strategies(
         status,
         geometry_status: tracker.work.unavailable.first().copied(),
         unavailable_trials: tracker.unavailable_trials,
+        shortcut_trials: tracker.shortcut_trials,
         diagnostics: options.retain_diagnostics.then_some(selected.diagnostics),
     };
     Ok(ComponentStrategyOutcome {
@@ -657,6 +658,8 @@ pub(crate) struct Tracker {
     timings: TrimmingTimings,
     /// Proposals dropped because their trial geometry was unavailable.
     unavailable_trials: usize,
+    /// Trials whose hull membership came from a `fast_trial_membership` shortcut without the full update.
+    shortcut_trials: usize,
     /// A pass cap, a geometry work limit, or a dropped proposal stopped part of the configured search.
     search_incomplete: bool,
     /// A proposal was dropped for a reason other than a work limit.
@@ -673,6 +676,7 @@ impl Tracker {
             work: ComponentStrategyWork::default(),
             timings: TrimmingTimings::default(),
             unavailable_trials: 0,
+            shortcut_trials: 0,
             search_incomplete: false,
             proposal_unavailable: false,
             validation_unavailable: false,
@@ -687,20 +691,29 @@ impl Tracker {
             self.work.unavailable.push(status);
         }
     }
-    /// Return exact box or hull labels when the region offers them. A hull helper fits one region.
+    /// Return box labels, or hull labels from a `fast_trial_membership` shortcut, when the region offers them.
+    /// The single-fit shortcut fits one region. The guard and the box rule fit none.
+    /// A hull shortcut skips fits whose failures are then not recorded, so it adds to `shortcut_trials`.
     fn trial_membership(
         &mut self,
         source: &Region,
         samples: ArrayView2<'_, f64>,
         retained: ArrayView1<'_, bool>,
     ) -> ComponentStrategyResult<Option<Array1<bool>>> {
-        let Some(labels) =
+        let Some(trial) =
             source.trimming_trial_membership(samples, retained, &self.options.geometry_work)?
         else {
             return Ok(None);
         };
-        self.work.trial_regions += usize::from(matches!(source, Region::ConvexHull(_)));
-        Ok(Some(labels))
+        match trial.rule {
+            TrialMembershipRule::BoxBounds => {}
+            TrialMembershipRule::HullGuard => self.shortcut_trials += 1,
+            TrialMembershipRule::HullSingleFit => {
+                self.work.trial_regions += 1;
+                self.shortcut_trials += 1;
+            }
+        }
+        Ok(Some(trial.is_inside))
     }
     /// Apply supplied cuts to a region and count one construction.
     fn apply(
@@ -847,7 +860,7 @@ struct ProposalKey {
 }
 
 /// Pure sample counts. They do not request geometric measures.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Counts {
     viable: usize,
     residual: usize,
@@ -860,32 +873,30 @@ struct Counts {
 
 impl Counts {
     /// Count global and component-local populations from aligned authoritative sample labels.
+    ///
+    /// `inside` is the product membership, `local` the component membership, and `local_before` the component
+    /// membership before the cut. Viable means acceptable and useful. Residual rows are inside and not acceptable.
+    /// Removed rows are outside and not acceptable. Nonexcluded rows are inside and acceptable.
+    /// The local counts apply the same rules to the component membership. One pass over the rows fills every count.
     fn new(
         input: ComponentTrimmingInput<'_>,
         inside: &Array1<bool>,
         local: &Array1<bool>,
         local_before: &Array1<bool>,
     ) -> Self {
-        let n = input.samples.nrows();
-        Self {
-            viable: (0..n)
-                .filter(|&i| inside[i] && input.acceptable[i] && input.useful[i])
-                .count(),
-            residual: (0..n)
-                .filter(|&i| inside[i] && !input.acceptable[i])
-                .count(),
-            removed: (0..n)
-                .filter(|&i| !inside[i] && !input.acceptable[i])
-                .count(),
-            nonexcluded: (0..n).filter(|&i| inside[i] && input.acceptable[i]).count(),
-            local_viable: (0..n)
-                .filter(|&i| local[i] && input.acceptable[i] && input.useful[i])
-                .count(),
-            local_removed: (0..n)
-                .filter(|&i| local_before[i] && !local[i] && !input.acceptable[i])
-                .count(),
-            local_nonexcluded: (0..n).filter(|&i| local[i] && input.acceptable[i]).count(),
+        let mut counts = Self::default();
+        for i in 0..input.samples.nrows() {
+            let acceptable = input.acceptable[i];
+            let viable = acceptable && input.useful[i];
+            counts.viable += usize::from(inside[i] && viable);
+            counts.residual += usize::from(inside[i] && !acceptable);
+            counts.removed += usize::from(!inside[i] && !acceptable);
+            counts.nonexcluded += usize::from(inside[i] && acceptable);
+            counts.local_viable += usize::from(local[i] && viable);
+            counts.local_removed += usize::from(local_before[i] && !local[i] && !acceptable);
+            counts.local_nonexcluded += usize::from(local[i] && acceptable);
         }
+        counts
     }
     /// Return the default finite lexicographic cut ranking.
     fn cut_rank(&self) -> Vec<f64> {
@@ -1236,6 +1247,16 @@ fn native_trim_with_initial(
                         samples: local.view(),
                     };
                     let mut selected: Option<(Vec<f64>, Candidate)> = None;
+                    // A box or hull trial refits the retained labels. It checks only the type and width of a planar cut.
+                    // Two proposals with equal retained labels therefore give the same trial, membership, and built-in rank.
+                    // An exact tie keeps the earlier proposal, so a repeated mask cannot be selected, and the search skips it.
+                    // A custom cut ranker receives the cut itself, so it still ranks every proposal.
+                    let skips_repeated_masks = rankers.cut.is_none()
+                        && matches!(
+                            state.regions[component],
+                            Region::BoundingBox(_) | Region::ConvexHull(_)
+                        );
+                    let mut tried_masks: Vec<Array1<bool>> = Vec::new();
                     for proposal in proposals {
                         tracker.work.proposals_considered += 1;
                         if proposal.removal.len() != indices.len() {
@@ -1250,6 +1271,12 @@ fn native_trim_with_initial(
                         let mut retained = component_members.clone();
                         for (j, &i) in indices.iter().enumerate() {
                             retained[i] &= !proposal.removal[j];
+                        }
+                        if skips_repeated_masks {
+                            if tried_masks.contains(&retained) {
+                                continue;
+                            }
+                            tried_masks.push(retained.clone());
                         }
                         let mut candidate = match usable_candidate(
                             proposal.cut,
@@ -1595,12 +1622,8 @@ fn usable_candidate(
         } else {
             MembershipSource::Trial
         },
-        counts: Counts::new(
-            input,
-            component_members,
-            component_members,
-            component_members,
-        ),
+        // The counts need the membership of the proposal. They are set below, once it is known.
+        counts: Counts::default(),
         trial: None,
         measures: None,
     };

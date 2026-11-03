@@ -109,11 +109,21 @@ A redundancy removal keeps the optima, except with a positive tolerance, where i
 Plane-direction growth without a clipped kept anchor sets the box to the grown envelope and needs no program.
 Proposal rounding never decides geometric membership.
 
-`Region::trimming_trial_membership` returns exact box or hull trial labels with one membership pass, or `None`.
-Box helpers use coordinate membership and construct no trial region.
-Hull helpers perform one fit and one scored classification.
-The hull helper needs mixed labels, rows inside the domain, and every prior inside row among the trial rows.
-It then fits the sorted unique rows and classifies the original rows, which equals the full refit.
+`Region::trimming_trial_membership` returns box or hull trial labels without a trial region, or `None`.
+The result names its rule (`TrialMembershipRule`). Box helpers use coordinate membership and construct no trial region.
+A hull gives labels only with `HullRegionOptions::fast_trial_membership`, which is false by default.
+Without it, every hull trial runs the exact full update: one fit of the kept rows restricts the earlier inside rows,
+and one fit of the merged rows gives the membership. With it, the hull tries two shortcuts, then the full trial:
+- The guarded shortcut (`HullGuard`) fits the facets of the rows labeled inside once. It returns the labels when every
+  other row lies beyond one facet plane by more than the band `4 * T * D / R`, with `T = 1024 * eps * E`.
+  It needs at most three coordinates, an automatic or zero tolerance, and no variant score.
+- The single-fit shortcut (`HullSingleFit`) needs every prior inside row among the trial rows.
+  It fits the sorted unique rows once and classifies the original rows. Its coordinates equal those of the full update.
+
+Both shortcuts need mixed labels and rows inside the domain. They skip fits of the full update, so a failure of a
+skipped fit is not recorded. The preliminary fit of the full update sees the kept rows in trial order, and its rank
+test can fail where the sorted single fit passes. The guard also assumes a facet bound that hull fitting does not certify.
+Component trimming counts the trials of both shortcuts in `shortcut_trials`.
 `Region::has_exact_proposal_masks` states when a proposal mask equals the removal that the applied cut performs.
 This holds for planar regions and for corner regions with zero `detach_tolerance`.
 `Region::proposal_membership` then returns the trial membership without a trial region.
@@ -181,6 +191,8 @@ The defining steps remain visible in `src/hull.rs`:
 6. Check closed boundary topology and containment of all selected evidence.
 7. Drop points that are not extreme, such as a point in the middle of a straight edge.
 8. Sum simplex cones from the interior point to calculate volume.
+   A zero cone is a degenerate facet and makes the fit unavailable. A physical volume outside the floating-point range
+   makes only the measure unavailable: membership stays available, and `exact_measure` returns `ArithmeticUnavailable`.
 
 A facet is a flat boundary simplex. A ridge is a shared boundary between facets.
 Visibility means that a point lies outside a facet's supporting half-space.
