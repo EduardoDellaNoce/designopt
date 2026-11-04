@@ -324,7 +324,8 @@ fn configuration_with_fills(
                 };
             }
             "retainrawmeasures" => config.retain_raw_measures = parse_bool(value)?,
-            "projectionview" => {
+            // The Python package reads the same two option names, so one workbook serves both.
+            "initialview" => {
                 let text = cell_text(value)?
                     .trim_matches(['\'', '"'])
                     .to_ascii_lowercase();
@@ -334,7 +335,7 @@ fn configuration_with_fills(
                     _ => return Err(invalid("projection view must be normal or matrix")),
                 };
             }
-            "reusesamplesofequivalentpairs" => {
+            "reusetransposedpairsamples" => {
                 config.reuse_samples_of_equivalent_pairs = parse_bool(value)?
             }
             "optimizationoptions" => optimization_text = Some(cell_text(value)?),
@@ -538,14 +539,14 @@ pub fn configuration_workbook(config: &XRayConfig) -> Result<WorkbookData> {
                 }),
             ],
             vec![
-                text("Projection View"),
+                text("Initial View"),
                 text(match config.projection_view {
                     ProjectionView::Normal => "normal",
                     ProjectionView::Matrix => "matrix",
                 }),
             ],
             vec![
-                text("Reuse Samples Of Equivalent Pairs"),
+                text("Reuse Transposed Pair Samples"),
                 CellValue::Bool(config.reuse_samples_of_equivalent_pairs),
             ],
         ],
