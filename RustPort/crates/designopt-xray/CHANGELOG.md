@@ -28,7 +28,11 @@
 - The plot header holds **Fit all** and **Larger plots** (`L`), **Max per row** with the shown column count, **Auto columns**, **Dense markers**, and **Display**. Display sets the plot text size, the marker size and opacity, and the white outline of good dots. The outline is automatic: on for at most 5000 samples per projection. All of these change only the display.
 - Larger plots show two whole rows, scroll by rows, and keep the legend in a fixed column. An **All projections** list below that legend, and below the legend of an enlarged projection, opens or scrolls to a projection.
 - The legend has check boxes, a marker shape per class (dots, rings, crosses, and five open violation shapes), labelled explanation lines, and **Hide**. A legend row under the pointer or the keyboard focus fades the other samples in every plot; `Ctrl+click` keeps that emphasis until **Clear emphasis**. The plot count lines keep the good count and add the samples shown as the emphasized class. Nothing is removed, and no count changes.
-- Values from Plot counts the samples of the selected projection per legend class.
+- Values from Plot counts the samples of the selected projection per legend class, with shares and bars; a row emphasizes its class.
+- Hide inputs turns on Auto columns while the tabs are hidden, unless the user chose it before. The free-width suggestion ends once the user uses Auto columns or Larger plots.
+- While a plot update runs, the plot header also names the requested samples per projection.
+- System Parameters and Quantities of Interest offer **Fit inputs to this tab**. A narrow panel shows the tabs in two columns.
+- A limited search shows `Convergence was not established.` in the warning color and a `Not converged` mark. The enlarged legend and the tile title hover text count the plotted classes.
 - Each tile title has a second line, `Whole plot: N of M good`, so nobody reads the count as a count inside the box. Large tiles draw markers up to a quarter larger.
 - The status field has a caption column, a **History** menu, and an outcome line above smaller details. An optimization outcome states what its stopping reason implies, for example `Convergence was not established.` Progress states the percentage of evaluated model rows.
 - The freshness notice is a button: a click or Enter keeps its explanation open. Stored data reads `Rows match the current inputs`.

@@ -345,15 +345,18 @@ No partial, cancelled, or over-deadline candidate is committed.
 The left side holds the tabs. The right side shows the projections. The lower row holds the commands and shows the outcome of the last operation.
 The left side is resizable. All tabs share one width of about one third of the window, so a tab change does not move the plots.
 A tab that you resize keeps its own width, which returns with that tab. A double click on the panel edge restores the shared width.
+System Parameters and Quantities of Interest hold few short rows; **Fit inputs to this tab** gives such a tab its compact width, so the plots get the free width.
+A panel too narrow for 13-point tab names shows the tabs in two columns.
 Content that is wider than the side scrolls inside it, so a tab never widens the side.
 **Hide inputs** (`I`) hides the left side, so the plots can use the whole width. **Show inputs** shows it again.
+Square plots in a wide panel would otherwise keep their column count and leave wide margins, so Hide inputs also turns on **Auto columns**, unless you chose it before. Show inputs turns it off again, and the hint line says so while it applies.
 
 | Tab | Content |
 | --- | --- |
 | Design Variables | **Undo** and **Redo**, then one panel per variable: four fields and a range slider. One header row names the field columns: design-space lower, box lower, box upper, and design-space upper. The box fields are wider and hold blue text, the color of the box in the plots. |
 | System Parameters | The model summary, then one row per constant parameter. Stored data has no parameters, so this tab is disabled there. |
 | Quantities of Interest | One panel per performance quantity: its violation text, active status, limits, and violation color. One header row names the columns. Physical feasibility quantities follow; they always apply. |
-| Values from Plot | The classification of the selected sample, **Copy sample**, its full design, each response with its configured limits and requirement state, its response, and its physical feasibility. The decimal points of each column line up. A click on a value copies its exact text, and `Copied` shows beside it. **Classes in this projection** counts the samples that the plot of the selected projection shows as each legend class. |
+| Values from Plot | The classification of the selected sample, **Copy sample**, its full design, each response with its configured limits and requirement state, its response, and its physical feasibility. The decimal points of each column line up. A click on a value copies its exact text, and `Copied` shows beside it. **Classes in this projection** counts the samples that the plot of the selected projection shows as each legend class, with the share of all samples and a bar in the class color. A row under the pointer emphasizes its class in the plots, as a legend row does. |
 | Post-processing | The optimization result first: its stopping reason with a visible explanation of what the reason implies, its work counts, the box before the optimization beside the box that it found, **Discard optimization result**, and the diagnostic archive. The box table rounds to four significant digits; a click on an interval copies its exact bounds. Then the results folder with **Save figures and data**, the configuration file to open, and a separate new workbook file for **Save inputs as workbook**. |
 | Settings | The run options of the native application: model, sampler, batch size, time limit, monitor, projection pairs, and optimization work. The projection pairs form a check matrix of the variables, with **All pairs** and **None**. **Plot order and axes** moves a pair in the plot order and swaps its axes. **Apply** validates the settings together, and **Apply and update plot** also starts an update. A marker shows unapplied changes, and **Revert** discards them. These controls stay above the scrolled settings. |
 
@@ -378,7 +381,7 @@ The lower row holds these controls:
   The status text of an error starts with `Error:`, and the text of a warning starts with `Warning:`. A rejected input also carries `Invalid Input:`.
   The field shows these prefixes as the caption, in red for an error and in dark orange for a warning.
   An outcome with details has two parts: the outcome line, and smaller gray details below it.
-  For an optimization, the outcome line states the stopping reason and what it implies, for example `Convergence was not established.`
+  For an optimization, the outcome line states the stopping reason and what it implies, for example `Convergence was not established.` in the warning color. The Post-processing result then also carries a `Not converged` mark.
   While a job runs, the field shows its progress: evaluated model rows with their percentage and completed projections for a plot update, with an estimate of the remaining time, and the completed iterations out of the most iterations for an optimization.
   **History** lists the earlier status messages with their age, and its label counts them.
 - A short notice states whether the shown samples match the current inputs. Stored data says `Rows match the current inputs`.
@@ -391,14 +394,14 @@ They change only the display, so they also apply while a job runs, and every sam
 - **Fit all** and **Larger plots** (`L`) choose the plot size. Fit all fits every plot in the panel.
   Larger plots shows two whole rows in the visible height, with as many columns as fit, and the grid scrolls by rows.
 - **Max per row** sets the maximum column count. When a narrow panel shows fewer columns, `(N shown)` follows the field.
-- **Auto columns** chooses the column count that gives the largest plots and ignores the maximum. The header then shows the chosen count in place of the field. A second click restores the maximum.
+- **Auto columns** chooses the column count that gives the largest plots and ignores the maximum. Its hover text states the arrangement that it gives in the current panel. The header then shows the chosen count in place of the field. A second click restores the maximum.
 - **Dense markers** draws smaller and lighter markers, so dense regions show their mixture.
 - **Display** sets the plot text size, the marker size and opacity, and the white outline of good dots.
   The outline is automatic by default: it is on for at most 5000 samples per projection, because it adds drawing work for every dot.
 
 Below the header, one line shows a hint for the plot gestures of the current tab.
 It names the sample classes that the plots hide, and the class that the legend emphasizes.
-When the height limits the plots and a wide margin stays free, the line names **Auto columns** and **Larger plots**, and the header outlines those two controls with gray dashes. Solid blue stays the mark of a selection or the keyboard focus.
+When the height limits the plots and a wide margin stays free, the line names **Auto columns** and **Larger plots**, and a gray dashed line marks those two buttons. Solid blue stays the mark of a selection or the keyboard focus. The suggestion ends for the session once you use either control.
 While a job runs, or while the samples describe earlier inputs, that line holds a banner instead. The banner of historical samples holds an **Update Plot** button.
 
 The projections use a grid of square tiles with a separate legend, so the legend covers no sample.
@@ -410,22 +413,24 @@ Larger plots keep the legend in a fixed column beside the scrolled grid. Below t
 The title of each projection names its two variables. A second, quieter line counts the good samples, or the valid samples when physical feasibility requirements exist, over the whole projection.
 Larger tiles draw markers up to a quarter larger, and small tiles draw them slightly smaller.
 
+The hover text of a tile title also counts its plotted classes.
 The corner icon of a tile, or a double click on its title, enlarges that projection. An enlarged projection has larger markers and labels and light grid lines.
 **Previous** and **Next**, or the left and right arrow keys, step through the projections. The same icon or **Show all projections** returns to the grid.
+The legend of the enlarged view shows the count of each class of that projection beside its row.
 Below its legend, the enlarged view lists **All projections** with their counts; a click on a row enlarges that projection.
 
 The legend lists only the classes that some projection shows, each with a check box and the marker shape of the class.
 Good or valid designs are filled dots, physically infeasible designs are rings, and rejected evaluations are crosses in their own color.
 Each violated requirement has its own color and one of five open shapes: cross, plus, triangle, square, and diamond. An open shape leaves a dot under it visible.
-A bad sample with several violated requirements shows one marker: by default the requirement with the largest deficit, or a random one when `marker_criterion` is `Random`.
-The legend then shows the box lines, the selection marks, and an explanation in labelled lines: axes, counts, markers, evidence, and classes.
+A bad sample with several violated requirements shows one marker: by default the requirement with the largest normalized deficit, or a random one when `marker_criterion` is `Random`. Each deficit is divided by the scale of its requirement, so quantities with different units compare.
+The legend then shows the box lines, the selection marks, and an explanation in labelled lines: axes, other variables, counts, markers, evidence, and classes.
 When the explanation does not fit, the legend keeps the evidence caution and shows **How to read these plots**, which opens the explanation.
 **Hide** collapses the legend, and **Show legend** on the hint line shows it again.
 
 - A click on a class in the legend hides or shows its markers. The counts and the labels do not change.
 - A class row under the pointer or with the keyboard focus emphasizes that class.
   A white veil fades the other samples in every plot, the box tint stays, and the emphasized class is drawn again above the veil.
-  The count line of each plot keeps its good count and adds how many samples the plot shows as that class, for example `187 good · 251 shown as aₘₐₓ (of 1000)`.
+  The count line of each plot keeps its good count and adds how many samples the plot shows as that class, for example `187 good · 251 shown as aₘₐₓ (of 1000)`. The class count is drawn in a dark form of the class color.
   A bad sample shows one violated requirement, so this count is not the count of all samples that violate that requirement. Nothing is removed.
 - `Ctrl+click` on a class row keeps its emphasis after the pointer leaves the legend. **Clear emphasis** on the hint line ends it, and so does hiding that class.
 
