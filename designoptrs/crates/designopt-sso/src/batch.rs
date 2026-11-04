@@ -84,7 +84,7 @@ pub enum BatchOptionValue {
     Cells(Vec<Vec<BatchOptionValue>>),
 }
 
-/// Literal option values keyed by batch-table column. SSO tables use the option names of the Python package, such as `number_samples`.
+/// Literal option values keyed by batch-table column. SSO tables use the option names of DesignOptPy, such as `number_samples`.
 pub type BatchConfiguration = BTreeMap<String, BatchOptionValue>;
 
 /// Native table resource bounds and workbook selection. Limits include the header row.
@@ -150,7 +150,8 @@ fn batch_literal_value(value: SpreadsheetValue) -> BatchOptionValue {
 }
 
 /// Read literal batch configurations from native CSV or XLSX/XLSM tables.
-/// Require unique exact `ID` and `ReferenceID` headers. Trim IDs and retain source-row order.
+/// Require unique exact `id` and `reference_id` headers. Trim identifiers and retain source-row order.
+/// A blank or repeated `id` fails. A nonblank `reference_id` must name an `id` of the same table.
 /// Workbook selection is explicit or uses the first sheet. Readers never evaluate formulas or launch external programs.
 pub fn read_batch_cases(
     path: impl AsRef<Path>,
@@ -206,7 +207,7 @@ fn batch_cases_from_rows(
     options: &BatchTableOptions,
 ) -> Result<Vec<BatchCase<BatchConfiguration>>> {
     let first = rows.first().ok_or_else(|| {
-        DesignOptError::InvalidInput("batch table requires ID and ReferenceID headers".into())
+        DesignOptError::InvalidInput("batch table requires id and reference_id headers".into())
     })?;
     let mut headers = first
         .iter()
@@ -229,18 +230,18 @@ fn batch_cases_from_rows(
     }
     let id_column = headers
         .iter()
-        .position(|name| name == "ID")
+        .position(|name| name == "id")
         .ok_or_else(|| {
             DesignOptError::InvalidInput(
-                "batch table requires exact ID and ReferenceID columns".into(),
+                "batch table requires exact id and reference_id columns".into(),
             )
         })?;
     let reference_column = headers
         .iter()
-        .position(|name| name == "ReferenceID")
+        .position(|name| name == "reference_id")
         .ok_or_else(|| {
             DesignOptError::InvalidInput(
-                "batch table requires exact ID and ReferenceID columns".into(),
+                "batch table requires exact id and reference_id columns".into(),
             )
         })?;
     let mut cases = Vec::new();
@@ -399,83 +400,257 @@ fn decode_batch_option<T: serde::de::DeserializeOwned>(value: &BatchOptionValue)
     })
 }
 
-/// One translation from the public batch-table columns to the Rust option fields.
-/// The columns are the CamelCase public option names, compared exactly, so one table runs in Python and Rust.
-/// A column that holds a function, such as `MeasureFunction`, has no text form here. Input text never resolves executable functions.
+/// How one batch-table column sets the options of a workflow.
+#[derive(Debug, Clone, Copy)]
+enum TableColumn {
+    /// Set one option field or dotted nested field. Blank inherits.
+    Field(&'static str),
+    /// One Boolean save column of a Rust retention field that several columns share.
+    /// The field is true when at least one nonblank column of the group is true in the case,
+    /// false when every nonblank column of the group is false, and inherited when all are blank.
+    SaveGroup(&'static str),
+    /// A Boolean save column for an array that DesignOptRs records do not hold.
+    /// False or blank is accepted. True is an error, because the request cannot be honored.
+    Unsupported,
+    /// The component `candidate_sampler_options` name-value cell.
+    CandidateSamplerOptions,
+    /// A component shape column. `apply_component_shape_columns` decides all of them together.
+    Shape,
+}
+
+/// Columns that box and component tables share, with the option field that each one sets.
+/// Column names are the option names of DesignOptPy, compared exactly (case-sensitive, no trimming).
+/// The portable columns run with the same meaning in DesignOptPy. `growth_adaptation` takes the
+/// Rust text names `linear`, `volume`, and `volume-conservative`, so it is not portable.
+/// A column that holds a function has no text form. Input text never resolves executable functions.
 /// Use `prepare_batch_cases` with a caller-owned registry for those.
-const TABLE_COLUMNS: &[(&str, &str)] = &[
-    ("RequirementSpacesType", "requirement_space"),
-    ("ApplyLeanness", "apply_leanness"),
-    ("NumberSamplesPerIteration", "number_samples"),
+const SHARED_COLUMNS: &[(&str, TableColumn)] = &[
+    ("requirement_space", TableColumn::Field("requirement_space")),
+    ("apply_leanness", TableColumn::Field("apply_leanness")),
+    ("number_samples", TableColumn::Field("number_samples")),
     (
-        "NumberSamplesPerIterationExploration",
         "exploration_samples",
+        TableColumn::Field("exploration_samples"),
     ),
     (
-        "NumberSamplesPerIterationConsolidation",
         "consolidation_samples",
+        TableColumn::Field("consolidation_samples"),
     ),
-    ("GrowthRate", "growth_rate"),
-    ("UseAdaptiveGrowthRate", "adaptive_growth"),
+    ("growth_rate", TableColumn::Field("growth_rate")),
+    ("adaptive_growth", TableColumn::Field("adaptive_growth")),
     (
-        "DoNotAdaptGrowthRateOnFullPurity",
         "do_not_adapt_on_full_purity",
+        TableColumn::Field("do_not_adapt_on_full_purity"),
     ),
-    ("MinimumGrowthRate", "minimum_growth_rate"),
-    ("MaximumGrowthRate", "maximum_growth_rate"),
-    ("MinimumGrowthPurity", "minimum_purity_for_adaptation"),
-    ("MaximumGrowthPurity", "maximum_purity_for_adaptation"),
-    ("MinimumGrowthAdaptationFactor", "minimum_growth_factor"),
-    ("MaximumGrowthAdaptationFactor", "maximum_growth_factor"),
-    ("GrowthAdaptationFactorFunction", "growth_adaptation"),
-    ("TargetAcceptedRatioExploration", "target_accepted_fraction"),
-    ("MinimumPurityReset", "minimum_purity_reset"),
     (
-        "ToleranceGeometryChangeExploration",
+        "minimum_growth_rate",
+        TableColumn::Field("minimum_growth_rate"),
+    ),
+    (
+        "maximum_growth_rate",
+        TableColumn::Field("maximum_growth_rate"),
+    ),
+    (
+        "minimum_purity_for_adaptation",
+        TableColumn::Field("minimum_purity_for_adaptation"),
+    ),
+    (
+        "maximum_purity_for_adaptation",
+        TableColumn::Field("maximum_purity_for_adaptation"),
+    ),
+    (
+        "minimum_growth_factor",
+        TableColumn::Field("minimum_growth_factor"),
+    ),
+    (
+        "maximum_growth_factor",
+        TableColumn::Field("maximum_growth_factor"),
+    ),
+    ("growth_adaptation", TableColumn::Field("growth_adaptation")),
+    (
+        "target_accepted_fraction",
+        TableColumn::Field("target_accepted_fraction"),
+    ),
+    (
+        "minimum_purity_reset",
+        TableColumn::Field("minimum_purity_reset"),
+    ),
+    (
         "exploration_geometry_tolerance",
+        TableColumn::Field("exploration_geometry_tolerance"),
     ),
-    ("TolerancePurityExploration", "exploration_purity"),
-    ("TolerancePurityConsolidation", "consolidation_purity"),
-    ("MaxIter", "maximum_iterations"),
-    ("MaxIterExploration", "maximum_exploration_iterations"),
-    ("MaxIterConsolidation", "maximum_consolidation_iterations"),
-    ("MaxEvaluations", "maximum_function_evaluations"),
     (
-        "MaxEvaluationsExploration",
+        "exploration_purity",
+        TableColumn::Field("exploration_purity"),
+    ),
+    (
+        "consolidation_purity",
+        TableColumn::Field("consolidation_purity"),
+    ),
+    (
+        "maximum_iterations",
+        TableColumn::Field("maximum_iterations"),
+    ),
+    (
+        "maximum_exploration_iterations",
+        TableColumn::Field("maximum_exploration_iterations"),
+    ),
+    (
+        "maximum_consolidation_iterations",
+        TableColumn::Field("maximum_consolidation_iterations"),
+    ),
+    (
+        "maximum_function_evaluations",
+        TableColumn::Field("maximum_function_evaluations"),
+    ),
+    (
         "maximum_exploration_evaluations",
+        TableColumn::Field("maximum_exploration_evaluations"),
     ),
     (
-        "MaxEvaluationsConsolidation",
         "maximum_consolidation_evaluations",
+        TableColumn::Field("maximum_consolidation_evaluations"),
     ),
-    ("FixIterNumberExploration", "fixed_exploration_iterations"),
     (
-        "FixIterNumberConsolidation",
+        "fixed_exploration_iterations",
+        TableColumn::Field("fixed_exploration_iterations"),
+    ),
+    (
         "fixed_consolidation_iterations",
+        TableColumn::Field("fixed_consolidation_iterations"),
     ),
-    ("MinimumNumberPaddingSamples", "minimum_padding_schedule"),
-    ("MaximumNumberPaddingSamples", "maximum_padding_schedule"),
-    ("UsePaddingSamplesInTrimming", "use_padding"),
-    ("UseShapeSamplesExploration", "use_shape_exploration"),
-    ("UseShapeSamplesConsolidation", "use_shape_consolidation"),
+    ("trimming_passes", TableColumn::Field("trimming.passes")),
     (
-        "ShapeSamplesUsefulExploration",
+        "maximum_trimming_passes",
+        TableColumn::Field("trimming.maximum_passes"),
+    ),
+    (
+        "save_geometry_change",
+        TableColumn::Field("save_geometry_change"),
+    ),
+    ("save_evaluation_metadata", TableColumn::Unsupported),
+];
+
+/// Box-only columns. `save_labels` holds the five label and score arrays together.
+const BOX_COLUMNS: &[(&str, TableColumn)] = &[
+    ("trimming_slack", TableColumn::Field("trimming.slack")),
+    ("trimming_order", TableColumn::Field("trimming_order")),
+    (
+        "save_evaluated_samples",
+        TableColumn::Field("save_evaluated_samples"),
+    ),
+    ("save_evaluation", TableColumn::Field("save_evaluation")),
+    ("save_design_score", TableColumn::SaveGroup("save_labels")),
+    (
+        "save_is_good_performance",
+        TableColumn::SaveGroup("save_labels"),
+    ),
+    (
+        "save_is_physically_feasible",
+        TableColumn::SaveGroup("save_labels"),
+    ),
+    ("save_is_acceptable", TableColumn::SaveGroup("save_labels")),
+    ("save_is_useful", TableColumn::SaveGroup("save_labels")),
+    (
+        "save_candidate_box_before_trim",
+        TableColumn::Field("save_candidate_box_before_trim"),
+    ),
+    (
+        "save_candidate_box_after_trim",
+        TableColumn::Field("save_candidate_box_after_trim"),
+    ),
+];
+
+/// Component-only columns. `retain_evaluations` holds the deficits, scores, and labels together,
+/// and `retain_regions` holds the candidate regions before and after trimming.
+/// The padding columns map to the padding schedules. The scalar `maximum_padding` field has no column.
+const COMPONENT_COLUMNS: &[(&str, TableColumn)] = &[
+    ("trimming_order", TableColumn::Field("trimming.order")),
+    (
+        "minimum_padding",
+        TableColumn::Field("minimum_padding_schedule"),
+    ),
+    (
+        "maximum_padding",
+        TableColumn::Field("maximum_padding_schedule"),
+    ),
+    ("use_padding", TableColumn::Field("use_padding")),
+    (
         "shape_samples_useful_exploration",
+        TableColumn::Field("shape_samples_useful_exploration"),
     ),
     (
-        "ShapeSamplesUsefulConsolidation",
         "shape_samples_useful_consolidation",
+        TableColumn::Field("shape_samples_useful_consolidation"),
     ),
     (
-        "UsePreviousEvaluatedSamplesConsolidation",
         "reuse_previous_samples",
+        TableColumn::Field("reuse_previous_samples"),
     ),
-    ("ShapeType", "shape_type"),
-    ("ShapeTypeExploration", "shape_exploration"),
-    ("ShapeTypeConsolidation", "shape_consolidation"),
+    (
+        "maximum_sampler_evaluations",
+        TableColumn::Field("sampling.maximum_proposals"),
+    ),
+    (
+        "candidate_sampler_options",
+        TableColumn::CandidateSamplerOptions,
+    ),
+    (
+        "save_trimming_diagnostics",
+        TableColumn::Field("trimming.retain_diagnostics"),
+    ),
+    (
+        "save_evaluated_samples",
+        TableColumn::Field("retain_samples"),
+    ),
+    (
+        "save_evaluation",
+        TableColumn::SaveGroup("retain_evaluations"),
+    ),
+    (
+        "save_design_score",
+        TableColumn::SaveGroup("retain_evaluations"),
+    ),
+    (
+        "save_is_good_performance",
+        TableColumn::SaveGroup("retain_evaluations"),
+    ),
+    (
+        "save_is_physically_feasible",
+        TableColumn::SaveGroup("retain_evaluations"),
+    ),
+    (
+        "save_is_acceptable",
+        TableColumn::SaveGroup("retain_evaluations"),
+    ),
+    (
+        "save_is_useful",
+        TableColumn::SaveGroup("retain_evaluations"),
+    ),
+    (
+        "save_padding_samples",
+        TableColumn::Field("retain_padding_samples"),
+    ),
+    ("save_sampling_box_before_trim", TableColumn::Unsupported),
+    ("save_sampling_box_after_trim", TableColumn::Unsupported),
+    (
+        "save_candidate_regions_before_trim",
+        TableColumn::SaveGroup("retain_regions"),
+    ),
+    (
+        "save_candidate_regions_after_trim",
+        TableColumn::SaveGroup("retain_regions"),
+    ),
+    ("use_shape_samples_exploration", TableColumn::Shape),
+    ("use_shape_samples_consolidation", TableColumn::Shape),
+    ("shape_type", TableColumn::Shape),
+    ("shape_type_exploration", TableColumn::Shape),
+    ("shape_type_consolidation", TableColumn::Shape),
 ];
 
 /// Option fields of a cap. `Inf` in the table means no limit, so the field becomes `None`.
+/// DesignOptPy reads `Inf` the same way for the three evaluation caps, `maximum_trimming_passes`,
+/// and `maximum_sampler_evaluations`. Inside `candidate_sampler_options`, `Inf` is not portable.
 const CAP_FIELDS: &[&str] = &[
     "maximum_function_evaluations",
     "maximum_exploration_evaluations",
@@ -486,141 +661,91 @@ const CAP_FIELDS: &[&str] = &[
     "sampling.batch_size",
 ];
 
-/// Workflow names of the columns that differ between box and component options.
+/// The column set of one workflow, used for lookups and error messages.
 struct TableWorkflow {
-    /// Field of the trimming order.
-    order: &'static str,
-    /// Lower-case `SaveIterationData` names and their retention fields. An empty field means that this workflow retains no such array.
-    saved: &'static [(&'static str, &'static str)],
+    /// Workflow name in error messages, `box` or `component`.
+    name: &'static str,
+    /// Columns that only this workflow accepts. `SHARED_COLUMNS` holds the others.
+    columns: &'static [(&'static str, TableColumn)],
 }
 
-/// Box retention fields of the `SaveIterationData` column.
+/// Box table columns.
 const BOX_TABLE: TableWorkflow = TableWorkflow {
-    order: "trimming_order",
-    saved: &[
-        ("evaluateddesignsamples", "save_evaluated_samples"),
-        ("evaluationmetadata", ""),
-        ("performancedeficit", "save_evaluation"),
-        ("physicalfeasibilitydeficit", "save_evaluation"),
-        ("designscore", "save_labels"),
-        ("isgoodperformance", "save_labels"),
-        ("isphysicallyfeasible", "save_labels"),
-        ("isacceptable", "save_labels"),
-        ("isuseful", "save_labels"),
-        ("candidateboxbeforetrim", "save_candidate_box_before_trim"),
-        ("candidateboxaftertrim", "save_candidate_box_after_trim"),
-        ("paddingsamplesused", ""),
-        ("samplingboxbeforetrim", ""),
-        ("samplingboxaftertrim", ""),
-        ("candidatespacesbeforetrim", ""),
-        ("candidatespacesaftertrim", ""),
-    ],
+    name: "box",
+    columns: BOX_COLUMNS,
 };
 
-/// Component retention fields of the `SaveIterationData` column.
+/// Component table columns.
 const COMPONENT_TABLE: TableWorkflow = TableWorkflow {
-    order: "trimming.order",
-    saved: &[
-        ("evaluateddesignsamples", "retain_samples"),
-        ("evaluationmetadata", ""),
-        ("performancedeficit", "retain_evaluations"),
-        ("physicalfeasibilitydeficit", "retain_evaluations"),
-        ("designscore", "retain_evaluations"),
-        ("isgoodperformance", "retain_evaluations"),
-        ("isphysicallyfeasible", "retain_evaluations"),
-        ("isacceptable", "retain_evaluations"),
-        ("isuseful", "retain_evaluations"),
-        ("candidateboxbeforetrim", ""),
-        ("candidateboxaftertrim", ""),
-        ("paddingsamplesused", "retain_padding_samples"),
-        ("samplingboxbeforetrim", ""),
-        ("samplingboxaftertrim", ""),
-        ("candidatespacesbeforetrim", "retain_regions"),
-        ("candidatespacesaftertrim", "retain_regions"),
-    ],
+    name: "component",
+    columns: COMPONENT_COLUMNS,
 };
 
-/// Read a one-row `{'Name',value,...}` cell of a configured function as name and value pairs.
+impl TableWorkflow {
+    /// Return how `column` sets the options of this workflow, or `None` for an unknown column.
+    fn column(&self, column: &str) -> Option<TableColumn> {
+        self.columns
+            .iter()
+            .chain(SHARED_COLUMNS)
+            .find(|(name, _)| *name == column)
+            .map(|(_, kind)| *kind)
+    }
+}
+
+/// Read a name-value cell as name and value pairs. A later repeated name replaces the earlier one.
+/// Two forms are accepted: one row of alternating names and values, `{'a',1,'b',2}`,
+/// or rows of exactly two entries, `{'a',1;'b',2}`. Names are text and compare exactly.
 fn batch_name_value_pairs(value: &BatchOptionValue) -> Result<Vec<(String, &BatchOptionValue)>> {
     let BatchOptionValue::Cells(rows) = value else {
         return Err(DesignOptError::InvalidInput(
             "the value must be a name-value cell".into(),
         ));
     };
-    let [row] = rows.as_slice() else {
-        return Err(DesignOptError::InvalidInput(
-            "a name-value cell must have one row".into(),
-        ));
-    };
-    if row.len() % 2 != 0 {
-        return Err(DesignOptError::InvalidInput(
-            "a name-value cell must hold pairs".into(),
-        ));
-    }
-    row.chunks(2)
-        .map(|pair| match &pair[0] {
-            BatchOptionValue::Text(name) => Ok((name.clone(), &pair[1])),
-            _ => Err(DesignOptError::InvalidInput(
-                "each name of a name-value cell must be text".into(),
-            )),
-        })
-        .collect()
-}
-
-/// Read the `SaveIterationData` value: `all`, or text names in any letter case.
-/// `all` selects every array except `GeometryChange`, which requests extra comparison work.
-fn saved_iteration_fields(
-    value: &BatchOptionValue,
-    workflow: &TableWorkflow,
-) -> Result<Vec<&'static str>> {
-    let names: Vec<String> = match value {
-        BatchOptionValue::Text(name) => vec![name.to_lowercase()],
-        BatchOptionValue::Cells(rows) => rows
-            .iter()
-            .flatten()
-            .map(|item| match item {
-                BatchOptionValue::Text(name) => Ok(name.to_lowercase()),
-                _ => Err(DesignOptError::InvalidInput(
-                    "SaveIterationData names must be text".into(),
-                )),
-            })
-            .collect::<Result<_>>()?,
-        BatchOptionValue::Matrix(values) if values.is_empty() => Vec::new(),
+    let entries: Vec<&BatchOptionValue> = match rows.as_slice() {
+        [row] if row.len() % 2 == 0 => row.iter().collect(),
+        rows if rows.iter().all(|row| row.len() == 2) => rows.iter().flatten().collect(),
         _ => {
             return Err(DesignOptError::InvalidInput(
-                "SaveIterationData must be text or a cell of text".into(),
+                "a name-value cell must be one row of pairs or rows of two entries".into(),
             ));
         }
     };
-    let mut fields = Vec::new();
-    for name in &names {
-        if name == "all" {
-            fields.extend(workflow.saved.iter().map(|(_, field)| *field));
-        } else if name == "geometrychange" {
-            fields.push("save_geometry_change");
-        } else if let Some((_, field)) = workflow.saved.iter().find(|(saved, _)| saved == name) {
-            fields.push(field);
-        } else {
-            return Err(DesignOptError::InvalidInput(format!(
-                "unknown SaveIterationData name '{name}'"
-            )));
-        }
+    let mut pairs: Vec<(String, &BatchOptionValue)> = Vec::new();
+    for pair in entries.chunks(2) {
+        let BatchOptionValue::Text(name) = pair[0] else {
+            return Err(DesignOptError::InvalidInput(
+                "each name of a name-value cell must be text".into(),
+            ));
+        };
+        pairs.retain(|(earlier, _)| earlier != name);
+        pairs.push((name.clone(), pair[1]));
     }
-    fields.retain(|field| !field.is_empty());
-    fields.sort_unstable();
-    fields.dedup();
-    Ok(fields)
+    Ok(pairs)
 }
 
-/// Apply one batch-table column through the single translation to option fields.
-/// `apply_field` sets one Rust field. An unknown column returns an error that names it.
-fn apply_table_column<O>(
+/// Read one Boolean save column. Numbers and text other than the literals `true` and `false` are errors.
+fn batch_flag(value: &BatchOptionValue) -> Result<bool> {
+    match value {
+        BatchOptionValue::Boolean(flag) => Ok(*flag),
+        _ => Err(DesignOptError::InvalidInput(
+            "the value must be true or false".into(),
+        )),
+    }
+}
+
+/// Apply every column of one case through the column table of `workflow`.
+///
+/// The name check comes first and covers blank cells too, so a misspelled column always fails.
+/// Blank cells then inherit the fixed options. A nonblank `[]` clears an optional field.
+/// Save groups follow the order-independent rule of `TableColumn::SaveGroup`.
+/// `apply_field` sets one Rust field. The returned map holds the nonblank shape columns, which
+/// the component workflow decides together. Errors name the column.
+fn apply_table_case<'a, O>(
     options: &mut O,
-    column: &str,
-    value: &BatchOptionValue,
+    configuration: &'a BatchConfiguration,
     workflow: &TableWorkflow,
     apply_field: fn(&mut O, &str, &BatchOptionValue) -> Result<()>,
-) -> Result<()> {
+) -> Result<BTreeMap<&'a str, &'a BatchOptionValue>> {
     let set = |options: &mut O, field: &str, value: &BatchOptionValue| {
         if CAP_FIELDS.contains(&field)
             && matches!(value, BatchOptionValue::Number(number) if *number == f64::INFINITY)
@@ -632,67 +757,72 @@ fn apply_table_column<O>(
             apply_field(options, field, value)
         }
     };
-    let result = match column {
-        "SaveIterationData" => saved_iteration_fields(value, workflow).and_then(|fields| {
-            fields
-                .into_iter()
-                .try_for_each(|field| apply_field(options, field, &BatchOptionValue::Boolean(true)))
-        }),
-        "TrimmingOperationOptions" => batch_name_value_pairs(value).and_then(|pairs| {
-            pairs.into_iter().try_for_each(|(name, item)| {
-                let field = match name.as_str() {
-                    "PassesCriterion" => "trimming.passes",
-                    "MaximumPasses" => "trimming.maximum_passes",
-                    "Slack" => "trimming.slack",
-                    _ => {
-                        return Err(DesignOptError::InvalidInput(format!(
-                            "unknown option '{name}'"
-                        )));
-                    }
-                };
-                set(options, field, item)
-            })
-        }),
-        "TrimmingOrderOptions" => batch_name_value_pairs(value).and_then(|pairs| {
-            pairs.into_iter().try_for_each(|(name, item)| {
-                if name != "OrderPreference" {
-                    return Err(DesignOptError::InvalidInput(format!(
-                        "unknown option '{name}'"
-                    )));
-                }
-                set(options, workflow.order, item)
-            })
-        }),
-        "CandidateSpaceSamplingOptions" => batch_name_value_pairs(value).and_then(|pairs| {
-            pairs.into_iter().try_for_each(|(name, item)| {
-                let field = match name.as_str() {
-                    "MaxIterations" => "sampling.maximum_batches",
-                    "MaxFunctionEvaluations" => "sampling.maximum_proposals",
-                    "MaximumRefillBatchSize" => "sampling.batch_size",
-                    _ => {
-                        return Err(DesignOptError::InvalidInput(format!(
-                            "unknown option '{name}'"
-                        )));
-                    }
-                };
-                set(options, field, item)
-            })
-        }),
-        _ => match TABLE_COLUMNS.iter().find(|(name, _)| *name == column) {
-            Some((_, field)) => set(options, field, value),
-            None => {
-                return Err(DesignOptError::InvalidInput(format!(
-                    "unknown batch table column '{column}'"
-                )));
-            }
-        },
-    };
-    result.map_err(|error| match error {
+    let annotate = |column: &str, error: DesignOptError| match error {
         DesignOptError::InvalidInput(message) => {
             DesignOptError::InvalidInput(format!("batch table column '{column}': {message}"))
         }
         other => other,
-    })
+    };
+    let mut columns = Vec::with_capacity(configuration.len());
+    for (column, value) in configuration {
+        let kind = workflow.column(column).ok_or_else(|| {
+            DesignOptError::InvalidInput(format!(
+                "unknown batch table column '{column}' for {} options",
+                workflow.name
+            ))
+        })?;
+        columns.push((column.as_str(), kind, value));
+    }
+    let mut groups: BTreeMap<&str, Option<bool>> = BTreeMap::new();
+    let mut shapes = BTreeMap::new();
+    for (column, kind, value) in columns {
+        if matches!(value, BatchOptionValue::Blank) {
+            continue;
+        }
+        let result = match kind {
+            TableColumn::Field(field) => set(options, field, value),
+            TableColumn::SaveGroup(field) => batch_flag(value).map(|flag| {
+                let state = groups.entry(field).or_insert(None);
+                *state = Some(state.unwrap_or(false) || flag);
+            }),
+            TableColumn::Unsupported => batch_flag(value).and_then(|flag| {
+                if flag {
+                    Err(DesignOptError::InvalidInput(
+                        "DesignOptRs results do not hold this array, so the column must be false or blank".into(),
+                    ))
+                } else {
+                    Ok(())
+                }
+            }),
+            TableColumn::CandidateSamplerOptions => {
+                batch_name_value_pairs(value).and_then(|pairs| {
+                    pairs.into_iter().try_for_each(|(name, item)| {
+                        let field = match name.as_str() {
+                            "maximum_batches" => "sampling.maximum_batches",
+                            "maximum_refill_batch_size" => "sampling.batch_size",
+                            _ => {
+                                return Err(DesignOptError::InvalidInput(format!(
+                                    "unknown option '{name}'; the keys are maximum_batches and maximum_refill_batch_size"
+                                )));
+                            }
+                        };
+                        set(options, field, item)
+                    })
+                })
+            }
+            TableColumn::Shape => {
+                shapes.insert(column, value);
+                Ok(())
+            }
+        };
+        result.map_err(|error| annotate(column, error))?;
+    }
+    for (field, state) in groups {
+        if let Some(flag) = state {
+            apply_field(options, field, &BatchOptionValue::Boolean(flag))?;
+        }
+    }
+    Ok(shapes)
 }
 
 /// Set one box option field or dotted nested field through the Serde names of the option record.
@@ -729,19 +859,16 @@ fn apply_box_batch_option(
 
 /// Prepare native box options from table configurations and a caller's fixed defaults.
 /// Nonblank case values override `fixed`; blank cells inherit it. Validate every case before returning any run-ready records.
-/// Columns are the CamelCase public option names. An unknown column, or one that box options do not have, is an error.
+/// Columns are the box option names of DesignOptPy, compared exactly.
+/// An unknown column is an error, even when all its cells are blank, and so is a component-only column.
 pub fn prepare_box_batch_cases(
     cases: &[BatchCase<BatchConfiguration>],
     fixed: &BoxSsoOptions,
 ) -> Result<Vec<BatchCase<BoxSsoOptions>>> {
-    prepare_batch_cases(
-        cases,
-        fixed,
-        |options, column, value| {
-            apply_table_column(options, column, value, &BOX_TABLE, apply_box_batch_option)
-        },
-        BoxSsoOptions::validate,
-    )
+    prepare_table_cases(cases, fixed, |options, configuration| {
+        apply_table_case(options, configuration, &BOX_TABLE, apply_box_batch_option)?;
+        options.validate()
+    })
 }
 
 /// Read a component count schedule from a finite nonnegative scalar or nonempty integer vector. `[]` clears it.
@@ -766,15 +893,12 @@ macro_rules! assign_component_batch_fields {
 }
 
 /// Set one component option field. Algorithms held in closures use `prepare_batch_cases` instead. Input text never resolves executable functions.
-///
-/// A shape-type column selects shape rows. A false `UseShapeSamples` column removes them, and its column name sorts after the shape types, so it decides last.
-/// A true `UseShapeSamples` column keeps a selected type, or takes the default of its phase: `advanced` in exploration and `simple` in consolidation.
+/// The shape fields are not set here. `apply_component_shape_columns` decides them from all shape columns of a case.
 fn apply_component_batch_option(
     options: &mut ComponentSsoOptions,
     name: &str,
     value: &BatchOptionValue,
 ) -> Result<()> {
-    use crate::components::ComponentShapeType;
     assign_component_batch_fields!(
         options,
         name,
@@ -820,6 +944,7 @@ fn apply_component_batch_option(
         trimming.passes,
         trimming.order,
         trimming.maximum_passes,
+        trimming.retain_diagnostics,
     );
     match name {
         "exploration_samples" => options.exploration_samples = batch_count_schedule(value)?,
@@ -830,27 +955,6 @@ fn apply_component_batch_option(
         "maximum_padding_schedule" => {
             options.maximum_padding_schedule = batch_count_schedule(value)?
         }
-        "shape_type" => {
-            let shape = Some(decode_batch_option::<ComponentShapeType>(value)?);
-            options.shape_exploration = shape;
-            options.shape_consolidation = shape;
-        }
-        "shape_exploration" => options.shape_exploration = Some(decode_batch_option(value)?),
-        "shape_consolidation" => options.shape_consolidation = Some(decode_batch_option(value)?),
-        "use_shape_exploration" => {
-            options.shape_exploration = decode_batch_option::<bool>(value)?.then(|| {
-                options
-                    .shape_exploration
-                    .unwrap_or(ComponentShapeType::Advanced)
-            });
-        }
-        "use_shape_consolidation" => {
-            options.shape_consolidation = decode_batch_option::<bool>(value)?.then(|| {
-                options
-                    .shape_consolidation
-                    .unwrap_or(ComponentShapeType::Simple)
-            });
-        }
         _ => {
             return Err(DesignOptError::InvalidInput(format!(
                 "component options have no field '{name}'"
@@ -860,27 +964,111 @@ fn apply_component_batch_option(
     Ok(())
 }
 
+/// Decide the shape rows of both phases from the nonblank shape columns of one case.
+///
+/// A nonblank `shape_type` sets both phase types. It overrides `shape_type_exploration` and
+/// `shape_type_consolidation`, whatever the column order. `[]` in `shape_type` means no override.
+/// A false `use_shape_samples_<phase>` removes the shape rows of that phase.
+/// A true one keeps the type of that phase: `shape_type`, else `shape_type_<phase>`, else the fixed type,
+/// else the `ComponentSsoOptions` default of the phase (`advanced` in exploration, `simple` in consolidation).
+/// Without a `use_shape_samples_<phase>` value, a given type replaces the fixed type, and otherwise the fixed choice stays.
+/// Type values are exactly `advanced` or `simple`. DesignOptPy applies the same rule.
+fn apply_component_shape_columns(
+    options: &mut ComponentSsoOptions,
+    shapes: &BTreeMap<&str, &BatchOptionValue>,
+) -> Result<()> {
+    use crate::components::ComponentShapeType;
+    let annotate = |column: &str, error: DesignOptError| match error {
+        DesignOptError::InvalidInput(message) => {
+            DesignOptError::InvalidInput(format!("batch table column '{column}': {message}"))
+        }
+        other => other,
+    };
+    let shape_type = |column: &str| -> Result<Option<ComponentShapeType>> {
+        match shapes.get(column) {
+            None => Ok(None),
+            Some(BatchOptionValue::Matrix(values))
+                if values.is_empty() && column == "shape_type" =>
+            {
+                Ok(None)
+            }
+            Some(value) => decode_batch_option(value)
+                .map(Some)
+                .map_err(|error| annotate(column, error)),
+        }
+    };
+    let use_shapes = |column: &str| -> Result<Option<bool>> {
+        shapes
+            .get(column)
+            .map(|value| batch_flag(value).map_err(|error| annotate(column, error)))
+            .transpose()
+    };
+    let common = shape_type("shape_type")?;
+    let phases = [
+        (
+            shape_type("shape_type_exploration")?,
+            use_shapes("use_shape_samples_exploration")?,
+            &mut options.shape_exploration,
+            ComponentShapeType::Advanced,
+        ),
+        (
+            shape_type("shape_type_consolidation")?,
+            use_shapes("use_shape_samples_consolidation")?,
+            &mut options.shape_consolidation,
+            ComponentShapeType::Simple,
+        ),
+    ];
+    for (phase_type, use_shapes, field, default) in phases {
+        let given = common.or(phase_type);
+        *field = match use_shapes {
+            Some(false) => None,
+            Some(true) => Some(given.or(*field).unwrap_or(default)),
+            None => given.or(*field),
+        };
+    }
+    Ok(())
+}
+
 /// Prepare native component options, preserving defaults, explicit phase allocations, and typed measurement policies.
-/// Blank cells inherit `fixed`. Columns are the component option names of the Python package, compared exactly.
+/// Blank cells inherit `fixed`. Columns are the component option names of DesignOptPy, compared exactly.
+/// An unknown column is an error, even when all its cells are blank, and so is a box-only column.
 /// Scalar or vector schedules retain their fixed or repeat-last behavior. Every completed options record is validated.
 pub fn prepare_component_batch_cases(
     cases: &[BatchCase<BatchConfiguration>],
     fixed: &ComponentSsoOptions,
 ) -> Result<Vec<BatchCase<ComponentSsoOptions>>> {
-    prepare_batch_cases(
-        cases,
-        fixed,
-        |options, column, value| {
-            apply_table_column(
+    prepare_table_cases(cases, fixed, |options, configuration| {
+        let shapes = apply_table_case(
+            options,
+            configuration,
+            &COMPONENT_TABLE,
+            apply_component_batch_option,
+        )?;
+        apply_component_shape_columns(options, &shapes)?;
+        options.validate()
+    })
+}
+
+/// Prepare every case of a table through `apply`, which receives a fresh copy of `fixed`.
+/// Validate identifiers and references first. Errors name the case.
+fn prepare_table_cases<O: Clone>(
+    cases: &[BatchCase<BatchConfiguration>],
+    fixed: &O,
+    mut apply: impl FnMut(&mut O, &BatchConfiguration) -> Result<()>,
+) -> Result<Vec<BatchCase<O>>> {
+    validate_batch_cases(cases, |_| Ok(()))?;
+    cases
+        .iter()
+        .map(|case| {
+            let mut options = fixed.clone();
+            apply(&mut options, &case.options).map_err(|error| annotate_case(error, &case.id))?;
+            Ok(BatchCase {
+                id: case.id.clone(),
+                reference_id: case.reference_id.clone(),
                 options,
-                column,
-                value,
-                &COMPONENT_TABLE,
-                apply_component_batch_option,
-            )
-        },
-        ComponentSsoOptions::validate,
-    )
+            })
+        })
+        .collect()
 }
 
 /// Convert a literal to the shared IO representation before formatting it.
@@ -961,7 +1149,7 @@ fn format_batch_literal(value: &BatchOptionValue, limits: &LiteralLimits) -> Res
         limits,
     )
 }
-/// Write literal batch configurations as native CSV or XLSX tables with exact ID/ReferenceID columns.
+/// Write literal batch configurations as native CSV or XLSX tables with exact `id` and `reference_id` columns.
 /// Use the union of option names in sorted order. Missing options write blank inheritance cells.
 /// XLSX uses `options.sheet` or `Batch`. Output limits are checked by the native IO writer.
 pub fn write_batch_cases(
@@ -988,13 +1176,13 @@ pub fn write_batch_cases(
         .collect::<BTreeSet<_>>();
     if names
         .iter()
-        .any(|name| name == "ID" || name == "ReferenceID" || name.trim().is_empty())
+        .any(|name| name == "id" || name == "reference_id" || name.trim().is_empty())
     {
         return Err(DesignOptError::InvalidInput(
-            "batch option names must be nonblank and distinct from ID/ReferenceID".into(),
+            "batch option names must be nonblank and distinct from id and reference_id".into(),
         ));
     }
-    let mut rows = vec![vec!["ID".to_owned(), "ReferenceID".to_owned()]];
+    let mut rows = vec![vec!["id".to_owned(), "reference_id".to_owned()]];
     rows[0].extend(names.iter().cloned());
     for case in cases {
         let mut row = vec![
@@ -1211,7 +1399,7 @@ pub fn run_batch<O: Clone, T, R: Rng + Clone>(
 ///
 /// Normalized measures divide by the configured measure of the domain, so the units of one measure function cancel.
 /// A change ratio divides by the previous iteration. The first iteration has a zero predecessor,
-/// so its ratio is infinity for a positive value and NaN for a zero value, as in the Python package.
+/// so its ratio is infinity for a positive value and NaN for a zero value, as in DesignOptPy.
 #[derive(Debug, Clone, Serialize)]
 pub struct BoxIterationMetrics {
     /// Exploration or consolidation phase.

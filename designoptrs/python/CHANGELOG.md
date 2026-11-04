@@ -11,6 +11,9 @@
 
 ## Unreleased
 
+- **Breaking.** `read_box_batch_cases`, `read_component_batch_cases`, and `write_batch_cases` use the batch-table schema of
+  `designopt-sso`: the headers `id` and `reference_id` and the option names of DesignOptPy as columns, with one Boolean column per
+  `save_*` array. The earlier column names fail as unknown columns. See `crates/designopt-sso/batch.md`.
 - `ComponentTrimResult` and `ComponentLeannessResult` add `rank_deficient_trials`. `ComponentIterationRecord` adds
   `trimming_rank_deficient_trials` and `leanness_rank_deficient_trials`. They count hull trials rejected because their
   inside rows cannot span a full-dimensional hull (a point or a segment in 2D). Before, those trials were unavailable

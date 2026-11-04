@@ -107,7 +107,7 @@ Python returns `[{case: ..., result: {solution_space, metrics, optimization_resu
 It also preserves `termination_reasons` and `has_useful_retained_evidence` from the optimizer.
 These fields distinguish stopping decisions from retained useful evidence.
 These scalar totals remain available when optimizer history was disabled.
-Optional retained iteration metrics hold the series of the Python package: label counts, growth rates, configured measures, interval sizes, change ratios, stage times, and cumulative counts and times.
+Optional retained iteration metrics hold the series of DesignOptPy: label counts, growth rates, configured measures, interval sizes, change ratios, stage times, and cumulative counts and times.
 Pre-trim sampled purity is not a final-box feasibility certificate.
 
 Iteration measures are normalized by the configured measure of the domain, `BoxOptimizationResult::domain_measure`. One measure function in both terms cancels its units.
@@ -185,8 +185,8 @@ It does not infer confidence coverage from finite SSO evidence.
 `read_batch_cases` accepts CSV, XLSX, and XLSM paths with explicit `BatchTableOptions` limits.
 It uses the native `designopt-io` readers and shared bounded spreadsheet literal parser.
 It never evaluates expressions, workbook formulas, or function names.
-The exact `ID` and `ReferenceID` headers are required and must be unique.
-IDs are trimmed. Blank IDs, duplicate IDs, and unknown reference targets reject.
+The exact `id` and `reference_id` headers are required. All headers must be unique and nonblank.
+Identifiers are trimmed and compare exactly. Blank identifiers, duplicate identifiers, and unknown reference targets reject.
 Workbook selection uses an exact optional sheet name, or the first sheet in workbook order.
 CSV row widths must match the header. Missing workbook tail cells are blank.
 
@@ -200,29 +200,94 @@ Table byte, row, column, worksheet, and cell limits remain separately configurab
 `prepare_box_batch_cases` and `prepare_component_batch_cases` apply case values over caller-supplied fixed options.
 Start from `BoxSsoOptions::default()` or `ComponentSsoOptions::default()`, then set fixed policies before preparation.
 Blank cells preserve these fixed values; numeric zero remains an explicit value.
-`Inf` on an evaluation, pass, proposal, batch, or batch-size cap means no limit, as in Python. `[]` clears another optional field.
+`[]` sets an optional field to `None` and replaces a fixed value. It fails for a field that does not admit `None`.
+For example, `maximum_iterations` `[]` selects the automatic allocation, and box `exploration_samples` `[]` means no phase schedule.
+`Inf` means no limit only on `maximum_function_evaluations`, `maximum_exploration_evaluations`,
+`maximum_consolidation_evaluations`, `maximum_trimming_passes`, and `maximum_sampler_evaluations`.
+DesignOptPy reads these caps the same way. `Inf` on any other option, `-Inf`, and `NaN` are errors.
 All completed option records are checked before the functions return run-ready cases.
-Configuration errors identify the source case.
+Configuration errors identify the source case and the column.
 
-An SSO table has one schema: the CamelCase public option names, compared exactly, such as `RequirementSpacesType`, `MaxEvaluations`, and `NumberSamplesPerIteration`.
-One translation in `batch.rs` maps these columns to the Rust fields, so one table runs in Python and Rust.
-An unknown column is an error. Rust field names are for options built in code.
-Name-value cells set nested controls, such as `{'PassesCriterion','reduced','MaximumPasses',4}` in `TrimmingOperationOptions`.
-`TrimmingOrderOptions` takes `OrderPreference`, and `CandidateSpaceSamplingOptions` takes `MaxIterations`, `MaxFunctionEvaluations`, and `MaximumRefillBatchSize`.
-`SaveIterationData` takes `all` or a cell of names. `all` selects every array except `GeometryChange`, which requests extra comparison work.
-Policy strings use the Serde names, such as `Omega2`, `full`, `never`, or `score-ascending`. Requirement spaces are exactly `Omega0` to `Omega3`.
-A shape-type column selects shape rows, and a false `UseShapeSamples` column removes them.
+### Column names
+
+A column name is an option name of DesignOptPy, such as `requirement_space`, `maximum_function_evaluations`, or `number_samples`.
+Names compare exactly: case-sensitive, without trimming, and without spelling variants. Each option has one name.
+The reader checks every column name before it reads a value, including columns whose cells are all blank.
+A column that the selected workflow does not implement is an error. A component-only column on a box table is an error too.
+Column order has no effect on the result.
+
+Both workflows accept the growth, purity, iteration, and evaluation columns:
+`requirement_space`, `apply_leanness`, `number_samples`, `exploration_samples`, `consolidation_samples`,
+`growth_rate`, `adaptive_growth`, `do_not_adapt_on_full_purity`, `minimum_growth_rate`, `maximum_growth_rate`,
+`minimum_purity_for_adaptation`, `maximum_purity_for_adaptation`, `minimum_growth_factor`, `maximum_growth_factor`,
+`target_accepted_fraction`, `minimum_purity_reset`, `exploration_geometry_tolerance`, `exploration_purity`,
+`consolidation_purity`, `maximum_iterations`, `maximum_exploration_iterations`, `maximum_consolidation_iterations`,
+`maximum_function_evaluations`, `maximum_exploration_evaluations`, `maximum_consolidation_evaluations`,
+`fixed_exploration_iterations`, `fixed_consolidation_iterations`, `trimming_passes`, `maximum_trimming_passes`,
+`trimming_order`, `save_geometry_change`, `save_evaluated_samples`, `save_evaluation`, `save_design_score`,
+`save_is_good_performance`, `save_is_physically_feasible`, `save_is_acceptable`, `save_is_useful`, and `save_evaluation_metadata`.
+`growth_adaptation` takes the Rust names `linear`, `volume`, or `volume-conservative`. DesignOptPy holds a function there, so this column is not portable.
+`number_samples` takes one positive integer. A vector is an error, because the Rust field is a scalar.
+
+Box tables also accept `trimming_slack` (a real number in `[0, 1]`), `save_candidate_box_before_trim`, and `save_candidate_box_after_trim`.
+
+Component tables also accept these columns:
+
+| Column | Rust field | Meaning |
+| --- | --- | --- |
+| `minimum_padding`, `maximum_padding` | `minimum_padding_schedule`, `maximum_padding_schedule` | Padding schedule: scalar or vector. The scalar `maximum_padding` field has no column. |
+| `use_padding` | `use_padding` | Use padding rows in trimming. |
+| `use_shape_samples_exploration`, `use_shape_samples_consolidation` | `shape_exploration`, `shape_consolidation` | False removes the shape rows of the phase. |
+| `shape_type`, `shape_type_exploration`, `shape_type_consolidation` | `shape_exploration`, `shape_consolidation` | `advanced` or `simple`. |
+| `shape_samples_useful_exploration`, `shape_samples_useful_consolidation`, `reuse_previous_samples` | same names | Booleans. |
+| `maximum_sampler_evaluations` | `sampling.maximum_proposals` | Proposal cap of the component sampler. `Inf` means no limit. |
+| `candidate_sampler_options` | `sampling.maximum_batches`, `sampling.batch_size` | Name-value cell with only the keys `maximum_batches` and `maximum_refill_batch_size`. |
+| `save_trimming_diagnostics` | `trimming.retain_diagnostics` | Keep trimming diagnostics. |
+| `save_padding_samples` | `retain_padding_samples` | Keep padding rows. |
+| `save_candidate_regions_before_trim`, `save_candidate_regions_after_trim` | `retain_regions` | Keep candidate regions. |
+| `save_sampling_box_before_trim`, `save_sampling_box_after_trim` | none | Accepted only as false or blank. |
+
+### Shape columns
+
+A nonblank `shape_type` sets the shape type of both phases. It overrides `shape_type_exploration` and `shape_type_consolidation`.
+`[]` in `shape_type` means no override.
+A false `use_shape_samples_<phase>` removes the shape rows of that phase.
+A true one keeps the type of the phase: `shape_type`, else `shape_type_<phase>`, else the fixed type,
+else the default of the phase (`advanced` in exploration and `simple` in consolidation).
+Without a `use_shape_samples_<phase>` value, a given type replaces the fixed type. DesignOptPy applies the same rule.
+
+### Save columns
+
+Each `save_*` column is one Boolean: the literal `true` or `false` in any letter case, or a Boolean workbook cell.
+Numbers are not Booleans. There is no shortcut for all arrays.
+Rust records keep some arrays together, so several columns can set one Rust field.
+The box field `save_labels` holds `save_design_score`, `save_is_good_performance`, `save_is_physically_feasible`,
+`save_is_acceptable`, and `save_is_useful`. The component field `retain_evaluations` holds these five and `save_evaluation`.
+For such a group, the field is true when at least one nonblank column of the group is true in the case.
+It is false when every nonblank column of the group is false, and it inherits the fixed value when all are blank.
+So Rust can keep more arrays than one column requests, and one false column with no true partner clears the whole group.
+`save_evaluation_metadata`, `save_sampling_box_before_trim`, and `save_sampling_box_after_trim` name arrays that Rust results do not hold.
+These columns accept false or blank. True is an error that names the column.
+
+### Values
+
+Enumerated values compare exactly. `requirement_space` is `Omega0`, `Omega1`, `Omega2`, or `Omega3`.
+`apply_leanness` is `always`, `end-only`, or `never`. `trimming_passes` is `single`, `reduced`, or `full`.
+`trimming_order` is `score-ascending`, `score-descending`, `score-ascending-then-descending`, or `random`.
 Component sample and padding schedules accept scalar counts or row/column count vectors.
 Their last entry repeats under the component workflow's normal schedule rules.
+A name-value cell accepts one row of alternating names and values, `{'maximum_batches',5,'maximum_refill_batch_size',100}`,
+or rows of two entries, `{'maximum_batches',5;'maximum_refill_batch_size',100}`. A later repeated name replaces the earlier one.
+Write finite positive integers inside `candidate_sampler_options`. Rust reads `Inf` there as no limit, but DesignOptPy rejects it.
 
-A column that holds a function, such as `MeasureFunction` or `TrimmingOperationFunction`, has no text form in Rust, and so is an error here. `GrowthAdaptationFactorFunction` takes the name `linear`, `volume`, or `volume-conservative`.
-`LoggingLevel` is an error too, because this crate has no logger.
+DesignOptPy also accepts columns that hold functions, their `<function>_options` cells, and `logging_level`.
+Text cannot name a function, and this crate has no logger, so these columns are errors here.
 
 For example, this CSV sets case-specific sample counts and retains a fixed growth rate in the reference case:
 
 ```csv
-ID,ReferenceID,NumberSamplesPerIteration,GrowthRate,TrimmingOperationOptions
-reference,,100,,"{'Slack',0.25}"
+id,reference_id,number_samples,growth_rate,trimming_slack
+reference,,100,,0.25
 comparison,reference,200,0.05,
 ```
 
