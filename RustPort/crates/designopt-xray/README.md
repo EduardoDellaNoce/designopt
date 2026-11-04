@@ -345,11 +345,11 @@ No partial, cancelled, or over-deadline candidate is committed.
 The left side holds the tabs. The right side shows the projections. The lower row holds the commands and shows the outcome of the last operation.
 The left side is resizable. All tabs share one width of about one third of the window, so a tab change does not move the plots.
 A tab that you resize keeps its own width, which returns with that tab. A double click on the panel edge restores the shared width.
-System Parameters and Quantities of Interest hold few short rows; **Fit inputs to this tab** gives such a tab its compact width, so the plots get the free width.
+System Parameters and Quantities of Interest hold few short rows; **Fit input panel width** gives such a tab the width that its content needs, measured from its names, descriptions, and exact values. The button shows only when the Fit all plots would grow, and its hover text states the plot widths before and after. A fitted tab shows **Use shared panel width** instead.
 A panel too narrow for 13-point tab names shows the tabs in two columns.
 Content that is wider than the side scrolls inside it, so a tab never widens the side.
 **Hide inputs** (`I`) hides the left side, so the plots can use the whole width. **Show inputs** shows it again.
-Square plots in a wide panel would otherwise keep their column count and leave wide margins, so Hide inputs also turns on **Auto columns**, unless you chose it before. Show inputs turns it off again, and the hint line says so while it applies.
+Square plots in a wide panel would otherwise keep their column count and leave wide margins, so Hide inputs also turns on **Auto columns** while you have made no column choice in the session. A click on Auto columns or a change of **Max per row** is such a choice, and Hide inputs then keeps it. Show inputs turns the automatic Auto columns off again, and the hint line says so while it applies.
 
 | Tab | Content |
 | --- | --- |
@@ -381,7 +381,7 @@ The lower row holds these controls:
   The status text of an error starts with `Error:`, and the text of a warning starts with `Warning:`. A rejected input also carries `Invalid Input:`.
   The field shows these prefixes as the caption, in red for an error and in dark orange for a warning.
   An outcome with details has two parts: the outcome line, and smaller gray details below it.
-  For an optimization, the outcome line states the stopping reason and what it implies, for example `Convergence was not established.` in the warning color. The Post-processing result then also carries a `Not converged` mark.
+  For an optimization, the outcome line states the stopping reason and what it implies, for example `Convergence was not established.` in the warning color, and the caption and stripe of the field turn amber with the caption `Not converged`. The Post-processing result then also carries a `Not converged` mark.
   While a job runs, the field shows its progress: evaluated model rows with their percentage and completed projections for a plot update, with an estimate of the remaining time, and the completed iterations out of the most iterations for an optimization.
   **History** lists the earlier status messages with their age, and its label counts them.
 - A short notice states whether the shown samples match the current inputs. Stored data says `Rows match the current inputs`.
@@ -402,21 +402,21 @@ They change only the display, so they also apply while a job runs, and every sam
 Below the header, one line shows a hint for the plot gestures of the current tab.
 It names the sample classes that the plots hide, and the class that the legend emphasizes.
 When the height limits the plots and a wide margin stays free, the line names **Auto columns** and **Larger plots**, and a gray dashed line marks those two buttons. Solid blue stays the mark of a selection or the keyboard focus. The suggestion ends for the session once you use either control.
-While a job runs, or while the samples describe earlier inputs, that line holds a banner instead. The banner of historical samples holds an **Update Plot** button.
+While a job runs, or while the samples describe earlier inputs, that line holds a banner instead. The banner of a plot update names its requested samples per projection. The banner of historical samples holds an **Update Plot** button.
 
 The projections use a grid of square tiles with a separate legend, so the legend covers no sample.
 When all tiles fit the panel, the grid uses the column count that gives the largest tiles.
 Otherwise the grid scrolls, and it draws every sample without subsampling.
 `maximum_number_of_plots_per_row` sets the maximum column count. Narrow windows reduce the column count.
-The legend uses the free cells of the last grid row. When the free width beside the grid holds the legend and no plot becomes smaller, the legend goes beside the grid.
+The legend uses the free cells of the last grid row. Fit all compares three legend places and takes the one that gives the largest plots: a grid cell, a column beside the grid, or a band below the grid, whose class rows, keys, and explanation stand side by side. The band suits a wide panel with free height, for example with hidden inputs.
 Larger plots keep the legend in a fixed column beside the scrolled grid. Below the legend, **All projections** lists every projection with its count; a click scrolls that projection into view, and gray rows mark the projections in view.
 The title of each projection names its two variables. A second, quieter line counts the good samples, or the valid samples when physical feasibility requirements exist, over the whole projection.
 Larger tiles draw markers up to a quarter larger, and small tiles draw them slightly smaller.
 
-The hover text of a tile title also counts its plotted classes.
+The hover text of a tile title also counts its plotted classes. The bar icon left of the enlarge icon opens a pinned table of these classes with counts, shares, and bars; its rows emphasize their classes like legend rows.
 The corner icon of a tile, or a double click on its title, enlarges that projection. An enlarged projection has larger markers and labels and light grid lines.
 **Previous** and **Next**, or the left and right arrow keys, step through the projections. The same icon or **Show all projections** returns to the grid.
-The legend of the enlarged view shows the count of each class of that projection beside its row.
+The legend of the enlarged view shows the plotted count of each class of that projection beside its row.
 Below its legend, the enlarged view lists **All projections** with their counts; a click on a row enlarges that projection.
 
 The legend lists only the classes that some projection shows, each with a check box and the marker shape of the class.
@@ -430,7 +430,7 @@ When the explanation does not fit, the legend keeps the evidence caution and sho
 - A click on a class in the legend hides or shows its markers. The counts and the labels do not change.
 - A class row under the pointer or with the keyboard focus emphasizes that class.
   A white veil fades the other samples in every plot, the box tint stays, and the emphasized class is drawn again above the veil.
-  The count line of each plot keeps its good count and adds how many samples the plot shows as that class, for example `187 good · 251 shown as aₘₐₓ (of 1000)`. The class count is drawn in a dark form of the class color.
+  The count line of each plot stays unchanged. The title line adds how many samples the plot shows as that class, for example `F₁ × F₂ · 251 shown as aₘₐₓ`, in a dark form of the class color. The emphasized markers sit on white disks, so a rare class stays easy to find.
   A bad sample shows one violated requirement, so this count is not the count of all samples that violate that requirement. Nothing is removed.
 - `Ctrl+click` on a class row keeps its emphasis after the pointer leaves the legend. **Clear emphasis** on the hint line ends it, and so does hiding that class.
 
