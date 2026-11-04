@@ -1,13 +1,14 @@
 # Packaged crash study
 
-`XRayInputCarCrash.xlsx` is an unchanged copy of the shipped crash workbook from:
+`XRayInputCarCrash.xlsx` is a copy of the DesignOptPy crash workbook:
 
 ```text
-PythonPort/examples/application_examples/data/XRayInputCarCrash.xlsx
+designoptpy/examples/application_examples/data/XRayInputCarCrash.xlsx
 ```
 
-The copy makes the native application independent from PythonPort at runtime.
-`SOURCE-LICENSE.txt` records the license of the copied workbook.
+Its Other Options sheet uses the option names `number_samples_per_plot`, `monitor`, and `maximum_number_of_plots_per_row`.
+The copy makes the native application independent from the DesignOptPy source tree at runtime.
+The workbook uses the MIT OR Apache-2.0 license, as the rest of this crate does.
 
 The workbook declares five design variables, one impact speed, three response requirements, and projection/display controls.
 The native launcher binds those values to `examples.constant_force_crash`, version `1`.

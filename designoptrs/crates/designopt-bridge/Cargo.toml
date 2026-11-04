@@ -1,6 +1,6 @@
 [package]
 name = "designopt-bridge"
-description = "Safe typed operation bridge for native DesignOpt bindings"
+description = "Safe typed operation bridge for the DesignOptRs bindings"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

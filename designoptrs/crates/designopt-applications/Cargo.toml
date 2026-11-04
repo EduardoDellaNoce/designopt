@@ -4,7 +4,7 @@ description = "Native quadrotor engineering responses and empirical fleet costs 
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
-license = "MIT OR Apache-2.0"
+license.workspace = true
 
 [features]
 default = []

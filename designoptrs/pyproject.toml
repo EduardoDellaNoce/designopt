@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "designoptrs"
 version = "0.1.0"
-description = "Native DesignOpt numerical workflows with checked NumPy interfaces"
+description = "DesignOptRs native numerical workflows with checked NumPy interfaces"
 readme = "python/README.md"
 requires-python = ">=3.11"
 license = "MIT OR Apache-2.0"

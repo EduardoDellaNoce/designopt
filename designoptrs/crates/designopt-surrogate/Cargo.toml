@@ -1,6 +1,6 @@
 [package]
 name = "designopt-surrogate"
-description = "Native response models, validation, and sequential learning for DesignOpt"
+description = "Native response models, validation, and sequential learning for DesignOptRs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
