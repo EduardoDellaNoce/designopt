@@ -14,18 +14,18 @@
 *.jpeg binary
 *.pdf binary
 
-PythonPort/README.md text eol=lf
-PythonPort/**/*.py text eol=lf
-PythonPort/**/*.pyi text eol=lf
-PythonPort/**/*.md text eol=lf
-PythonPort/**/*.toml text eol=lf
-PythonPort/**/*.yml text eol=lf
-PythonPort/**/*.yaml text eol=lf
-PythonPort/**/*.json text eol=lf
-PythonPort/**/*.txt text eol=lf
-PythonPort/**/*.cff text eol=lf
-PythonPort/**/.gitignore text eol=lf
-PythonPort/**/LICENSE-* text eol=lf
-PythonPort/**/NOTICE text eol=lf
-PythonPort/**/py.typed text eol=lf
-PythonPort/uv.lock text eol=lf
+designoptpy/README.md text eol=lf
+designoptpy/**/*.py text eol=lf
+designoptpy/**/*.pyi text eol=lf
+designoptpy/**/*.md text eol=lf
+designoptpy/**/*.toml text eol=lf
+designoptpy/**/*.yml text eol=lf
+designoptpy/**/*.yaml text eol=lf
+designoptpy/**/*.json text eol=lf
+designoptpy/**/*.txt text eol=lf
+designoptpy/**/*.cff text eol=lf
+designoptpy/**/.gitignore text eol=lf
+designoptpy/**/LICENSE-* text eol=lf
+designoptpy/**/NOTICE text eol=lf
+designoptpy/**/py.typed text eol=lf
+designoptpy/uv.lock text eol=lf

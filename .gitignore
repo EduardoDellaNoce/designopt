@@ -6,11 +6,11 @@ RESULTS/
 # Separate reports
 .agent-docs/
 # Rust workspace build products and local dependency cache
-RustPort/target/
-RustPort/.cargo-home/
+designoptrs/target/
+designoptrs/.cargo-home/
 .cargo-home/
-RustPort/.venv/
-RustPort/dist/
+designoptrs/.venv/
+designoptrs/dist/
 
 # Python caches (stored temporary data), isolated package environments, builds, and generated reports
 __pycache__/

@@ -56,7 +56,7 @@ Keep tests to a minimum. Their goal is to increase confidence in changing code s
 - Put each test in the test folder of the component that owns the code under test.
   Name test files and tests after the behavior they protect.
 - Do not give test functions names that can shadow production functions.
-- Restore each global state that a test changes. Use fixtures or `try-finally`.
+- Restore each global state that a test changes. Use fixtures, `try`/`finally`, or scope guards.
   This includes the current folder, the path, random streams, warnings, environment variables, figures, and writes into the repository tree.
 - Use small fixtures whenever possible. Create simple-to-understand tests that cover each one desired behavior.
 - If a product or dependency is missing, fail with a message that names it, or inject the dependency.
@@ -120,6 +120,15 @@ Unless the user explicitly says otherwise, do not read files in `.agent-docs` yo
 - In solution-compensation spaces, the A-space holds the early-decision variables and the B-space holds the late-decision (compensation) variables. Always name them either A-space and B-space.
 
 
+# Repository layout
+
+- `designoptpy` holds DesignOptPy, the Python implementation.
+  `designoptrs` holds DesignOptRs, the Rust implementation and its Python, Julia, and C++ interfaces.
+  Each implementation has its own README, CHANGELOG, LICENSE-MIT, LICENSE-APACHE, NOTICE, and quality checks.
+- Name packages after the convention of each ecosystem.
+  PyPI distributions carry the implementation marker: `designoptpy`, `designoptpy-core`, and `designoptrs` (the Rust binding).
+  Rust crates do not use an `-rs` suffix (Rust API Guidelines, C-CASE): `designopt-core`, `designopt-sso`, and so on.
+
 # Python-specific Instructions
 
-- Always specify types. Do not use generic `Any` or `object` if it can be avoided. 
+- Always specify types. Do not use generic `Any` or `object` if it can be avoided.
