@@ -261,9 +261,9 @@ def parse_xray_workbook(
         name has an alias. The reader checks the name before the value, so an unknown name
         raises ``ValueError`` also when its value is blank. A repeated name raises
         ``ValueError``. The reader ignores rows whose name is empty or holds only white space.
-        Nonempty values use bounded literal parsing. A blank value or ``[]`` selects that
-        field's domain default.
-        Omitted options use new-domain defaults or retain supplied-domain configuration.
+        Nonempty values use bounded literal parsing. A blank value or ``[]`` sets nothing:
+        the option keeps the value of the supplied domain, or the field default for a new
+        domain. The quoted empty text ``''`` is text, not blank. Omitted options behave the same.
 
         Quantity colors prefer explicit color text or a three-component red-green-blue (RGB)
         value in ``Color of points where violated``. Next, the reader uses the optional

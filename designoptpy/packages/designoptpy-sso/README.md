@@ -1516,7 +1516,8 @@ Each `Description` cell of Other Options holds the exact name of one option. The
 Names are exact, and no name has an alias. An unknown name raises `ValueError`, also when its value is blank.
 A repeated name raises `ValueError`. A row whose name is empty or holds only white space is ignored.
 `evaluator`, `sample_data`, `sampling_method`, `performance_deficit_options`, and `physical_deficit_options` hold code objects, so the workbook cannot set them. Pass them to `parse_xray_workbook` or `configure` instead.
-Values use bounded literal parsing, which executes nothing. A blank value or `[]` keeps the field default.
+Values use bounded literal parsing, which executes nothing. A blank value or `[]` sets nothing: the option keeps the value of the supplied `domain_configuration`, or the field default for a new domain.
+The quoted empty text `''` is text, not blank. Whole numbers inside `sampling_options` become integers.
 A name-value cell has one of two forms: one row of alternating names and values, such as `{'color','red','linewidth',2}`, or rows of one name and one value, such as `{'color','red';'linewidth',2}`.
 A Boolean value is a Boolean cell, `true` or `false` in any letter case, or the number 1 or 0.
 `marker_colors_criterion` (`worst` or `random`) and `initial_view` (`normal` or `matrix`) ignore letter case.
