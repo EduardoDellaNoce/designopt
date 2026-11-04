@@ -1,10 +1,12 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Parse a restricted set of spreadsheet literals without executing code.
+"""Parse the DesignOptPy spreadsheet literal grammar without executing code.
 
-Supported text describes numbers, strings, numeric matrices, and cell arrays. Other text remains
-unchanged. Text length, nesting depth, and parsed element counts limit parsing work.
+Supported text describes Booleans, numbers, quoted strings, numeric matrices, and cell arrays.
+A cell array is a bracketed list of rows whose entries can hold any value, including another
+cell array. Other text remains unchanged. Text length, nesting depth, and parsed element counts
+limit parsing work.
 """
 
 from __future__ import annotations
@@ -30,9 +32,9 @@ def parse_spreadsheet_value(
 ) -> SpreadsheetValue | object:
     """Parse numbers, strings, numeric matrices, and cell arrays from spreadsheet text.
 
-    A grammar specifies accepted text
-    forms, such as numbers inside square brackets. This restricted grammar treats input as
-    data. It never evaluates expressions or executes code.
+    The accepted text forms are the DesignOptPy spreadsheet literal grammar. A grammar specifies
+    accepted text forms, such as numbers inside square brackets. This restricted grammar treats
+    input as data. It never evaluates expressions or executes code.
 
     Parameters
     ----------

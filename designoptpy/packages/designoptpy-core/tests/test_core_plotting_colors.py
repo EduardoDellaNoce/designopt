@@ -35,20 +35,22 @@ from designoptpy.core.plotting import (
 @pytest.mark.parametrize(
     ("name", "expected"),
     [
-        # The toolbox palette defines these colors independently of Cascading Style Sheets (CSS).
-        ("green", (0.0, 1.0, 0.0)),
-        ("brown", (0.6, 0.4, 0.2)),
-        ("salmon", (1.0, 0.55, 0.41)),
+        # Cascading Style Sheets (CSS) bytes: green #008000, brown #A52A2A, salmon #FA8072,
+        # red #FF0000, orange #FFA500, indigo #4B0082, lime #00FF00, chartreuse #7FFF00.
+        ("green", (0.0, 128 / 255, 0.0)),
+        ("brown", (165 / 255, 42 / 255, 42 / 255)),
+        ("salmon", (250 / 255, 128 / 255, 114 / 255)),
         ("red", (1.0, 0.0, 0.0)),
-        ("orange", (1.0, 0.65, 0.0)),
-        ("indigo", (0.29, 0.0, 0.51)),
+        ("orange", (1.0, 165 / 255, 0.0)),
+        ("indigo", (75 / 255, 0.0, 130 / 255)),
         ("lime", (0.0, 1.0, 0.0)),
+        ("chartreuse", (127 / 255, 1.0, 0.0)),
     ],
 )
-def test_named_colors_resolve_to_the_public_palette(
+def test_named_colors_resolve_to_the_css_color_table(
     name: str, expected: tuple[float, float, float]
 ) -> None:
-    """Check named colors resolve to the public palette.
+    """Check named colors resolve to the CSS color table that Matplotlib uses.
 
     Parameters
     ----------
@@ -64,10 +66,10 @@ def test_named_colors_resolve_to_the_public_palette(
 
     Notes
     -----
-    These toolbox definitions can differ from the web color table; the literal triples are the
-    expected unit-range channels.
+    The expected channels are the CSS byte values divided by 255, an independent source for
+    the Matplotlib color names.
 
-    Regression: Named toolbox colors must retain their public RGB values.
+    Regression: A color name must give the CSS color, not a private table value.
     """
     assert_allclose(convert_color_name_or_hexcode_to_rgb(name), np.asarray([expected]))
 
@@ -84,33 +86,13 @@ def test_named_colors_are_case_insensitive() -> None:
 
     Notes
     -----
-    GREEN and green identify the same toolbox palette entry.
+    GREEN and green identify the same CSS color.
 
     Regression: Color-name lookup must ignore letter case.
     """
     assert_allclose(
         convert_color_name_or_hexcode_to_rgb("GREEN"), convert_color_name_or_hexcode_to_rgb("green")
     )
-
-
-def test_unmapped_name_falls_back_to_matplotlib() -> None:
-    """Check unmapped name falls back to Matplotlib.
-
-    No input arguments.
-
-    Returns
-    -------
-    None
-        No value.
-
-    Notes
-    -----
-    The Matplotlib color table defines chartreuse as the RGB bytes (127, 255, 0).
-
-    Regression: Unmapped color names must retain the Matplotlib fallback.
-    """
-    result = convert_color_name_or_hexcode_to_rgb("chartreuse")
-    assert_allclose(result, np.asarray([[0.498039, 1.0, 0.0]]), atol=1e-5)
 
 
 def test_hexcode_resolves_directly() -> None:
@@ -150,7 +132,10 @@ def test_sequence_of_names_and_hex_returns_one_rgb_row_per_color() -> None:
     Regression: Mixed names and hex strings must preserve input order and one RGB row per color.
     """
     result = convert_color_name_or_hexcode_to_rgb(["green", "brown", "0000FF"])
-    assert_allclose(result, np.asarray([[0.0, 1.0, 0.0], [0.6, 0.4, 0.2], [0.0, 0.0, 1.0]]))
+    assert_allclose(
+        result,
+        np.asarray([[0.0, 128 / 255, 0.0], [165 / 255, 42 / 255, 42 / 255], [0.0, 0.0, 1.0]]),
+    )
 
 
 def test_hex_color_predicate_accepts_complete_rgb_triplets() -> None:

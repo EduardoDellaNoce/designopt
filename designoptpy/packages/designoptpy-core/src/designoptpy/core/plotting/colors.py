@@ -6,7 +6,8 @@
 RGB means red, green, and blue. The original Solution Space Optimization (SSO) palette assigns
 colors to names that describe each color's purpose, such as accepted or rejected samples. Other
 functions select named palettes, decode hexadecimal values, or interpolate ordered color maps.
-Packaged data and fixed name tables keep exact color values, independent of the Matplotlib version.
+Packaged data and fixed tables hold the channel values of each palette. Color names resolve
+through Matplotlib.
 
 Supported numeric domain for packed decimal colors: channel widths of at most 255 hexadecimal
 digits, so that the channel scale 16**number_digits - 1 is a finite float64 number. A wider
@@ -770,62 +771,13 @@ def convert_base10hexcode_to_rgb(value: ArrayLike, number_digits: int = 2) -> ND
     return normalized
 
 
-#: Color-name table with fixed channel values. Most values agree with
-#: Matplotlib names derived from Cascading Style Sheets (CSS). The conversion function
-#: uses those names as a fallback. The table values for ``green``, ``brown``,
-#: and ``salmon`` differ. Storing every table name here preserves its exact
-#: channel values independently of changes in the Matplotlib table.
-_COLOR_NAME_TABLE: Final[dict[str, tuple[float, float, float]]] = {
-    "red": (1.0, 0.0, 0.0),
-    "green": (0.0, 1.0, 0.0),
-    "blue": (0.0, 0.0, 1.0),
-    "yellow": (1.0, 1.0, 0.0),
-    "black": (0.0, 0.0, 0.0),
-    "white": (1.0, 1.0, 1.0),
-    "cyan": (0.0, 1.0, 1.0),
-    "magenta": (1.0, 0.0, 1.0),
-    "gray": (0.5, 0.5, 0.5),
-    "orange": (1.0, 0.65, 0.0),
-    "pink": (1.0, 0.75, 0.8),
-    "purple": (0.5, 0.0, 0.5),
-    "brown": (0.6, 0.4, 0.2),
-    "lime": (0.0, 1.0, 0.0),
-    "navy": (0.0, 0.0, 0.5),
-    "teal": (0.0, 0.5, 0.5),
-    "olive": (0.5, 0.5, 0.0),
-    "maroon": (0.5, 0.0, 0.0),
-    "aqua": (0.0, 1.0, 1.0),
-    "silver": (0.75, 0.75, 0.75),
-    "gold": (1.0, 0.84, 0.0),
-    "indigo": (0.29, 0.0, 0.51),
-    "violet": (0.93, 0.51, 0.93),
-    "coral": (1.0, 0.5, 0.31),
-    "salmon": (1.0, 0.55, 0.41),
-    "khaki": (0.94, 0.9, 0.55),
-    "tan": (0.82, 0.71, 0.55),
-    "turquoise": (0.25, 0.88, 0.82),
-    "chocolate": (0.82, 0.41, 0.12),
-    "crimson": (0.86, 0.08, 0.24),
-    "darkgreen": (0.0, 0.39, 0.0),
-    "darkblue": (0.0, 0.0, 0.55),
-    "darkred": (0.55, 0.0, 0.0),
-    "darkgray": (0.66, 0.66, 0.66),
-    "lightblue": (0.68, 0.85, 0.9),
-    "lightgreen": (0.56, 0.93, 0.56),
-    "lightcoral": (0.94, 0.5, 0.5),
-    "lightyellow": (1.0, 1.0, 0.88),
-    "lightgray": (0.83, 0.83, 0.83),
-    "lightpink": (1.0, 0.71, 0.76),
-}
-
-
 def convert_color_name_or_hexcode_to_rgb(
     value: str | Sequence[str],
 ) -> NDArray[np.float64]:
     """Convert color names or hexadecimal codes to red, green, and blue (RGB) rows.
 
-    The function looks up the fixed name table first, then Matplotlib for other names.
-    Hexadecimal codes bypass name lookup.
+    Hexadecimal codes are decoded directly. Every other entry goes to
+    :func:`matplotlib.colors.to_rgb`, which resolves color names in any letter case.
 
     Parameters
     ----------
@@ -846,10 +798,10 @@ def convert_color_name_or_hexcode_to_rgb(
 
     Notes
     -----
-    Names in :data:`_COLOR_NAME_TABLE` (any letter case) use the exact RGB values of that table.
-    Some values differ from Matplotlib's Cascading Style Sheets (CSS) table, including
-    ``'green'``, ``'brown'``, and ``'salmon'``. For other names, the function calls
-    :func:`matplotlib.colors.to_rgb`. It therefore accepts names outside the table.
+    Matplotlib takes its long color names from the Cascading Style Sheets (CSS) color table, so
+    ``'green'`` is ``(0, 128/255, 0)``. It also accepts its own forms, such as the one-letter
+    codes ``'r'`` and ``'g'``, the cycle colors ``'C0'`` to ``'C9'``, and a gray level such as
+    ``'0.45'``.
     """
 
     values = (value,) if isinstance(value, str) else value
@@ -857,10 +809,6 @@ def convert_color_name_or_hexcode_to_rgb(
     for entry in values:
         if is_hex_color(entry):
             result.append(convert_hexcode_to_rgb(entry)[0])
-            continue
-        table_rgb = _COLOR_NAME_TABLE.get(entry.lower())
-        if table_rgb is not None:
-            result.append(np.asarray(table_rgb))
         else:
             result.append(np.asarray(to_rgb(entry)))
     return np.asarray(result, dtype=np.float64).reshape(-1, 3)

@@ -248,7 +248,7 @@ ellipse = ellipse_2d(center=[0, 0], semi_axes=[2, 1])
 print(ellipse.normalized_radius_squared([[0, 0], [2, 0]]))  # [0. 1.]
 ```
 
-The call form `(samples, parameter_vector)` is not accepted.
+A call with a separate parameter vector, `(samples, parameter_vector)`, is not accepted.
 
 ### Boxes
 
@@ -565,7 +565,7 @@ An absent equality-constraint output keeps its coordinates without inventing equ
 `integrate_runge_kutta` integrates an ordinary differential equation (ODE) over the supplied time points.
 `RungeKuttaMethod` selects forward Euler, Heun, midpoint, third-order, fourth-order, 3/8-rule, or fixed-step Dormand-Prince coefficients.
 Integration uses the supplied time intervals and an explicit Runge–Kutta coefficient table, without adaptive error control.
-The Dormand-Prince method therefore uses fixed steps and has no adaptive step-size control.
+The Dormand-Prince method therefore uses its fifth-order weights on the supplied steps and does not adapt the step size.
 
 - For a single-time state query, `integrate_runge_kutta` returns the initial state without calling the derivative.
   To request validated auxiliary data at that time, set `evaluate_auxiliary_outputs=True`.
@@ -625,7 +625,7 @@ Closures and external handles are not portable. Archive values and their provena
 - These limits are input-security validation of untrusted files, not resource caps on the work.
   The readers keep them deliberately, because they parse untrusted files with OpenPyXL and `defusedxml`.
 - The spreadsheet literal parser reads data values only, with its documented grammar.
-  It never calls `eval`, so it runs no code from the input. Do not replace it with `eval`.
+  It never calls `eval`, so it runs no expression. Do not replace it with `eval`.
 - Numerical and plotting functions take no input limits.
   Their method options, such as sample counts, iteration budgets, and grid sizes, set their work.
 
@@ -664,9 +664,10 @@ A context manager controls setup and cleanup for a Python `with` block.
 - Rotation export restores the original camera view.
   Its GIF writer stores all frames before writing, so `maximum_frame_count` bounds memory use.
 - The `savefig_options` of Matplotlib override basic export defaults, including dots per inch (DPI).
-- The export functions write no reopenable figure files and change no global graphics defaults. Export portable formats instead.
-- `save_print_figure` does not offer print controls that Matplotlib cannot implement.
-  These are renderer, content type, page layout, paper-position mode, EPS language level, EPS preview, EPS color space, and the `eps-b&w` format.
+- The export functions write portable formats and change no global graphics defaults.
+- `save_print_figure` offers the controls that Matplotlib implements: format, DPI, bounding box, and EPS paper type and orientation.
+  Matplotlib has no control for the renderer, the EPS language level, an EPS preview, the EPS color space, or black-and-white EPS output.
+- `save_gif_video_3d_azimuth_rotation` takes `gif_options` with the exact Pillow GIF keywords, such as `loop` and `duration` in milliseconds.
 
 ### Run archives
 

@@ -5,6 +5,21 @@
 First-release summary. No version of `designoptpy-core` has been released yet.
 This distribution is the shared foundation of the DesignOptPy family. Import it through `designoptpy.core`.
 
+- **Breaking:** the distribution is `designoptpy-core` and the import namespace is `designoptpy.core`. Before, they were
+  `designopt-core` and `designopt.core`. No alias keeps the old names.
+- **Breaking:** `convert_color_name_or_hexcode_to_rgb` resolves every color name through Matplotlib, which uses the
+  Cascading Style Sheets (CSS) color table. The private table of 40 names is removed. Three names change color visibly:
+  `green` becomes `(0, 0.502, 0)` instead of `(0, 1, 0)`, `brown` becomes `(0.647, 0.165, 0.165)` instead of `(0.6, 0.4, 0.2)`,
+  and `salmon` becomes `(0.980, 0.502, 0.447)` instead of `(1, 0.55, 0.41)`. 28 other names, such as `orange` and `gray`,
+  move by at most 0.005 per channel, because the table rounded the CSS values to two decimals. Use `lime` or `#00FF00` for full green.
+  This also changes the X-Ray quantity colors that a workbook gives by name.
+- **Breaking:** `ConsoleLogging.warn` and `ConsoleLogging.error` no longer accept a colon-delimited diagnostic identifier
+  before the message, and `ConsoleLoggingError` no longer has the attribute that held that identifier. The first argument is always
+  the format string, so a message such as `"time: %s"` is never read as an identifier.
+- **Breaking:** `save_gif_video_3d_azimuth_rotation` takes `gif_options` instead of `gif_writer_options`. The names are the exact
+  Pillow GIF keywords: `loop` (an integer; 0 loops forever) and `duration` (milliseconds). The aliases `LoopCount` and
+  `DelayTime`, the letter-case folding, and the infinite loop count are removed.
+- The spreadsheet literal grammar is now described on its own terms as the DesignOptPy spreadsheet literal grammar. Its behavior is unchanged.
 - `ConvexPolytope`, `convex_hull`, `compute_convex_hull`, and `find_convex_hull_facet_normal_inside` report a hull measure above the float64 range as `+inf`, as `box_measure` does. Before, the polytope raised `ValueError` although its facets were valid; for example, the six-dimensional simplex with edges `1e60` has representable facets and the volume `1e360 / 720`. A negative or NaN measure still raises.
 - `box_volumes` returns the plain sequential products when every partial product of every nonzero row is a finite normal number. These equal the binary split results bit for bit; other batches keep the binary split path. No value changes.
 

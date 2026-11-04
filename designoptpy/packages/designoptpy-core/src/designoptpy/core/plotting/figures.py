@@ -464,7 +464,7 @@ def save_print_figure(
     eps_bounding_box: str = "tight",
     figure_options: Mapping[str, object] | None = None,
 ) -> tuple[Path, ...]:
-    """Save a figure using a portable set of print controls.
+    """Save a figure in one or more formats with physical size, paper, and color controls.
 
     The function validates controls before changing the figure. Successful exports retain the
     selected figure settings. A failed export restores the figure settings; the Notes give the
@@ -515,13 +515,11 @@ def save_print_figure(
 
     Notes
     -----
-    Print controls for renderer, content type, page layout, paper-position mode,
-    EPS language level, EPS preview, EPS color space, and black-and-white EPS output
-    (``eps-b&w``) have no counterpart in the Matplotlib export interface. This function
-    therefore does not offer them. For grayscale EPS output, give the artists gray colors and
-    request ``"eps"``. Matplotlib format, DPI, bounding-box and EPS orientation controls affect the
-    exported file. Reopenable figure files and Enhanced Metafile (EMF) saved files are intentionally
-    not created.
+    The controls are the ones that the Matplotlib export interface implements: format, DPI,
+    bounding box, and EPS paper type and orientation. Matplotlib has no control for the
+    renderer, the EPS language level, an EPS preview, the EPS color space, or black-and-white
+    EPS output, so this function offers none. For grayscale EPS output, give the artists gray
+    colors and request ``"eps"``. Enhanced Metafile (EMF) output is not available.
 
     All formats render to temporary files before committing completed outputs. Handled
     rendering or commit failures preserve prior destination bytes and remove newly created
@@ -698,7 +696,7 @@ def save_gif_video_3d_azimuth_rotation(
     maximum_frame_count: int = 10_000,
     elevation: float | None = None,
     save_gif: bool = True,
-    gif_writer_options: Mapping[str, object] | Sequence[object] | None = None,
+    gif_options: Mapping[str, object] | Sequence[object] | None = None,
     save_video: bool = True,
     video_writer_profile: str = "Motion JPEG 2000",
     video_writer_options: Mapping[str, object] | Sequence[object] | None = None,
@@ -728,8 +726,8 @@ def save_gif_video_3d_azimuth_rotation(
         stores every captured frame in memory before Pillow writes the animation.
     save_gif, save_video : bool
         Select at least one output type.
-    gif_writer_options, video_writer_options : mapping or name/value sequence
-        Pillow and FFmpeg writer controls.
+    gif_options, video_writer_options : mapping or name/value sequence
+        Pillow GIF writer keywords and FFmpeg writer controls. The names are exact.
     video_writer_profile : str, default="Motion JPEG 2000"
         Compatibility profile determining extension and default codec. Motion JPEG 2000
         retains the ``.mj2`` suffix and uses an explicit QuickTime movie (MOV) container
@@ -761,11 +759,9 @@ def save_gif_video_3d_azimuth_rotation(
     the start view, and a looping animation does not repeat a frame. The view keeps the
     original roll and vertical axis.
 
-    The GIF option names are case-insensitive. ``LoopCount`` (or
-    ``loop``) sets the repeat count, and an infinite count becomes 0, which loops forever.
-    ``DelayTime`` gives the frame delay in seconds and overrides ``duration`` in milliseconds;
-    the default delay is ``round(1000 / frames_per_second)`` milliseconds. Other options pass
-    to Pillow.
+    The GIF options are the keywords of the Pillow GIF writer. ``loop`` is the number of
+    repeats, and its default 0 loops forever. ``duration`` is the frame delay in milliseconds;
+    its default is ``round(1000 / frames_per_second)``. Other options pass to Pillow unchanged.
     """
 
     if not save_gif and not save_video:
@@ -791,7 +787,7 @@ def save_gif_video_3d_azimuth_rotation(
     for value, name in ((initial_azimuth, "initial_azimuth"), (elevation, "elevation")):
         if value is not None and not np.isfinite(value):
             raise ValueError(f"{name} must be finite or None")
-    gif_options = _option_mapping(gif_writer_options, "gif_writer_options")
+    pillow_options = _option_mapping(gif_options, "gif_options")
     video_options = _option_mapping(video_writer_options, "video_writer_options")
     selected = axes
     if selected is None:
@@ -844,16 +840,12 @@ def save_gif_video_3d_azimuth_rotation(
     if save_video and not writers.is_available("ffmpeg"):
         raise RuntimeError("video export requires an FFmpeg executable available to Matplotlib")
     if save_gif:
-        pillow_options = {str(name).casefold(): value for name, value in gif_options.items()}
-        loop_value = pillow_options.pop("loopcount", pillow_options.pop("loop", 0))
-        if loop_value == np.inf:
-            loop_value = 0
-        if not isinstance(loop_value, (int, float, np.integer, np.floating)):
-            raise TypeError("GIF loop count must be numeric")
-        delay_seconds = pillow_options.pop("delaytime", None)
+        loop_value = pillow_options.pop("loop", 0)
+        if isinstance(loop_value, bool) or not isinstance(loop_value, (int, np.integer)):
+            raise TypeError("GIF loop count must be an integer")
+        if loop_value < 0:
+            raise ValueError("GIF loop count must be nonnegative")
         delay = pillow_options.pop("duration", round(1000 / frames_per_second))
-        if delay_seconds is not None:
-            delay = float(cast(Any, delay_seconds)) * 1000
         if not isinstance(delay, (int, float, np.integer, np.floating)):
             raise TypeError("GIF frame delay must be numeric")
         if not np.isfinite(delay) or delay <= 0:

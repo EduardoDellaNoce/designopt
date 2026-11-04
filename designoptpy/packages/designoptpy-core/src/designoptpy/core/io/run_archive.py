@@ -38,7 +38,6 @@ from numpy.typing import ArrayLike
 from designoptpy.core.input_limits import InputLimits
 
 _INVALID_FOLDER_CHARACTER = re.compile(r'[<>:"|?*/\\]')
-_DIAGNOSTIC_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z]\w*(?::[A-Za-z]\w*)+$")
 _STREAM_REDIRECTION_LOCK = threading.RLock()
 _STREAM_ARCHIVE_STACK: list[int] = []
 _ARCHIVE_LOCKS_GUARD = threading.Lock()
@@ -204,34 +203,13 @@ def get_number_digits_integer(values: ArrayLike) -> np.ndarray:
 
 
 class ConsoleLoggingError(RuntimeError):
-    """Store a logging error and its optional diagnostic identifier.
+    """Report an error message that :meth:`ConsoleLogging.error` recorded.
 
     Parameters
     ----------
     message : str
         Human-readable formatted error message.
-    diagnostic_identifier : str, optional
-        Colon-delimited compatibility identifier.
     """
-
-    def __init__(self, message: str, *, diagnostic_identifier: str | None = None) -> None:
-        """Initialize a logging exception with its formatted message and diagnostic identifier.
-
-        Parameters
-        ----------
-        message : str
-            Human-readable message stored in the inherited exception arguments.
-        diagnostic_identifier : str or None, optional
-            Diagnostic identifier retained unchanged, or no identifier. This
-            constructor does not validate its colon-delimited format.
-
-        Returns
-        -------
-        None
-            Initialize this exception without raising it or emitting a log record.
-        """
-        super().__init__(message)
-        self.diagnostic_identifier = diagnostic_identifier
 
 
 class ConsoleLogging:
@@ -319,7 +297,6 @@ class ConsoleLogging:
         level_index: int,
         message: str,
         *args: object,
-        diagnostic_identifier: str | None = None,
     ) -> None:
         """If the severity is enabled, format the message and write it to the logger and streams.
 
@@ -332,8 +309,6 @@ class ConsoleLogging:
         *args : object
             Values interpolated into ``message`` with the percent operator. Without values,
             ``message`` is written unchanged.
-        diagnostic_identifier : str, optional
-            Diagnostic identifier attached to the log record as ``diagnostic_identifier``.
 
         Returns
         -------
@@ -358,14 +333,7 @@ class ConsoleLogging:
             5: logging.WARNING,
             6: logging.ERROR,
         }[level_index]
-        if diagnostic_identifier is None:
-            self.logger.log(level, formatted)
-        else:
-            self.logger.log(
-                level,
-                formatted,
-                extra={"diagnostic_identifier": diagnostic_identifier},
-            )
+        self.logger.log(level, formatted)
         for stream in self.streams:
             stream.write(formatted)
 
@@ -425,37 +393,23 @@ class ConsoleLogging:
         self._emit(4, message, *args)
 
     def warn(self, message: str, *args: object) -> None:
-        """If warning logging is enabled, write the message and its optional identifier.
+        """If warning logging is enabled, write the message with its formatting arguments.
 
         Parameters
         ----------
         message : str
-            Format string, or a colon-delimited diagnostic identifier when the first
-            item of ``args`` supplies the format string.
+            Format string written when the configured severity enables warnings.
         *args : object
-            Optional format string after an identifier and values interpolated with the
-            percent operator.
+            Values interpolated into ``message`` with the percent operator.
 
         Returns
         -------
         None
             The method emits an enabled warning message through :meth:`_emit`; otherwise it
             does nothing. It logs a message; it does not use Python warning filters.
-
-        Notes
-        -----
-        Besides normal ``logging``-style ``message, *args`` calls, an initial colon-delimited
-        diagnostic identifier may precede the format string. The identifier is
-        metadata only; streams receive the formatted human-readable message.
         """
 
-        formatted_message, formatted_args, identifier = _split_diagnostic_identifier(message, args)
-        self._emit(
-            5,
-            formatted_message,
-            *formatted_args,
-            diagnostic_identifier=identifier,
-        )
+        self._emit(5, message, *args)
 
     def error(self, message: str, *args: object) -> None:
         """Raise ConsoleLoggingError and record the message when error emission is enabled.
@@ -463,11 +417,9 @@ class ConsoleLogging:
         Parameters
         ----------
         message : str
-            Format string, or a colon-delimited diagnostic identifier when the first
-            item of ``args`` supplies the format string.
+            Format string of the error message.
         *args : object
-            Optional format string after an identifier and values interpolated with the
-            percent operator.
+            Values interpolated into ``message`` with the percent operator.
 
         Returns
         -------
@@ -478,52 +430,11 @@ class ConsoleLogging:
         Raises
         ------
         ConsoleLoggingError
-            Always, carrying the formatted message and any supplied diagnostic identifier.
-
-        Notes
-        -----
-        An initial colon-delimited identifier is accepted before the actual message,
-        using the same convention as :meth:`warn`.
+            Always, carrying the formatted message.
         """
 
-        formatted_message, formatted_args, identifier = _split_diagnostic_identifier(message, args)
-        self._emit(
-            6,
-            formatted_message,
-            *formatted_args,
-            diagnostic_identifier=identifier,
-        )
-        raise ConsoleLoggingError(
-            formatted_message % formatted_args if formatted_args else formatted_message,
-            diagnostic_identifier=identifier,
-        )
-
-
-def _split_diagnostic_identifier(
-    message: str,
-    args: tuple[object, ...],
-) -> tuple[str, tuple[object, ...], str | None]:
-    """Separate the optional diagnostic identifier, message, and formatting arguments.
-
-    Parameters
-    ----------
-    message : str
-        First positional argument of a logging call.
-    args : tuple of object
-        Remaining positional arguments.
-
-    Returns
-    -------
-    message, args, identifier : tuple
-        When ``message`` is a colon-delimited identifier such as ``"pkg:id"`` and ``args``
-        starts with text, the second argument becomes the message. The rest become the
-        formatting arguments, and ``message`` becomes the identifier. Otherwise the inputs
-        are returned unchanged with identifier None.
-    """
-
-    if _DIAGNOSTIC_IDENTIFIER_PATTERN.fullmatch(message) and args and isinstance(args[0], str):
-        return args[0], args[1:], message
-    return message, args, None
+        self._emit(6, message, *args)
+        raise ConsoleLoggingError(message % args if args else message)
 
 
 @dataclass(slots=True)

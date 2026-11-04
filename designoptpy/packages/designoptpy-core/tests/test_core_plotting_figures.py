@@ -771,7 +771,7 @@ def test_rotation_gif_encodes_timing_and_restores_view(tmp_path: Path) -> None:
         duration=1,
         frames_per_second=2,
         save_video=False,
-        gif_writer_options={"LoopCount": 0, "optimize": False},
+        gif_options={"loop": 0, "optimize": False},
     )
     assert isinstance(output, Path)
     assert output.is_file()
@@ -820,7 +820,7 @@ def test_rotation_export_restores_rolled_camera_projection(figure: Figure, tmp_p
         duration=1,
         frames_per_second=1,
         save_video=False,
-        gif_writer_options={"delaytime": 1.0},
+        gif_options={"duration": 1000},
     )
     assert_allclose(axis.get_proj(), projection, atol=1e-12)
 
@@ -927,7 +927,7 @@ def test_rotation_failure_preserves_output_and_restores_view(tmp_path: Path) -> 
     [
         ({"save_gif": False, "save_video": False}, "at least one"),
         ({"duration": 0.1, "frames_per_second": 1}, "rounded frame count"),
-        ({"gif_writer_options": ("Quality",)}, "name/value"),
+        ({"gif_options": ("Quality",)}, "name/value"),
     ],
 )
 def test_rotation_export_rejects_invalid_options(

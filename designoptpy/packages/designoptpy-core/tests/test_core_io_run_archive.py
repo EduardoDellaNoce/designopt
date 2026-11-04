@@ -929,8 +929,8 @@ def test_console_logger_formats_supplied_values() -> None:
     assert "value=4" in stream.getvalue()
 
 
-def test_warning_logger_appends_identifier_and_format_routes() -> None:
-    """Check warning logger appends identifier and format routes.
+def test_warning_logger_appends_formatted_messages() -> None:
+    """Check that successive warnings append their formatted messages to one stream.
 
     No input arguments.
 
@@ -941,13 +941,13 @@ def test_warning_logger_appends_identifier_and_format_routes() -> None:
 
     Notes
     -----
-    Both an identifier-bearing warning and a time format append usable text to the same stream.
+    A message with a colon, such as a time format, is an ordinary format string.
 
-    Regression: Warnings must append and distinguish identifiers from format strings.
+    Regression: Warnings must append and format every message with its own arguments.
     """
     stream = StringIO()
     logger = ConsoleLogging("warn", [stream])
-    logger.warn("ConsoleLoggingTest:Warning", "warning_observation value=%d", 4)
+    logger.warn("warning_observation value=%d", 4)
     first_output = stream.getvalue()
     assert "warning_observation" in first_output
     assert "value=4" in first_output
@@ -956,8 +956,8 @@ def test_warning_logger_appends_identifier_and_format_routes() -> None:
     assert "runtime_marker" in stream.getvalue()
 
 
-def test_error_logger_preserves_the_owned_identifier() -> None:
-    """Check error logger preserves the owned identifier.
+def test_error_logger_raises_and_records_the_formatted_message() -> None:
+    """Check that an error is both written and raised with its formatted message.
 
     No input arguments.
 
@@ -968,16 +968,15 @@ def test_error_logger_preserves_the_owned_identifier() -> None:
 
     Notes
     -----
-    The raised ConsoleLoggingError and stream output must both contain the failure marker; the
-    exception also retains the identifier in its ``diagnostic_identifier`` attribute.
+    The raised ConsoleLoggingError and stream output must both contain the formatted failure
+    marker.
 
-    Regression: Logged errors must retain their owned identifier and formatted message.
+    Regression: Logged errors must raise and record the same formatted message.
     """
     stream = StringIO()
     logger = ConsoleLogging("warn", [stream])
     with pytest.raises(ConsoleLoggingError) as raised:
-        logger.error("ConsoleLoggingTest:Error", "failure_observation value=%d", 9)
-    assert raised.value.diagnostic_identifier == "ConsoleLoggingTest:Error"
-    assert "failure_observation" in str(raised.value)
+        logger.error("failure_observation value=%d", 9)
+    assert str(raised.value) == "failure_observation value=9"
     assert "failure_observation" in stream.getvalue()
     assert "value=9" in stream.getvalue()
