@@ -132,8 +132,9 @@ _FIELD_STYLES = {
     ),
     "invalid": "QLineEdit { border: 2px solid #cc0000; border-radius: 3px; padding: 0 2px; }",
 }
-# Text color of disabled controls. It is darker than the style default, so a running job leaves
-# the inputs readable while they cannot change.
+# Text color of disabled labels, check boxes, and slider ticks. It is darker than the style
+# default, so a running job leaves the names, units, and row labels readable while they cannot
+# change. Disabled buttons keep the light style default, so they still look unavailable.
 _DISABLED_TEXT = "#55595e"
 # Digits of a locked number field stay darker than other disabled text, because the user still
 # reads the values while a job runs.
@@ -185,6 +186,12 @@ QPushButton#primary:pressed { background-color: #174a96; }
 QPushButton#primary:focus { border: 2px solid #0b2f66; }
 QPushButton#primary:disabled { background-color: #b9c6dc; border-color: #b9c6dc; color: #f4f6fa; }
 """
+# Qt does not pass a palette down through widgets that have a style sheet, so the disabled
+# text color goes into the style sheet. The muted rule above is more specific, so descriptions
+# stay lighter than titles while a job runs.
+_WINDOW_STYLE += (
+    f"QLabel:disabled, QCheckBox:disabled, RangeSlider:disabled {{ color: {_DISABLED_TEXT}; }}\n"
+)
 
 # A subscript or superscript mark applies to a braced group or to one letter or digit that ends
 # its word. The projection axis labels in ``gui.py`` use the same rule.
@@ -1217,14 +1224,6 @@ class XRayWindow(QMainWindow):
             font.setPointSizeF(font.pointSizeF() + _FONT_INCREASE_POINTS)
             self.setFont(font)
         self.setStyleSheet(_WINDOW_STYLE)
-        palette = self.palette()
-        for role in (
-            QPalette.ColorRole.Text,
-            QPalette.ColorRole.WindowText,
-            QPalette.ColorRole.ButtonText,
-        ):
-            palette.setColor(QPalette.ColorGroup.Disabled, role, QColor(_DISABLED_TEXT))
-        self.setPalette(palette)
         self._retired = False
         self._domain = domain
         self._stored = domain.sample_data is not None

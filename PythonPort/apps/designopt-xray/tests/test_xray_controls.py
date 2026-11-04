@@ -20,7 +20,9 @@ from matplotlib.backend_bases import MouseEvent, ResizeEvent
 from matplotlib.patches import Rectangle
 from numpy.testing import assert_allclose
 from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QPalette
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QLabel, QWidget
 from xray_domains import (
     RadialDeficits,
     constant_measure_domain,
@@ -44,7 +46,7 @@ from designopt.sso.xray import (
     XRaySession,
 )
 from designopt.xray import XRayRenderPolicy, create_xray_gui
-from designopt.xray._widgets import RangeSlider
+from designopt.xray._widgets import RangeSlider, _contrast_with_white
 
 
 def test_sliders_show_the_current_solution_box(tmp_path: Path) -> None:
@@ -1210,5 +1212,46 @@ def test_bound_moves_redraw_the_same_pixels_as_a_full_redraw(tmp_path: Path) -> 
         moved = np.asarray(canvas.buffer_rgba()).copy()
         canvas.draw()
         np.testing.assert_array_equal(moved, np.asarray(canvas.buffer_rgba()))
+    finally:
+        controller.close()
+
+
+def test_locked_labels_and_slider_ticks_keep_a_readable_contrast(tmp_path: Path) -> None:
+    """Labels and slider ticks stay readable while a job locks the controls.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A running job disables the tabs, but the user still reads the variable names, units, row
+    labels, and slider ticks. Each disabled text must keep a contrast ratio of at least 4.5:1
+    against white, the level that the Web Content Accessibility Guidelines (WCAG) require for
+    normal text.
+
+    Regression: a disabled text color that does not reach the labels, for example because Qt
+    does not pass a window palette down through widgets that have a style sheet. The labels then
+    use the light style default of about 1.9:1.
+    """
+    controller = editing_controller(tmp_path)
+    try:
+        window = controller.window
+        window.set_controls_enabled(False)
+        widgets: list[QWidget] = [*window.tabs.findChildren(QLabel), *window.sliders]
+        assert window.sliders
+        for widget in widgets:
+            widget.ensurePolished()
+            assert not widget.isEnabled()
+            color = widget.palette().color(
+                QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText
+            )
+            assert _contrast_with_white(color) >= 4.5, (widget.objectName(), color.name())
     finally:
         controller.close()
