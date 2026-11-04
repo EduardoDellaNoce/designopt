@@ -8,10 +8,8 @@ samples that satisfy every output limit.
 One-dimensional plots show function curves. Two-dimensional plots show surfaces and sample
 classifications.
 The module works on selected ``BENCHMARK_REGISTRY`` entries.
-The module does not write figure files or produce three-dimensional and multi-output
-comparisons.
-This module keeps the statistics and the one- and two-dimensional plots without those archive
-side effects.
+It computes the statistics and draws the one- and two-dimensional plots. It writes no figure
+files and draws no three-dimensional or multi-output comparisons.
 """
 
 from __future__ import annotations
@@ -42,7 +40,7 @@ DEFAULT_N_SAMPLES_1D = 100
 DEFAULT_N_LEVELS_2D = 100
 
 #: Random higher-dimensional sample count. This value limits the example work; a larger
-#: value limits the example work.
+#: count, such as one million, gives more precise statistics.
 DEFAULT_N_SAMPLES_HIGH_D = 20_000
 
 

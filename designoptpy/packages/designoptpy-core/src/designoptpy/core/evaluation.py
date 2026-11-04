@@ -41,7 +41,7 @@ type Metadata = object
 class RequirementSpace(StrEnum):
     """Define how performance and physical feasibility determine acceptance and usefulness.
 
-    The four spaces correspond to the toolbox's ``Omega0`` through ``Omega3`` conventions. An
+    The four spaces are the requirement spaces ``Omega0`` through ``Omega3``. An
     enum is an enumeration: a named set of permitted values. :meth:`parse` accepts named members
     or their case-insensitive string values.
     """

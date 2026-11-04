@@ -5,8 +5,8 @@
 
 The wrapper clones and fits one estimator per response output.
 Factories configure model families, optional input standardization, and parameter search.
-By default, the learner factories tune their estimators by randomized search over the
-default ``"auto"`` hyperparameter sets.
+By default, the learner factories tune their estimators by randomized search over their
+automatic (``"auto"``) hyperparameter sets.
 Prediction validates each estimator response before combining output columns.
 
 An estimator is an object with fitting and prediction methods. Cloning creates an
@@ -298,8 +298,8 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
         An included term can leave the model when its p-value is above ``p_remove``.
         It must exceed ``p_enter``.
     upper : {"linear", "interactions"}, default="interactions"
-        Largest candidate model: every linear term, plus every pairwise
-        product with ``"interactions"``.
+        Largest candidate model: every linear term, plus every pairwise product with
+        ``"interactions"``.
 
     Attributes
     ----------
@@ -308,8 +308,8 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
         ``(j,)`` is the linear term ``x_j`` and ``(i, j)`` is the product ``x_i * x_j``.
         The intercept is always included and is not listed.
     term_names_ : tuple of str
-        Names of the selected terms, with one-based column numbers, such as ``"x1"`` and
-        ``"x1:x2"``.
+        Names of the selected terms with one-based column numbers, such as ``"x1"`` and
+        ``"x1:x2"`` for the product of the first two columns.
     coefficients_ : ndarray of shape (1 + n_selected_terms,)
         Intercept followed by the coefficients of ``selected_terms_``.
     steps_ : tuple of (str, tuple of int, float)
@@ -343,15 +343,15 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
     ``p_enter < p_remove`` keeps a term from leaving right after it entered. A step that
     returns to an earlier term set raises ``RuntimeError``, so the loop always ends.
 
-    Tests and order. The tests are strict: ``p < p_enter`` adds and ``p > p_remove``
-    removes. Additions consider the candidates in a fixed order: the linear terms, then
-    the interactions ``x1:x2, x1:x3, ..., x2:x3, ...``. The first of equal p-values wins.
-    Removals consider the included terms in selection order. The order matters only for
-    equal p-values. Three numerical rules apply:
+    Both tests are strict: a term enters when ``p < p_enter`` and leaves when
+    ``p > p_remove``. Additions consider the candidates in a fixed order: the linear
+    terms, then the interactions ``x1:x2, x1:x3, ..., x2:x3, ...``. Removals consider the
+    included terms in selection order. The first of equal p-values wins, so the order
+    matters only for equal p-values. Three numerical rules complete the method:
 
     * The residual degrees of freedom count only rows with positive weight, the standard
-      weighted-least-squares count. For example, 40 rows of which 10 have zero weight
-      give 26 residual degrees of freedom for 4 coefficients.
+      weighted-least-squares count. For example, 40 rows of which 10 have zero weight and
+      4 coefficients give 26 residual degrees of freedom.
     * A candidate is skipped only when the least-squares rank does not grow.
     * An included term whose removal test is undefined (NaN) stays in the model. Every
       included term raised the rank on entry, so the test is undefined only in
@@ -641,10 +641,9 @@ class _RandomFeatureKernelRegressor(_DeferredRegressor):
     Parameters
     ----------
     kernel_scale : float, default=1.0
-        Positive Gaussian kernel scale ``s``, in units of
-        the standardized designs. The approximated kernel is
-        ``exp(-||u - u'||**2 / s**2)`` for standardized designs ``u``, so the
-        scikit-learn ``gamma`` is ``1 / s**2``.
+        Positive Gaussian kernel scale ``s``, in units of the standardized designs. The approximated
+        kernel is ``exp(-||u - u'||**2 / s**2)`` for standardized designs ``u``, so the scikit-learn
+        ``gamma`` is ``1 / s**2``.
     n_components : int or None, default=None
         Number ``D`` of random features. None uses
         ``2**ceil(min(log2(n_dimensions) + 5, 15))``: a power of two that grows with the
@@ -1023,7 +1022,7 @@ def _automatic_parameter_space(
     design_samples: FloatArray,
     measures: FloatArray,
 ) -> dict[str, Sequence[object] | SupportsRandomVariates]:
-    """Return the default ``"auto"`` hyperparameter set of a learner family.
+    """Return the automatic (``"auto"``) hyperparameter set of a learner family.
 
     Parameters
     ----------
@@ -1046,30 +1045,29 @@ def _automatic_parameter_space(
 
     Notes
     -----
-    The ranges use scikit-learn parameter names. ``n`` is the training row count and
-    ``r = iqr(y) / 1.349`` estimates the response standard deviation (``r = 1 / 1.349``
-    when the interquartile range is zero). Every continuous range is log-uniform.
+    The ranges are wide defaults. Each spans several orders of magnitude, and the
+    regularization and loss ranges scale with the training data. ``n`` is the training
+    row count and ``r = iqr(y) / 1.349`` estimates the response standard deviation
+    (``r = 1 / 1.349`` when the interquartile range is zero). For normal data, the
+    interquartile range is 1.349 standard deviations. Every continuous range is
+    log-uniform.
 
-    * tree: ``min_samples_leaf``, integer on
-      ``[1, max(2, floor(n / 2))]``.
-    * ensemble: ``n_estimators``, integer
-      on ``[10, 500]``, and ``min_samples_leaf``.
-    * kernel: ``kernel_scale`` on ``[1e-3, 1e3]``,
-      ``regularization`` on ``[1e-3, 1e3] / n``, and ``epsilon`` on
-      ``[1e-3, 1e2] * r``.
-    * network: ``hidden_layer_sizes`` (1 to 3 layers of 1 to 300 units),
-      ``alpha`` on ``[1e-5, 1e5]``, and ``activation`` among relu, tanh, logistic
-      and identity.
-    * svm: ``C`` on ``[1e-3, 1e3]``, ``gamma`` on
-      ``[1e-6, 1e6]``, and ``epsilon`` on ``[1e-3, 1e2] * r``. The ``gamma`` range
-      equals ``1 / s**2`` for a kernel scale ``s`` on ``[1e-3, 1e3]``.
+    * tree: ``min_samples_leaf``, integer on ``[1, max(2, floor(n / 2))]``.
+    * ensemble: ``n_estimators``, integer on ``[10, 500]``, and ``min_samples_leaf``.
+    * kernel: ``kernel_scale`` on ``[1e-3, 1e3]``, ``regularization`` on
+      ``[1e-3, 1e3] / n``, and ``epsilon`` on ``[1e-3, 1e2] * r``.
+    * network: ``hidden_layer_sizes`` (1 to 3 layers of 1 to 300 units), ``alpha`` on
+      ``[1e-5, 1e5]``, and ``activation`` among relu, tanh, logistic, and identity.
+    * svm: ``C`` on ``[1e-3, 1e3]``, ``gamma`` on ``[1e-6, 1e6]``, and ``epsilon`` on
+      ``[1e-3, 1e2] * r``. The ``gamma`` range equals ``1 / s**2`` for a kernel scale
+      ``s`` on ``[1e-3, 1e3]``, the ``kernel_scale`` range of the kernel learner.
 
-    The network ``alpha`` range accounts for the row count. scikit-learn divides its
-    penalty by the row count, ``alpha / (2 n) * ||W||**2``. The ``alpha`` range
-    ``[1e-5, 1e5]`` is therefore the per-row penalty range ``[1e-5, 1e5] / n``.
+    scikit-learn divides the network penalty by the row count,
+    ``alpha / (2 n) * ||W||**2``. The ``alpha`` range ``[1e-5, 1e5]`` is therefore the
+    per-row penalty range ``[1e-5, 1e5] / n``.
 
-    The kernel learner and the pipelines always standardize, so standardization is not
-    searched.
+    The kernel learner and the network and SVM pipelines always standardize the designs,
+    so standardization is not a search choice.
     """
 
     from scipy.stats import loguniform
@@ -1107,7 +1105,7 @@ def _automatic_parameter_space(
 
 
 class _AutoSearchRegressor(_DeferredRegressor):
-    """Tune an estimator over its ``"auto"`` hyperparameter set when it is fitted.
+    """Tune an estimator over its automatic hyperparameter set when it is fitted.
 
     Parameters
     ----------
@@ -1133,8 +1131,9 @@ class _AutoSearchRegressor(_DeferredRegressor):
     class builds the space from the rows of each fit. The default score is the
     cross-validated mean squared error.
 
-    The search is randomized, with a 50-trial, 5-fold budget (Bergstra and Bengio,
-    2012).
+    Randomized search draws 50 candidates and scores each with 5-fold cross-validation.
+    For a fixed budget, random candidates cover the few influential parameters of a
+    learner better than a grid does (Bergstra and Bengio, 2012).
     """
 
     _parameter_names = ("estimator", "family", "search_options")
@@ -1679,7 +1678,7 @@ def _surrogate_with_optional_search(
     family : {"tree", "ensemble", "kernel", "network", "svm"}
         Learner family that selects the ``"auto"`` space.
     parameter_space : mapping, "auto", or None
-        Search candidates. ``"auto"`` uses the default search space of ``family``;
+        Search candidates. ``"auto"`` uses the automatic set of ``family``;
         see :func:`_automatic_parameter_space`. None disables the search.
     search_method : {"grid", "random"}
         Search strategy used with ``parameter_space``. ``"auto"`` requires
@@ -1727,9 +1726,8 @@ def regression_tree_surrogate(
     Parameters
     ----------
     parameter_space : mapping, "auto", or None, default="auto"
-        Hyperparameter search space. ``"auto"`` searches ``min_samples_leaf``, the
-        minimum leaf size, integer log-uniform on
-        ``[1, max(2, floor(n / 2))]`` for ``n`` training rows. A mapping gives explicit
+        Hyperparameter search space. ``"auto"`` searches ``min_samples_leaf``, integer log-uniform
+        on ``[1, max(2, floor(n / 2))]`` for ``n`` training rows. A mapping gives explicit
         candidates or distributions. None fits the estimator once without search.
     search_method : {"grid", "random"}, default="random"
         Cross-validation search strategy used with ``parameter_space``. ``"auto"``
@@ -1788,10 +1786,9 @@ def ensemble_tree_surrogate(
     parameter_space : mapping, "auto", or None, default="auto"
         Hyperparameter search space. ``"auto"`` searches two parameters.
         ``n_estimators`` is integer log-uniform on ``[10, 500]``.
-        ``min_samples_leaf`` is integer log-uniform on ``[1, max(2, floor(n / 2))]``
-        for ``n`` training rows. A mapping
-        gives explicit candidates or distributions. None fits the estimator once without
-        search.
+        ``min_samples_leaf`` is integer log-uniform on ``[1, max(2, floor(n / 2))]``.
+        A mapping gives explicit candidates or distributions. None fits the estimator
+        once without search.
     search_method : {"grid", "random"}, default="random"
         Cross-validation search strategy used with ``parameter_space``. ``"auto"``
         requires ``"random"``.
@@ -1855,7 +1852,7 @@ def kernel_surrogate(
     Parameters
     ----------
     parameter_space : mapping, "auto", or None, default="auto"
-        Hyperparameter search space. ``"auto"`` searches this default set:
+        Hyperparameter search space. ``"auto"`` searches the automatic set:
 
         - ``kernel_scale`` log-uniform on ``[1e-3, 1e3]``;
         - ``regularization`` log-uniform on ``[1e-3, 1e3] / n``;
@@ -1897,19 +1894,17 @@ def kernel_surrogate(
 
     Notes
     -----
-    A kernel compares designs as if mapped to transformed input coordinates, called a
-    feature space. The Gaussian kernel ``exp(-||u - u'||**2 / kernel_scale**2)`` of the
-    standardized designs ``u`` gives higher similarity to nearby designs. The
-    scikit-learn ``gamma`` is ``1 / kernel_scale**2``. Random Fourier features
-    approximate that feature space with
-    ``n_components`` explicit columns, so a linear model on them is an approximate
-    kernel model (Rahimi and Recht, 2007). The fit then costs about
-    ``O(n * n_components)`` instead of the ``O(n**3)`` of an exact kernel solve. The
-    approximation error decreases with ``n_components``; the features use a fixed seed.
-    The epsilon-insensitive loss ignores residuals inside ``+-epsilon``.
-    Standardization subtracts the weighted training-column means and divides by the
-    weighted sample standard deviations. Zero-weight rows do not enter the fit, and a
-    common weight factor does not change it.
+    A kernel compares designs as if mapped to transformed input coordinates, called a feature space.
+    The Gaussian kernel ``exp(-||u - u'||**2 / kernel_scale**2)`` of the standardized designs ``u``
+    gives higher similarity to nearby designs. The scikit-learn ``gamma`` is ``1 /
+    kernel_scale**2``. Random Fourier features approximate that feature space with ``n_components``
+    explicit columns, so a linear model on them is an approximate kernel model (Rahimi and Recht,
+    2007). The fit then costs about ``O(n * n_components)`` instead of the ``O(n**3)`` of an exact
+    kernel solve. The approximation error decreases with ``n_components``; the features use a fixed
+    seed. The epsilon-insensitive loss ignores residuals inside ``+-epsilon``. Standardization
+    subtracts the weighted training-column means and divides by the weighted sample standard
+    deviations. Zero-weight rows do not enter the fit, and a common weight factor does not change
+    it.
 
     The default search runs 50 randomized configurations per output, each scored by
     5-fold cross-validated mean squared error, plus one refit. ``parameter_space=None``
@@ -1943,7 +1938,7 @@ def svm_regression_surrogate(
     Parameters
     ----------
     parameter_space : mapping, "auto", or None, default="auto"
-        Hyperparameter search space. ``"auto"`` searches this default set:
+        Hyperparameter search space. ``"auto"`` searches the automatic set:
 
         - ``C`` log-uniform on ``[1e-3, 1e3]``;
         - ``gamma`` log-uniform on ``[1e-6, 1e6]`` (``1 / s**2`` for a kernel scale ``s``
@@ -2013,11 +2008,12 @@ def neural_network_surrogate(
     Parameters
     ----------
     parameter_space : mapping, "auto", or None, default="auto"
-        Hyperparameter search space. ``"auto"`` searches this default set:
+        Hyperparameter search space. ``"auto"`` searches the automatic set:
 
         - ``hidden_layer_sizes`` with 1 to 3 layers of 1 to 300 units (integer
           log-uniform sizes);
-        - ``alpha`` log-uniform on ``[1e-5, 1e5]``, a per-row penalty on ``[1e-5, 1e5] / n``;
+        - ``alpha`` log-uniform on ``[1e-5, 1e5]``, a per-row penalty on
+          ``[1e-5, 1e5] / n``;
         - ``activation`` among ``"relu"``, ``"tanh"``, ``"logistic"``, and
           ``"identity"``.
 
@@ -2122,8 +2118,8 @@ def stepwise_linear_surrogate(
         An included term can leave when its p-value is above ``p_remove``.
         The thresholds must satisfy ``0 < p_enter < p_remove < 1``.
     upper : {"linear", "interactions"}, default="interactions"
-        Largest candidate model: every linear term, plus every pairwise
-        product ``x_i * x_j`` with ``"interactions"``.
+        Largest candidate model: every linear term, plus every pairwise product
+        ``x_i * x_j`` with ``"interactions"``.
 
     Returns
     -------

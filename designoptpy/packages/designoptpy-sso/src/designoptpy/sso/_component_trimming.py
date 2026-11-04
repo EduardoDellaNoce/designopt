@@ -409,12 +409,11 @@ def _viable_box_volume(samples: FloatArray, retained_viable: BoolArray) -> float
 
     Notes
     -----
-    The rankings maximize this estimate. For uniform samples,
-    the fraction of rows inside the box that are viable estimates the viable fraction of the
-    box, so the product estimates the retained viable volume. The estimate penalizes a region
-    that keeps few viable rows, which the region measure alone cannot do. Inclusive bounds
-    count every retained viable row inside its own box, so the fraction lies in ``(0, 1]``.
-    The volume is a plain product of side lengths.
+    The rankings maximize this estimate. For uniform samples, the fraction of rows inside the box
+    that are viable estimates the viable fraction of the box, so the product estimates the retained
+    viable volume. The estimate penalizes a region that keeps few viable rows, which the region
+    measure alone cannot do. Inclusive bounds count every retained viable row inside its own box, so
+    the fraction lies in ``(0, 1]``. The volume is a plain product of side lengths.
     """
     count = int(np.count_nonzero(retained_viable))
     if count == 0:

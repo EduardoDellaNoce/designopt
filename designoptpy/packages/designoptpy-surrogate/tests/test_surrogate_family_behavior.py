@@ -2142,11 +2142,11 @@ def test_kernel_learner_weights_are_normalized_and_zero_weights_drop_out() -> No
 
     Notes
     -----
-    The learner normalizes its observation weights to sum one and removes zero-weight rows before
-    it resolves its defaults. Weights of 3 on every row therefore give the unweighted fit. Two extra
-    rows with weight zero and the far response 100 change neither the standardization nor the
-    default epsilon iqr(y) / 13.49. The designs 0, 1, ..., 8 have the sample standard deviation
-    sqrt(7.5), the standardization scale (divisor n - 1).
+    The kernel learner normalizes its observation weights to sum one and removes zero-weight rows
+    before it resolves its defaults. Weights of 3 on every row therefore give the unweighted fit.
+    Two extra rows with weight zero and the far response 100 change neither the standardization nor
+    the default epsilon iqr(y) / 13.49. The designs 0, 1, ..., 8 have the mean 4 and the sample
+    standard deviation sqrt(60 / 8) = sqrt(7.5), the standardization scale (divisor n - 1).
 
     Regression: Prevent weight rescaling or zero-weight outliers from changing kernel
     normalization and defaults.

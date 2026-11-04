@@ -97,7 +97,8 @@ def _spans_every_coordinate(rows: FloatArray, scale: FloatArray) -> bool:
     then have one singular value, which is positive exactly when two values differ. It needs
     no singular value, so repeated rows cannot overflow it. The interval length itself can
     overflow, for example on ``[-1e308, 0, 1e308]``; the test then reports unavailable
-    arithmetic, because the fit uses that length. The Rust hull uses the same endpoint test.
+    arithmetic, because the fit uses that length. The DesignOptRs hull uses the same endpoint
+    test.
     """
     dimension = int(rows.shape[1])
     if rows.shape[0] <= dimension:
@@ -156,15 +157,15 @@ def _removed_rows_leave_kept_hull(
 
     Notes
     -----
-    Notation of the proof, all in the fit
-    coordinates: ``K`` holds the kept rows, ``P`` is their exact hull, and ``c`` is their mean.
-    For a unit facet normal ``n`` of ``P``, the support value ``h(n)`` is the largest
-    ``(k - c) @ n`` over ``K``. The inradius ``R`` is the smallest ``h(n)``, so the ball of
-    radius ``R`` around ``c`` lies in ``P``. The radius ``D`` is the largest distance from ``c``
-    to a kept row. The gap of a removed row ``r`` is the largest ``(r - c) @ n - h(n)``, and the
-    distance from ``r`` to ``P`` is at least this gap. A support plane holds every kept row
-    whatever the accuracy of its normal, so a positive gap always proves that the row lies
-    outside the exact hull.
+    The shortcut applies only when the guards below hold. Under the stated assumption, they prove
+    its result. Notation, all in the fit coordinates: ``K`` holds the kept rows, ``P`` is their
+    exact hull, and ``c`` is their mean. For a unit facet normal ``n`` of ``P``, the support value
+    ``h(n)`` is the largest ``(k - c) @ n`` over ``K``. The inradius ``R`` is the smallest ``h(n)``,
+    so the ball of radius ``R`` around ``c`` lies in ``P``. The radius ``D`` is the largest distance
+    from ``c`` to a kept row. The gap of a removed row ``r`` is the largest ``(r - c) @ n - h(n)``,
+    and the distance from ``r`` to ``P`` is at least this gap. A support plane holds every kept row
+    whatever the accuracy of its normal, so a positive gap always proves that the row lies outside
+    the exact hull.
 
     Assumption: the membership of a hull fit of a row set ``Q`` lies within the exact facets of
     the hull of ``Q``, each moved outward by at most ``T = 1024 * eps * E``. ``T`` holds the

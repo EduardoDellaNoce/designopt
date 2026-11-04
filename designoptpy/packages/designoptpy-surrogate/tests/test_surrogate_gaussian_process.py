@@ -7,8 +7,8 @@ Kernel fixtures check interpolation and analytic prior limits far from the data.
 Small two-point fits give closed-form posterior means and variances, and
 scikit-learn's Gaussian process gives an independent posterior reference.
 Fixed-covariance fits check the profiled (generalized least-squares) trend coefficient,
-the zero-basis prior mean, the noise lower bound in response units, and the
-design standardization.
+the zero-basis prior mean, the noise lower bound in response units, and the design
+standardization.
 Each output is an independent GP, so adding an output must not change another output.
 Injected kernels and optimizers expose numerical failures and configuration errors.
 A failed replacement fit must leave the earlier fitted predictions usable.
@@ -729,10 +729,11 @@ def test_gp_rejects_undocumented_kernel_and_basis_names(option: dict[str, str]) 
 
     Notes
     -----
-    A single-scale kernel name would silently become a per-coordinate fit here.
-    Every such alias therefore raises instead of selecting a family.
+    The name ``ardsquaredexponential`` resembles ``squared_exponential``, and ``purequadratic``
+    resembles ``quadratic``. Accepting such a spelling would make it an alias. Every undocumented
+    spelling therefore raises instead of selecting a family.
 
-    Regression: Prevent kernel and basis aliases from silently selecting another family.
+    Regression: Prevent undocumented kernel and basis spellings from silently selecting a family.
     """
     with pytest.raises(ValueError, match=next(iter(option))):
         GaussianProcessSurrogate(**option)  # type: ignore[arg-type]
@@ -754,8 +755,9 @@ def test_optimization_rejects_discrete_choice_names(value: str | tuple[str, str]
 
     Notes
     -----
-    The names ``basisfunction`` and ``kernelfunction`` select discrete families. The option
-    rejects them instead of accepting a request that optimizes nothing.
+    The names ``basisfunction`` and ``kernelfunction`` name discrete family choices, which
+    ``basis_candidates`` and ``kernel_candidates`` select. The option rejects them instead of
+    accepting a request that optimizes nothing.
 
     Regression: Prevent discrete family names from being accepted as continuous optimization
     controls.

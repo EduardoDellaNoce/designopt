@@ -29,8 +29,7 @@ and ``feasible`` None. A denied offspring batch keeps the population and archive
 completed generation; the interrupted generation has no record. A denied final archive check keeps
 the unchecked archive with ``feasible`` None and keeps the loop status in ``solver_status``.
 
-Integer coordinates are rounded. A finite objective span above the largest float raises
-``ValueError``; rescale the objectives.
+A finite objective span above the largest float raises ``ValueError``; rescale the objectives.
 
 Examples
 --------

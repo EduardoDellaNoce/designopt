@@ -119,6 +119,10 @@ class ActiveLearningSnapshotPolicy:
     one change. When the cadence counts completed updates, each copy belongs to one
     model change, and a round without an update copies no unchanged model.
 
+    The first update keeps the initial model, because its pre-update model is the
+    initial model. ``CHECKPOINTS`` with ``cadence=k`` therefore keeps the initial model
+    and the model before every ``k``-th update.
+
     How the final update is kept. The workflows copy the pre-update state before an
     update, so they must decide before the update whether to keep it. The iteration
     count and the evaluation budget show this in advance. Rounds without a novel design

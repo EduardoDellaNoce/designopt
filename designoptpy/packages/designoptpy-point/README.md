@@ -702,6 +702,49 @@ See [`workflow_wrappers.py`](src/designoptpy/point/workflow_wrappers.py) and [`o
 Its `equality_penalty_factor` defaults to 1, applied after the caller normalizes each constraint group.
 Explicit nonnegative factors, including zero, remain supported.
 
+## Solver option defaults
+
+The option records of each method hold its settings and their defaults.
+Start repair and best-feasible selection are opt-in workflow options of `solve`:
+`feasible_start=FeasibleStartOptions(...)` repairs a start, and `return_best_feasible=True` returns the best feasible iterate.
+`"pareto-search"` handles nonlinear equalities.
+See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contract.
+
+| Method or setting | Options and defaults |
+| --- | --- |
+| Integer variables | `OptimizationProblem(..., integer_variables=...)` (0-based columns); NumPy `rint` rounds an exact half to the even integer |
+| Population stop criteria | `population_objective_range` compares the largest and smallest population objectives; `best_objective_change` compares successive best objectives |
+| Line searches | `GoldenSectionOptions(initial_step=1.0, initial_step_relative_factor=0.01, sectioning_relative_tolerance=...)`, `BacktrackingOptions(initial_step=1.0)`; `backtracking_search(..., directional_derivative=..., starting_value=..., bounds=Bounds(...))` and `golden_section_search(..., starting_value=..., bounds=Bounds(...))` |
+| Gradient methods | `LocalOptions(gradient_tolerance=1e-6)`, relative to `max(1, ||pg_0||_inf)`; `LocalOptions(gradient_step=cbrt(eps), hessian_step=1e-4, typical_x=1.0)`, each one scalar or one value per variable |
+| Search-direction normalization (steepest descent, conjugate gradient, quasi-Newton, modified Newton) | `LocalOptions(normalize_direction=False)`; normalization applies after the bound projection and any fallback, and conjugate gradient keeps the unnormalized direction for its recurrence |
+| Derivative callbacks | `gradient_function=...`, `hessian_function=...`; `gradient_function(scalar, point)` receives the solver scalar; `NewtonIteration.hessian_shift` records the modified-Newton shift |
+| Evaluation limit | `OptimizationProblem(..., evaluation_budget=EvaluationBudget(total=...))` counts callback rows |
+| Gauss-Newton and Levenberg-Marquardt | `gauss_newton(LeastSquaresProblem(residual=..., initial_design=x0, bounds=Bounds(lower, upper)), options=GaussNewtonOptions(...))` and `levenberg_marquardt(...)`; `bounds=None` means no bounds |
+| Least-squares limits | `LeastSquaresProblem(..., evaluation_budget=EvaluationBudget(total=...))` counts residual callback rows; Jacobian calls cost no row |
+| Least-squares derivatives | `LeastSquaresProblem(jacobian=...)`, `jacobian_step` (default the central step `eps^(1/3)`) |
+| Least-squares stops | `gradient_tolerance` (`1e-8`), `step_tolerance` (`1e-12`), `max_iterations` (`100`) |
+| Gauss-Newton step control | `sufficient_decrease_fraction`, `step_contraction_factor`, `max_backtracks` |
+| Levenberg-Marquardt damping | `initial_damping`, `minimum_damping`, `maximum_damping`, `damping_increase`, `damping_decrease`, `acceptance_threshold` |
+| Nelder-Mead | `nelder_mead(problem, options=NelderMeadOptions(...))` or `solve(problem, "nelder-mead", ...)`; `initial_step` (`0.05`), `reflection` (`1`), `expansion` (`2`), `contraction` (`0.5`), `shrink` (`0.5`) |
+| CMA-ES | `covariance_matrix_adaptation(problem, options=CovarianceMatrixAdaptationOptions(...))` or `solve(problem, "covariance-matrix-adaptation", ...)`; `population_size` (`None`: `4 + floor(3*log(n))`), `initial_step_size` (`0.2`), `rng` |
+| Nelder-Mead and CMA-ES stops | `point_tolerance` (`1e-7`), `objective_tolerance` (`1e-10`), `max_iterations` (`500` or `300`), `max_evaluations` (`10000` or `100000`); see the note below the table |
+| L-BFGS | `limited_memory_bfgs(problem, options=LimitedMemoryBFGSOptions(...))` or `solve(problem, "limited-memory-bfgs", ...)`; `memory_size` (`10`), `curvature_tolerance` (`1e-10`), `sufficient_decrease_fraction` (`1e-4`), `step_contraction_factor` (`0.5`), `max_line_search_iterations` (`40`), `max_iterations` (`200`) |
+| Trust region | `trust_region(problem, options=TrustRegionOptions(...))` or `solve(problem, "trust-region", ...)`; `initial_radius` (`1`), `maximum_radius` (`100`), `minimum_radius` (`1e-12`), `acceptance_threshold` (`0.1`), `cg_tolerance` (`0.1`), `max_iterations` (`100`) |
+| L-BFGS and trust-region derivatives | `gradient_tolerance` (`1e-6`), `gradient_step` (`cbrt(eps)`), `hessian_step` (`1e-4`, trust region), `typical_x` (`1.0`), `gradient_function`, `hessian_function` (trust region) |
+| Trust-region conjugate-gradient stop | `TrustRegionIteration.cg_stop_reason` values `"residual_tolerance"`, `"negative_curvature"`, `"trust_boundary"`, `"dimension_limit"` |
+| Sequential linear programming (SLP) | `move_limit` (`0.5`), `move_limit_update` (`0.5`), `minimum_move_limit` (`1e-6`), `initial_penalty_weight` (`1`), `optimality_tolerance` (`1e-6`), `simplex_options` (`SimplexOptions(tolerance=1e-6)`) |
+| Sequential quadratic programming (SQP) | `curvature_policy` (`"diagonal-shift"`), `minimum_subproblem_curvature` (`1e-8`), `use_bfgs` (`False`; Powell-damped update) |
+| Method of moving asymptotes (MMA) | `asymptote_distance_bounds` (`(0.01, 10.0)`), `artificial_linear_cost` (`1000`), `artificial_quadratic_cost` (`1`), `subproblem_tolerance` (`1e-7`), `subproblem_max_iterations` (`200`) |
+| Penalty and barrier | `penalty_function` (`squared_inequality_penalty`), `barrier_function` (`logarithmic_barrier`), `duality_gap_tolerance` (`1e-6`) |
+| Constrained stationarity check | `StationarityOptions` `verify` (`True`), `tolerance` (`None` = `max(sqrt(constraint_tolerance), 1e-6)`, relative to `max(1, ||pg_0||_inf)`), `active_set_tolerance` (`None` = `max(constraint_tolerance, 1e-8)`), `radius` (`1.0`), `simplex_options` |
+| Plots | `plot_objective_value_progress_nd` accepts two or more variables; `plot_population_progress(result, stage="differential_evolution")`, `stage="genetic_algorithm"`, or `stage="particle_swarm"`; `animation_options=AnimationOptions(...)`, with the slider in `AnimationOptions(slider=SliderOptions(...))` |
+
+For Nelder-Mead and CMA-ES, the evaluation cap counts the objective rows plus the nonlinear constraint callback rows.
+The final check reuses the constraint rows observed with the accepted value of the returned design.
+That observation is its witness, `final_constraints`.
+
+Typed result records hold the normalized result data of each method.
+
 ## Mapped workflows
 
 `optimize_quantities_of_interest` optimizes quantities derived from a bottom-up mapping. It shares one cached response between objectives and constraints.

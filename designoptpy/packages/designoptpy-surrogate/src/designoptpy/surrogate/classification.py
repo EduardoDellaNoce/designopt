@@ -535,11 +535,10 @@ def _class_prior_weights(target: BoolArray, weights: FloatArray | None) -> Float
 
     Notes
     -----
-    This is a uniform class prior: every class receives the same total weight, whatever
-    its row count. With unit
-    weights, ``n`` times these weights equals scikit-learn ``class_weight='balanced'``,
-    ``n / (K * n_k)``. A rare requirement-satisfying class keeps the same influence on the
-    boundary as the common class.
+    This is a uniform class prior: every class receives the same total weight, whatever its row
+    count. With unit weights, ``n`` times these weights equals scikit-learn
+    ``class_weight='balanced'``, ``n / (K * n_k)``. A rare requirement-satisfying class keeps the
+    same influence on the boundary as the common class.
     """
     base = np.ones(target.shape[0]) if weights is None else weights
     classes = np.unique(target)
@@ -625,12 +624,11 @@ def _stratified_folds(target: BoolArray, generator: np.random.Generator) -> IntA
 
     Notes
     -----
-    This is a stratified five-fold partition rule. The function
-    shuffles the rows of each label, places the label groups one after the other
-    (False, then True), and deals the whole sequence to the folds in one continuous
-    modulo-K order. The sequence does not restart for each label. Each fold therefore
-    holds about ``n_k / K`` rows of each label ``k``. With fewer than five rows, K
-    equals the row count.
+    This is a stratified K-fold rule. The function shuffles the rows of each label, places the label
+    groups one after the other (False, then True), and deals the whole sequence to the folds in one
+    continuous modulo-K order. The sequence does not restart for each label. Each fold therefore
+    holds about ``n_k / K`` rows of each label ``k``. With fewer than five rows, K equals the row
+    count.
 
     When every label has at least two rows, K is at least 4. A fold then holds fewer
     rows of each label than the label has, so every training part keeps both labels.
@@ -677,8 +675,8 @@ def _search_svc_hyperparameters(
     Notes
     -----
     The function draws ``C`` and ``s`` independently and log-uniformly from
-    ``[1e-3, 1e3]``, the default search space of the box constraint and the kernel
-    scale. It assigns the rows once to ``min(5, n_rows)`` stratified folds
+    ``[1e-3, 1e3]``, six orders of magnitude around the unit values that suit
+    standardized designs. It assigns the rows once to ``min(5, n_rows)`` stratified folds
     with :func:`_stratified_folds`, so every trial uses the same folds. It fits every
     trial on the training part of each fold. Each fold fit repeats the class-prior
     weighting and the standardization on its own rows, so no validation row influences
@@ -687,8 +685,8 @@ def _search_svc_hyperparameters(
 
     The function scores these pooled predictions once by balanced accuracy, the mean of
     the two class recalls. Caller observation weights weight each recall, so a row
-    counts with its weight. Balanced accuracy equals one minus the pooled
-    misclassification rate after the weights of each class are normalized to one half.
+    counts with its weight. This equals one minus the pooled misclassification rate
+    when the weights of each class are normalized to a class prior of one half.
 
     A pooled score gives each row the same weight. It is steadier than a mean of fold
     scores when the folds are small, as early in active learning. There, one fold of
@@ -841,10 +839,8 @@ def train_svm_classifier(
     4. It refits the best pair on all rows and records it.
 
     A pooled score gives each row the same weight, so it is steadier than a mean of fold
-    scores when the folds are small.
-
-    scikit-learn has no Bayesian optimization, so the function uses random search over
-    this space with these folds and objective.
+    scores when the folds are small. Random search needs no model of the score, and for
+    a fixed budget it covers each influential parameter better than a grid does.
 
     Without a search, the function fits ``C = 1`` and ``s = sqrt(d)``. Cost: each
     two-class fit makes ``K * hyperparameter_trials + 1`` SVC fits, 251 with the

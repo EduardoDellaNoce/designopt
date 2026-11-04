@@ -253,8 +253,8 @@ def group_boxes(
     is then larger than the lower bound of the intersection. Take ``A = [0, 3] x [2, 3]``,
     ``B = [2, 3] x [0, 1]``, and ``C = A``. The first coordinate chooses 2 from B, and the
     second drops B. The group ``{A, C}`` therefore shares ``[0, 3] x [2, 3]``, not
-    ``[2, 3] x [2, 3]``.
-    This function reports the intersection.
+    ``[2, 3] x [2, 3]``. This function therefore reports the intersection, not the chosen
+    endpoints.
     """
     values = _box_array(boxes)
     components = component_indices or tuple((index,) for index in range(values.shape[1]))

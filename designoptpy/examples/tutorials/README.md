@@ -1,4 +1,4 @@
-# Solution Space Optimization (SSO) tutorials
+# DesignOptPy tutorials
 
 [All examples](../README.md) · [Mathematical examples](../simple_examples/README.md) ·
 [Physical applications](../application_examples/README.md)

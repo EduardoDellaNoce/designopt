@@ -15,7 +15,7 @@ compensations.
 A violating returned candidate does not prove that all allowed B-space choices fail.
 ModeB changes cache reuse and the search cap together, so this is a combined-policy comparison.
 Its three-start cap can reduce work and the chance of finding a satisfying compensation.
-The study omits an independent B-space witness search and archived summary figures.
+The study has no independent B-space witness search and writes no archived summary figures.
 
 A Latin hypercube divides each coordinate range into equal strata and samples each stratum once.
 This spreads samples across each coordinate range while randomizing their combinations.

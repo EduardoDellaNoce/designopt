@@ -464,7 +464,8 @@ def component_cumulative_score(
 
     With ``use_variant_score=False``, the function ranks by the worst (largest) region score.
     With ``use_variant_score=True``, it treats region scores as deficits and applies the
-    toolbox's good/bad score transform. Positive deficits contribute their Euclidean norm.
+    good/bad score transform of the deficit scoring. Positive deficits contribute their
+    Euclidean norm.
     Satisfied finite deficits give the negative geometric mean of their margins. Negative
     infinity is inactive, and an all-inactive row receives ``-1``. Positive infinity rejects
     the row. Region membership then fixes the sign: a row inside every region receives

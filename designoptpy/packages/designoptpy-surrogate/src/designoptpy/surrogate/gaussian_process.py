@@ -78,7 +78,7 @@ _NATIVE_KERNEL_NAMES: tuple[GaussianKernelName, ...] = (
 _NATIVE_BASIS_NAMES: tuple[GaussianBasisName, ...] = ("zero", "constant", "linear", "quadratic")
 
 # Default discrete families of the per-output selection, in alphabetical order for the
-# kernels.
+# kernels. Every kernel fits one length scale per design coordinate.
 _DEFAULT_KERNEL_CANDIDATES: tuple[GaussianKernelName, ...] = (
     "exponential",
     "matern32",
@@ -255,8 +255,8 @@ def _sample_standard_deviation(values: FloatArray) -> FloatArray:
 
     Notes
     -----
-    The data-based initial values use this sample standard deviation. The
-    plain formula applies; values far outside ordinary engineering magnitudes can overflow.
+    The data-based initial values use this sample standard deviation. The plain formula
+    applies; values far outside ordinary engineering magnitudes can overflow.
     """
     if values.shape[0] < 2:
         return np.zeros(values.shape[1], dtype=np.float64)
@@ -292,14 +292,15 @@ def _design_standardization(designs: FloatArray) -> tuple[FloatArray, FloatArray
     including every column of a one-row fit, is also near-constant, whatever the
     rounding of its mean.
 
-    Theory. A constant column carries no spread, so the rule leaves it unchanged.
-    The scale is the sample standard deviation, with denominator ``n - 1``.
+    Theory. Standardization gives every coordinate unit spread, so one length-scale range
+    suits every coordinate. A fixed length scale then means a distance in sample standard
+    deviations of its coordinate. A constant column carries no distance information, so
+    it stays unchanged.
 
     The absolute threshold keeps rounding noise of a constant column from becoming a
     unit spread. The exact-constant test keeps that promise also for large constant
-    values, whose mean can round by more than ``sqrt(eps)``.
-    A test of the spread alone can scale such a column by the rounding spread of its
-    mean. Such a tiny scale would magnify a query change of that coordinate.
+    values, whose mean can round by more than ``sqrt(eps)``. A test of the spread alone
+    could scale such a column by the rounding spread of its mean.
 
     Limit: the threshold is in design units. A coordinate whose genuine spread is
     below about ``1.5e-8`` is not rescaled. Rescale such a coordinate before fitting.
@@ -627,7 +628,8 @@ def _basis_matrix(
     -----
     A mean basis supplies functions whose weighted combination describes the
     response trend. The returned matrix has one row per design and one column per
-    basis function.
+    basis function. ``"zero"`` has no columns, and ``"quadratic"`` holds the constant,
+    the coordinates, and their squares, without cross products.
     """
     if callable(basis):
         matrix = _real_numeric_array(basis(designs), "basis")
@@ -691,11 +693,11 @@ def _profile_fit(
     Rank-deficient basis. A whitened basis can be rank deficient, for example a linear
     or quadratic basis with a constant design column. The function then returns the
     minimum-norm coefficients of :func:`numpy.linalg.lstsq`, the rule of every other
-    least-squares model of this package. Another solver can return a basic solution, in
-    which some coefficients are zero.
+    least-squares model of this package. Another rule, such as a basic solution with
+    some coefficients zero, also solves the problem.
 
     Every least-squares solution gives the same fitted values at the training rows, so
-    both solutions agree there. Predictions that change the unidentified direction
+    all solutions agree there. Predictions that change the unidentified direction
     differ, for example for a query that changes a constant coordinate. The data do not
     identify the trend along that direction. Remove such columns, or use the ``"zero"``
     or ``"constant"`` basis.
@@ -880,7 +882,7 @@ class GaussianProcessSurrogate:
         ``"rational_quadratic"``. With a ``kernel_candidates`` sequence, which is the
         default, the selection replaces this value.
         The name must match exactly. Another spelling, such as
-        ``"ardsquaredexponential"``, raises ``ValueError``.
+        ``"squaredexponential"``, raises ``ValueError``.
         A callable receives ``kernel(left, right, length_scale)``.
         The design matrices have shapes ``(n_left, n_dimensions)`` and
         ``(n_right, n_dimensions)``. The positive scale vector has shape
@@ -899,8 +901,8 @@ class GaussianProcessSurrogate:
         trend terms, so the prior mean is zero in response units. ``"constant"``
         supplies an intercept. ``"linear"`` adds each design coordinate.
         ``"quadratic"`` also adds each coordinate's square, without cross products.
-        The name must match exactly; other spellings such as ``"pureQuadratic"`` raise
-        ``ValueError``.
+        The name must match exactly; another spelling, such as ``"pureQuadratic"``,
+        raises ``ValueError``.
         A callable receives ``basis(designs)`` in the kernel's design coordinates.
         The callable returns a finite real matrix of shape ``(n_samples, n_basis_terms)``.
         A vector of shape ``(n_samples,)`` supplies one basis term.
@@ -955,9 +957,9 @@ class GaussianProcessSurrogate:
         keeps the initial values. A single name or a sequence selects any of
         ``"length_scale"``, ``"signal"``, ``"noise"``, and ``"shape"``. ``"noise"`` selects the
         noise standard deviation. Names are compared exactly and have no aliases. An empty
-        sequence disables all. Other names raise ``ValueError``. This includes the names
-        ``"basisfunction"`` and ``"kernelfunction"``. These are discrete choices.
-        Select them with ``basis_candidates`` and ``kernel_candidates``. ``"signal"``
+        sequence disables all. Other names raise ``ValueError``. This includes
+        ``"basisfunction"`` and ``"kernelfunction"``: the basis and the kernel are discrete
+        choices. Select them with ``basis_candidates`` and ``kernel_candidates``. ``"signal"``
         applies only to native kernels and ``"shape"`` only to the rational-quadratic
         kernel.
         One accepted training row disables continuous optimization.
@@ -1282,9 +1284,9 @@ class GaussianProcessSurrogate:
         )
         if not np.isfinite(self.rational_quadratic_alpha) or self.rational_quadratic_alpha <= 0:
             raise ValueError("rational_quadratic_alpha must be positive and finite")
-        # Accept only the documented names. A single-scale kernel name (such as
-        # "squaredexponential") would mean one shared length scale, whereas every native
-        # kernel here fits one length scale per coordinate. An alias would change the model.
+        # Accept only the documented names. Another spelling would be an alias. A
+        # single-scale kernel name (such as "squaredexponential") suggests one shared length
+        # scale, whereas every native kernel here fits one length scale per coordinate.
         for name, family, native_names in (
             ("kernel", self.kernel, _NATIVE_KERNEL_NAMES),
             ("basis", self.basis, _NATIVE_BASIS_NAMES),

@@ -215,8 +215,8 @@ class _RenderStamp:
 class XRayController:
     """Coordinate an X-Ray domain, session, and Qt graphical user interface (GUI).
 
-    The window has three regions: configuration tabs on the left,
-    a legend strip and a grid of square projections on the right, and a status row below.
+    The window has three regions: configuration tabs on the left, a legend strip and a grid of
+    square projections on the right, and a status row below.
     Quantities of interest (QoIs) are model outputs with configured acceptance limits. A handle
     is a Python reference to a window, widget, or plotted object. The controller stores its window
     handle; the engine session stores the numeric evidence. Synchronous work finishes before its
@@ -1664,7 +1664,7 @@ class XRayController:
         export resolution defaults to 300 dots per inch. It also writes a comma-separated
         values (CSV) table to ``results.csv`` and a compressed NumPy archive to ``data.npz``.
 
-        This application has no workbook writer, so its table uses CSV.
+        The application has no workbook writer, so its table uses CSV.
 
         Parameters
         ----------

@@ -120,8 +120,8 @@ A mean basis `h` supplies functions whose fitted combination describes the respo
 The built-in kernels are squared exponential, exponential, Matérn 3/2, Matérn 5/2, and rational quadratic; a callable kernel is also accepted.
 The bases are zero, constant, linear, and quadratic.
 Select them by their exact names: `"squared_exponential"`, `"exponential"`, `"matern32"`, `"matern52"`, `"rational_quadratic"`, and `"zero"`, `"constant"`, `"linear"`, `"quadratic"`.
-Other spellings raise `ValueError`.
-This includes the single-scale name `"squaredexponential"`: it would mean one shared length scale, but every built-in kernel here fits one length scale per coordinate.
+Other spellings, such as `"squaredexponential"` or `"pureQuadratic"`, raise `ValueError`.
+Every built-in kernel fits one length scale per coordinate, so no name selects one shared length scale.
 
 Independent outputs:
 
@@ -325,7 +325,6 @@ Two-class fitting tunes the box constraint `C` and the kernel scale `s` by cross
 - With `sample_weight`, the balanced accuracy weights each row.
 - Each fold repeats the class weighting and the standardization on its own training rows.
 - The adapter records `box_constraint`, `kernel_scale`, and `search_score`.
-- The search is randomized, because scikit-learn has no Bayesian optimization.
 - `rng=None` uses the fixed seed 0 (`designoptpy.surrogate.classification.SVM_HYPERPARAMETER_SEED`), so default fits repeat.
 - The search makes `K * hyperparameter_trials + 1` fits per two-class model, 251 by default from five rows on.
 - `hyperparameter_trials=None` fits the fixed `C=1` and `s = sqrt(d)`, or the `C` and `gamma` of `two_class_options`.

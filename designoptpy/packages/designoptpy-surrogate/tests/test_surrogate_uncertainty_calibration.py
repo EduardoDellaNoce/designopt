@@ -169,9 +169,9 @@ def test_score_stratified_checks_round_the_evenly_spaced_ranks() -> None:
 
     Notes
     -----
-    The one-based positions ``linspace(1, 6, 3)`` are 1, 3.5, and 6. Rounding the tie 3.5 away
-    from zero gives the ranks 1, 4, and 6. Zero-based, these are 0, 3, and
-    5. Truncation of the zero-based positions 0, 2.5, and 5 would check rank 2 instead of rank 3.
+    The one-based positions ``linspace(1, 6, 3)`` are 1, 3.5, and 6. Rounding half away from zero
+    gives the ranks 1, 4, and 6. Zero-based, these are 0, 3, and 5. Truncation of the zero-based
+    positions 0, 2.5, and 5 would check rank 2 instead of rank 3.
 
     Regression: Prevent truncation or ties-to-even rounding from shifting score-stratified
     physical checks.

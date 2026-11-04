@@ -10,10 +10,9 @@ Active learning adds points selected by the Gaussian straddle heuristic.
 Both policies start from the same initial designs and use the same independent Monte Carlo
 test set. A seed, the initial value of a random generator, makes these designs repeatable.
 The study classifies predicted means against the benchmark limits and records the
-disagreement fraction. It covers random GP sampling and Bayesian-style active learning. The
-study does not cover top-down or support vector
-machine (SVM) active learning. This example returns and prints curves without writing
-intermediate models, archives, or convergence plots.
+disagreement fraction. It covers random GP sampling and Bayesian-style active learning. This
+example returns and prints curves without writing intermediate models, archives, or
+convergence plots.
 
 Fixed GP policy and its tradeoff. Every GP fits one fixed family, a squared-exponential
 kernel with a constant mean basis. Its length
@@ -442,8 +441,8 @@ def run_surrogate_sweep(
         The implementation sorts them before evaluation.
     n_test_samples : int, default=2000
         Monte Carlo test-set size used to estimate the misclassification
-        error rate. The smaller default limits example work. A precise estimate can use one
-        million.
+        error rate. The default limits example work. A larger set, such as one million,
+        gives a more precise error estimate.
     seed : int, default=13
         Base random seed.
     active_learning_function : callable, default=train_active

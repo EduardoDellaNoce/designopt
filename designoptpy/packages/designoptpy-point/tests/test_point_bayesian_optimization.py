@@ -283,8 +283,8 @@ def test_gaussian_process_keeps_a_near_constant_coordinate_in_design_units() -> 
     Notes
     -----
     The designs 0 and 2e-9 have the sample standard deviation 1.41e-9, below ``sqrt(eps)``
-    (about 1.49e-8). The standardization rule keeps such a coordinate
-    in design units: input scale 1. The unit length scale then sees designs 2e-9 apart, so
+    (about 1.49e-8). The standardization rule keeps such a coordinate in design units: input
+    scale 1. The unit length scale then sees designs 2e-9 apart, so
     every correlation rounds to one, and the midpoint latent variance is ``1 - 2 / (2 +
     noise)``. With ``std_y = 1 / sqrt(2)``, the response deviation is ``std_y * sqrt(noise +
     1 - 2 / (2 + noise)) = 0.0865307``. Dividing the coordinate by its own deviation would
@@ -518,11 +518,12 @@ def test_gaussian_process_constant_response_uses_the_signal_floor() -> None:
     Notes
     -----
     Three equal responses leave zero residuals, so the likelihood rises as the signal and
-    noise variances fall. The fit only bounds the
-    signal standard deviation at 1e-6 in response units, and the noise standard deviation
-    stops at its floor 1e-3. The far response deviation is then ``sqrt(1e-12 + 1e-6) =
-    0.00100000`` and the log likelihood is about 17.9664. A hard signal-variance floor of
-    1e-6 would give 0.00141421 and 17.2733 instead.
+    noise variances fall. The fit bounds the signal standard deviation below by 1e-6 in
+    response units, and the noise standard deviation stops at its floor 1e-3. The far response
+    deviation is then ``sqrt(1e-12 + 1e-6) = 0.00100000``. With zero residuals and the
+    covariance about ``1e-6 * I`` for three rows, the log likelihood is about
+    ``-1.5 * log(1e-6) - 1.5 * log(2 * pi) = 17.9664``. A hard signal-variance floor of 1e-6
+    would give 0.00141421 and 17.2733 instead.
     """
     fitted = GaussianProcess.fit(np.array([[0.0], [1.0], [2.0]]), np.full(3, 5.0))
     assert 1e-6 * (1.0 - 1e-9) <= fitted.signal_standard_deviation < 1e-5

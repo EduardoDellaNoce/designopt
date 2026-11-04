@@ -10,8 +10,7 @@ sampled property distribution, not one value per bar. The number of samples per 
 dimension of each component, so the model is a natural many-variable test case for component
 solution spaces.
 
-:func:`run` runs the default study
-of this example. That study uses one area value per bar, 32 samples per
+:func:`run` runs the default study. It uses one area value per bar, 32 samples per
 iteration, two iterations per phase, 50 integration points, and a stiffness within 10 percent of the
 initial design. The function searches a box solution space and two component solution spaces, one
 with planar trimming and one with corner removal. Then it checks each returned region with 64

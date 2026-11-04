@@ -123,7 +123,8 @@ def scipy_bounded_optimizer(
     """Minimize a bounded continuous design with SciPy Sequential Least Squares Programming (SLSQP).
 
     The function runs the bounded solver and reevaluates the objective at its proposed design.
-    Inequality residuals, feasible at or below zero, are negated for SciPy's nonnegative-feasible convention.
+    Inequality residuals use the ``c <= 0`` convention, so they are negated for SciPy's
+    nonnegative-feasible convention.
     Equality residuals pass to SciPy as ``{"type": "eq"}`` constraints. The result is a
     proposal: it can violate constraints even when its cost is finite, and a failed solve
     keeps its design. Family workflows verify it. Direct callers must check bounds,

@@ -116,9 +116,9 @@ class CascadeForwardSurrogate:
     Training uses every accepted row. It minimizes
     ``0.5 * sum(r**2) / n + 0.5 * l2_regularization * ||W||**2`` in the training
     coordinates, where ``r`` holds the residuals of the ``n`` rows and ``W`` holds every
-    weight. No rows are held out for validation or early stopping. The inputs use a
-    z-score. Another affine input scaling, such as to ``[-1, 1]``, describes the same
-    model class, because the first-layer weights absorb an affine input transform.
+    weight. No rows are held out for validation or early stopping. The inputs use the
+    z-score. Another affine input scaling, such as to ``[-1, 1]``, would give an
+    equivalent model, because the first-layer weights absorb an affine input transform.
 
     ``nonconvergence`` selects what happens when L-BFGS-B stops at its iteration or
     evaluation limit with finite weights. ``"use_result"`` (default) keeps those weights.

@@ -267,7 +267,7 @@ def _weighted_standardization(
     1, so the column is only centered. It then computes the weighted mean and the
     weighted standard deviation of the other columns.
 
-    The variance uses the unbiased reliability-weights denominator,
+    The variance uses the unbiased denominator of reliability weights:
     ``sum(w * (x - mu)**2) / (1 - sum(w**2))`` for weights that sum to one.
     Equal weights give the ordinary sample variance with denominator ``n - 1``. A column
     with zero variance keeps scale 1, so it is only centered. One effective observation

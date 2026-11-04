@@ -650,8 +650,8 @@ def _denied_initial_population_result(
     The evaluation budget of the problem denied the initial population batch, so no design has
     an objective value. The function returns the first planned population row with a NaN
     objective (not a number, the unavailable value), status MAX_EVALUATIONS, and zero completed
-    iterations. The NaN objective tells the accounting boundary that no evaluated design
-    exists, so it runs no constraint query and reports ``feasible=None``.
+    iterations. The NaN objective tells the accounting boundary that no evaluated design exists, so
+    it runs no constraint query and reports ``feasible=None``.
 
     Parameters
     ----------

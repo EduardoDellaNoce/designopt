@@ -36,11 +36,10 @@ points, candidates, and scores and empty evaluated arrays. The run then stops wi
 NO_FEASIBLE_STEP. The stop callback receives this record too, as it receives every completed
 iteration. A true result then gives STOPPED.
 
-The default GP is the Bayesian-optimization standard: one isotropic squared-exponential kernel
-with a constant prior mean, fitted by maximum marginal likelihood on standardized inputs and
-responses. The fit chooses the length scale, the
-signal variance, and the noise variance. The constant mean is the generalized least-squares (GLS)
-coefficient of each covariance trial (a profile likelihood).
+The default GP is the Bayesian-optimization standard: one isotropic squared-exponential kernel with
+a constant prior mean, fitted by maximum marginal likelihood on standardized inputs and responses.
+The fit chooses the length scale, the signal variance, and the noise variance. The constant mean is
+the generalized least-squares (GLS) coefficient of each covariance trial (a profile likelihood).
 
 The noise standard deviation has the lower bound ``max(1e-3, 0.01 * std(y))`` in response units.
 Here std is the sample standard deviation. The bound keeps the covariance well conditioned for
@@ -52,13 +51,13 @@ one the local search finds. Tradeoff: this start gives half of the response vari
 On small data sets the fit can therefore stop at a smoother, noisier model than a
 near-interpolating start, and acquisition choices change.
 
-The inputs are standardized. Each design coordinate is centered by
-its mean and divided by its sample standard deviation. A coordinate whose deviation is below
-``sqrt(eps)`` stays in design units. Here eps is the float64 machine epsilon, and ``sqrt(eps)`` is
-about 1.49e-8. Standardized inputs make the length scale independent of the units of each
-coordinate with a larger deviation. Fitted variances make the uncertainty scale follow the
-responses. EI and PI use the predictive variance, and the marginal likelihood calibrates that
-variance. A search that minimizes a cross-validation loss would tune only the mean.
+Each design coordinate is centered by its mean and divided by its sample standard deviation. A
+coordinate whose deviation is below ``sqrt(eps)`` stays in design units. Here eps is the float64
+machine epsilon, and ``sqrt(eps)`` is about 1.49e-8. Standardized inputs make the length scale
+independent of the units of each coordinate with a larger deviation. Fitted variances make the
+uncertainty scale follow the responses. EI and PI use the predictive variance, and the marginal
+likelihood calibrates that variance. A search that minimizes a cross-validation loss would tune only
+the mean.
 
 Tradeoff: the default fits one kernel family. It does not search basis and kernel families with a
 nested hyperparameter search, so it is cheaper and less thorough. Each fit costs about
@@ -164,16 +163,15 @@ class BayesianOptions(ImmutableArrayRecord):
     budgets control surrogate-guided exploration rather than an optimality certificate.
 
     The Gaussian process (GP) works on standardized data: each design coordinate and each response
-    column is shifted by its mean and divided by its sample standard deviation. A design
-    coordinate whose deviation is below ``sqrt(eps)`` (about 1.49e-8)
-    stays in design units. kernel_length_scale, signal_variance, and noise are therefore in
-    standardized units. By default (fit_hyperparameters=True) they are the starting values of a
-    maximum-marginal-likelihood fit after every batch; otherwise they are fixed. The default None
-    of each one selects the data-based value of the training data (see
-    :meth:`GaussianProcess.fit`). The same policy fits the objective GP and each surrogate
-    constraint GP. Standardization makes predictions independent of the design and response
-    units. Rescaling the coordinates or the responses rescales the predictions and changes
-    nothing else, provided every coordinate deviation stays at least ``sqrt(eps)``.
+    column is shifted by its mean and divided by its sample standard deviation. A design coordinate
+    whose deviation is below ``sqrt(eps)`` (about 1.49e-8) stays in design units.
+    kernel_length_scale, signal_variance, and noise are therefore in standardized units. By default
+    (fit_hyperparameters=True) they are the starting values of a maximum-marginal-likelihood fit
+    after every batch; otherwise they are fixed. The default None of each one selects the data-based
+    value of the training data (see :meth:`GaussianProcess.fit`). The same policy fits the objective
+    GP and each surrogate constraint GP. Standardization makes predictions independent of the design
+    and response units. Rescaling the coordinates or the responses rescales the predictions and
+    changes nothing else, provided every coordinate deviation stays at least ``sqrt(eps)``.
 
     Attributes
     ----------
@@ -242,16 +240,15 @@ class BayesianOptions(ImmutableArrayRecord):
         feasibility. Predicted means do not establish a feasibility probability.
     fit_hyperparameters : bool
         Whether the length scale, signal variance, and noise variance are refit by maximizing
-        the marginal likelihood after each batch of evaluations. Default True. In the fit,
-        the length scale (standardized design
-        units) and the signal standard deviation (response units) are at least ``1e-6``, the
-        value that keeps the kernel finite. The noise standard
+        the marginal likelihood after each batch of evaluations. Default True. The length scale
+        (standardized design units) and the signal standard deviation (response units) are at
+        least ``1e-6``, which keeps the kernel finite. The noise standard
         deviation is at least ``noise_standard_deviation_lower_bound``. No setting has an upper
         bound. The starting values do not limit the fitted settings.
     noise_standard_deviation_lower_bound : float | None
         Lower bound of the fitted noise standard deviation in response units. None (default)
-        uses ``max(1e-3, 0.01 * std(y))`` of the training responses y.
-        The fit converts it to the standardized variance ``(bound / std(y))**2``. A
+        uses ``max(1e-3, 0.01 * std(y))`` of the training responses y. The fit converts it to
+        the standardized variance ``(bound / std(y))**2``. A
         response that varies by less than about 0.1 is then smoothed near the absolute bound
         1e-3; pass a smaller bound or rescale such a response. Finite and nonnegative when
         supplied. The fitted noise variance has no upper bound.
@@ -1052,12 +1049,12 @@ class GaussianProcess(ImmutableArrayRecord):
     """Fit a read-only Gaussian process (GP) with a constant mean on standardized data.
 
     Behavior. The model stores finite design rows and one finite scalar response per row. It
-    standardizes each design coordinate,
-    ``u = (x - center_x) / scale_x``. The center is the mean and the scale is the sample standard
-    deviation. A coordinate whose deviation is below ``sqrt(eps)`` (about 1.49e-8, for example
-    with one training row) keeps center 0 and scale 1. The model standardizes the responses,
-    ``t = (y - mean_y) / std_y``; a zero response standard deviation becomes one. The same input
-    transformation serves the likelihood fit, the model construction, and the predictions.
+    standardizes each design coordinate, ``u = (x - center_x) / scale_x``. The center is the mean
+    and the scale is the sample standard deviation. A coordinate whose deviation is below
+    ``sqrt(eps)`` (about 1.49e-8, for example with one training row) keeps center 0 and scale 1. The
+    model standardizes the responses, ``t = (y - mean_y) / std_y``; a zero response standard
+    deviation becomes one. The same input transformation serves the likelihood fit, the model
+    construction, and the predictions.
 
     The model treats ``t`` as a constant mean ``beta`` plus a zero-mean GP with the isotropic
     squared-exponential covariance
@@ -1243,13 +1240,13 @@ class GaussianProcess(ImmutableArrayRecord):
         """Return posterior means and deviations for finite query design rows.
 
         The method normalizes a single vector to one query row and requires the training variable
-        width. It standardizes the queries with the training center and scale (the
-        input rule of the training designs). It predicts in standardized units and converts the mean
-        and the standard deviation back to response units. The default uncertainty_kind='response'
-        adds observation noise to latent posterior variance. For 'latent', the method reports the
-        variance of the underlying process instead. It clips small negative calculated latent
-        variances to zero before taking square roots. Cross-covariance and the fitted Cholesky
-        solve condition predictions on the stored observations.
+        width. It standardizes the queries with the training center and scale. It predicts in
+        standardized units and converts the mean and the standard deviation back to response units.
+        The default uncertainty_kind='response' adds observation noise to latent posterior variance.
+        For 'latent', the method reports the variance of the underlying process instead. It clips
+        small negative calculated latent variances to zero before taking square roots.
+        Cross-covariance and the fitted Cholesky solve condition predictions on the stored
+        observations.
 
         Posterior predictions condition the model on the stored observations.
         Cross-covariance measures dependence between query and training designs.
@@ -1337,16 +1334,15 @@ class GaussianProcess(ImmutableArrayRecord):
     ) -> GaussianProcess:
         """Construct a Gaussian process (GP) and optionally fit its covariance settings.
 
-        Behavior. A setting left at None starts at the data-based value of
-        the training data (step 2). If optimize_hyperparameters is False, the method returns the
-        model with these settings. Otherwise it maximizes the profile log marginal likelihood over
-        the length scale, the signal variance, and the noise variance (type-II maximum
-        likelihood):
+        Behavior. A setting left at None starts at the data-based value of the training data
+        (step 2). If optimize_hyperparameters is False, the method returns the model with these
+        settings. Otherwise it maximizes the profile log marginal likelihood over the length
+        scale, the signal variance, and the noise variance (type-II maximum likelihood):
 
         1. The method standardizes the responses and finds the noise lower bound in response
            units.
-        2. It chooses the start of each setting that is None, with the data-based
-           rule. The length scale is ``max(1e-3, mean column standard deviation of the
+        2. It chooses the start of each setting that is None, with the data-based rule. The
+           length scale is ``max(1e-3, mean column standard deviation of the
            standardized designs)``, which is 1 unless a coordinate is near-constant. The signal
            standard deviation is ``max(1e-3, std(y) / sqrt(2))``. The noise standard deviation
            is ``max(1e-3, std(y) / sqrt(2))``, raised to the noise lower bound plus ``1e-3`` for
@@ -1370,9 +1366,8 @@ class GaussianProcess(ImmutableArrayRecord):
         The length scale and the signal standard deviation (response units) have the lower
         bound ``1e-6`` and no upper limit; the bound keeps the kernel finite. The default noise
         lower bound ``max(1e-3, 0.01 * std(y))`` keeps the covariance well conditioned for
-        nearly duplicate
-        designs. ``std(y)`` uses the n - 1 denominator and is zero for one row. The fitted noise
-        has no upper bound.
+        nearly duplicate designs. ``std(y)`` uses the n - 1 denominator and is zero for one
+        row. The fitted noise has no upper bound.
 
         The starting values only set where the search begins; they do not constrain the fitted
         settings. The marginal likelihood can have several local maxima, for example a
@@ -1472,9 +1467,9 @@ class GaussianProcess(ImmutableArrayRecord):
             signal_variance=max(signal_variance, signal_variance_floor),
             noise=max(noise, noise_variance_floor),
         )
-        # Step 5: Maximize the likelihood in logarithmic coordinates over this domain:
-        # lower bounds only. A floor that is zero, or that underflows to zero, has no finite
-        # logarithm, so that setting then has no lower bound in these coordinates.
+        # Step 5: Maximize the likelihood in logarithmic coordinates with lower bounds only. A floor
+        # that is zero, or that underflows to zero, has no finite logarithm, so that setting then
+        # has no lower bound in these coordinates.
         log_bounds = tuple(
             (float(np.log(floor)) if floor > 0.0 else None, None)
             for floor in (_KERNEL_SCALE_FLOOR, signal_variance_floor, noise_variance_floor)
@@ -1549,7 +1544,7 @@ def _training_data(
 
 
 def _input_standardization(points: FloatArray) -> tuple[FloatArray, FloatArray]:
-    """Return the design center and scale of the Gaussian-process input standardization.
+    """Return the design center and scale of the input standardization.
 
     Behavior. A standardized coordinate is ``u_j = (x_j - center_j) / scale_j``. For a column
     whose sample standard deviation (divisor n - 1) is at least ``sqrt(eps)``, about 1.49e-8,
@@ -1660,9 +1655,8 @@ def _hyperparameter_start_values(
     the start correlation of neighboring designs neither vanishes nor stays near 1. The signal
     and noise values split the response variance equally, a neutral start between a smooth
     noisy model and an interpolating one. The noise offset ``1e-3`` keeps a fitted noise from
-    starting on its lower bound. ``designoptpy-surrogate`` uses the same rule
-    (resolution SR04); designoptpy-point does not depend on that package, so this module states
-    the rule itself.
+    starting on its lower bound. ``designoptpy-surrogate`` uses the same rule;
+    designoptpy-point does not depend on that package, so this module states the rule itself.
 
     Parameters
     ----------
@@ -2292,7 +2286,7 @@ def _direct_constraint(
     """Adapt one design's residuals to SciPy dictionary-constraint signs.
 
     The function returns equality residuals unchanged and negates inequalities.
-    The toolbox uses c<=0, while SciPy expects nonnegative inequality values.
+    DesignOptPy uses c<=0, while SciPy expects nonnegative inequality values.
     ``constraints`` evaluates every constraint source of the problem.
 
     Parameters
@@ -2371,8 +2365,8 @@ def _denied_initial_bayesian_result(
     No observation exists, so no incumbent, model, or feasibility evidence exists either. The
     function returns the first planned design with a NaN objective (the unavailable value), empty
     observation arrays, ``selected_observation_index=None``, and status MAX_EVALUATIONS. The NaN
-    objective states that no design has a value after
-    a denied initial batch. The accounting boundary then reports ``feasible=None``.
+    objective marks the objective as unavailable. The accounting boundary then reports
+    ``feasible=None``.
 
     Parameters
     ----------

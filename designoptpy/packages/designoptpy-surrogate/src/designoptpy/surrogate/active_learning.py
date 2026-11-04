@@ -1282,7 +1282,8 @@ def train_bayesian_uncertainty(
 
     Notes
     -----
-    Every iteration proposes one independently optimized design per model output.
+    Every iteration proposes one independently optimized design per model output. The
+    callables and keyword mappings of this function configure each step.
 
     Each round optimizes predictive standard deviation separately for each output, then
     chooses eligible bounded proposals. It evaluates the selected bottom-up measures and
