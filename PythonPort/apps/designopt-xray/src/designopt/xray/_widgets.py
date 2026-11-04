@@ -12,7 +12,7 @@ the sliders and the projections share, so one value has one tick text everywhere
 from __future__ import annotations
 
 from math import ceil
-from typing import override
+from typing import cast, override
 
 import numpy as np
 from matplotlib.path import Path
@@ -33,6 +33,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QColorDialog,
+    QFocusFrame,
     QHBoxLayout,
     QLabel,
     QSizePolicy,
@@ -43,15 +44,18 @@ from PySide6.QtWidgets import (
 
 # All sizes are device-independent pixels.
 _HORIZONTAL_MARGIN = 22.0
-_TRACK_TOP = 12.0
+# The track starts low enough that the focus ring around a handle stays inside the widget.
+_TRACK_TOP = 16.0
 _TRACK_HEIGHT = 6.0
 _HANDLE_WIDTH = 20.0
 _HANDLE_HEIGHT = 28.0
 _TICK_LENGTH = 5.0
-# Keyboard focus colors of a slider handle: the border and the fill that buttons and check boxes
-# of the window style sheet use for focus, so every focused control looks alike.
-_FOCUS_BORDER = "#1f5fbf"
-_FOCUS_FILL = "#dfe9f8"
+# Keyboard focus color of every control: buttons in the window style sheet, the ring of
+# FocusRing, and the ring around a slider handle. It has a contrast of about 6:1 against white.
+FOCUS_COLOR = "#1f5fbf"
+# Gap in pixels between a focused control and its focus ring, and the ring width.
+_FOCUS_GAP = 2.0
+_FOCUS_WIDTH = 2.0
 _MINIMUM_PIXELS_PER_TICK = 58.0
 _TICK_STEPS = (1.0, 2.0, 2.5, 5.0, 10.0)
 # An arrow key moves a handle by this fraction of the track; Page Up and Page Down move ten times
@@ -851,19 +855,84 @@ class RangeSlider(QWidget):
         top = _TRACK_TOP + _TRACK_HEIGHT / 2.0 - _HANDLE_HEIGHT / 2.0
         for handle, position in enumerate((lower, upper)):
             focused = self.hasFocus() and handle == self._focus_handle
-            # The keyboard-focused handle has a thick border and a pale fill in the focus colors,
-            # so the user sees which handle the arrow keys move.
+            outline = QRectF(position - _HANDLE_WIDTH / 2.0, top, _HANDLE_WIDTH, _HANDLE_HEIGHT)
+            painter.setPen(QPen(accent.darker(130), 1.5))
+            painter.setBrush(QColor(255, 255, 255))
+            painter.drawRoundedRect(outline, 3.0, 3.0)
             if focused:
-                painter.setPen(QPen(QColor(_FOCUS_BORDER), 3.0))
-                painter.setBrush(QColor(_FOCUS_FILL))
-            else:
-                painter.setPen(QPen(accent.darker(130), 1.5))
-                painter.setBrush(QColor(255, 255, 255))
-            painter.drawRoundedRect(
-                QRectF(position - _HANDLE_WIDTH / 2.0, top, _HANDLE_WIDTH, _HANDLE_HEIGHT),
-                3.0,
-                3.0,
-            )
+                # The keyboard-focused handle has a ring outside it in the focus color, as every
+                # focused control has, so the user sees which handle the arrow keys move.
+                offset = _FOCUS_GAP + _FOCUS_WIDTH / 2.0
+                painter.setPen(QPen(QColor(FOCUS_COLOR), _FOCUS_WIDTH))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(
+                    outline.adjusted(-offset, -offset, offset, offset), 4.0, 4.0
+                )
+
+
+class FocusRing(QFocusFrame):
+    """Draw a ring in the focus color around the control that has the keyboard focus.
+
+    Parameters
+    ----------
+    parent : QWidget
+        Window whose controls the ring follows.
+
+    Notes
+    -----
+    The Fusion style marks the focus of a field, a combo box, a check box, or a tab bar only with
+    a thin light line, or not at all. The ring is two pixels wide, in a color with a contrast of
+    about 6:1 against white, at a small gap outside the control. :class:`QFocusFrame` places the
+    ring above the control and follows it when the control moves or scrolls. The window does not
+    draw the ring for push buttons, tool buttons, and sliders, because they draw their own focus
+    marks.
+    """
+
+    def __init__(self, parent: QWidget) -> None:
+        """Create the hidden ring; :meth:`follow` shows it.
+
+        The input is documented by the class, and the method returns None.
+        """
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+    def follow(self, widget: QWidget | None) -> None:
+        """Draw the ring around a control, or hide it.
+
+        Parameters
+        ----------
+        widget : QWidget or None
+            Control with the keyboard focus, or None to hide the ring.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        # Qt accepts no widget here: the ring then stops following the earlier control.
+        self.setWidget(cast(QWidget, widget))
+        self.setVisible(widget is not None)
+
+    @override
+    def paintEvent(self, event: QPaintEvent) -> None:
+        """Draw the rounded ring inside the frame rectangle.
+
+        Parameters
+        ----------
+        event : QPaintEvent
+            Paint event, which holds no needed value.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(FOCUS_COLOR), _FOCUS_WIDTH))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        half = _FOCUS_WIDTH / 2.0
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(half, half, -half, -half), 4.0, 4.0)
 
 
 def _relative_luminance(color: QColor) -> float:
@@ -1000,7 +1069,7 @@ class ColorSwatch(QToolButton):
         self.setStyleSheet(
             f"QToolButton {{ background-color: {shown.name()}; color: {text}; "
             "border: 1px solid #555; border-radius: 4px; font-weight: 600; }"
-            "QToolButton:focus { border: 2px solid #1f5fbf; }"
+            f"QToolButton:focus {{ border: 2px solid {FOCUS_COLOR}; }}"
         )
 
     def _choose_color(self) -> None:

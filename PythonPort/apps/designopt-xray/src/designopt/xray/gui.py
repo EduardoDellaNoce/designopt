@@ -344,6 +344,9 @@ class XRayController:
     _marker_scale: float = field(init=False, default=1.0, repr=False)
     # Reason why Save is unavailable, or the empty text while a save can succeed.
     _save_reason: str = field(init=False, default="", repr=False)
+    # Rich-text note about the field whose last entry was rejected, or the empty text. Every
+    # status message repeats it while the field keeps its error mark.
+    _rejected_note: str = field(init=False, default="", repr=False)
     # Projection pair and row of the selected sample, for keyboard steps to a neighbor.
     _selected_pair: tuple[int, int] | None = field(init=False, default=None, repr=False)
     # Marker outline, color, and fill of the class of the selected design.
@@ -604,6 +607,7 @@ class XRayController:
         self._resized_stamp = None
         self.last_error = None
         self.window.mark_invalid(None)
+        self._rejected_note = ""
         self._admit_canvas()
         seconds = self._job_seconds
         if evaluate:
@@ -2088,6 +2092,7 @@ class XRayController:
         self._active_job = handle
         self._job_started = time.perf_counter()
         self.window.mark_invalid(None)
+        self._rejected_note = ""
         self._set_background_controls(False)
         self.window.show_progress(0, 0)
         self._update_freshness_notice()
@@ -3299,8 +3304,15 @@ class XRayController:
                     rich=True,
                 )
                 self.window.mark_invalid(field)
+                self._rejected_note = (
+                    ""
+                    if field is None
+                    else f"{target}: the last entry was rejected; the field keeps "
+                    f"{html.escape(field.text())}."
+                )
             else:
                 self.window.mark_invalid(None)
+                self._rejected_note = ""
                 if self.domain.revision != revision and self.window.status_field.text() == shown:
                     self._set_status(self._edit_message(target), rich=True)
         self.window.show_domain(self.domain)
@@ -3334,7 +3346,7 @@ class XRayController:
             # The arrow glyph is small at the text size, so it uses the size of the button glyph.
             message += (
                 ' The <span style="font-size:12pt; font-weight:700;">↶</span> button beside a '
-                "changed row reverts its bounds."
+                "changed row reverts its bounds; right-click a changed field to revert one bound."
             )
         return message
 
@@ -4170,8 +4182,18 @@ class XRayController:
         -------
         None
             No return value.
+
+        Notes
+        -----
+        While a field keeps the mark of a rejected entry, every message ends with a line that
+        names the field and the value that it keeps. A later message therefore never leaves the
+        mark without an explanation on screen.
         """
 
+        if self._rejected_note:
+            if not rich:
+                message, detail, rich = html.escape(message), html.escape(detail), True
+            detail = f"{detail}<br>{self._rejected_note}" if detail else self._rejected_note
         prefix = "Error: " if error else "Warning: " if warning else ""
         color = ERROR_COLOR if error else WARNING_COLOR if warning else None
         self.window.show_status(prefix + message, color, rich=rich, detail=detail)

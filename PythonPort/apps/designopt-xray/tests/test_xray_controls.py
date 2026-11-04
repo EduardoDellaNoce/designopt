@@ -888,7 +888,8 @@ def test_sample_count_edit_waits_for_update_before_worker_evaluation() -> None:
         assert controller.active_job is not None
         assert window.buttons["cancel"].isEnabled()
         assert not window.buttons["update"].isEnabled()
-        assert not window.tabs.isEnabled()
+        assert not window.tabs.tabBar().isEnabled()
+        assert not window.space_fields[0][0].isEnabled()
         assert controller.cancel_background_job()
     finally:
         release.set()

@@ -30,13 +30,16 @@ from typing import cast, override
 from matplotlib.colors import to_hex
 from matplotlib.markers import MarkerStyle
 from matplotlib.path import Path
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
     QColor,
     QFont,
     QFontMetrics,
+    QHelpEvent,
+    QPainter,
+    QPaintEvent,
     QPalette,
     QResizeEvent,
     QShortcut,
@@ -60,8 +63,10 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSplitter,
     QStyle,
+    QStyleOptionFrame,
     QTabWidget,
     QToolButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -72,7 +77,7 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 
 from designopt.sso.xray import XRayDomain
 
-from ._widgets import ColorSwatch, LegendStrip, RangeSlider, marker_icon
+from ._widgets import ColorSwatch, FocusRing, LegendStrip, RangeSlider, marker_icon
 
 __all__ = [
     "ERROR_COLOR",
@@ -193,7 +198,7 @@ QToolButton:focus { padding: 0px 4px; }
 QPushButton:disabled, QToolButton:disabled {
     color: #9ba1a8; background-color: #f2f3f5; border-color: #d2d6db;
 }
-QCheckBox:focus { background-color: #dfe9f8; border-radius: 3px; }
+QTabBar:disabled { color: #6f747a; }
 QPushButton#primary {
     background-color: #1f5fbf; color: white; border: 1px solid #174a96;
     border-radius: 4px; padding: 4px 14px; font-weight: 600;
@@ -687,6 +692,97 @@ def _record_panel(
     return panel, grid, row, description_label
 
 
+class _NumberField(QLineEdit):
+    """Edit one exact number, and mark a text that is longer than the field.
+
+    Notes
+    -----
+    A field that is too narrow for its text shows the start of the text, because the leading
+    digits carry the most weight. The hidden end can hold an exponent, such as ``e-05``, so the
+    visible part alone could read as another number. While the field has no focus, it therefore
+    covers its right end with an ellipsis (…), and its tooltip adds the full value. With the
+    focus, the field shows the text as usual, so the user can move through all of it.
+    """
+
+    def _text_is_cut(self) -> bool:
+        """Return whether the text is wider than the text area of the field.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        bool
+            True when the field cannot show the whole text.
+        """
+        return self.fontMetrics().horizontalAdvance(self.text()) > self._text_area().width()
+
+    def _text_area(self) -> QRect:
+        """Return the rectangle in which the field draws its text.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        QRect
+            Text area without the frame, the padding, the text margins, and the two pixels
+            that a line edit keeps on each side of its text.
+        """
+        option = QStyleOptionFrame()
+        self.initStyleOption(option)
+        area = self.style().subElementRect(QStyle.SubElement.SE_LineEditContents, option, self)
+        return area.marginsRemoved(self.textMargins()).adjusted(2, 0, -2, 0)
+
+    @override
+    def paintEvent(self, event: QPaintEvent) -> None:
+        """Draw the field, then cover the right end of a cut text with an ellipsis.
+
+        Parameters
+        ----------
+        event : QPaintEvent
+            Paint event, which holds no needed value.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        super().paintEvent(event)
+        if self.hasFocus() or not self._text_is_cut():
+            return
+        group = QPalette.ColorGroup.Active if self.isEnabled() else QPalette.ColorGroup.Disabled
+        area = self._text_area()
+        mark = "…"
+        width = self.fontMetrics().horizontalAdvance(mark) + 4
+        cover = QRect(area.right() - width + 3, area.top(), width, area.height())
+        painter = QPainter(self)
+        painter.fillRect(cover, self.palette().color(group, QPalette.ColorRole.Base))
+        painter.setPen(self.palette().color(group, QPalette.ColorRole.Text))
+        painter.drawText(cover, int(Qt.AlignmentFlag.AlignCenter), mark)
+
+    @override
+    def event(self, event: QEvent) -> bool:
+        """Add the full value to the tooltip of a cut text.
+
+        Parameters
+        ----------
+        event : QEvent
+            Qt event. A tooltip request of a cut text shows the full value.
+
+        Returns
+        -------
+        bool
+            True when the method showed the tooltip, else the result of the base method.
+        """
+        if event.type() == QEvent.Type.ToolTip and self._text_is_cut():
+            QToolTip.showText(
+                cast(QHelpEvent, event).globalPos(),
+                f"{self.toolTip()}\nFull value: {self.text()}",
+                self,
+            )
+            return True
+        return super().event(event)
+
+
 def _number_field(text: str, *, tooltip: str, tone: str = "normal") -> QLineEdit:
     """Create one right-aligned numeric text field that fits an exact double.
 
@@ -711,7 +807,7 @@ def _number_field(text: str, *, tooltip: str, tone: str = "normal") -> QLineEdit
     fits the shortest exact text of most doubles. A longer text shows its start, so a field
     never shows trailing digits without their leading digits.
     """
-    field = QLineEdit(text)
+    field = _NumberField(text)
     field.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
     field.setFixedHeight(_FIELD_HEIGHT)
     field.setMinimumWidth(field.fontMetrics().horizontalAdvance("0" * _FIELD_DIGITS) + 14)
@@ -1243,14 +1339,14 @@ class XRayWindow(QMainWindow):
         self._stored = domain.sample_data is not None
         self._noun = "point" if self._stored else "sample"
         metrics = QFontMetrics(self.font())
-        # One row-label width for the editing panels and their heading rows, wide enough for the
-        # longest label, a gap, and the row revert button, and for a check box with its text. The
-        # Inspect page has longer labels and its own width, so the editing pages stay narrow.
-        self._label_column = (
-            12
-            + _REVERT_SIZE
-            + max(metrics.horizontalAdvance(text) for text in ("— — Solution box", "Apply limits"))
+        # One row-label width for the Parameters and Quantities panels and their heading rows,
+        # wide enough for the longest label and for a check box with its text. The Variables
+        # panels also hold the row revert button in their label column, so their column is wider.
+        # The Inspect page has longer labels and its own width, so the editing pages stay narrow.
+        self._label_column = 28 + max(
+            metrics.horizontalAdvance(text) for text in ("— — Solution box", "Apply limits")
         )
+        self._variable_column = 10 + _REVERT_SIZE + metrics.horizontalAdvance("— — Solution box")
         self._inspect_column = 12 + max(
             metrics.horizontalAdvance(text) for text in ("Physical feasibility:", "Selected in:")
         )
@@ -1301,6 +1397,9 @@ class XRayWindow(QMainWindow):
         layout.addWidget(self._build_command_row(domain))
         self.setCentralWidget(central)
         self._show_hint()
+        self._focus_ring = FocusRing(self)
+        self._focus_ring.follow(None)
+        cast(QApplication, QApplication.instance()).focusChanged.connect(self._follow_focus)
 
     def build_tabs(self) -> None:
         """Create all tab pages from the current domain records, replacing earlier pages.
@@ -1343,6 +1442,8 @@ class XRayWindow(QMainWindow):
         pages.append((self.values_page, "Inspect", f"Inspect a selected {self._noun}"))
         pages.append((self._export_page, "Export", "Save figures and data"))
         for page, text, tooltip in pages:
+            # New pages take the lock state of a running job; see set_controls_enabled.
+            page.setEnabled(self._controls_enabled)
             index = self.tabs.addTab(page, text)
             self.tabs.setTabToolTip(index, tooltip)
         self.tabs.setCurrentIndex(max(current, 0))
@@ -1413,7 +1514,7 @@ class XRayWindow(QMainWindow):
         toggles.addWidget(show_sliders)
         toggles.addStretch(1)
         header.addLayout(toggles)
-        header.addWidget(_column_header(area, self._label_column, "Lower", "Upper"))
+        header.addWidget(_column_header(area, self._variable_column, "Lower", "Upper"))
         self.space_fields: list[tuple[QLineEdit, QLineEdit]] = []
         self.box_fields: list[tuple[QLineEdit, QLineEdit]] = []
         self.sliders: list[RangeSlider] = []
@@ -1432,7 +1533,7 @@ class XRayWindow(QMainWindow):
             panel, grid, row, description_label = _record_panel(
                 rich_label(variable.display_name, variable.unit),
                 description,
-                label_column=self._label_column,
+                label_column=self._variable_column,
             )
             if description_label is not None:
                 descriptions.append(description_label)
@@ -1659,15 +1760,17 @@ class XRayWindow(QMainWindow):
             shape = QLabel()
             shape.setToolTip("Marker shape of this violation class in the projections.")
             self._shape_labels.append(shape)
+            # The marker and the violation text take their own line under the color button, with
+            # the width of both field columns, so a typical violation text fits on one line.
             violation = QHBoxLayout()
             violation.setSpacing(8)
-            violation.addWidget(swatch)
             violation.addWidget(shape)
             violation.addWidget(
                 _label(rich_text(quantity.violation_text), name="muted", rich=True, wrap=True), 1
             )
             grid.addWidget(_label("Violation"), row + 1, 0)
-            grid.addLayout(violation, row + 1, 1, 1, 2)
+            grid.addWidget(swatch, row + 1, 1, Qt.AlignmentFlag.AlignLeft)
+            grid.addLayout(violation, row + 2, 1, 1, 2)
             grid.setColumnStretch(1, 1)
             grid.setColumnStretch(2, 1)
             layout.addWidget(panel)
@@ -2016,30 +2119,34 @@ class XRayWindow(QMainWindow):
         self.notice_frame = QFrame()
         self.notice_frame.setObjectName("notice")
         notice = QHBoxLayout(self.notice_frame)
-        notice.setContentsMargins(8, 2, 2, 2)
+        notice.setContentsMargins(10, 5, 6, 5)
         notice.setSpacing(8)
         self.freshness_label = _label("No samples are shown.", wrap=True)
         notice.addWidget(self.freshness_label, 1)
+        # The buttons sit at the right end of a slot of fixed width; see _fit_notice_buttons.
+        self._notice_buttons = QWidget()
+        buttons = QHBoxLayout(self._notice_buttons)
+        buttons.setContentsMargins(0, 0, 0, 0)
+        buttons.setSpacing(6)
+        buttons.addStretch(1)
         show_all = QPushButton("Show All Projections")
-        show_all.setFixedHeight(_FIELD_HEIGHT - 2)
+        show_all.setFixedHeight(_FIELD_HEIGHT - 4)
         show_all.setToolTip("Leave the single-projection view and show the grid again.")
         show_all.clicked.connect(partial(self._go_to_projection, 0))
         show_all.hide()
         self.buttons["show_all"] = show_all
-        notice.addWidget(show_all)
+        buttons.addWidget(show_all)
         revert = QPushButton("Revert Box")
-        revert.setFixedHeight(_FIELD_HEIGHT - 2)
+        revert.setFixedHeight(_FIELD_HEIGHT - 4)
         revert.setToolTip(
             "Return the design space and the solution box to those of the shown samples."
         )
         revert.clicked.connect(self.revert_requested.emit)
-        # Revert Box keeps its space, so the notice keeps its width and line count.
-        policy = revert.sizePolicy()
-        policy.setRetainSizeWhenHidden(True)
-        revert.setSizePolicy(policy)
         revert.hide()
         self.buttons["revert"] = revert
-        notice.addWidget(revert)
+        buttons.addWidget(revert)
+        notice.addWidget(self._notice_buttons)
+        self._fit_notice_buttons()
         layout.addWidget(self.notice_frame)
         self.show_freshness("No samples are shown.", "neutral")
         self.legend_strip = LegendStrip()
@@ -2079,8 +2186,46 @@ class XRayWindow(QMainWindow):
         while hidden, and the » Show Tabs button in the projection header shows them again. The T
         key toggles the tabs; a text field with the focus receives the letter first.
         """
+        focus = QApplication.focusWidget()
+        moves_focus = focus is not None and (
+            self.tabs.isAncestorOf(focus) or focus is self.buttons["show_tabs"]
+        )
         self.tabs.setVisible(visible)
         self.buttons["show_tabs"].setVisible(not visible)
+        # The focus moves to the button that undoes the change, so a keyboard user never lands
+        # on an unrelated control.
+        if moves_focus:
+            self.buttons["hide_tabs" if visible else "show_tabs"].setFocus(
+                Qt.FocusReason.OtherFocusReason
+            )
+
+    def _follow_focus(self, _old: QWidget | None, new: QWidget | None) -> None:
+        """Draw the focus ring around a newly focused control of this window.
+
+        Parameters
+        ----------
+        _old : QWidget or None
+            Unused control that lost the focus. Qt passes it with the focus change.
+        new : QWidget or None
+            Control that received the focus, possibly in another window.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        Push buttons and tool buttons draw a focus border through the window style sheet, and a
+        slider draws a ring around its focused handle, so the ring skips them. A check box gets
+        the ring. A control of another window hides the ring.
+        """
+        shown = (
+            new is not None
+            and self.isAncestorOf(new)
+            and not isinstance(new, (QPushButton, QToolButton, RangeSlider))
+        )
+        self._focus_ring.follow(new if shown else None)
 
     def _toggle_tabs(self) -> None:
         """Show the tabs when they are hidden, and hide them when they are shown.
@@ -2225,6 +2370,7 @@ class XRayWindow(QMainWindow):
             else self._layout_tooltip
         )
         self.buttons["show_all"].setVisible(focused)
+        self._fit_notice_buttons()
         if hasattr(self, "hint_label"):
             self._reserve_text_heights()
         self.buttons["previous_projection"].setEnabled(
@@ -2233,6 +2379,29 @@ class XRayWindow(QMainWindow):
         self.buttons["next_projection"].setEnabled(
             count > 0 and self.go_to_box.currentIndex() != count
         )
+
+    def _fit_notice_buttons(self) -> None:
+        """Give the button slot of the notice the width of every button that the view can show.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        Revert Box can appear in every view, and Show All Projections only in the
+        single-projection view. The slot keeps the width of the buttons that can appear, so the
+        notice text keeps its width and its line count when a button shows or hides. The visible
+        buttons sit at the right end of the slot, so they align with the notice edge.
+        """
+        revert = self.buttons["revert"]
+        width = revert.sizeHint().width()
+        if self.go_to_box.currentIndex() > 0:
+            width += 6 + self.buttons["show_all"].sizeHint().width()
+        self._notice_buttons.setFixedWidth(width)
 
     def _build_command_row(self, domain: XRayDomain) -> QWidget:
         """Create the status field with its progress bar, the sample count, and the commands.
@@ -2486,8 +2655,9 @@ class XRayWindow(QMainWindow):
         self._save_folder_label.setText(
             "Each save creates a new folder named XRay-<date>-<time> in this folder."
         )
+        # A path longer than the field shows its end, because the last folder names it.
         if not self.save_path_field.hasFocus():
-            self.save_path_field.setCursorPosition(0)
+            self.save_path_field.setCursorPosition(len(self.save_path_field.text()))
         self.save_path_field.setToolTip(f"Set the parent folder of saved results.\n{path}")
 
     def _show_hint(self) -> None:
@@ -2529,17 +2699,18 @@ class XRayWindow(QMainWindow):
         explains how to read and use the plots.
         """
         noun = self._noun
-        if hasattr(self, "hints_box") and not self.hints_box.isChecked():
-            if inspect:
-                return f"Click a point to select the nearest {noun}; Ctrl+arrow keys step."
-            return (
-                "Drag a dashed box edge to move a bound · Inspect tab: click a point · ◀ ▶: one "
-                "projection at a time"
-            )
+        guidance = not hasattr(self, "hints_box") or self.hints_box.isChecked()
         evidence = (
             f"{noun.capitalize()}s are evidence, not proof that every design in the box is good."
         )
-        if inspect:
+        if not guidance and inspect:
+            text = f"Click a point to select the nearest {noun}; Ctrl+arrow keys step."
+        elif not guidance:
+            text = (
+                "Drag a dashed box edge to move a bound · Inspect tab: click a point · ◀ ▶: one "
+                "projection at a time"
+            )
+        elif inspect:
             text = (
                 f"Click a point to select the nearest {noun}; Ctrl+arrow keys move to a neighbor. "
                 "The ring marks the same design in every projection. Box edges cannot be dragged "
@@ -2558,11 +2729,14 @@ class XRayWindow(QMainWindow):
                 .replace("; ◀ ▶ show one projection at a time", "")
                 .replace(" · ◀ ▶: one projection at a time", "")
             )
-            text = (
-                f"Single-projection view: {self.go_to_box.currentText()} ({index} of "
-                f"{self.go_to_box.count() - 1}); ◀, ▶, or the mouse wheel show the neighbors. "
-                f"{text}"
-            )
+            view = f"{self.go_to_box.currentText()} ({index} of {self.go_to_box.count() - 1})"
+            if guidance:
+                text = (
+                    f"Single-projection view: {view}; ◀, ▶, or the mouse wheel show the "
+                    f"neighbors. {text}"
+                )
+            else:
+                text = f"{view} · ◀ ▶ or the mouse wheel: neighbors · {text}"
         return text
 
     def connect_shortcuts(self, shortcuts: dict[str, Callable[[], object]]) -> None:
@@ -2614,7 +2788,11 @@ class XRayWindow(QMainWindow):
             No return value.
         """
         self._controls_enabled = enabled
-        self.tabs.setEnabled(enabled)
+        # The pages and the tab bar lock, but « Hide Tabs in the tab-bar corner stays available,
+        # because it changes only the view.
+        self.tabs.tabBar().setEnabled(enabled)
+        for index in range(self.tabs.count()):
+            cast(QWidget, self.tabs.widget(index)).setEnabled(enabled)
         if self.samples_field is not None:
             self.samples_field.setEnabled(enabled)
         for name, button in self.buttons.items():
@@ -2624,6 +2802,8 @@ class XRayWindow(QMainWindow):
                 button.setEnabled(enabled and self._discard_available)
             elif name == "save":
                 button.setEnabled(enabled and self._save_available)
+            elif name in ("hide_tabs", "show_tabs"):
+                button.setEnabled(True)
             else:
                 button.setEnabled(enabled)
         self._show_projection_controls()
@@ -3254,6 +3434,7 @@ class XRayWindow(QMainWindow):
         that uses a hidden window, the method deletes the window at once.
         """
         self._retired = True
+        cast(QApplication, QApplication.instance()).focusChanged.disconnect(self._follow_focus)
         self.close()
         _RETIRED_WINDOWS.add(self)
         self.destroyed.connect(partial(_RETIRED_WINDOWS.discard, self))
