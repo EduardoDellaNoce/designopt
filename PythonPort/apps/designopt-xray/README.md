@@ -358,7 +358,8 @@ Nearest-sample selection:
 - Before a replacement, an input edit makes both the retained projections and the selection historical.
 - `runtime.result_configuration_status("projection")` reports the input freshness of the projections.
 - A persistent notice above the projections states whether inputs changed since the last plot update.
-  After a change, it directs the user to **Update Plot**.
+  After a change, it directs the user to **Update Plot**. The check compares input values,
+  so an edit followed by its reverse, for example with ↶ or **Revert Box**, makes the plot current again.
   An unchanged opaque model carries a warning that hidden model changes cannot be checked.
   The notice stays separate from the outcome of the last operation.
 

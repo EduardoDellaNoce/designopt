@@ -853,20 +853,19 @@ class XRaySession:
         Returns
         -------
         bool
-            False when no result is retained, the domain identity or revision differs, or
-            a declared input changed. Undeclared collaborator state cannot make it False.
+            False when no result is retained, the domain identity differs, or a declared
+            input value changed. Undeclared collaborator state cannot make it False.
 
         Notes
         -----
-        A projection result records its producing identity and revision. The capture after
-        an accepted optimization holds the identity and the revision after the box change.
+        A projection result records its producing identity and inputs. The capture after an
+        accepted optimization holds the inputs after the box change. The check compares input
+        values, not the revision count, so inputs that return to their earlier values make the
+        result current again.
         """
         if kind == "projection":
             result = self.projection_result
-            if result is None or (result.domain_identity, result.domain_revision) != (
-                self.domain.identity,
-                self.domain.revision,
-            ):
+            if result is None or result.domain_identity != self.domain.identity:
                 return False
         elif kind == "optimization":
             if self.optimization_result is None:

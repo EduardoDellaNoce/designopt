@@ -2765,3 +2765,34 @@ def test_exports_refuse_to_replace_an_existing_file(tmp_path: Path, export: str)
         getattr(session, export)(target)
     assert target.read_bytes() == b"earlier evidence"
     assert list(tmp_path.iterdir()) == [target]
+
+
+def test_reversed_input_edit_leaves_the_projections_current() -> None:
+    """An edit followed by its reverse leaves the retained projections current.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Freshness compares input values. A box bound that changes and returns to its earlier
+    value changes no input, although the domain revision counts both assignments.
+
+    Regression: comparing the revision count, which kept the projections stale after a revert.
+    """
+    domain = _offset_domain(lambda samples: np.zeros((len(samples), 1)))
+    session = XRaySession(domain)
+    session.evaluate_projections(rng=np.random.default_rng(3))
+    assert session.is_current("projection")
+    bounds = domain.solution_box.as_array()
+    changed = bounds.copy()
+    changed[1, 0] = 0.5
+    domain.set_solution_box(changed)
+    assert not session.is_current("projection")
+    domain.set_solution_box(bounds)
+    assert session.is_current("projection")
+    assert not session.result_configuration_status("projection")["inputs_changed"]

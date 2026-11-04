@@ -10,11 +10,11 @@ display options. Every edit validates a complete replacement before it stores an
 Notes
 -----
 Results stay bound to the inputs that produced them. The domain declares those inputs in
-``configuration_snapshot``: its identity, its revision counter, the records, the
-collaborators, and the computation options. A session compares two such declarations to
-decide whether a result is current. ``plan_workload`` checks the total projection sample
-count of a model projection request, the admission rule of model work, before any array
-is allocated. The configuration itself accepts any size.
+``configuration_snapshot``: its identity, the records, the collaborators, and the computation
+options. A session compares two such declarations to decide whether a result is current, so
+inputs that return to their earlier values make the result current again. ``plan_workload``
+checks the total projection sample count of a model projection request, the admission rule of
+model work, before any array is allocated. The configuration itself accepts any size.
 """
 
 from __future__ import annotations
@@ -205,10 +205,12 @@ class XRayDomain:
     Notes
     -----
     The identity distinguishes separately constructed domains. The revision counts the
-    assignments to computation inputs. Both are part of ``configuration_snapshot``, which a
-    session compares to decide whether a result is current. A collaborator can declare its
-    own inputs with ``configuration_snapshot``. Undeclared state inside a callable stays
-    unverifiable.
+    assignments to computation inputs; a background computation records it, so the session
+    can discard a result whose domain changed while it ran. ``configuration_snapshot`` holds
+    the identity and the input values, which a session compares to decide whether a result is
+    current. It holds no revision, because an edit followed by its reverse changes no input.
+    A collaborator can declare its own inputs with ``configuration_snapshot``. Undeclared
+    state inside a callable stays unverifiable.
 
     A direct assignment to an option field, such as ``domain.patch_alpha = 0.5``, applies
     the same value checks as ``configure``. A rejected value raises and changes nothing.
@@ -465,7 +467,9 @@ class XRayDomain:
         -------
         int
             Nonnegative revision count incremented by accepted assignments to computation
-            inputs. Result freshness compares this count with the saved revision.
+            inputs. A background result records it, so a result whose domain changed during
+            its computation can be discarded. Result freshness compares input values instead;
+            see ``configuration_snapshot``.
         """
         return self._revision
 
@@ -477,8 +481,8 @@ class XRayDomain:
         Returns
         -------
         tuple[Mapping[str, object], bool]
-            ``(inputs, complete)``. ``inputs`` holds the identity, the revision, the record
-            values, the collaborators, and the computation options. ``complete`` is True for
+            ``(inputs, complete)``. ``inputs`` holds the identity, the record values, the
+            collaborators, and the computation options. ``complete`` is True for
             this exact class; a subclass must declare its added inputs to claim completeness.
 
         Notes
@@ -486,10 +490,12 @@ class XRayDomain:
         :func:`designopt.core.configuration.capture_configuration` copies this
         declaration. Display settings are excluded, so a color edit keeps results current.
         Nested collaborator declarations detect coefficient edits that bypass the domain.
+        Every assignment that increments the revision also changes a value of this
+        declaration, so the revision itself is not part of it: an edit and its reverse leave
+        a result current.
         """
         return {
             "identity": self.identity,
-            "revision": self.revision,
             "variables": tuple(
                 (item.name, item.lower, item.upper, item.box_lower, item.box_upper)
                 for item in self.variables

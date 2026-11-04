@@ -22,6 +22,7 @@ The `designopt.sso.xray` engine of `designopt-sso` performs the calculations. Im
   and **Show descriptions** and **Show sliders** for a compact Variables page.
   Labels and slider ticks stay readable while a job locks the controls. A shortened number keeps its exponent, and a shortened path keeps its end.
 - Feedback: a colored notice above the projections states whether the plot shows the current inputs, with Revert Box inside it after bound edits.
+  An edit followed by its reverse, for example with ↶ or Revert Box, returns the notice to "Inputs unchanged" and makes Save available again.
   Changed bound fields have an amber background and a dashed border, and a ↶ button restores the bounds of a row.
   A rejected field has a red border and an error symbol, and the status names the field and its kept value until the mark goes.
   Save is disabled, with the reason, while a save cannot succeed; the S key then states the reason. A pale layer dims the plots during a job.

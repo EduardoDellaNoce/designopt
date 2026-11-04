@@ -1344,3 +1344,34 @@ def test_layout_box_offers_every_fixed_column_count(tmp_path: Path) -> None:
         assert projection_grid(10, 4, 1000.0, 700.0, "all")[1] <= 4
     finally:
         controller.close()
+
+
+def test_reverted_bound_returns_the_notice_to_unchanged_inputs(tmp_path: Path) -> None:
+    """Reverting a changed row returns the input notice to unchanged inputs.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The row revert restores the bounds of the last plot update, so the plot shows the current
+    inputs again and needs no update.
+
+    Regression: a notice that kept reporting changed inputs after the revert.
+    """
+    controller = editing_controller(tmp_path)
+    try:
+        controller.window.sliders[0].values_changed.emit(3.0, 7.0)
+        assert "Inputs changed since the last plot update" in displayed_text(controller)
+        controller.window.row_revert_requested.emit(0, True)
+        assert "Inputs unchanged since the last plot update" in displayed_text(controller)
+        assert controller.runtime.is_current("projection")
+    finally:
+        controller.close()
