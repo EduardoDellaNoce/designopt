@@ -407,7 +407,7 @@ fn optimization_job_trims_stored_rows_and_partial_options_keep_the_stored_defaul
         .find(|sheet| sheet.name == "Other Options")
         .unwrap();
     options.rows.push(vec![
-        CellValue::Text("Optimization Options".into()),
+        CellValue::Text("optimization_options".into()),
         CellValue::Text(r#"{"trimming": {"slack": 0.25}}"#.into()),
     ]);
     workbook

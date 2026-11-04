@@ -11,6 +11,24 @@
 
 ## Unreleased
 
+### DesignOptRs product and interface names (breaking)
+
+- The product is DesignOptRs. The Python distribution `designopt-rust` becomes `designoptrs`, imported as `designoptrs`, with
+  the native module `designoptrs._native`. The Julia package `DesignOptRust` becomes `DesignOptRsWrapper` (same UUID), and its
+  library variable `DESIGNOPT_RUST_LIBRARY` becomes `DESIGNOPTRS_LIBRARY`. The CMake project `DesignOptCpp` becomes `DesignOptRs`,
+  and the target `DesignOpt::Cpp` becomes `DesignOptRs::DesignOptRs`. Crate names, `designopt.h`, `designopt_c`, the C++
+  include folder `designopt/`, and the C++ namespace `designopt` do not change. No alias keeps an old name.
+- Documentation, comments, and tests state the reason for each default, rule, and expected value.
+  Each default and rule keeps its value. Where agreement matters, the text names DesignOptPy.
+
+### Batch tables and X-Ray workbooks use option names (breaking)
+
+- Batch tables use the headers `id` and `reference_id` and the option names of DesignOptPy as columns, compared exactly.
+  One Boolean `save_*` column per array replaces `SaveIterationData`. Direct columns replace the nested trimming, order, and
+  sampler cells. Unknown columns fail even when blank. See `crates/designopt-sso/batch.md` and the `designopt-sso` changelog.
+- X-Ray `Other Options` names are exact snake_case names, checked before the value. The writer no longer writes `batch_size`
+  there. See the `designopt-xray` changelog.
+
 ### Rank-deficient hull trials are rejected, not unavailable
 
 - Component trimming and leanness reject a hull proposal trial whose inside rows cannot span a full-dimensional hull.

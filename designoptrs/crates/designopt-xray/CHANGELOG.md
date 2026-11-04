@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Workbook option names are exact (breaking)
+
+- The `Other Options` reader compares option names exactly. The names are `number_samples_per_plot`, `monitor`,
+  `maximum_number_of_plots_per_row`, `marker_colors_criterion`, `initial_view`, `reuse_transposed_pair_samples`,
+  `physical_feasibility_columns`, and `optimization_options`, shared with DesignOptPy, and the native `batch_size` and
+  `retain_raw_measures`. The spaced and capitalized names, such as `Monitor` and `Initial View`, and the aliases
+  `Samples Per Pair`, `Maximum Evaluation Batch Size`, and `Marker Criterion` now fail. Sheet names and column headings keep
+  their normalized lookup.
+- The reader checks the name before the value. An unknown or repeated name fails even when its value is blank. Before, a blank
+  unknown row passed. A row whose name cell is blank or only white space is still ignored. A value `[]` now means no value.
+- `configuration_workbook` writes the snake_case names and no longer writes a `batch_size` row. The `Native Configuration`
+  sheet keeps `batch_size`, and the reader reads that sheet first, so no value is lost.
+- The two crash workbook copies use `number_samples_per_plot`, `monitor`, and `maximum_number_of_plots_per_row` in
+  `Other Options`. Their values (1000, 2, and 4) and every other cell do not change. The test now checks these three values.
+
 ### Stored projection performance
 
 - A stored projection request validates the stored arrays once and selects the rows of each pair once. Before, it validated the arrays and selected the rows twice per pair: once for the work plan and once for the panel.
@@ -26,7 +41,7 @@
 ### Projection views and sample reuse
 
 - Add `ProjectionView` and `XRayConfig::projection_view`. `Matrix` plots every ordered pair, one row per design variable on the vertical axis; `Normal`, the default, keeps `desired_pairs`. `XRayConfig::projection_pairs` returns the pairs of the view. Settings, Projection pairs, switches the view, and the workbook option `Initial View` selects it at the start.
-- Add `XRayConfig::reuse_samples_of_equivalent_pairs`, on by default. A pair of the same two variables as an earlier pair, in either axis order, copies its samples and evaluations, so it costs no model evaluation. This changes the random draws of those later pairs. `XRayWorkPlan::evaluation_count` counts only the evaluated pairs. The workbook option is `Reuse Transposed Pair Samples`. Both workbook option names match the Python package. `XRayConfig::sample_sources` names the source pair of each reused pair.
+- Add `XRayConfig::reuse_samples_of_equivalent_pairs`, on by default. A pair of the same two variables as an earlier pair, in either axis order, copies its samples and evaluations, so it costs no model evaluation. This changes the random draws of those later pairs. `XRayWorkPlan::evaluation_count` counts only the evaluated pairs. The workbook option is `Reuse Transposed Pair Samples`. Both workbook option names match DesignOptPy. `XRayConfig::sample_sources` names the source pair of each reused pair.
 - The numerical identity holds the pairs of the view, so switching between a matrix view and an equal normal pair list keeps the samples current. Sample reuse enters the identity only when equivalent pairs exist.
 
 ### Native window layout and legibility
@@ -60,7 +75,7 @@
 ### Rust audit remediation: X-Ray
 
 - Conversion of measures rejects positive infinity in every column, also without an upper limit. A stored or model row that returns positive infinity is now rejected, never good or valid. Results can change for quantities without an upper limit.
-- Add `XRayDomain::from_stored_data`, `StoredDataOptions`, and `OKABE_ITO`. Defaults follow the Python stored-data domain.
+- Add `XRayDomain::from_stored_data`, `StoredDataOptions`, and `OKABE_ITO`. Defaults follow the DesignOptPy stored-data domain.
 - Projection pairs follow variable names when a replacement reorders or removes variables.
 - Add `read_xray_workbook_with_samples`, `has_stored_samples`, and `designopt_io::workbook::read_xlsx_without_sheets`. The Stored Samples sheet stays unread when replacement rows exist.
 - `XRayConfig::optimization_options` is `Option<BoxSsoOptions>`. Stored trimming uses it when set. `XRayConfig::requirement_space` is the only requirement space: options with another value fail validation.

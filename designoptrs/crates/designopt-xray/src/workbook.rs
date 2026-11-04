@@ -24,6 +24,22 @@ const STORED_SAMPLES_SHEET: &str = "Stored Samples";
 /// Name of the sheet that holds the performance quantities and their violation colors.
 const QUANTITIES_SHEET: &str = "Quantities of Interest";
 
+/// Other Options names that this reader implements, compared exactly.
+/// The first eight are shared with DesignOptPy. `batch_size` and `retain_raw_measures` are native only.
+/// Any other name is an error, even with a blank value, because the reader cannot honor it.
+const OTHER_OPTION_NAMES: [&str; 10] = [
+    "number_samples_per_plot",
+    "monitor",
+    "maximum_number_of_plots_per_row",
+    "marker_colors_criterion",
+    "initial_view",
+    "reuse_transposed_pair_samples",
+    "physical_feasibility_columns",
+    "optimization_options",
+    "batch_size",
+    "retain_raw_measures",
+];
+
 /// A workbook source with explicit compiled model identity and independent XLSX structural limits.
 pub struct WorkbookSource {
     pub path: PathBuf,
@@ -54,8 +70,10 @@ pub fn has_stored_samples(data: &WorkbookData) -> bool {
 
 /// Read a workbook and bind it to a registered Rust evaluator or its Stored Samples sheet.
 /// A blank evaluator ID selects stored rows. Supplying both a model ID and stored rows fails.
-/// Match headers after removing ASCII punctuation and case. Parse decimal commas and explicit infinity text.
-/// Reject unsupported nonempty computation options. Formula evaluation and Python literals are unavailable.
+/// Sheet names are exact. Column headings match after removing ASCII punctuation and case.
+/// Other Options names in the Description column are exact, such as `monitor` and `initial_view`.
+/// An unknown or repeated name fails, even with a blank value. A blank or `[]` value keeps the default.
+/// Parse decimal commas and explicit infinity text. Formula evaluation and Python literals are unavailable.
 /// A blank `Color of points where violated` cell uses its cell fill, and red when it has no fill.
 pub fn read_xray_workbook(
     path: impl AsRef<Path>,
@@ -70,7 +88,7 @@ pub fn read_xray_workbook(
 }
 
 /// Read a workbook and use `sample_data` as the stored observations, without reading its Stored Samples sheet.
-/// The sheet may be large or malformed, and the `Physical Feasibility Columns` option is not parsed.
+/// The sheet may be large or malformed, and the `physical_feasibility_columns` option is not parsed.
 /// The configuration sheets must still be valid. The evaluator ID must be blank.
 /// The file-level structural preflight of the XLSX reader still counts every sheet.
 pub fn read_xray_workbook_with_samples(
@@ -278,42 +296,46 @@ fn configuration_with_fills(
     let mut physical_columns: Option<Vec<String>> = None;
     let mut optimization_text = None;
     for row in &options.rows {
-        let description = options.text(row, "Description")?;
-        let key = normalize(&description);
-        if key.is_empty() {
+        // The Description column holds the option name. Names compare exactly, without case or spacing changes.
+        let name = options.text(row, "Description")?;
+        if name.trim().is_empty() {
             continue;
         }
-        if key == "physicalfeasibilitycolumns" && sample_data.is_some() {
-            continue;
+        // Check the name before the value, so that an unknown name fails even when its value is blank.
+        if !OTHER_OPTION_NAMES.contains(&name.as_str()) {
+            return Err(invalid(format!(
+                "workbook option '{name}' has no native X-Ray implementation; the native names are {}",
+                OTHER_OPTION_NAMES.join(", ")
+            )));
         }
-        if !seen.insert(key.clone()) {
-            return Err(invalid(format!("repeated workbook option: {description}")));
+        if !seen.insert(name.clone()) {
+            return Err(invalid(format!("repeated workbook option: {name}")));
+        }
+        if name == "physical_feasibility_columns" && sample_data.is_some() {
+            continue;
         }
         let value = options.cell(row, "Value");
-        if blank(value) {
+        // An empty matrix `[]` means no value, as a blank cell does.
+        if blank(value) || matches!(value, CellValue::Text(text) if text.trim() == "[]") {
             continue;
         }
-        match key.as_str() {
-            "physicalfeasibilitycolumns" => {
+        match name.as_str() {
+            "physical_feasibility_columns" => {
                 physical_columns = Some(
                     serde_json::from_str::<Vec<String>>(&cell_text(value)?).map_err(|error| {
                         invalid(format!(
-                            "Physical Feasibility Columns requires a JSON list of names: {error}"
+                            "physical_feasibility_columns requires a JSON list of names: {error}"
                         ))
                     })?,
                 );
             }
             "monitor" => config.monitor = positive_integer(value)?,
-            "maximumnumberofplotsperrow" => {
+            "maximum_number_of_plots_per_row" => {
                 config.maximum_number_of_plots_per_row = positive_integer(value)?
             }
-            "numberofsamplesperplot" | "numbersamplesperplot" | "samplesperpair" => {
-                config.samples_per_pair = positive_integer(value)?
-            }
-            "batchsize" | "maximumevaluationbatchsize" => {
-                config.batch_size = positive_integer(value)?
-            }
-            "markercolorscriterion" | "markercriterion" => {
+            "number_samples_per_plot" => config.samples_per_pair = positive_integer(value)?,
+            "batch_size" => config.batch_size = positive_integer(value)?,
+            "marker_colors_criterion" => {
                 let text = cell_text(value)?
                     .trim_matches(['\'', '"'])
                     .to_ascii_lowercase();
@@ -323,9 +345,8 @@ fn configuration_with_fills(
                     _ => return Err(invalid("marker criterion must be worst or random")),
                 };
             }
-            "retainrawmeasures" => config.retain_raw_measures = parse_bool(value)?,
-            // The Python package reads the same two option names, so one workbook serves both.
-            "initialview" => {
+            "retain_raw_measures" => config.retain_raw_measures = parse_bool(value)?,
+            "initial_view" => {
                 let text = cell_text(value)?
                     .trim_matches(['\'', '"'])
                     .to_ascii_lowercase();
@@ -335,13 +356,13 @@ fn configuration_with_fills(
                     _ => return Err(invalid("projection view must be normal or matrix")),
                 };
             }
-            "reusetransposedpairsamples" => {
+            "reuse_transposed_pair_samples" => {
                 config.reuse_samples_of_equivalent_pairs = parse_bool(value)?
             }
-            "optimizationoptions" => optimization_text = Some(cell_text(value)?),
+            "optimization_options" => optimization_text = Some(cell_text(value)?),
             _ => {
                 return Err(invalid(format!(
-                    "workbook option '{description}' has no native X-Ray implementation; remove it or leave it blank"
+                    "workbook option '{name}' is listed but not read; this is a reader defect"
                 )));
             }
         }
@@ -368,7 +389,7 @@ fn configuration_with_fills(
         config.sample_data = Some(samples_from_sheet(sheet, &config, &names)?);
     } else if physical_columns.is_some_and(|names| !names.is_empty()) {
         return Err(invalid(
-            "Physical Feasibility Columns requires the Stored Samples sheet",
+            "physical_feasibility_columns requires the Stored Samples sheet",
         ));
     }
     if config.sample_data.is_some() {
@@ -521,16 +542,15 @@ pub fn configuration_workbook(config: &XRayConfig) -> Result<WorkbookData> {
         name: "Other Options".into(),
         rows: vec![
             headers(&["Description", "Value"]),
-            vec![text("Monitor"), number(config.monitor as f64)],
+            vec![text("monitor"), number(config.monitor as f64)],
             vec![
-                text("Maximum Number Of Plots Per Row"),
+                text("maximum_number_of_plots_per_row"),
                 number(config.maximum_number_of_plots_per_row as f64),
             ],
             vec![
                 text("number_samples_per_plot"),
                 number(config.samples_per_pair as f64),
             ],
-            vec![text("batch_size"), number(config.batch_size as f64)],
             vec![
                 text("marker_colors_criterion"),
                 text(match config.marker_criterion {
@@ -539,14 +559,14 @@ pub fn configuration_workbook(config: &XRayConfig) -> Result<WorkbookData> {
                 }),
             ],
             vec![
-                text("Initial View"),
+                text("initial_view"),
                 text(match config.projection_view {
                     ProjectionView::Normal => "normal",
                     ProjectionView::Matrix => "matrix",
                 }),
             ],
             vec![
-                text("Reuse Transposed Pair Samples"),
+                text("reuse_transposed_pair_samples"),
                 CellValue::Bool(config.reuse_samples_of_equivalent_pairs),
             ],
         ],
@@ -628,7 +648,7 @@ pub fn configuration_workbook(config: &XRayConfig) -> Result<WorkbookData> {
             );
         }
         options.rows.push(vec![
-            text("Physical Feasibility Columns"),
+            text("physical_feasibility_columns"),
             text(
                 &serde_json::to_string(
                     &config

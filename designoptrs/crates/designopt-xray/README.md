@@ -48,7 +48,7 @@ Valid means good performance and physical feasibility, regardless of an intermed
 It uses the existing greedy box trimmer and returns actual retained valid and other row counts.
 The options come from `XRayConfig::optimization_options` when they are `Some`.
 When they are `None`, the stored-search default is reduced passes with a 200-pass cap.
-A workbook `Optimization Options` record can be partial: its unset keys keep these defaults.
+A workbook `optimization_options` record can be partial: its unset keys keep these defaults.
 When every row in the valid-row extent is valid, the trimmer does not run and the result reports zero passes.
 This explicit policy limits work and can select a smaller box than a longer search.
 Supplied options control trimming only. Growth and sample schedules do not run.
@@ -65,7 +65,7 @@ A native worker `JobKind::Optimization` job returns `JobResult::StoredTrim`. `XR
 
 The workbook reader accepts an optional `Stored Samples` sheet when the evaluator ID is blank.
 Its design and performance headers match record names exactly, including case and punctuation.
-`Physical Feasibility Columns` in `Other Options` is a JSON list of additional stored column names.
+`physical_feasibility_columns` in `Other Options` is a JSON list of additional stored column names.
 A blank value means no physical columns. Missing measures fail instead of becoming satisfying evidence.
 `read_xray_workbook_with_samples` reads a file and uses explicit replacement data. It leaves the Stored Samples sheet unread.
 A large or malformed stored sheet cannot block the replacement, and its physical-column option is not parsed.
@@ -412,9 +412,9 @@ Settings, **Projection pairs**, chooses the view:
 - **Normal** plots the checked pairs in the plot order of the list.
 - **Matrix** plots every ordered pair, one row per design variable. Row `i` holds variable `i` on the vertical axis of every plot, against each other variable on the horizontal axis, in variable order. With `n` variables the view has `n` rows of `n - 1` plots. The column count is fixed, so the header shows `Matrix view: n - 1 per row` in place of Auto columns and Max per row. The checked pairs stay for a return to the normal view.
 
-`projection_view` in the configuration, or `Initial View` (`normal` or `matrix`) in `Other Options`, selects the view at the start. The default is `normal`.
+`projection_view` in the configuration, or `initial_view` (`normal` or `matrix`) in `Other Options`, selects the view at the start. The default is `normal`.
 
-**Reuse samples of equivalent pairs** shares one sample set between two pairs of the same two variables, in the same or the swapped axis order. Both pairs sample their hidden coordinates in the same box and both displayed coordinates in the design space, so one sample set is a valid draw for both. The later pair copies the samples and the evaluations of the first and swaps its axes, so it costs no model evaluation: the matrix view of `n` variables evaluates `n (n - 1) / 2` pairs instead of `n (n - 1)`. The random draws of the later pairs then differ from a run without reuse. `reuse_samples_of_equivalent_pairs`, or `Reuse Transposed Pair Samples` in `Other Options`, sets it; the default is on. Stored observations evaluate nothing, so it does not apply to them.
+**Reuse samples of equivalent pairs** shares one sample set between two pairs of the same two variables, in the same or the swapped axis order. Both pairs sample their hidden coordinates in the same box and both displayed coordinates in the design space, so one sample set is a valid draw for both. The later pair copies the samples and the evaluations of the first and swaps its axes, so it costs no model evaluation: the matrix view of `n` variables evaluates `n (n - 1) / 2` pairs instead of `n (n - 1)`. The random draws of the later pairs then differ from a run without reuse. `reuse_samples_of_equivalent_pairs`, or `reuse_transposed_pair_samples` in `Other Options`, sets it; the default is on. Stored observations evaluate nothing, so it does not apply to them.
 The legend uses the free cells of the last grid row. Fit all compares three legend places and takes the one that gives the largest plots while every plot stays in view: a grid cell, a column beside the grid, or a band below the grid, whose class rows, keys, and explanation stand side by side, with the explanation in two columns and **Hide** beside the title. The band suits a wide panel with free height, for example with hidden inputs.
 Larger plots keep the legend in a fixed column beside the scrolled grid. Below the legend, **All projections** lists every projection with its count; a click scrolls that projection into view, and gray rows mark the projections in view.
 A tile has no title: its axis labels name its two variables. Its class table holds the counts.
@@ -530,7 +530,8 @@ The native workbook adapter reads these shared sheets:
 - `Desired Plots`.
 - `Other Options`.
 
-The shared header schema follows the Python Box X-Ray workbook documentation.
+The shared header schema is the same as in the DesignOptPy Box X-Ray workbook documentation.
+Sheet names are exact. Column headings match after removing case, spaces, and punctuation.
 The reader accepts decimal commas, explicit color text, and unit-interval RGB triples.
 Blank solution bounds select interval quartiles.
 Blank quantity limits disable that side.
@@ -538,12 +539,32 @@ Pair rows retain their order and axis orientation, including reversed pairs.
 An empty pair table selects all unordered pairs.
 Native workbooks add `Native Configuration` for physical quantities and additional native settings.
 The five shared sheets override their corresponding fields when reading that extension.
+`configuration_workbook` writes the Other Options rows `monitor`, `maximum_number_of_plots_per_row`, `number_samples_per_plot`,
+`marker_colors_criterion`, `initial_view`, and `reuse_transposed_pair_samples`, and `physical_feasibility_columns` last for stored data.
+It writes `batch_size` only in the `Native Configuration` sheet, so a written workbook has no Other Options name that DesignOptPy rejects.
 The caller always supplies the compiled evaluator ID and version explicitly.
 
-Supported populated workbook options are monitor, maximum plots per row, sample count, batch size,
-marker criterion, raw-measure retention, projection view, sample reuse of equivalent pairs, and native SSO options represented as JSON.
-`Initial View` and `Reuse Transposed Pair Samples` have the names that the Python workbook reader uses, so one workbook serves both ports.
-Unsupported nonempty options fail clearly.
+The `Description` column of `Other Options` holds the option name. Names compare exactly: case-sensitive and without trimming.
+The reader accepts these names:
+
+| Name | Field | Value |
+| --- | --- | --- |
+| `number_samples_per_plot` | `samples_per_pair` | Positive integer. |
+| `monitor` | `monitor` | Positive one-based integer. |
+| `maximum_number_of_plots_per_row` | `maximum_number_of_plots_per_row` | Positive integer. |
+| `marker_colors_criterion` | `marker_criterion` | `worst` or `random`, in any letter case. |
+| `initial_view` | `projection_view` | `normal` or `matrix`, in any letter case. |
+| `reuse_transposed_pair_samples` | `reuse_samples_of_equivalent_pairs` | Boolean cell, `true` or `false` in any letter case, or 1 or 0. |
+| `physical_feasibility_columns` | `physical_quantities` | JSON list of stored column names. Needs the `Stored Samples` sheet. |
+| `optimization_options` | `optimization_options` | JSON object of `BoxSsoOptions` fields, overlaid on the source defaults. |
+| `batch_size` | `batch_size` | Positive integer. Native only. |
+| `retain_raw_measures` | `retain_raw_measures` | Boolean. Native only. |
+
+The first eight names are shared with the DesignOptPy workbook reader.
+The value grammar of `physical_feasibility_columns` and `optimization_options` differs between the two readers, so these two cells are not portable.
+Any other name fails, even with a blank value, because the reader cannot honor it. A repeated name fails too.
+The plot, patch, sampling, and physical-limit options of DesignOptPy are such names.
+A row whose name cell is empty or only white space is ignored. A blank value or `[]` keeps the default or the native configuration value.
 `read_xray_workbook` reads a blank `Color of points where violated` cell from its fill, including `rgb`, `indexed`, and tinted `theme` colors. A cell without a fill gives red, as in DesignOptPy.
 The value-tree route `configuration_from_workbook` has no fills, so a blank color is red. The reader does not import Python literals or arbitrary plotting dictionaries.
 It reads cached formula results and never calculates workbook formulas.
