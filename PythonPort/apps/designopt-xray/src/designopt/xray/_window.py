@@ -32,6 +32,7 @@ from matplotlib.markers import MarkerStyle
 from matplotlib.path import Path
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
+    QAction,
     QCloseEvent,
     QColor,
     QFont,
@@ -94,6 +95,8 @@ _RESIZE_DELAY_MILLISECONDS = 120
 # A projection tile below this width scrolls instead of shrinking further, unless the user asks
 # to fit all projections.
 _MINIMUM_TILE_PIXELS = 220
+# A scrolling grid shrinks its tiles to this fraction at most, so that complete rows fill the panel.
+_ROW_FIT_SHRINK = 0.88
 # Numeric fields fit this many digits, so a shortest exact double such as 0.44999999999999996
 # shows completely.
 _FIELD_DIGITS = 19
@@ -131,7 +134,7 @@ _FIELD_STYLES = {
 }
 # Text color of disabled controls. It is darker than the style default, so a running job leaves
 # the inputs readable while they cannot change.
-_DISABLED_TEXT = "#6f747a"
+_DISABLED_TEXT = "#55595e"
 # Digits of a locked number field stay darker than other disabled text, because the user still
 # reads the values while a job runs.
 _DISABLED_VALUE = "#4a4f55"
@@ -172,7 +175,7 @@ QFrame#plotPanel { background: white; border: 1px solid #d9dce0; border-radius: 
 QLabel#pageTitle { font-size: 12pt; font-weight: 600; }
 QLabel#recordTitle { font-size: 10.5pt; font-weight: 600; }
 QLabel#muted { color: #4a4f55; }
-QLabel#muted:disabled { color: #8f9499; }
+QLabel#muted:disabled { color: #6f747a; }
 QPushButton#primary {
     background-color: #1f5fbf; color: white; border: 1px solid #174a96;
     border-radius: 4px; padding: 4px 14px; font-weight: 600;
@@ -861,8 +864,10 @@ def projection_grid(
     scrolling. Among the column counts, they keep the one with the largest square tile that fits
     both the width and the height. With ``auto``, a tile narrower than ``_MINIMUM_TILE_PIXELS``
     would crowd its labels, so the grid then uses as many columns of at least that width as fit,
-    takes the full width, and scrolls vertically. A fixed column count takes the full width, but
-    a tile never gets taller than the panel, and the grid scrolls when needed. The caller
+    takes the full width, and scrolls vertically. When a tile smaller by at most
+    ``1 - _ROW_FIT_SHRINK`` lets one more complete row fit the panel, the grid uses that tile, so
+    the panel does not end in a cut row. A fixed column count takes the full width, but a tile
+    never gets taller than the panel, and the grid scrolls when needed. The caller
     subtracts the scroll-bar width before it calls the method for a scrolling grid.
     """
     if isinstance(rule, int):
@@ -880,7 +885,13 @@ def projection_grid(
     if rule == "all" or best[2] >= _MINIMUM_TILE_PIXELS:
         return best[0], best[1], best[2], False
     columns = min(max(floor(width / _MINIMUM_TILE_PIXELS), 1), max(maximum_columns, 1), tiles)
-    return ceil(tiles / columns), columns, width / columns, True
+    side = width / columns
+    # A slightly smaller tile can show one more complete row, so no row is cut at the bottom.
+    complete = min(ceil(height / side), ceil(tiles / columns))
+    fitted = height / complete
+    if fitted >= _ROW_FIT_SHRINK * side:
+        side = fitted
+    return ceil(tiles / columns), columns, side, True
 
 
 class _ProjectionArea(QScrollArea):
@@ -1233,6 +1244,7 @@ class XRayWindow(QMainWindow):
         self._controls_enabled = True
         self._changed_fields: set[QLineEdit] = set()
         self._row_reverts: dict[tuple[int, bool], QToolButton] = {}
+        self._error_actions: dict[QLineEdit, QAction] = {}
         self._notice_texts: list[str] = []
         self._reserved: tuple[object, ...] = ()
         self._invalid_field: QLineEdit | None = None
@@ -1247,6 +1259,13 @@ class XRayWindow(QMainWindow):
         self.build_tabs()
         self.tabs.currentChanged.connect(self._show_hint)
 
+        hide_tabs = QToolButton()
+        hide_tabs.setText("«")
+        hide_tabs.setFixedSize(_FIELD_HEIGHT, _FIELD_HEIGHT - 4)
+        hide_tabs.setToolTip("Hide the tabs and give the projections the full window width.")
+        hide_tabs.clicked.connect(partial(self.set_tabs_visible, False))
+        self.tabs.setCornerWidget(hide_tabs, Qt.Corner.TopRightCorner)
+        self.buttons["hide_tabs"] = hide_tabs
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False)
         splitter.addWidget(self.tabs)
@@ -1295,6 +1314,7 @@ class XRayWindow(QMainWindow):
         self._changed_fields.clear()
         self._invalid_field = None
         self._row_reverts.clear()
+        self._error_actions.clear()
         self.parameter_fields: list[QLineEdit] = []
         pages = [(self._design_page(domain), "Variables", "Design variables")]
         if _parameters_reach_model(domain):
@@ -1331,11 +1351,11 @@ class XRayWindow(QMainWindow):
         the candidate interval. Its label shows a dashed line in the color of the draggable box
         lines, so the row and the plot lines read as one thing. The slider spans the design space,
         and its handles are the solution-box bounds. The Lower and Upper headings stay above the
-        field columns while the panels scroll. The compact view hides the descriptions, the
-        sliders, and the note about their keys, so more variables fit without scrolling. The
-        descriptions stay in the field tooltips. The ↶ button beside a changed row reverts the
-        bounds of that row to their values at the last plot update. The context menu of a changed
-        field reverts that one bound.
+        field columns while the panels scroll. Show Descriptions and Show Sliders hide the
+        descriptions or the sliders with the note about their keys, so more variables fit without
+        scrolling. The descriptions stay in the field tooltips. The ↶ button beside a changed row
+        reverts the bounds of that row to their values at the last plot update. The context menu of
+        a changed field reverts that one bound.
         """
         if self._stored:
             explanation = (
@@ -1356,18 +1376,31 @@ class XRayWindow(QMainWindow):
             "Tab moves to a slider handle; the arrow keys then move it.", name="muted", wrap=True
         )
         header.addWidget(slider_note)
-        compact = QCheckBox("Compact view (hide descriptions and sliders)")
-        compact.setToolTip(
-            "Show more variables at once. The descriptions stay in the field tooltips; without "
-            "the sliders, type the bounds or drag the box edges in the plots."
+        show_descriptions = QCheckBox("Show descriptions")
+        show_descriptions.setChecked(True)
+        show_descriptions.setToolTip(
+            "Hide the variable descriptions to see more variables at once. The descriptions stay "
+            "in the field tooltips."
         )
-        header.addWidget(compact)
+        show_sliders = QCheckBox("Show sliders")
+        show_sliders.setChecked(True)
+        show_sliders.setToolTip(
+            "Hide the range sliders to see more variables at once. Without them, type the bounds "
+            "or drag the box edges in the plots."
+        )
+        toggles = QHBoxLayout()
+        toggles.setSpacing(16)
+        toggles.addWidget(show_descriptions)
+        toggles.addWidget(show_sliders)
+        toggles.addStretch(1)
+        header.addLayout(toggles)
         header.addWidget(_column_header(area, self._label_column, "Lower", "Upper", _REVERT_SIZE))
         self.space_fields: list[tuple[QLineEdit, QLineEdit]] = []
         self.box_fields: list[tuple[QLineEdit, QLineEdit]] = []
         self.sliders: list[RangeSlider] = []
-        # The page explanation names the slider keys, so it hides with the sliders.
-        details: list[QWidget] = [slider_note]
+        # The note names the slider keys, so it hides with the sliders.
+        descriptions: list[QWidget] = []
+        slider_parts: list[QWidget] = [slider_note]
         accent = to_hex(cast(str, domain.draggable_lines_color))
         roles = {
             "space_lower": "Set the lowest explored value. Plot pairs span the design space.",
@@ -1383,7 +1416,7 @@ class XRayWindow(QMainWindow):
                 label_column=self._label_column,
             )
             if description_label is not None:
-                details.append(description_label)
+                descriptions.append(description_label)
             space_lower = _number_field(
                 exact_text(variable.lower),
                 tooltip=_tooltip(description, roles["space_lower"]),
@@ -1439,7 +1472,7 @@ class XRayWindow(QMainWindow):
             )
             slider.values_changed.connect(partial(self.box_interval_edited.emit, index))
             grid.addWidget(slider, row + 2, 0, 1, 3)
-            details.append(slider)
+            slider_parts.append(slider)
             grid.setColumnStretch(1, 1)
             grid.setColumnStretch(2, 1)
             layout.addWidget(panel)
@@ -1447,23 +1480,26 @@ class XRayWindow(QMainWindow):
             self.box_fields.append((box_lower, box_upper))
             self.sliders.append(slider)
 
-        def show_details(compact_view: bool) -> None:
-            """Hide the descriptions and the sliders in the compact view, and show them otherwise.
+        def show_parts(parts: list[QWidget], shown: bool) -> None:
+            """Show or hide one kind of panel part.
 
             Parameters
             ----------
-            compact_view : bool
-                True for the compact view.
+            parts : list of QWidget
+                The descriptions, or the sliders with their note.
+            shown : bool
+                True shows them.
 
             Returns
             -------
             None
                 No return value.
             """
-            for item in details:
-                item.setVisible(not compact_view)
+            for item in parts:
+                item.setVisible(shown)
 
-        compact.toggled.connect(show_details)
+        show_descriptions.toggled.connect(partial(show_parts, descriptions))
+        show_sliders.toggled.connect(partial(show_parts, slider_parts))
         _finish_page(area, layout)
         return page
 
@@ -1880,13 +1916,22 @@ class XRayWindow(QMainWindow):
         layout.setSpacing(6)
         header = QHBoxLayout()
         header.setSpacing(6)
+        show_tabs = QToolButton()
+        show_tabs.setText("» Tabs")
+        show_tabs.setFixedHeight(_FIELD_HEIGHT)
+        show_tabs.setToolTip("Show the tabs again.")
+        show_tabs.clicked.connect(partial(self.set_tabs_visible, True))
+        show_tabs.hide()
+        self.buttons["show_tabs"] = show_tabs
+        header.addWidget(show_tabs)
         header.addWidget(_label("Projections", name="pageTitle"))
         header.addSpacing(8)
-        self.hints_box = QCheckBox("Show hints")
+        self.hints_box = QCheckBox("Show guidance")
         self.hints_box.setChecked(True)
         self.hints_box.setToolTip(
-            "Show or hide the explanations above the projections and on the tabs. A short window "
-            "starts with them hidden."
+            "Show or hide the explanations in the whole window: above the projections and at the "
+            "top of every tab. Without guidance, one short line above the projections names the "
+            "main actions. A short window starts without guidance."
         )
         self.hints_box.toggled.connect(self._on_hints_toggled)
         header.addWidget(self.hints_box)
@@ -1983,6 +2028,27 @@ class XRayWindow(QMainWindow):
         self._show_projection_controls()
         return panel
 
+    def set_tabs_visible(self, visible: bool) -> None:
+        """Show or hide the tabs, so the projections can use the full window width.
+
+        Parameters
+        ----------
+        visible : bool
+            True shows the tabs.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        A small window needs most of its width for the projections. The tabs keep their state
+        while hidden, and the » Tabs button in the projection header shows them again.
+        """
+        self.tabs.setVisible(visible)
+        self.buttons["show_tabs"].setVisible(not visible)
+
     def _on_hints_toggled(self, shown: bool) -> None:
         """Show or hide the explanations, and record a choice of the user.
 
@@ -2013,10 +2079,11 @@ class XRayWindow(QMainWindow):
         Notes
         -----
         The explanations teach what the window shows, so they are visible by default. Hiding them
-        gives the projections and the panels more height, which a small window needs.
+        gives the projections and the panels more height, which a small window needs. The line
+        above the projections then keeps a one-line summary of the main actions.
         """
         shown = self.hints_box.isChecked()
-        self.hint_label.setVisible(shown)
+        self._show_hint()
         for label in self.findChildren(QLabel):
             if label.property("explanation"):
                 label.setVisible(shown)
@@ -2406,9 +2473,21 @@ class XRayWindow(QMainWindow):
         Returns
         -------
         str
-            Hint text.
+            Hint text: the full guidance, or one short line while guidance is off.
+
+        Notes
+        -----
+        The Variables tab explains how a projection samples the variables. The hint therefore
+        explains how to read and use the plots.
         """
         noun = self._noun
+        if hasattr(self, "hints_box") and not self.hints_box.isChecked():
+            if inspect:
+                return f"Click a point to select the nearest {noun}; Ctrl+arrow keys step."
+            return (
+                "Drag a dashed box edge to move a bound · Inspect tab: click a point · ◀ ▶: one "
+                "projection at a time"
+            )
         evidence = (
             f"{noun.capitalize()}s are evidence, not proof that every design in the box is good."
         )
@@ -2418,23 +2497,18 @@ class XRayWindow(QMainWindow):
                 "The ring marks the same design in every projection. Box edges cannot be dragged "
                 f"while Inspect is open. {evidence}"
             )
-        elif self._stored:
-            text = (
-                "Each projection shows the stored points whose other variables lie inside the "
-                f"solution box. {evidence} Drag a dashed box edge to move a bound; open Inspect "
-                "to select a point; ◀ ▶ show one projection at a time."
-            )
         else:
             text = (
-                "Each projection varies two variables over the design space; the others are "
-                "sampled "
-                f"inside the solution box. {evidence} Drag a dashed box edge to move a bound; "
-                "open Inspect to select a sample; ◀ ▶ show one projection at a time."
+                f"Each projection shows one {noun} per mark; its color and shape give its class, "
+                f"as the legend explains. {evidence} Drag a dashed box edge to move a bound; open "
+                f"Inspect to select a {noun}; ◀ ▶ show one projection at a time."
             )
         index = self.go_to_box.currentIndex() if hasattr(self, "go_to_box") else 0
         if index > 0:
-            text = text.replace("Each projection", "This projection").replace(
-                "; ◀ ▶ show one projection at a time", ""
+            text = (
+                text.replace("Each projection", "This projection")
+                .replace("; ◀ ▶ show one projection at a time", "")
+                .replace(" · ◀ ▶: one projection at a time", "")
             )
             text = (
                 f"Single-projection view: {self.go_to_box.currentText()} ({index} of "
@@ -2857,6 +2931,41 @@ class XRayWindow(QMainWindow):
             if item is not None:
                 self._paint_tone(item)
 
+    def _show_error_symbol(self, field: QLineEdit, shown: bool) -> None:
+        """Show an error symbol at the left end of a field whose last entry was rejected.
+
+        Parameters
+        ----------
+        field : QLineEdit
+            Field to mark.
+        shown : bool
+            True shows the symbol, False removes it.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        The symbol sits at the left end, and the numbers are right-aligned, so the digits keep
+        their column. Together with the red border, the symbol marks the field without relying on
+        color.
+        """
+        action = self._error_actions.get(field)
+        if shown and action is None:
+            action = field.addAction(
+                self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxCritical),
+                QLineEdit.ActionPosition.LeadingPosition,
+            )
+            action.setToolTip(
+                "Your last entry here was rejected. The field shows the value in use."
+            )
+            self._error_actions[field] = action
+        elif not shown and action is not None:
+            field.removeAction(action)
+            del self._error_actions[field]
+
     def _paint_tone(self, field: QLineEdit) -> None:
         """Paint one field with the strongest tone that applies to it.
 
@@ -2878,6 +2987,7 @@ class XRayWindow(QMainWindow):
         else:
             tone = str(field.property("baseTone") or "normal")
         _paint_field(field, tone)
+        self._show_error_symbol(field, tone == "invalid")
         notes = {
             "invalid": "Your last entry here was rejected. The field shows the value in use.\n",
             "changed": "Changed since the last plot update. The ↶ button beside this row "

@@ -812,7 +812,8 @@ class XRayController:
         -----
         The termination reason states why the stochastic search stopped. It is not a proof
         that every design in the box is good, so the text adds no verdict. A stop without
-        convergence, such as the iteration limit, makes the status a warning. The volume
+        convergence, such as the iteration limit, makes the status a warning, and the text states
+        that the shown box is the last candidate of the stopped search. The volume
         fraction is the product of the box widths divided by the design-space widths. It shows
         how much the box grew or shrank, independent of the units of the variables.
         """
@@ -823,8 +824,10 @@ class XRayController:
         count = len(getattr(result, "iterations", ()))
         duration = "" if seconds is None else f" in {_duration(seconds)}"
         meaning, converged = _TERMINATION_TEXT.get(str(reason), (f"stopped ({reason})", False))
+        retained = "" if converged else "; the box shown is its last candidate"
         text = (
-            f"Optimization {meaning}.\n{count} {'iteration' if count == 1 else 'iterations'}"
+            f"Optimization {meaning}{retained}.\n"
+            f"{count} {'iteration' if count == 1 else 'iterations'}"
             f"{duration}. Box volume: {100 * self._box_coverage():.3g} % of the design-space "
             f"volume (was {100 * before:.3g} %)."
         )
@@ -2484,9 +2487,10 @@ class XRayController:
         between the two shows that the samples do not describe the current box.
 
         The window changes four defaults of the library plot, and the domain plot options still
-        override each of them. Valid samples are filled circles, which stay visible among the
-        crosses. Each violated requirement has its own marker shape as well as its own color, so
-        a reader who cannot separate the colors can still separate the classes; see
+        override each of them. Valid samples are filled circles with a thin white edge, which
+        stay visible among the crosses. Each violated requirement has its own marker shape as well
+        as its own color, so a reader who cannot separate the colors can still separate the
+        classes; see
         ``requirement_marker``. Line-shaped markers are slightly thicker. The guides are thin and
         gray, so the two box outlines stand out. The marker size choice of the window then
         scales every marker area.
@@ -2514,7 +2518,9 @@ class XRayController:
             valid_options={
                 "marker": "o",
                 "s": 13,
-                "linewidths": 0,
+                # A thin white edge separates a dot from the crosses around it.
+                "edgecolors": "white",
+                "linewidths": 0.5,
                 **dict(self.domain.plot_options_valid),
             },
             bad_options=self.domain.plot_options_bad,
