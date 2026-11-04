@@ -154,7 +154,7 @@ class XRayDomain:
     optimization_options : BoxSsoOptions | Mapping[str, object] | None
         Box solution space optimization options, or a mapping that converts to them.
     maximum_number_of_plots_per_row : int
-        Subplot columns of the application figure.
+        Largest number of projection columns that the application chooses by itself.
     sampling_method : Sampler | None
         Projection sampler, called as ``sampling_method(box, count, rng, **options)`` as
         in :func:`designopt.sso.plotting.evaluate_selective_projection`. ``None`` samples

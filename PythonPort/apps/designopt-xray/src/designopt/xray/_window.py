@@ -177,23 +177,55 @@ _TABS_MINIMUM_PLOT_WIDTH = 600
 # icons; the text uses these shades, so a status message keeps a high contrast.
 _STATUS_TEXT = {ERROR_COLOR: "#a30000", WARNING_COLOR: "#8a3b00"}
 
-# Layout choices: the label, the grid rule, and the tooltip. "auto" keeps tiles readable and
-# scrolls when needed, "all" shows every tile without scrolling, and a number fixes the columns.
-PLOT_SIZES: tuple[tuple[str, str | int, str], ...] = (
-    (
-        "Auto (scrolls)",
-        "auto",
-        "Show the largest projections that fit the panel. Projections never get smaller than "
-        "a readable size; the grid scrolls instead.",
-    ),
-    (
-        "All at once",
-        "all",
-        "Show every projection at once, without scrolling, even when they get small.",
-    ),
-    ("2 per row", 2, "Show two large projections per row. The grid scrolls."),
-    ("1 per row", 1, "Show one projection per row at the full panel width. The grid scrolls."),
-)
+
+def layout_choices(tiles: int, maximum_columns: int) -> tuple[tuple[str, str | int, str], ...]:
+    """Return the layout choices of the projection grid: label, grid rule, and tooltip.
+
+    Parameters
+    ----------
+    tiles : int
+        Positive number of projections.
+    maximum_columns : int
+        Positive largest column count of the automatic layouts, from the domain setting
+        ``maximum_number_of_plots_per_row``.
+
+    Returns
+    -------
+    tuple of (str, str or int, str)
+        ``Auto (scrolls)`` (rule ``"auto"``), ``All at once`` (rule ``"all"``), then one choice
+        per fixed column count from 1 to ``tiles``, such as ``3 per row`` (rule ``3``).
+
+    Notes
+    -----
+    Auto keeps the projections readable and scrolls when needed; All at once shows every
+    projection without scrolling. Both use at most ``maximum_columns`` columns. A fixed count
+    places exactly that many projections per row, also beyond the domain setting, because the
+    user chose it; the grid scrolls when the rows do not fit.
+    """
+    limit = f"at most {maximum_columns} per row, the configured maximum"
+    choices: list[tuple[str, str | int, str]] = [
+        (
+            "Auto (scrolls)",
+            "auto",
+            f"Show the largest projections that fit the panel, {limit}. Projections never get "
+            "smaller than a readable size; the grid scrolls instead.",
+        ),
+        (
+            "All at once",
+            "all",
+            f"Show every projection at once, without scrolling, {limit}, even when they get small.",
+        ),
+    ]
+    for columns in range(1, max(tiles, 1) + 1):
+        tooltip = (
+            "Show one projection per row at the full panel width. The grid scrolls."
+            if columns == 1
+            else f"Show exactly {columns} projections per row. The grid scrolls when needed."
+        )
+        choices.append((f"{columns} per row", columns, tooltip))
+    return tuple(choices)
+
+
 # Marker size choices: the label and the factor on the configured marker areas.
 # None selects Auto, which the controller resolves per projection from the marker coverage.
 MARKER_SCALES: tuple[tuple[str, float | None], ...] = (
@@ -2228,12 +2260,14 @@ class XRayWindow(QMainWindow):
         header.setSpacing(6)
         header.addWidget(_label("Layout:"))
         self.plot_size_box = QComboBox()
-        for index, (text, _, tooltip) in enumerate(PLOT_SIZES):
-            self.plot_size_box.addItem(text)
+        maximum = min(domain.maximum_number_of_plots_per_row, tiles)
+        for index, (text, rule, tooltip) in enumerate(layout_choices(tiles, maximum)):
+            self.plot_size_box.addItem(text, rule)
             self.plot_size_box.setItemData(index, tooltip, Qt.ItemDataRole.ToolTipRole)
         self._layout_tooltip = (
             "Auto: the largest readable projections; the grid scrolls when needed. All at once: "
-            "every projection without scrolling. 2 per row and 1 per row: large projections."
+            f"every projection without scrolling. Both use at most {maximum} per row. 1 per row "
+            f"to {tiles} per row: exactly that many projections per row."
         )
         self.plot_size_box.setToolTip(self._layout_tooltip)
         header.addWidget(self.plot_size_box)
@@ -2330,7 +2364,7 @@ class XRayWindow(QMainWindow):
         )
         self._projection_area = area
         self.plot_size_box.currentIndexChanged.connect(
-            lambda index: area.set_rule(PLOT_SIZES[index][1])
+            lambda index: area.set_rule(self.plot_size_box.itemData(index))
         )
         self.go_to_box.activated.connect(self._go_to_projection)
         area.focus_step.connect(self._step_projection)

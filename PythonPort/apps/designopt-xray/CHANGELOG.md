@@ -10,7 +10,8 @@ The `designopt.sso.xray` engine of `designopt-sso` performs the calculations. Im
   Tabs (Variables, Parameters, Quantities, Inspect, Export) hold design variables, system parameters, quantities of interest, the selected sample, and the export settings.
   Each tab has a fixed header with an explanation and the column headings. A splitter sets the width of the tabs and the projections.
   The projections use square tiles. A legend strip of Qt widgets above them stays visible while the grid scrolls; a saved figure holds the legend as a tile.
-  The grid chooses its columns from the panel size. Header choices set the layout, the marker size (with an **Auto** size), and a single-projection view
+  The grid chooses its columns from the panel size, up to `maximum_number_of_plots_per_row`, which was the fixed column count before.
+  **1 per row** to **N per row** (N projections) fix the count. Header choices set the layout, the marker size (with an **Auto** size), and a single-projection view
   that fills the panel width. The header wraps on a narrow panel. **« Hide Tabs (T)** and **» Show Tabs (T)** collapse the tabs, and a narrow window starts with them hidden.
   **Show explanations** hides the explanations of the whole window.
   Moving a window no longer redraws the canvas.

@@ -47,6 +47,7 @@ from designopt.sso.xray import (
 )
 from designopt.xray import XRayRenderPolicy, create_xray_gui
 from designopt.xray._widgets import RangeSlider, _contrast_with_white
+from designopt.xray._window import projection_grid
 
 
 def test_sliders_show_the_current_solution_box(tmp_path: Path) -> None:
@@ -1308,5 +1309,38 @@ def test_selected_sample_marker_uses_its_own_requirement_with_repeated_violation
         marker = controller._selected_marker
         assert marker is not None
         assert marker[1] == "#0000ff"
+    finally:
+        controller.close()
+
+
+def test_layout_box_offers_every_fixed_column_count(tmp_path: Path) -> None:
+    """The layout box offers Auto, All at once, and every fixed count up to the projections.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A fixed count places exactly that many projections per row, also above the configured
+    ``maximum_number_of_plots_per_row``, which limits only the automatic layouts.
+
+    Regression: a layout box that offers only one and two projections per row, so a user
+    cannot choose, for example, three or five per row.
+    """
+    controller = editing_controller(tmp_path)
+    try:
+        box = controller.window.plot_size_box
+        rules = [box.itemData(index) for index in range(box.count())]
+        assert rules == ["auto", "all", *range(1, len(controller.axes) + 1)]
+        # Ten projections, an automatic maximum of four, and a fixed choice of five per row.
+        assert projection_grid(10, 4, 1000.0, 700.0, 5)[:2] == (2, 5)
+        assert projection_grid(10, 4, 1000.0, 700.0, "all")[1] <= 4
     finally:
         controller.close()

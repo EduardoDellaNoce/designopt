@@ -232,7 +232,7 @@ Tab tooltips hold the full names. Names and units render TeX-style subscripts an
 The projection panel holds, from top to bottom:
 
 - A header with display choices, which change no model input:
-  **Show explanations**, the layout (**Auto (scrolls)**, **All at once**, **2 per row**, **1 per row**), the marker size (**Auto**, **Small**, **Normal**, **Large**),
+  **Show explanations**, the layout (**Auto (scrolls)**, **All at once**, and **1 per row** to **N per row**, where N is the number of projections), the marker size (**Auto**, **Small**, **Normal**, **Large**),
   and, after a thin divider, **View:** with the projection selector and ◀ and ▶.
   Choosing one pair opens a single-projection view with one large plot that fills the panel width. **Show All Projections** returns to the grid.
   On a narrow panel, the choices from **Layout** to ▶ move to a second header line.
@@ -244,6 +244,9 @@ The projection panel holds, from top to bottom:
   **Revert Box** and **Show All Projections** sit inside the notice at its right end. The notice keeps the height of its longest text, so the plots do not move.
 - A legend strip with the same marker icons as the tabs. Its groups wrap into balanced rows. It lists only the classes that some projection shows.
 - The grid of square projections. **Auto (scrolls)** chooses the column count from the panel size and scrolls when a tile would get too small to read.
+  **All at once** shows every projection without scrolling. Both use at most `maximum_number_of_plots_per_row` columns
+  (`MaximumNumberOfPlotsPerRow` in the workbook). When every projection fits at a readable size, the two choose the same grid.
+  A fixed count, such as **3 per row**, places exactly that many projections per row.
   While a job runs, a pale layer dims the plots; the notice states that they show the previous result.
 
 The lower row holds these controls:
