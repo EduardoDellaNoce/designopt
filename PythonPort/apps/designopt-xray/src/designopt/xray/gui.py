@@ -149,6 +149,9 @@ _TERMINATION_TEXT = {
 }
 # A bound line accepts a press at least this close, even when its patch is thinner.
 _MINIMUM_GRAB_PIXELS = 8.0
+# Axis length in pixels per tick interval on a long axis, and the largest interval count there.
+_PIXELS_PER_TICK = 90.0
+_MOST_TICK_INTERVALS = 10
 
 _SESSION_CONTROLLERS: WeakValueDictionary[int, XRayController] = WeakValueDictionary()
 
@@ -2939,22 +2942,27 @@ class XRayController:
         Notes
         -----
         The method tries up to ``TICK_INTERVALS`` round intervals, chosen by the slider rule, and
-        keeps the largest count whose labels stay apart. The horizontal axis needs the width of
+        keeps the largest count whose labels stay apart. A long axis, such as the axes of the
+        single-projection view, may use one interval per ``_PIXELS_PER_TICK`` pixels, up to
+        ``_MOST_TICK_INTERVALS``. The horizontal axis needs the width of
         its longest label between two ticks; the vertical axis needs one text line. Short labels,
         such as ``0.2``, therefore keep four intervals on a small projection, while long labels,
         such as ``250k``, drop to fewer intervals.
         """
-        side = axes.get_position().width * self.figure.bbox.width
+        width = axes.get_position().width * self.figure.bbox.width
+        height = axes.get_position().height * self.figure.bbox.height
         # Approximate size, in pixels, of one character and one line of the 9-point tick labels.
         character = 0.65 * 9.0 * self.figure.dpi / 72.0
         line = 1.4 * 9.0 * self.figure.dpi / 72.0
-        for axis, variable in ((axes.xaxis, pair[0]), (axes.yaxis, pair[1])):
+        for axis, variable, side in ((axes.xaxis, pair[0], width), (axes.yaxis, pair[1], height)):
+            # A long axis, as in the single-projection view, may use more intervals.
+            most = min(max(TICK_INTERVALS, int(side // _PIXELS_PER_TICK)), _MOST_TICK_INTERVALS)
             record = self.domain.variables[variable]
             lower, upper = record.lower, record.upper
             formatter = tick_formatter(lower, upper)
             span = (upper - lower) * (1.0 + 2.0 * _AXIS_PADDING)
             ticks = tick_values(lower, upper, 1)
-            for count in range(TICK_INTERVALS, 0, -1):
+            for count in range(most, 0, -1):
                 candidate = tick_values(lower, upper, count)
                 if len(candidate) < 2:
                     continue

@@ -17,7 +17,7 @@ from typing import cast, override
 import numpy as np
 from matplotlib.path import Path
 from matplotlib.ticker import EngFormatter, Formatter, MaxNLocator
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFocusEvent,
@@ -36,7 +36,11 @@ from PySide6.QtWidgets import (
     QFocusFrame,
     QHBoxLayout,
     QLabel,
+    QProxyStyle,
     QSizePolicy,
+    QStyle,
+    QStyleHintReturn,
+    QStyleOption,
     QTabBar,
     QToolButton,
     QVBoxLayout,
@@ -53,7 +57,7 @@ _HANDLE_HEIGHT = 28.0
 _TICK_LENGTH = 5.0
 # Gap in pixels between a tick mark and its label. It keeps the focus ring around a handle clear of
 # the label below it.
-_TICK_LABEL_GAP = 7.0
+_TICK_LABEL_GAP = 9.0
 # Keyboard focus color of every control: buttons in the window style sheet, the ring of
 # FocusRing, and the ring around a slider handle. It has a contrast of about 6:1 against white.
 FOCUS_COLOR = "#1f5fbf"
@@ -514,7 +518,7 @@ class RangeSlider(QWidget):
             240,
             int(_TRACK_TOP + _TRACK_HEIGHT + _TICK_LENGTH + _TICK_LABEL_GAP)
             + self.fontMetrics().height()
-            + 8,
+            + 6,
         )
 
     def values(self) -> tuple[float, float]:
@@ -877,6 +881,47 @@ class RangeSlider(QWidget):
                 )
 
 
+class _RingAboveStyle(QProxyStyle):
+    """Ask a focus frame to sit above its control, in the nearest window or scroll viewport.
+
+    Notes
+    -----
+    Without this style hint (``SH_FocusFrame_AboveWidget``), Qt places a focus frame in the
+    direct parent of the control and below it. A control in a tight cell, such as the row revert
+    button, then clips its own ring.
+    """
+
+    @override
+    def styleHint(
+        self,
+        hint: QStyle.StyleHint,
+        option: QStyleOption | None = None,
+        widget: QWidget | None = None,
+        returnData: QStyleHintReturn | None = None,
+    ) -> int:
+        """Return 1 for the focus-frame placement hint, else the base answer.
+
+        Parameters
+        ----------
+        hint : QStyle.StyleHint
+            Requested hint.
+        option : QStyleOption or None, default=None
+            Style option of the request.
+        widget : QWidget or None, default=None
+            Widget of the request.
+        returnData : QStyleHintReturn or None, default=None
+            Extra data of the request.
+
+        Returns
+        -------
+        int
+            Hint value.
+        """
+        if hint == QStyle.StyleHint.SH_FocusFrame_AboveWidget:
+            return 1
+        return super().styleHint(hint, option, widget, returnData)
+
+
 class FocusRing(QFocusFrame):
     """Draw a ring in the focus color around the control that has the keyboard focus.
 
@@ -901,6 +946,8 @@ class FocusRing(QFocusFrame):
         The input is documented by the class, and the method returns None.
         """
         super().__init__(parent)
+        self._ring_style = _RingAboveStyle()
+        self.setStyle(self._ring_style)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
     def follow(self, widget: QWidget | None) -> None:
@@ -940,6 +987,184 @@ class FocusRing(QFocusFrame):
         painter.setBrush(Qt.BrushStyle.NoBrush)
         half = _FOCUS_WIDTH / 2.0
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(half, half, -half, -half), 4.0, 4.0)
+
+
+class WrappingRow(QWidget):
+    """Show two control groups on one line, or the second group on its own line when narrow.
+
+    Parameters
+    ----------
+    leading, trailing : QWidget
+        Groups at the left end and at the right end of the line. The row takes ownership.
+
+    Notes
+    -----
+    A line of fixed controls sets a minimum width for the whole window. This row needs only the
+    width of its wider group. When the panel is narrower than both groups together, the trailing
+    group moves to a second line and stays right-aligned. The row reports the height of one or
+    two lines through ``heightForWidth``, so the layout above it gives the row that height. This
+    behavior is called wrapping.
+    """
+
+    _GAP = 12
+    _LINE_GAP = 6
+
+    def __init__(self, leading: QWidget, trailing: QWidget) -> None:
+        """Take the two groups and allow a height that depends on the width.
+
+        The inputs are documented by the class, and the method returns None.
+        """
+        super().__init__()
+        self._leading, self._trailing = leading, trailing
+        for group in (leading, trailing):
+            group.setParent(self)
+        policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    def _line_height(self) -> int:
+        """Return the height of one line: the taller group.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        int
+            Height in pixels.
+        """
+        return max(self._leading.sizeHint().height(), self._trailing.sizeHint().height())
+
+    def _one_line(self, width: int) -> bool:
+        """Return whether both groups fit on one line of a width.
+
+        Parameters
+        ----------
+        width : int
+            Row width in pixels.
+
+        Returns
+        -------
+        bool
+            True when the groups fit side by side.
+        """
+        needed = self._leading.sizeHint().width() + self._GAP + self._trailing.sizeHint().width()
+        return needed <= width
+
+    @override
+    def hasHeightForWidth(self) -> bool:
+        """Report that the row height depends on its width.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        bool
+            Always True.
+        """
+        return True
+
+    @override
+    def heightForWidth(self, width: int) -> int:
+        """Return the height of one line, or of two lines when the groups do not fit.
+
+        Parameters
+        ----------
+        width : int
+            Row width in pixels.
+
+        Returns
+        -------
+        int
+            Row height in pixels.
+        """
+        line = self._line_height()
+        return line if self._one_line(width) else 2 * line + self._LINE_GAP
+
+    @override
+    def sizeHint(self) -> QSize:
+        """Return the one-line size.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        QSize
+            Width of both groups and the gap, and one line height.
+        """
+        width = self._leading.sizeHint().width() + self._GAP + self._trailing.sizeHint().width()
+        return QSize(width, self._line_height())
+
+    @override
+    def minimumSizeHint(self) -> QSize:
+        """Return the smallest size: the wider group on a line of its own.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        QSize
+            Width of the wider group, and one line height.
+        """
+        width = max(
+            self._leading.minimumSizeHint().width(), self._trailing.minimumSizeHint().width()
+        )
+        return QSize(width, self._line_height())
+
+    @override
+    def event(self, event: QEvent) -> bool:
+        """Place the groups again when a group asks for a new layout.
+
+        Parameters
+        ----------
+        event : QEvent
+            Qt event. A layout request of a group, for example after a control shows, updates
+            the row.
+
+        Returns
+        -------
+        bool
+            Result of the base method.
+        """
+        if event.type() == QEvent.Type.LayoutRequest:
+            self.updateGeometry()
+            self._place()
+        return super().event(event)
+
+    @override
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        """Place the groups for the new width.
+
+        Parameters
+        ----------
+        event : QResizeEvent
+            Qt resize event.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        super().resizeEvent(event)
+        self._place()
+
+    def _place(self) -> None:
+        """Set the geometry of both groups for the current width.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        width, line = self.width(), self._line_height()
+        trailing = min(self._trailing.sizeHint().width(), width)
+        if self._one_line(width):
+            self._leading.setGeometry(0, 0, width - trailing - self._GAP, line)
+            self._trailing.setGeometry(width - trailing, 0, trailing, line)
+        else:
+            self._leading.setGeometry(0, 0, width, line)
+            self._trailing.setGeometry(width - trailing, line + self._LINE_GAP, trailing, line)
 
 
 class TabFocusMark(QWidget):
@@ -1159,7 +1384,6 @@ class ColorSwatch(QToolButton):
         self.setStyleSheet(
             f"QToolButton {{ background-color: {shown.name()}; color: {text}; "
             "border: 1px solid #555; border-radius: 4px; font-weight: 600; }"
-            f"QToolButton:focus {{ border: 2px solid {FOCUS_COLOR}; }}"
         )
 
     def _choose_color(self) -> None:

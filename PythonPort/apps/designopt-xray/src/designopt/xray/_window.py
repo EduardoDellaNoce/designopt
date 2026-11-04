@@ -96,6 +96,7 @@ from ._widgets import (
     LegendStrip,
     RangeSlider,
     TabFocusMark,
+    WrappingRow,
     marker_icon,
 )
 
@@ -202,10 +203,9 @@ MARKER_SCALES: tuple[tuple[str, float | None], ...] = (
 # classes also for a reader who cannot separate their colors.
 _REQUIREMENT_MARKERS = ("x", "+", "1", "2", "3", "4")
 
-# Buttons share one flat style, so keyboard focus can show as a 2-pixel blue border. The Fusion
-# style marks focus only faintly, and it does not mark a focused tool button at all. "outline:
-# none" removes the faint Fusion focus box, so each control has one focus mark: the border or the
-# ring of FocusRing.
+# Buttons share one flat style. Keyboard focus shows as the ring of FocusRing on every control,
+# so the style sheet draws no focus border. "outline: none" removes the faint Fusion focus box, so
+# each control has one focus mark.
 _WINDOW_STYLE = """
 QFrame#recordPanel { background: #fbfbfc; border: 1px solid #d9dce0; border-radius: 5px; }
 QFrame#plotPanel { background: white; border: 1px solid #d9dce0; border-radius: 5px; }
@@ -220,9 +220,6 @@ QPushButton { padding: 3px 12px; }
 QToolButton { padding: 1px 5px; }
 QPushButton:hover, QToolButton:hover { background-color: #eaeef4; }
 QPushButton:pressed, QToolButton:pressed { background-color: #d9e0e9; }
-QPushButton:focus, QToolButton:focus { border: 2px solid #1f5fbf; }
-QPushButton:focus { padding: 2px 11px; }
-QToolButton:focus { padding: 0px 4px; }
 QPushButton:disabled, QToolButton:disabled {
     color: #9ba1a8; background-color: #f2f3f5; border-color: #d2d6db;
 }
@@ -235,7 +232,6 @@ QPushButton#primary {
 }
 QPushButton#primary:hover { background-color: #2668cc; }
 QPushButton#primary:pressed { background-color: #174a96; }
-QPushButton#primary:focus { border: 2px solid #0b2f66; padding: 3px 13px; }
 QPushButton#primary:disabled { background-color: #b9c6dc; border-color: #b9c6dc; color: #f4f6fa; }
 """
 # Qt does not pass a palette down through widgets that have a style sheet, so the disabled
@@ -2192,7 +2188,11 @@ class XRayWindow(QMainWindow):
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(10, 8, 10, 8)
         layout.setSpacing(6)
-        header = QHBoxLayout()
+        # The header holds two groups. On a narrow panel, the controls move to a second line;
+        # see WrappingRow.
+        leading = QWidget()
+        header = QHBoxLayout(leading)
+        header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(6)
         show_tabs = QToolButton()
         show_tabs.setText("» Show Tabs (T)")
@@ -2216,6 +2216,10 @@ class XRayWindow(QMainWindow):
         self.hints_box.toggled.connect(self._on_hints_toggled)
         header.addWidget(self.hints_box)
         header.addStretch(1)
+        trailing = QWidget()
+        header = QHBoxLayout(trailing)
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(6)
         header.addWidget(_label("Layout:"))
         self.plot_size_box = QComboBox()
         for index, (text, _, tooltip) in enumerate(PLOT_SIZES):
@@ -2258,7 +2262,7 @@ class XRayWindow(QMainWindow):
         divider.setFixedHeight(_FIELD_HEIGHT - 6)
         header.addWidget(divider)
         header.addSpacing(4)
-        header.addWidget(_label("Show:"))
+        header.addWidget(_label("View:"))
         header.addWidget(self.go_to_box)
         for name, arrow, step, text in (
             ("previous_projection", "◀", -1, "previous"),
@@ -2271,7 +2275,7 @@ class XRayWindow(QMainWindow):
             button.clicked.connect(partial(self._step_projection, step))
             self.buttons[name] = button
             header.addWidget(button)
-        layout.addLayout(header)
+        layout.addWidget(WrappingRow(leading, trailing))
         self.hint_label = _label("", name="muted", wrap=True)
         self.hint_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         layout.addWidget(self.hint_label)
@@ -2378,9 +2382,8 @@ class XRayWindow(QMainWindow):
         Notes
         -----
         The ring shows only after the focus moved by the keyboard, because a mouse user does
-        not need it. Push buttons and tool buttons draw a focus border through the window style
-        sheet, and a slider draws a ring around its focused handle, so the ring skips them. A
-        check box gets the ring. The tab bar gets a mark around its current tab instead; see
+        not need it. The rule is the same for every control. A slider draws its own ring around
+        the focused handle, and the tab bar gets a mark around its current tab; see
         :class:`TabFocusMark`. A control of another window hides the ring.
         """
         # Qt marks a window after a focus change by the keyboard. A mouse user then sees no ring.
@@ -2391,7 +2394,7 @@ class XRayWindow(QMainWindow):
             keyboard
             and new is not None
             and self.isAncestorOf(new)
-            and not isinstance(new, (QPushButton, QToolButton, RangeSlider, QTabBar))
+            and not isinstance(new, (RangeSlider, QTabBar))
         )
         self._focus_ring.follow(new if shown else None)
 
