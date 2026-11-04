@@ -11,8 +11,9 @@ archives, sheets, and themes before the reader allocates their contents.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import cast
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import numpy as np
@@ -579,6 +580,91 @@ def test_workbook_ignores_an_option_row_whose_name_is_white_space(tmp_path: Path
         workbook.close()
     domain, _ = parse_xray_workbook(path)
     assert domain.number_samples_per_plot == 11
+
+
+def test_blank_and_empty_matrix_options_keep_the_supplied_domain_values(tmp_path: Path) -> None:
+    """A blank option or ``[]`` keeps the supplied domain value, and ``''`` stays text.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the workbooks.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents a blank ``monitor`` cell and an ``optimization_options`` cell with
+    ``[]`` from replacing the values of ``domain_configuration`` with the field defaults.
+    Also prevents the quoted empty text ``''`` from being read as a blank cell, which would
+    skip option validation.
+    """
+    first = tmp_path / "first.xlsx"
+    _write_xray_workbook(first)
+    domain, _ = parse_xray_workbook(first)
+    domain.configure(monitor=3, optimization_options={"maximum_iterations": 3})
+    second = tmp_path / "second.xlsx"
+    _write_xray_workbook(second, monitor=None)
+    workbook = load_workbook(second)
+    try:
+        workbook["Other Options"].append(["optimization_options", "[]"])
+        workbook.save(second)
+    finally:
+        workbook.close()
+    parsed, _ = parse_xray_workbook(second, domain_configuration=domain)
+    assert parsed.monitor == 3
+    assert dict(cast(Mapping[str, object], parsed.optimization_options)) == {
+        "maximum_iterations": 3
+    }
+
+    quoted = tmp_path / "quoted.xlsx"
+    _write_xray_workbook(quoted)
+    workbook = load_workbook(quoted)
+    try:
+        workbook["Other Options"].append(["marker_colors_criterion", "''"])
+        workbook.save(quoted)
+    finally:
+        workbook.close()
+    with pytest.raises(ValueError, match="marker_colors_criterion"):
+        parse_xray_workbook(quoted)
+
+
+def test_workbook_sampling_option_whole_numbers_reach_the_sampler_as_integers(
+    tmp_path: Path,
+) -> None:
+    """A whole number inside a ``sampling_options`` cell becomes an integer.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the workbook.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The literal parser reads every number as a float. Regression: Prevents the cell
+    ``{'max_iterations',5}`` from giving the float ``5.0``, which samplers that require a
+    positive integer reject with ``TypeError``.
+    """
+    path = tmp_path / "sampling.xlsx"
+    _write_xray_workbook(path)
+    workbook = load_workbook(path)
+    try:
+        workbook["Other Options"].append(["sampling_options", "{'max_iterations',5}"])
+        workbook.save(path)
+    finally:
+        workbook.close()
+    domain, _ = parse_xray_workbook(path)
+    value = dict(domain.sampling_options)["max_iterations"]
+    assert value == 5
+    assert type(value) is int
 
 
 def test_excel_parser_validates_all_mutable_targets_before_io(tmp_path: Path) -> None:

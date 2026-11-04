@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from colorsys import hls_to_rgb, rgb_to_hls
-from dataclasses import MISSING, dataclass, fields
+from dataclasses import dataclass, fields
 from numbers import Real
 from pathlib import Path
 from typing import Any, cast
@@ -60,6 +60,7 @@ from ._xray_types import (
     QuantityOfInterest,
     XRayResourceLimits,
 )
+from .batch import _table_value
 
 # The workbook row that names extra stored physical measure columns. It is a reader keyword,
 # not an XRayDomain field.
@@ -1109,19 +1110,25 @@ def _options_from_rows(
     -------
     dict[str, object]
         Values keyed by ``XRayDomain`` field name, plus ``physical_feasibility_columns`` when
-        that row is read.
+        that row is read. A blank option or ``[]`` has no entry.
 
     Raises
     ------
     ValueError
-        If a column is missing, a name is unknown or repeated, a literal is invalid, or an
-        empty option has no default.
+        If a column is missing, a name is unknown or repeated, or a literal is invalid.
 
     Notes
     -----
     The function parses nonempty values under text, nesting, and element limits. A blank value
-    and the empty matrix ``[]`` both use the corresponding ``XRayDomain`` field default or
-    default factory.
+    and the empty matrix ``[]`` set nothing, so the option keeps the value of the supplied
+    domain, or the ``XRayDomain`` field default when no domain is supplied. Only the raw cell
+    decides blankness: an empty cell or white space is blank, but the quoted empty text ``''``
+    is text and reaches option validation.
+
+    The literal parser reads every number as a float. The values inside ``sampling_options``
+    therefore follow the batch-table cell rules, so a whole number such as ``5`` reaches the
+    sampler as the integer ``5``. Plot-option values stay unchanged, because Matplotlib
+    accepts floats.
     """
     required = ("description", "value")
     _require_headers(data, required, "Other Options")
@@ -1135,22 +1142,19 @@ def _options_from_rows(
     if repeated:
         raise ValueError(f"workbook option names must be unique; repeated: {repeated}")
     output: dict[str, object] = {}
-    defaults = {item.name: item for item in fields(XRayDomain) if item.init}
     for name, row in named_rows:
         raw_value = row.get("value")
         if name == _PHYSICAL_FEASIBILITY_COLUMNS:
             if read_stored_samples:
                 output[name] = _stored_physical_columns(raw_value, limits)
             continue
-        value = None if _is_empty(raw_value) else parse_spreadsheet_value(raw_value, limits=limits)
-        if _is_empty(value) or (isinstance(value, np.ndarray) and value.size == 0):
-            item = defaults[name]
-            if item.default is not MISSING:
-                value = item.default
-            elif item.default_factory is not MISSING:
-                value = item.default_factory()
-            else:
-                raise ValueError(f"optional workbook option {name!r} has no default")
+        if _is_empty(raw_value):
+            continue
+        value = parse_spreadsheet_value(raw_value, limits=limits)
+        if isinstance(value, np.ndarray) and value.size == 0:
+            continue
+        if name == "sampling_options":
+            value = _table_value(value)
         output[name] = value
     return output
 

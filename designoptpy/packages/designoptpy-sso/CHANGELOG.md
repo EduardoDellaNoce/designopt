@@ -36,6 +36,11 @@
   `performance_deficit_options`, and `physical_deficit_options` are no longer workbook names, because no cell can express them;
   `XRayDomain.configure` still accepts them. A row whose name holds only white space is ignored, as an empty name is.
   Sheet names and column headings are unchanged. `physical_feasibility_columns` also accepts a one-row or one-column cell of names.
+- A blank Other Options value or `[]` keeps the value of the supplied `domain_configuration`, and the field default only when
+  no domain is supplied. Before, the field default replaced the supplied value, so a supplied
+  `optimization_options={'maximum_iterations': 3}` became `None`. The quoted empty text `''` is text and reaches option
+  validation; before, it counted as blank. Whole numbers inside a workbook `sampling_options` cell reach the sampler as
+  integers, so `{'max_iterations',5}` no longer fails an integer check.
 - **Breaking:** X-Ray plot option keys are passed unchanged to Matplotlib, in `XRayDomain.configure`, direct assignment, and workbooks.
   The key normalization and the alias tables are removed. Use the Matplotlib keyword names: for the sample classes `s`, the marker area
   in points squared, `facecolors`, `edgecolors`, `linewidths`, and `color`; for lines `markersize`, the marker diameter in points,
