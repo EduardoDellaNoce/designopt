@@ -149,6 +149,8 @@ _TERMINATION_TEXT = {
 }
 # A bound line accepts a press at least this close, even when its patch is thinner.
 _MINIMUM_GRAB_PIXELS = 8.0
+# Prefix of the identifier (gid) of a requirement class collection; the requirement number follows.
+_REQUIREMENT_GID = "xray-requirement-"
 # Axis length in pixels per tick interval on a long axis, and the largest interval count there.
 _PIXELS_PER_TICK = 60.0
 _MOST_TICK_INTERVALS = 10
@@ -356,6 +358,8 @@ class XRayController:
     _rejected_note: str = field(init=False, default="", repr=False)
     # Projection pair and row of the selected sample, for keyboard steps to a neighbor.
     _selected_pair: tuple[int, int] | None = field(init=False, default=None, repr=False)
+    # Key of the class collection of the selected design; see _selected_class.
+    _selected_key: str = field(init=False, default="", repr=False)
     # Marker outline, color, and fill of the class of the selected design.
     _selected_marker: tuple[MarkerPath, str, bool] | None = field(
         init=False, default=None, repr=False
@@ -661,6 +665,16 @@ class XRayController:
             self._format_axes(axes, pair)
             self._plot_boundaries(axes, pair)
             self._plot_selection_marker(axes, pair)
+        selected_pair = self._selected_pair
+        if (
+            self.runtime.selected_values is not None
+            and selected_pair is not None
+            and self._selected_key
+            and selected_pair in self.axes
+        ):
+            # A redraw can change the class color, so the selection takes the drawn marker.
+            self._selected_marker = _artist_marker(self.axes[selected_pair], self._selected_key)
+            self.window.show_class_marker(self._selected_marker)
         self._place_selection_markers()
         if projection_map and set(projection_map) != set(self.axes):
             # The axes come from desired_pairs at construction. After a later pair edit, the
@@ -1219,9 +1233,10 @@ class XRayController:
         raw = quantities["performance_measure"]
         values = cast(np.ndarray, quantities["performance_deficit"] if raw is None else raw)
         prefix = "Deficit (dimensionless): " if raw is None else ""
-        classification, legend_label = self._selected_class(projection, row)
-        marker = _artist_marker(self.axes[pair], legend_label)
+        classification, marker_key = self._selected_class(projection, row)
+        marker = _artist_marker(self.axes[pair], marker_key)
         self._selected_marker = marker
+        self._selected_key = marker_key
         names = [self.domain.variables[index].display_name or "" for index in pair]
         self.window.show_selection(
             [
@@ -1276,8 +1291,8 @@ class XRayController:
         Returns
         -------
         None
-            No return value. Without a selection, or without a sample in that direction, the
-            selection stays.
+            No return value. Without a sample in that direction, the selection stays. Without a
+            selection, the step selects a first sample; see :meth:`_select_first_sample`.
 
         Notes
         -----
@@ -1286,7 +1301,10 @@ class XRayController:
         the direction, so the step follows the arrow, and then anywhere ahead of the selection.
         """
         pair, selected = self._selected_pair, self.runtime.selected_values
-        if self._closed or pair is None or selected is None or not self.ready:
+        if self._closed or not self.ready:
+            return
+        if pair is None or selected is None:
+            self._select_first_sample()
             return
         projection = next(
             (item for item in self.runtime.projections if item.dimensions == pair), None
@@ -1308,6 +1326,32 @@ class XRayController:
                 x, y = projection.samples[row, dimensions]
                 self.select_nearest(pair, float(x), float(y))
                 return
+
+    def _select_first_sample(self) -> None:
+        """Select the sample nearest to the box center of the first projection, on Inspect.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value. Outside the Inspect tab, or without samples, nothing changes.
+
+        Notes
+        -----
+        The arrow keys step from the selected sample, so a keyboard user needs a first
+        selection. The box center lies among the samples that the box encloses.
+        """
+        if not self.window.values_tab_active():
+            return
+        for projection in self.runtime.projections:
+            pair = projection.dimensions
+            if pair not in self.axes or projection.samples.shape[0] == 0:
+                continue
+            box = projection.solution_box
+            center = (box.lower + box.upper) / 2.0
+            self.select_nearest(pair, float(center[pair[0]]), float(center[pair[1]]))
+            return
 
     def _on_revert_box(self) -> None:
         """Return the design space and the solution box to those of the shown samples.
@@ -1474,7 +1518,8 @@ class XRayController:
         -------
         tuple[str, str]
             The class text, such as ``Valid design`` or the violation text of a requirement,
-            and the legend label of the marker on top, which gives the class color.
+            and the key of the marker on top, which gives the class color: the identifier of a
+            requirement class, because violation texts can repeat, or a legend label.
 
         Notes
         -----
@@ -1495,9 +1540,8 @@ class XRayController:
                 parts.append("Bad design")
                 labels.append("bad")
             elif violated <= len(quantities):
-                text = quantities[violated - 1].violation_text
-                parts.append(text)
-                labels.append(wrap_text_to_limit(text, _LEGEND_CHARACTERS))
+                parts.append(quantities[violated - 1].violation_text)
+                labels.append(f"{_REQUIREMENT_GID}{violated}")
             else:
                 # plot_projection names an index without a quantity record this way.
                 parts.append(f"requirement {violated}")
@@ -1970,6 +2014,8 @@ class XRayController:
         self._boundary_patches.clear()
         self._box_outlines.clear()
         self._selection_markers.clear()
+        self._applied_marker_scale.clear()
+        self._legend_entries = ([], [])
         self._background = None
         self._active_drag = None
         self._drag_axes = None
@@ -2645,9 +2691,10 @@ class XRayController:
         edge_keys = {"edgecolor", "edgecolors", "ec"}
         if not edge_keys & {str(key).lower() for key in self.domain.plot_options_valid}:
             for artist in artists:
-                if artist.get_label() in ("Valid design", "Good design"):
-                    face = np.atleast_2d(artist.get_facecolor())[0]
-                    shade = (*(np.asarray(face[:3]) * _VALID_EDGE_SHADE), 1.0)
+                faces = np.atleast_2d(artist.get_facecolor())
+                # Unfilled valid markers have no face color to shade, so they keep their edge.
+                if artist.get_label() in ("Valid design", "Good design") and faces.size:
+                    shade = (*(np.asarray(faces[0][:3]) * _VALID_EDGE_SHADE), 1.0)
                     artist.set_edgecolor([shade])
         configured = {str(key).lower() for key in self.domain.plot_options_bad}
         # The collections after the physically infeasible one hold the requirement classes, in
@@ -2655,6 +2702,8 @@ class XRayController:
         for index, artist in enumerate(artists[1 : 1 + len(labels)]):
             if artist.get_label() != labels[index]:
                 continue
+            # Violation texts need not be unique, so the selection finds a class by this id.
+            artist.set_gid(f"{_REQUIREMENT_GID}{index + 1}")
             if "marker" not in configured:
                 marker = MarkerStyle(requirement_marker(index, self.domain))
                 artist.set_paths([marker.get_path().transformed(marker.get_transform())])
@@ -2728,6 +2777,7 @@ class XRayController:
                 if np.shape(artist.get_offsets())[0] and not label.startswith("_"):
                     entries.setdefault(label, artist)
         if not entries:
+            self.window.legend_strip.set_entries([])
             return
         valid_labels = ("Valid design", "Good design")
         labels = sorted(entries, key=lambda label: label not in valid_labels)
@@ -2830,7 +2880,7 @@ class XRayController:
         size = 10.0
         for _ in range(4):
             legend = cast(Any, legend_axes).legend(
-                handles, labels, fontsize=size, markerscale=size / 9.0, **options
+                handles, labels, **{"fontsize": size, "markerscale": size / 9.0, **options}
             )
             extent = legend.get_window_extent(renderer)
             fits = extent.width <= room.width and extent.height <= room.height
@@ -2847,7 +2897,7 @@ class XRayController:
                 proposal = max(size - 0.5, smallest)
             size = proposal
         cast(Any, legend_axes).legend(
-            handles, labels, fontsize=size, markerscale=size / 9.0, **options
+            handles, labels, **{"fontsize": size, "markerscale": size / 9.0, **options}
         )
 
     def _format_axes(self, axes: Axes, pair: tuple[int, int]) -> None:
@@ -3403,6 +3453,9 @@ class XRayController:
             return
         if self._active_job is None:
             revision, shown = self.domain.revision, self.window.status_field.text()
+            # The edit reports its own outcome, such as an adjustment, so the note of an earlier
+            # rejection must not follow it.
+            self._rejected_note = ""
             try:
                 self._require_source_mode()
                 edit()
@@ -3415,12 +3468,12 @@ class XRayController:
                     error=True,
                     rich=True,
                 )
-                self.window.mark_invalid(field)
+                marked = self.window.mark_invalid(field)
                 self._rejected_note = (
-                    ""
-                    if field is None
-                    else f"{target}: the last entry was rejected; the field keeps "
+                    f"{target}: the last entry was rejected; the field keeps "
                     f"{html.escape(field.text())}."
+                    if marked and field is not None
+                    else ""
                 )
             else:
                 self.window.mark_invalid(None)
@@ -4610,15 +4663,16 @@ def _collection_marker(collection: Collection) -> tuple[MarkerPath, str, bool] |
     return collection.get_paths()[0], to_hex(colors[0]), bool(faces)
 
 
-def _artist_marker(axes: Axes, label: str) -> tuple[MarkerPath, str, bool] | None:
-    """Return the drawn marker of the sample class with one legend label in one projection.
+def _artist_marker(axes: Axes, key: str) -> tuple[MarkerPath, str, bool] | None:
+    """Return the drawn marker of one sample class in one projection.
 
     Parameters
     ----------
     axes : matplotlib.axes.Axes
         Projection axes that hold the scatter collections.
-    label : str
-        Legend label of the class.
+    key : str
+        Identifier (gid) of a requirement class, or the legend label of another class. Violation
+        texts can repeat, so a requirement class is found by its identifier.
 
     Returns
     -------
@@ -4628,7 +4682,7 @@ def _artist_marker(axes: Axes, label: str) -> tuple[MarkerPath, str, bool] | Non
         drawn color, and it is not filled.
     """
     for artist in axes.collections:
-        if artist.get_label() == label:
+        if key in (artist.get_gid(), artist.get_label()):
             marker = _collection_marker(artist)
             if marker is not None:
                 return marker

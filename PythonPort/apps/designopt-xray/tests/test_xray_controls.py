@@ -1256,3 +1256,57 @@ def test_locked_labels_and_slider_ticks_keep_a_readable_contrast(tmp_path: Path)
             assert _contrast_with_white(color) >= 4.5, (widget.objectName(), color.name())
     finally:
         controller.close()
+
+
+def test_selected_sample_marker_uses_its_own_requirement_with_repeated_violation_texts() -> None:
+    """The selection shows the color of the selected sample's requirement, not of a namesake.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Two requirements share one violation text but have different colors. Every sample meets
+    the first requirement and violates the second, so a selected sample belongs to the second
+    class and its marker must use the second color.
+
+    Regression: finding the marker of the selected class by its legend text, which then shows
+    the color of the first requirement with the same text.
+    """
+    domain = zero_measure_domain()
+
+    def second_violated(samples: np.ndarray) -> np.ndarray:
+        """Return a met first quantity and a violated second quantity for every sample.
+
+        Parameters
+        ----------
+        samples : np.ndarray
+            Finite real design matrix with one sample per row.
+
+        Returns
+        -------
+        np.ndarray
+            Floating matrix with shape (len(samples), 2): zeros, then ones.
+        """
+        return np.column_stack((np.zeros(len(samples)), np.ones(len(samples))))
+
+    domain.evaluator = second_violated
+    domain.set_quantities_of_interest(
+        (
+            QuantityOfInterest("q1", upper=0, violation_text="violated", violation_color=(1, 0, 0)),
+            QuantityOfInterest("q2", upper=0, violation_text="violated", violation_color=(0, 0, 1)),
+        )
+    )
+    controller = create_xray_gui(domain, show=False)
+    try:
+        pair = next(iter(controller.axes))
+        assert controller.select_nearest(pair, 0.0, 0.0) is not None
+        marker = controller._selected_marker
+        assert marker is not None
+        assert marker[1] == "#0000ff"
+    finally:
+        controller.close()

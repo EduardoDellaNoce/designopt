@@ -1575,6 +1575,7 @@ class XRayWindow(QMainWindow):
                 # Removing a page takes the focus from its field, which reports a finished edit.
                 for field in page.findChildren(QLineEdit):
                     field.blockSignals(True)
+                    field.setProperty("retired", True)
                 page.deleteLater()
             self.tabs.removeTab(0)
         self._changed_fields.clear()
@@ -3401,7 +3402,25 @@ class XRayWindow(QMainWindow):
         for field in previous | fields:
             self._paint_tone(field)
 
-    def mark_invalid(self, field: QLineEdit | None) -> None:
+    def show_class_marker(self, marker: tuple[Path, str, bool] | None) -> None:
+        """Show the marker icon of the class of the selected sample on the Inspect tab.
+
+        Parameters
+        ----------
+        marker : tuple of (Path, str, bool) or None
+            Marker outline, color, and fill, or None for no icon.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        if marker is None:
+            self._class_icon.clear()
+        else:
+            self._class_icon.setPixmap(marker_icon(*marker))
+
+    def mark_invalid(self, field: QLineEdit | None) -> bool:
         """Mark the field of a rejected edit, or remove the mark.
 
         Parameters
@@ -3411,18 +3430,22 @@ class XRayWindow(QMainWindow):
 
         Returns
         -------
-        None
-            No return value.
+        bool
+            True when the field got the mark. A field that a tab rebuild retired, because its
+            record changed, gets no mark, because Qt deletes it soon.
 
         Notes
         -----
         The red border stays until the next accepted edit or plot update, so the user can find
         the field that the error message names. The tooltip of the field explains the mark.
         """
+        if field is not None and field.property("retired"):
+            field = None
         previous, self._invalid_field = self._invalid_field, field
         for item in (previous, field):
             if item is not None:
                 self._paint_tone(item)
+        return field is not None
 
     def _show_error_symbol(self, field: QLineEdit, shown: bool) -> None:
         """Show an error symbol at the left end of a field whose last entry was rejected.
@@ -3630,10 +3653,7 @@ class XRayWindow(QMainWindow):
         self._response_note.setText(response_notes.get(response, "") if selected else "")
         self._feasibility_note.setText(feasibility_notes.get(feasibility, "") if selected else "")
         self.projection_label.setText(projection)
-        if classification_marker is None:
-            self._class_icon.clear()
-        else:
-            self._class_icon.setPixmap(marker_icon(*classification_marker))
+        self.show_class_marker(classification_marker)
         self.classification_label.setText(f"<b>{html.escape(classification)}</b>")
         states = quantity_states or []
         for index, label in enumerate(self.quantity_state_labels):
