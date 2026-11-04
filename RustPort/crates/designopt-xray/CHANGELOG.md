@@ -23,6 +23,33 @@
 - The valid category uses a darker green in the GUI and the SVG export, because the light background needs more contrast.
 - Add `SelectedSample::response_states`.
 
+### Projection views and sample reuse
+
+- Add `ProjectionView` and `XRayConfig::projection_view`. `Matrix` plots every ordered pair, one row per design variable on the vertical axis; `Normal`, the default, keeps `desired_pairs`. `XRayConfig::projection_pairs` returns the pairs of the view. Settings, Projection pairs, switches the view, and the workbook option `Initial View` selects it at the start.
+- Add `XRayConfig::reuse_samples_of_equivalent_pairs`, on by default. A pair of the same two variables as an earlier pair, in either axis order, copies its samples and evaluations, so it costs no model evaluation. This changes the random draws of those later pairs. `XRayWorkPlan::evaluation_count` counts only the evaluated pairs. The workbook option is `Reuse Transposed Pair Samples`. Both workbook option names match the Python package. `XRayConfig::sample_sources` names the source pair of each reused pair.
+- The numerical identity holds the pairs of the view, so switching between a matrix view and an equal normal pair list keeps the samples current. Sample reuse enters the identity only when equivalent pairs exist.
+
+### Native window layout and legibility
+
+- The plot header holds **Fit all** and **Larger plots** (`L`), **Max per row** with the shown column count, **Auto columns**, **Dense markers**, and **Display**. Display sets the plot text size, the marker size and opacity, and the white outline of good dots. The outline is automatic: on for at most 5000 samples per projection. All of these change only the display.
+- Larger plots show two whole rows, scroll by rows, and keep the legend in a fixed column. An **All projections** list below that legend, and below the legend of an enlarged projection, opens or scrolls to a projection.
+- The legend has check boxes, a marker shape per class (dots, rings, crosses, and five open violation shapes), labelled explanation lines, and **Hide**. A legend row under the pointer or the keyboard focus fades the other samples in every plot; `Ctrl+click` keeps that emphasis until **Clear emphasis**. Nothing is removed, and no count changes.
+- Values from Plot counts the samples of the selected projection per legend class, with shares and bars; a row emphasizes its class.
+- Hide inputs turns on Auto columns while the tabs are hidden, unless the user made a column choice in the session.
+- Fit all can place the legend in a band below the grid when that gives larger plots. A bar icon on each tile opens a pinned class table, which follows its tile and closes with Escape or a click elsewhere. The free-width suggestion ends once the user uses Auto columns or Larger plots.
+- While a plot update runs, the running banner names the requested samples per projection.
+- A narrow panel shows the tabs in two columns.
+- A limited search shows `Convergence was not established.` in the warning color and a `Not converged` mark; a click on the status caption opens the optimization result.
+- Tiles have no title and no count line: the axis labels name the plot, and the class table of the bar icon holds its counts. Large tiles draw markers up to a quarter larger.
+- The status field has a caption column, a **History** menu, and an outcome line above smaller details. An optimization outcome states what its stopping reason implies, for example `Convergence was not established.` Progress states the percentage of evaluated model rows.
+- The freshness notice is a button: a click or Enter keeps its explanation open. Stored data reads `Rows match the current inputs`.
+- During a job, the tab fields have a gray fill, state on hover why they are locked, and a lock note says how to stop the job. **Cancel** has the accent color.
+- Post-processing shows the meaning of the stopping reason, rounds the box table to four significant digits, and copies the exact interval on a click. Long tabs show **Go to** section links.
+- A rejected field shows a one-line note in its panel title; the hover text and the status field hold the whole message.
+- All tabs share one side panel width, so a tab change never moves the plots.
+- The file browser has breadcrumbs, named places, typed-name selection, natural name order, and keyboard keys. A long folder path shows its start and end while its field has no focus.
+- A field with a long exact value states its four-digit form on hover.
+
 ### Agreement across Python and Rust
 
 - The default violation color is red. `read_xray_workbook` reads a blank color cell from its fill, including `rgb`, `indexed`, and tinted `theme` colors.

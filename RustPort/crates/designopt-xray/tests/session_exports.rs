@@ -133,7 +133,8 @@ fn native_gui_renders_all_visible_cached_samples_without_a_window() {
     assert!(output.primitives > 0);
     assert!(!app.is_busy());
     assert!(app.last_error().is_none());
-    assert_eq!(output.displayed_columns, 3);
+    // Four tiles fit the tall panel as two rows of two, which gives larger plots than one row of three.
+    assert_eq!(output.displayed_columns, 2);
     let mut config = app.session.domain.config().clone();
     config.variables.truncate(2);
     config.desired_pairs = vec![[0, 1]];
@@ -175,7 +176,9 @@ fn shipped_crash_workbook_maps_monitor_and_projection_layout() {
 #[cfg(feature = "gui")]
 #[test]
 fn monitor_and_grid_plans_preserve_requested_display_semantics() {
-    use designopt_xray::gui::{MonitorGeometry, plan_monitor_placement, projection_column_count};
+    use designopt_xray::gui::{
+        MonitorGeometry, egui::Vec2, plan_monitor_placement, projection_grid,
+    };
     let monitors = vec![
         MonitorGeometry {
             name: "Primary".into(),
@@ -194,6 +197,11 @@ fn monitor_and_grid_plans_preserve_requested_display_semantics() {
     assert_eq!(placement.selected_monitor, 2);
     assert!(placement.physical_position[0] > 1920.0);
     assert!(plan_monitor_placement(&monitors, 0).is_err());
-    assert_eq!(projection_column_count(1000.0, 3, 6).unwrap(), 3);
-    assert_eq!(projection_column_count(600.0, 3, 6).unwrap(), 2);
+    let columns = |width: f32| {
+        projection_grid(Vec2::new(width, 800.0), 3, 6)
+            .unwrap()
+            .columns
+    };
+    assert_eq!(columns(1000.0), 3);
+    assert_eq!(columns(600.0), 2);
 }

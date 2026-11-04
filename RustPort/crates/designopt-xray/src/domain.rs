@@ -12,7 +12,7 @@ use designopt_sso::{BoxSsoOptions, RequirementSpace, TrimOptions, TrimmingPasses
 use ndarray::Array1;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -246,6 +246,19 @@ pub enum MarkerCriterion {
     Random,
 }
 
+/// Which projections X-Ray computes and how the native window arranges them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProjectionView {
+    /// The pairs of `XRayConfig::desired_pairs`, in their order.
+    #[default]
+    Normal,
+    /// One row per design variable: row `i` holds variable `i` on the vertical axis of every
+    /// plot, against each other variable on the horizontal axis, in variable order. With `n`
+    /// variables this gives `n` rows of `n - 1` plots.
+    Matrix,
+}
+
 /// Complete declared numerical and display inputs. Edit a copy, then install it atomically.
 /// Evaluator IDs identify registered Rust code. They never import Python or dynamic source text.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -269,6 +282,19 @@ pub struct XRayConfig {
     /// Maximum projection columns in the native GUI. Narrow windows reduce this count without dropping samples.
     #[serde(default = "default_plot_columns")]
     pub maximum_number_of_plots_per_row: usize,
+    /// The projections to compute. `Normal` uses `desired_pairs`; `Matrix` uses every ordered pair,
+    /// row by row. Default: `Normal`.
+    #[serde(default)]
+    pub projection_view: ProjectionView,
+    /// Equivalent pairs share one set of samples. Two pairs are equivalent when they hold the same
+    /// two variables, in the same or the swapped axis order. Both draw their hidden coordinates
+    /// from the same box and both displayed coordinates from the design space, so one sample set
+    /// is a valid draw for both; the later pair copies the samples and evaluations of the first.
+    /// This saves model evaluations, but it changes the random draws of the later pairs, so the
+    /// samples differ from a run without reuse. Stored observations evaluate nothing, so the flag
+    /// has no effect for them. Default: true.
+    #[serde(default = "default_true")]
+    pub reuse_samples_of_equivalent_pairs: bool,
     pub samples_per_pair: usize,
     pub batch_size: usize,
     /// Boolean combination of performance and physical feasibility that labels samples.
@@ -321,6 +347,8 @@ impl XRayConfig {
             projection_sampling: ProjectionSampling::default(),
             monitor: default_monitor(),
             maximum_number_of_plots_per_row: default_plot_columns(),
+            projection_view: ProjectionView::Normal,
+            reuse_samples_of_equivalent_pairs: true,
             samples_per_pair: 3000,
             batch_size: Self::DEFAULT_BATCH_SIZE,
             requirement_space: RequirementSpace::Omega2,
@@ -408,6 +436,56 @@ impl XRayConfig {
         Ok(())
     }
 
+    /// Return the projection pairs of the configured view, in plot order. Each pair holds the
+    /// horizontal variable index, then the vertical one.
+    pub fn projection_pairs(&self) -> Vec<[usize; 2]> {
+        match self.projection_view {
+            ProjectionView::Normal => self.desired_pairs.clone(),
+            ProjectionView::Matrix => {
+                let n = self.variables.len();
+                (0..n)
+                    .flat_map(|y| (0..n).filter(move |&x| x != y).map(move |x| [x, y]))
+                    .collect()
+            }
+        }
+    }
+
+    /// Return, for each pair of `projection_pairs`, the index of the earlier equivalent pair whose
+    /// samples it reuses, or `None` when the pair draws its own samples. Without
+    /// `reuse_samples_of_equivalent_pairs`, and for stored observations, every entry is `None`.
+    pub fn sample_sources(&self) -> Vec<Option<usize>> {
+        let pairs = self.projection_pairs();
+        let reuse = self.reuse_samples_of_equivalent_pairs && self.sample_data.is_none();
+        let mut first = BTreeMap::new();
+        pairs
+            .iter()
+            .enumerate()
+            .map(|(k, &[a, b])| {
+                if !reuse {
+                    return None;
+                }
+                let key = [a.min(b), a.max(b)];
+                match first.get(&key) {
+                    Some(&source) => Some(source),
+                    None => {
+                        first.insert(key, k);
+                        None
+                    }
+                }
+            })
+            .collect()
+    }
+
+    /// Return whether two pairs of `projection_pairs` hold the same two variables, in the same or
+    /// the swapped axis order. Only then can `reuse_samples_of_equivalent_pairs` change a draw.
+    pub fn has_equivalent_pairs(&self) -> bool {
+        let mut seen = BTreeSet::new();
+        !self
+            .projection_pairs()
+            .into_iter()
+            .all(|[a, b]| seen.insert([a.min(b), a.max(b)]))
+    }
+
     /// Return the box optimization options that a run of this configuration uses.
     /// A stored configuration without options trims with reduced passes and a 200-pass cap.
     /// A model configuration without options uses `BoxSsoOptions::default()`.
@@ -441,22 +519,29 @@ impl XRayConfig {
                 "samples per pair must be positive".into(),
             ));
         }
-        let rows = checked_mul(self.desired_pairs.len(), self.samples_per_pair)?;
+        let pairs = self.projection_pairs();
+        let rows = checked_mul(pairs.len(), self.samples_per_pair)?;
         if rows > MAXIMUM_TOTAL_PROJECTION_SAMPLES {
             return Err(XRayError::InvalidInput(format!(
                 "{} projection pairs with {} samples each require {} total projection samples; the limit is {}. Select fewer pairs or fewer samples per pair.",
-                self.desired_pairs.len(),
+                pairs.len(),
                 self.samples_per_pair,
                 rows,
                 MAXIMUM_TOTAL_PROJECTION_SAMPLES
             )));
         }
+        // A pair that reuses the samples of an equivalent pair draws and evaluates nothing.
+        let drawn = self
+            .sample_sources()
+            .iter()
+            .filter(|source| source.is_none())
+            .count();
         Ok(XRayWorkPlan {
-            pairs: self.desired_pairs.clone(),
+            figure_count: pairs.len(),
+            pairs,
             samples_per_pair: self.samples_per_pair,
             sample_count: rows,
-            evaluation_count: rows,
-            figure_count: self.desired_pairs.len(),
+            evaluation_count: checked_mul(drawn, self.samples_per_pair)?,
             numeric_channel_layout: Vec::new(),
             retained_numeric_bytes: 0,
             source_mode: crate::XRaySourceMode::Model,
@@ -474,12 +559,13 @@ impl XRayConfig {
         let sample_count = per_pair_counts.iter().try_fold(0usize, |total, count| {
             total.checked_add(*count).ok_or_else(overflow)
         })?;
+        let pairs = self.projection_pairs();
         let plan = XRayWorkPlan {
-            pairs: self.desired_pairs.clone(),
+            figure_count: pairs.len(),
+            pairs,
             samples_per_pair: 0,
             sample_count,
             evaluation_count: 0,
-            figure_count: self.desired_pairs.len(),
             numeric_channel_layout: vec![],
             retained_numeric_bytes: 0,
             source_mode: crate::XRaySourceMode::Stored,
@@ -537,10 +623,18 @@ impl XRayConfig {
 
     /// Serialize only result-affecting configuration, including sampler and optimization options.
     /// Display names, descriptions, units, colors, violation text, monitor, and grid layout do not change numerical evidence.
+    /// The projection view enters only through the pairs it selects, so a normal view whose pairs
+    /// equal the matrix pairs has the same identity as the matrix view. Sample reuse enters only
+    /// when some pairs are equivalent, because only then does it change the draws.
     /// The deadline and the evaluation batch size are work settings. Samples are drawn before batching and conversion
     /// scales come from limits, so these two settings do not change a result and do not make evidence stale.
     pub fn numerical_configuration(&self) -> Result<String> {
         let mut numerical = self.clone();
+        numerical.desired_pairs = self.projection_pairs();
+        numerical.projection_view = ProjectionView::Normal;
+        if self.sample_data.is_some() || !self.has_equivalent_pairs() {
+            numerical.reuse_samples_of_equivalent_pairs = true;
+        }
         numerical.monitor = default_monitor();
         numerical.maximum_number_of_plots_per_row = default_plot_columns();
         numerical.limits = XRayResourceLimits::default();
@@ -998,6 +1092,10 @@ fn overflow() -> XRayError {
 }
 
 /// Select the first native monitor when serialized inputs omit this display preference.
+fn default_true() -> bool {
+    true
+}
+
 fn default_monitor() -> usize {
     1
 }

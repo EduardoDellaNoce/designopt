@@ -6,8 +6,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::{
-    ConfigurationSource, DesignParameter, DesignVariable, MarkerCriterion, QuantityOfInterest,
-    Result, XRayConfig, XRayError, XRayResourceLimits,
+    ConfigurationSource, DesignParameter, DesignVariable, MarkerCriterion, ProjectionView,
+    QuantityOfInterest, Result, XRayConfig, XRayError, XRayResourceLimits,
 };
 use designopt_io::workbook::{
     CellValue, Sheet, WorkbookData, WorkbookLimits, read_cell_fills, read_xlsx,
@@ -324,6 +324,20 @@ fn configuration_with_fills(
                 };
             }
             "retainrawmeasures" => config.retain_raw_measures = parse_bool(value)?,
+            // The Python package reads the same two option names, so one workbook serves both.
+            "initialview" => {
+                let text = cell_text(value)?
+                    .trim_matches(['\'', '"'])
+                    .to_ascii_lowercase();
+                config.projection_view = match text.as_str() {
+                    "normal" => ProjectionView::Normal,
+                    "matrix" => ProjectionView::Matrix,
+                    _ => return Err(invalid("projection view must be normal or matrix")),
+                };
+            }
+            "reusetransposedpairsamples" => {
+                config.reuse_samples_of_equivalent_pairs = parse_bool(value)?
+            }
             "optimizationoptions" => optimization_text = Some(cell_text(value)?),
             _ => {
                 return Err(invalid(format!(
@@ -524,6 +538,17 @@ pub fn configuration_workbook(config: &XRayConfig) -> Result<WorkbookData> {
                     MarkerCriterion::Random => "random",
                 }),
             ],
+            vec![
+                text("Initial View"),
+                text(match config.projection_view {
+                    ProjectionView::Normal => "normal",
+                    ProjectionView::Matrix => "matrix",
+                }),
+            ],
+            vec![
+                text("Reuse Transposed Pair Samples"),
+                CellValue::Bool(config.reuse_samples_of_equivalent_pairs),
+            ],
         ],
     };
     // Stored rows live in their named worksheet, rather than a duplicate giant JSON cell.
@@ -539,6 +564,8 @@ pub fn configuration_workbook(config: &XRayConfig) -> Result<WorkbookData> {
         projection_sampling: config.projection_sampling.clone(),
         monitor: config.monitor,
         maximum_number_of_plots_per_row: config.maximum_number_of_plots_per_row,
+        projection_view: config.projection_view,
+        reuse_samples_of_equivalent_pairs: config.reuse_samples_of_equivalent_pairs,
         samples_per_pair: config.samples_per_pair,
         batch_size: config.batch_size,
         requirement_space: config.requirement_space,
