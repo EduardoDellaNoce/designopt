@@ -709,8 +709,10 @@ const CLASS_EMPHASIS: &str =
 /// keyboard starts at its content.
 ///
 /// The count of a class is the number of samples that the plot shows as that class. A bad sample
-/// shows one violated requirement, so the counts add up to `total`. The share is a display of the
-/// count; it rounds to one decimal.
+/// shows one performance-violation marker. A physically infeasible sample shows its ring and, when
+/// it also violates a performance requirement or is rejected, that marker too, so it counts in two
+/// classes and the counts can add up to more than `total`. Then a note says so. The share is a
+/// display of the count; it rounds to one decimal.
 fn class_table(
     ui: &mut egui::Ui,
     id: &str,
@@ -791,6 +793,16 @@ fn class_table(
                 ui.end_row();
             }
         });
+    let listed: usize = entries
+        .iter()
+        .filter_map(|entry| counts.get(class_slot(entry.class)?))
+        .sum();
+    if listed > total {
+        ui.label(
+            RichText::new("A physically infeasible sample also counts in its performance class, so the shares add up to more than 100 %.")
+                .color(WEAK_TEXT_COLOR),
+        );
+    }
     (pointed, kept)
 }
 
@@ -1105,6 +1117,8 @@ pub struct XRayApp {
     /// Variable and frame of the last slider or line move. Moves of one gesture share one undo step.
     undo_gesture: Option<(usize, u64)>,
     frame: u64,
+    /// The primary pointer button is down in this frame, so a slider or line drag goes on.
+    pointer_down: bool,
     time: f64,
     /// Sample classes that the plots do not draw. Counts and labels stay unchanged.
     hidden: Vec<SampleClass>,
@@ -1226,6 +1240,7 @@ impl XRayApp {
             redo: Vec::new(),
             undo_gesture: None,
             frame: 0,
+            pointer_down: false,
             time: 0.0,
             hidden: Vec::new(),
             focused: None,
@@ -1526,6 +1541,16 @@ impl XRayApp {
     pub fn ui(&mut self, ctx: &egui::Context) {
         install_style(ctx);
         self.frame = self.frame.wrapping_add(1);
+        // A released pointer ends the drag gesture one frame after its last move, so the next
+        // drag of the same variable starts a new Undo step.
+        self.pointer_down = ctx.input(|i| i.pointer.primary_down());
+        if !self.pointer_down
+            && self
+                .undo_gesture
+                .is_some_and(|(_, frame)| self.frame.wrapping_sub(frame) > 1)
+        {
+            self.undo_gesture = None;
+        }
         self.time = ctx.input(|i| i.time);
         self.poll_jobs();
         self.displayed_panels = 0;
@@ -1731,8 +1756,10 @@ impl XRayApp {
             BrowseTarget::SaveRoot => "Showing folders.",
             BrowseTarget::Diagnostic => "Showing folders and archives (.zip).",
         };
-        // Keyboard navigation applies while no text field has the focus.
-        if !ctx.wants_keyboard_input() && !browser.entries.is_empty() {
+        // Keyboard navigation applies while no text field has the focus. A focused entry row or
+        // button does not take letters or arrows, so it does not stop navigation.
+        let typing = text_field_focused(ctx);
+        if !typing && !browser.entries.is_empty() {
             let last = browser.entries.len() - 1;
             ctx.input(|i| {
                 if i.key_pressed(Key::ArrowDown) {
@@ -1746,7 +1773,7 @@ impl XRayApp {
             });
         }
         // Typed letters select the first entry whose name starts with them (type-ahead).
-        if !ctx.wants_keyboard_input() {
+        if !typing {
             let typed: String = ctx.input(|i| {
                 i.events
                     .iter()
@@ -1773,10 +1800,9 @@ impl XRayApp {
                 }
             }
         }
-        let keyboard_open = !ctx.wants_keyboard_input()
-            && ctx.input(|i| i.key_pressed(Key::Enter))
-            && browser.cursor.is_some();
-        if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(Key::Backspace)) {
+        let keyboard_open =
+            !typing && ctx.input(|i| i.key_pressed(Key::Enter)) && browser.cursor.is_some();
+        if !typing && ctx.input(|i| i.key_pressed(Key::Backspace)) {
             navigate = browser.folder.parent().map(Path::to_path_buf);
         }
         let mut focus_cursor = None;
@@ -3738,7 +3764,10 @@ impl XRayApp {
             });
         });
         section_heading(ui, "Responses");
-        let deficit_only = selected.performance_measure.is_empty();
+        // A model can return deficits without raw measures. A deficit is dimensionless, so a row
+        // without its measure names the deficit and shows no unit.
+        let deficit_only =
+            selected.performance_measure.is_empty() && selected.physical_measure.is_empty();
         group(ui, |ui| {
             fit_width(ui, "xray-values-responses-scroll", |ui| {
                 egui::Grid::new("xray-values-responses")
@@ -3757,23 +3786,34 @@ impl XRayApp {
                     let groups = [
                         (
                             &config.quantities,
+                            &selected.performance_measure,
                             &selected.performance_deficit,
                             Some(&projection.performance_active),
                         ),
                         (
                             &config.physical_quantities,
+                            &selected.physical_measure,
                             &selected.physical_deficit,
                             None,
                         ),
                     ];
                     let mut row = 0;
-                    for (quantities, deficits, active) in groups {
+                    for (quantities, measures, deficits, active) in groups {
                         for (i, q) in quantities.iter().enumerate() {
-                            ui.label(label_layout(
-                                &with_unit(&q.display_name, &q.unit),
-                                14.0,
-                                TEXT_COLOR,
-                            ));
+                            if measures.get(i).is_some() {
+                                ui.label(label_layout(
+                                    &with_unit(&q.display_name, &q.unit),
+                                    14.0,
+                                    TEXT_COLOR,
+                                ));
+                            } else {
+                                ui.label(label_layout(
+                                    &format!("{} (deficit)", q.display_name),
+                                    14.0,
+                                    TEXT_COLOR,
+                                ))
+                                .on_hover_text("The model returned no raw measure, so the value is the dimensionless deficit.");
+                            }
                             let value = response_values.get(row).map_or("N/A", String::as_str);
                             row += 1;
                             number_cell(ui, value, response_width);
@@ -3839,14 +3879,18 @@ impl XRayApp {
                         &rule[1..]
                     ),
                 );
-                let (pointed, kept) = class_table(
-                    ui,
-                    "xray-values-classes",
-                    &legend.entries,
-                    counts,
-                    total,
-                    false,
-                );
+                let mut result = (None, None);
+                fit_width(ui, "xray-values-classes-scroll", |ui| {
+                    result = class_table(
+                        ui,
+                        "xray-values-classes",
+                        &legend.entries,
+                        counts,
+                        total,
+                        false,
+                    );
+                });
+                let (pointed, kept) = result;
                 self.card_emphasis = pointed;
                 if let Some(class) = kept {
                     self.kept_emphasis = (self.kept_emphasis != Some(class)).then_some(class);
@@ -4909,10 +4953,12 @@ impl XRayApp {
         if changed {
             self.session.domain.replace_config(config)?;
             if bounds_edit {
-                // A move in this frame or the frame before continues the gesture of the same variable.
+                // A move continues the gesture of the same variable while the pointer stays down,
+                // also across frames without a move, or in the frame right after the last move.
+                let held = self.pointer_down;
                 let continues = gesture.is_some()
                     && self.undo_gesture.is_some_and(|(variable, frame)| {
-                        Some(variable) == gesture && self.frame.wrapping_sub(frame) <= 1
+                        Some(variable) == gesture && (held || self.frame.wrapping_sub(frame) <= 1)
                     });
                 if !continues {
                     self.undo.push(before);
@@ -5980,9 +6026,19 @@ impl XRayApp {
         self.emphasis_caches.resize_with(count, || None);
         // A legend row under the pointer or the focus fades the other classes. A hidden class
         // stays hidden, so it gets no emphasis.
+        // A class that the rebuilt legend no longer lists, for example a deactivated requirement,
+        // cannot stay emphasized.
+        let listed = |class: &SampleClass| {
+            self.legend
+                .as_ref()
+                .is_some_and(|legend| legend.entries.iter().any(|entry| entry.class == *class))
+        };
+        if self.kept_emphasis.is_some_and(|class| !listed(&class)) {
+            self.kept_emphasis = None;
+        }
         let emphasis_hidden: Option<Vec<SampleClass>> = self
             .emphasis
-            .filter(|class| !hidden.contains(class))
+            .filter(|class| !hidden.contains(class) && listed(class))
             .and_then(|class| {
                 self.legend.as_ref().map(|legend| {
                     legend
@@ -6816,6 +6872,10 @@ impl XRayApp {
             if let Some(class) = kept {
                 keep_class = Some(class);
             }
+        } else if class_popup_toggle.is_none() && self.class_popup.is_some() {
+            // The tile of the table is not in view, for example because another projection is
+            // enlarged or the grid scrolled; the table closes, so it does not return later.
+            self.class_popup = None;
         }
         if let Some(index) = scroll_to {
             self.scroll_to_tile = Some(index);
@@ -7225,7 +7285,7 @@ fn termination_implication(reason: SsoTerminationReason) -> &'static str {
         | SsoTerminationReason::WorkLimit => NOT_CONVERGED,
         SsoTerminationReason::Stopped => "The search ended before its stopping test.",
         SsoTerminationReason::NotRun => "The result holds no search evidence.",
-        SsoTerminationReason::NoValidSample => "The box is not a solution space.",
+        SsoTerminationReason::NoValidSample => "No valid sample supports the box.",
         SsoTerminationReason::GeometryUnavailable | SsoTerminationReason::GeometryIncomplete => {
             "The search could not test its progress."
         }
@@ -7252,7 +7312,7 @@ fn termination_explanation(reason: SsoTerminationReason) -> &'static str {
             "No complete evaluation batch ran, so the result holds no search evidence."
         }
         SsoTerminationReason::NoValidSample => {
-            "No sampled design in the box met every requirement. The box is not a solution space."
+            "No accepted sample that meets every requirement remains in the returned box, or the last consolidation batch was invalid and the search rolled back. The samples give no evidence for this box; they do not show that the box holds no good design."
         }
         SsoTerminationReason::GeometryUnavailable | SsoTerminationReason::GeometryIncomplete => {
             "A geometry step of the search was unavailable, so the search could not test its progress."
@@ -7469,7 +7529,7 @@ fn limits_text(lower: f64, upper: f64) -> String {
 fn termination_text(reason: SsoTerminationReason) -> &'static str {
     match reason {
         SsoTerminationReason::NotRun => "not run: no complete evaluation batch",
-        SsoTerminationReason::NoValidSample => "no valid sample remains in the box",
+        SsoTerminationReason::NoValidSample => "no valid sample supports the box",
         SsoTerminationReason::ConsolidationComplete => "consolidation complete: purity target met",
         SsoTerminationReason::ExplorationConverged => "exploration converged",
         SsoTerminationReason::WorkLimit => "work limit reached",
@@ -7558,6 +7618,13 @@ fn classes_icon_mark(painter: &egui::Painter, rect: Rect, active: bool) {
             color,
         );
     }
+}
+
+/// Return whether the widget with the keyboard focus is a text field. `Context::wants_keyboard_input`
+/// is true for any focused widget, so a focused button would also block letter keys.
+fn text_field_focused(ctx: &egui::Context) -> bool {
+    ctx.memory(|memory| memory.focused())
+        .is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
 }
 
 /// Draw a small closed padlock, which marks controls that a running job locks.
@@ -8548,8 +8615,9 @@ enum LegendPlace {
 ///
 /// The legend has three places: a cell of the grid, a column of `legend_column` points beside the
 /// grid, or a band of `band_height` points below the grid in a panel at least 1100 points wide.
-/// The place that gives the largest square tiles wins; a tie keeps the legend in the grid, which
-/// moves nothing. Beside the grid, the grid and the legend are centered together. Return that
+/// A place whose whole grid fits the height beats a place that needs scrolling; among places of
+/// the same kind, the one with the largest square tiles wins, and a tie keeps the legend in the
+/// grid, which moves nothing. Beside the grid, the grid and the legend are centered together. Return that
 /// place and the grid layout. The panel, the plot gain of Fit input panel width, and the preview
 /// of Auto columns all use this choice, so their numbers agree with the drawn plots.
 fn fit_layout(
@@ -8563,21 +8631,34 @@ fn fit_layout(
         columns: 1,
         tile: full.width().max(1.0),
     };
+    // A grid that needs no scrolling beats one that scrolls, because Fit all promises that
+    // every plot is in view; among grids of the same kind, the larger tile wins.
+    let fits = |layout: &GridLayout, height: f32, tiles: usize| {
+        tiles.div_ceil(layout.columns) as f32 * layout.tile <= height + 0.5
+    };
+    let better = |candidate: (bool, f32), current: (bool, f32)| match (candidate.0, current.0) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => candidate.1 > current.1,
+    };
     let in_grid = projection_grid(full.size(), columns, count + 1).unwrap_or(fallback);
     let mut place = (LegendPlace::Cell, in_grid);
+    let mut score = (fits(&in_grid, full.height(), count + 1), in_grid.tile);
     if let Ok(beside) = projection_grid(
         Vec2::new((full.width() - legend_column).max(1.0), full.height()),
         columns,
         count.max(1),
     ) {
         let grid_width = beside.columns as f32 * beside.tile;
-        if beside.tile > place.1.tile && grid_width + legend_column <= full.width() {
+        let candidate = (fits(&beside, full.height(), count.max(1)), beside.tile);
+        if better(candidate, score) && grid_width + legend_column <= full.width() {
             let left = full.left() + ((full.width() - grid_width - legend_column) / 2.0).max(0.0);
             let area = Rect::from_min_size(
                 Pos2::new(left, full.top()),
                 Vec2::new(grid_width, full.height()),
             );
             place = (LegendPlace::Beside(area), beside);
+            score = candidate;
         }
     }
     let above_band = Rect::from_min_size(
@@ -8586,7 +8667,13 @@ fn fit_layout(
     );
     if full.width() >= 1100.0
         && let Ok(banded) = projection_grid(above_band.size(), columns, count.max(1))
-        && banded.tile > place.1.tile + 1.0
+        && better(
+            (
+                fits(&banded, above_band.height(), count.max(1)),
+                banded.tile - 1.0,
+            ),
+            score,
+        )
     {
         place = (LegendPlace::Below(above_band), banded);
     }
@@ -8897,10 +8984,12 @@ fn marker_rule(criterion: crate::MarkerCriterion, stored: bool) -> String {
     let one = if stored { "row" } else { "sample" };
     match criterion {
         crate::MarkerCriterion::Worst => {
-            format!("a bad {one} shows only its worst violation (largest normalized deficit).")
+            format!(
+                "a bad {one} shows only its worst performance violation (largest normalized deficit)."
+            )
         }
         crate::MarkerCriterion::Random => {
-            format!("a bad {one} shows one of its violations, chosen at random.")
+            format!("a bad {one} shows one of its performance violations, chosen at random.")
         }
     }
 }

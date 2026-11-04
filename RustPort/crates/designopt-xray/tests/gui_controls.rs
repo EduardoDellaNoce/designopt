@@ -84,7 +84,8 @@ fn moving_the_lower_slider_handle_does_not_move_the_upper_handle() {
 
 /// One slider drag is one undo step, Undo restores the earlier box, and Redo applies the drag again.
 /// This protects against an undo history with one step per frame of a drag, which would make Undo
-/// appear to do nothing, and against an Undo that leaves the samples marked as current.
+/// appear to do nothing, also when the drag pauses for frames without a move, and against an Undo
+/// that leaves the samples marked as current.
 #[test]
 fn undo_reverses_one_drag_and_redo_applies_it_again() {
     let mut app = app_with_current_samples();
@@ -105,6 +106,12 @@ fn undo_reverses_one_drag_and_redo_applies_it_again() {
     for step in 1..=4 {
         let to = start + Vec2::new(-8.0 * step as f32, 0.0);
         frame(&mut app, &context, vec![Event::PointerMoved(to)]);
+        if step == 2 {
+            // The pointer rests while the button stays down; repaints run frames without a move.
+            for _ in 0..3 {
+                frame(&mut app, &context, vec![]);
+            }
+        }
     }
     let end = start + Vec2::new(-32.0, 0.0);
     frame(&mut app, &context, vec![button(end, false)]);
@@ -120,9 +127,11 @@ fn undo_reverses_one_drag_and_redo_applies_it_again() {
     assert!(!app.undo());
 }
 
-/// Visiting every tab, with a selected sample, keeps the width of the side panel.
+/// Visiting every tab, with a selected sample, keeps the width of the side panel on every tab.
 /// This protects against tab content wider than the panel: the resizable panel then grows, so the
-/// plots and every slider move on the screen without a user action.
+/// plots and every slider move on the screen without a user action. The plots stand right of the
+/// panel, so a plot that keeps its place on each tab, within half a point, shows that the panel
+/// kept its width there.
 #[test]
 fn visiting_every_tab_keeps_the_side_panel_width() {
     let mut app = app_with_current_samples();
@@ -130,10 +139,10 @@ fn visiting_every_tab_keeps_the_side_panel_width() {
     frame(&mut app, &context, vec![]);
     frame(&mut app, &context, vec![]);
     let width = app.slider_rect(0).unwrap().width();
-    let center = app.plot_rect(0).unwrap().center();
+    let plot = app.plot_rect(0).unwrap();
     app.set_tab(Tab::ValuesFromPlot);
     frame(&mut app, &context, vec![]);
-    click(&mut app, &context, center);
+    click(&mut app, &context, plot.center());
     assert!(app.session.selected().is_some());
     for tab in [
         Tab::ValuesFromPlot,
@@ -146,6 +155,12 @@ fn visiting_every_tab_keeps_the_side_panel_width() {
         app.set_tab(tab);
         frame(&mut app, &context, vec![]);
         frame(&mut app, &context, vec![]);
+        // Half a point is below what the eye sees; a grown panel moves the plots by more.
+        let moved = app.plot_rect(0).unwrap().min - plot.min;
+        assert!(
+            moved.length() < 0.5,
+            "tab {tab:?} moved the plots by {moved:?}"
+        );
     }
     assert_eq!(app.slider_rect(0).unwrap().width(), width);
 }
