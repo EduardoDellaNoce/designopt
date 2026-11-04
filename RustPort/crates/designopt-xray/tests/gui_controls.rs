@@ -150,6 +150,30 @@ fn visiting_every_tab_keeps_the_side_panel_width() {
     assert_eq!(app.slider_rect(0).unwrap().width(), width);
 }
 
+/// Frames without input keep every plot in place, with the inputs shown or hidden and in both plot sizes.
+/// This protects against a layout feedback loop: a control whose presence depends on the plot size
+/// can change the panel height, which changes the plot size again, so the plots flicker.
+#[test]
+fn frames_without_input_keep_the_plots_in_place() {
+    let mut app = app_with_current_samples();
+    let context = egui::Context::default();
+    for (hidden, larger) in [(false, false), (true, false), (true, true), (false, true)] {
+        app.set_inputs_hidden(hidden);
+        app.set_larger_plots(larger);
+        frame(&mut app, &context, vec![]);
+        frame(&mut app, &context, vec![]);
+        let first = app.plot_rect(0).unwrap();
+        for _ in 0..4 {
+            frame(&mut app, &context, vec![]);
+            assert_eq!(
+                app.plot_rect(0).unwrap(),
+                first,
+                "inputs hidden {hidden}, larger {larger}"
+            );
+        }
+    }
+}
+
 /// Press and release the left button at one point.
 fn click(app: &mut XRayApp, context: &egui::Context, at: Pos2) {
     drag(app, context, at, at);

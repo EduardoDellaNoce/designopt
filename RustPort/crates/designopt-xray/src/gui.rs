@@ -70,6 +70,11 @@ const MONOSPACE_ADVANCE: f32 = 0.61;
 const NOTICE_HEIGHT: f32 = 30.0;
 /// Width of the legend beside an enlarged projection, in GUI points.
 const FOCUS_LEGEND_WIDTH: f32 = 340.0;
+/// Largest samples per projection with an automatic white outline on good dots. The outline
+/// costs about 15 % of the drawing time, so it stays off for large sample counts.
+const AUTOMATIC_OUTLINE_SAMPLES: usize = 5000;
+/// Width of the collapsed side legend, in GUI points.
+const COLLAPSED_LEGEND_WIDTH: f32 = 120.0;
 /// Marker size and opacity of the Dense markers preset.
 const DENSE_MARKER_SCALE: f32 = 0.7;
 const DENSE_MARKER_OPACITY: f32 = 0.55;
@@ -855,7 +860,7 @@ impl FileBrowser {
     fn read(&mut self) {
         self.entries.clear();
         self.error = None;
-        self.location.clear();
+        self.location = self.folder.display().to_string();
         let listing = match std::fs::read_dir(&self.folder) {
             Ok(listing) => listing,
             Err(error) => {
@@ -957,8 +962,12 @@ pub struct XRayApp {
     larger_plots: bool,
     /// Factor on the size of the plot text: titles, tick labels, and axis labels.
     text_scale: f32,
-    /// Good or valid dots carry a thin white outline. Off by default, because it costs drawing time.
-    dot_outline: bool,
+    /// Good or valid dots carry a thin white outline: `None` chooses it from the sample count.
+    dot_outline: Option<bool>,
+    /// The side legend shows only a button that opens it again.
+    legend_collapsed: bool,
+    /// Fit all left more than a quarter of the panel width unused in the last frame.
+    wide_margin: bool,
     /// Display size and opacity factors of the sample markers.
     marker_scale: f32,
     marker_opacity: f32,
@@ -1021,7 +1030,9 @@ impl XRayApp {
             inputs_hidden: false,
             larger_plots: false,
             text_scale: 1.0,
-            dot_outline: false,
+            dot_outline: None,
+            legend_collapsed: false,
+            wide_margin: false,
             marker_scale: 1.0,
             marker_opacity: 1.0,
             browser: None,
@@ -1488,17 +1499,30 @@ impl XRayApp {
             });
             ui.horizontal(|ui| {
                 ui.label("Folder");
+                let id = Id::new("xray-browser-location");
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut browser.location)
+                        .id(id)
                         .hint_text(hint_text("Type a folder path and press Enter"))
-                        .font(TextStyle::Monospace)
+                        .font(FontId::monospace(12.5))
                         .desired_width(ui.available_width() - 120.0)
                         .min_size(Vec2::new(0.0, FIELD_HEIGHT)),
                 );
+                // The field selects its whole path on focus, so typing replaces it and arrows edit it.
+                if response.gained_focus()
+                    && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id)
+                {
+                    let end = browser.location.chars().count();
+                    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(end),
+                    )));
+                    state.store(ui.ctx(), id);
+                }
                 if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                     navigate = Some(PathBuf::from(browser.location.trim()));
                 }
-                response.on_hover_text("Type a folder and press Enter to open it.");
+                response.on_hover_text("The current folder. Edit the path and press Enter to open it.");
                 if ui
                     .add_enabled(
                         browser.folder.parent().is_some(),
@@ -2059,11 +2083,12 @@ impl XRayApp {
                 (
                     Some(fraction),
                     format!(
-                        "Updating: {} of {} projections complete; {} of {} model rows evaluated; {} elapsed{}",
-                        job.completed_pairs,
-                        running.pairs,
+                        "Updating: {} of {} model evaluations ({:.0} %); {} of {} projections complete; {} elapsed{}",
                         job.evaluated_rows,
                         running.rows,
+                        100.0 * fraction,
+                        job.completed_pairs,
+                        running.pairs,
                         duration_text(elapsed),
                         estimate(fraction)
                     ),
@@ -2285,8 +2310,6 @@ impl XRayApp {
                     ("Configuration files", "Files"),
                 ],
             );
-        }
-        if self.tab == Tab::PostProcessing {
             ui.separator();
         }
         let output = egui::ScrollArea::vertical()
@@ -2296,7 +2319,7 @@ impl XRayApp {
                 ui.add_space(2.0);
                 if busy {
                     // The values matter during a job; only editing stops.
-                    ui.visuals_mut().disabled_alpha = 0.75;
+                    ui.visuals_mut().disabled_alpha = 0.85;
                 }
                 ui.add_enabled_ui(!busy, |ui| match self.tab {
                     Tab::DesignVariable => self.design_tab(ui, edits),
@@ -2472,9 +2495,24 @@ impl XRayApp {
                 let ids: Vec<Id> = targets.iter().map(field_id).collect();
                 match self.fields.rejected_note(&ids) {
                     Some(note) => {
-                        let note = format!("✖ Not applied: {note}");
+                        let names = [
+                            "Design space lower",
+                            "Box lower",
+                            "Box upper",
+                            "Design space upper",
+                        ];
+                        let field = self
+                            .fields
+                            .rejected
+                            .as_ref()
+                            .and_then(|r| ids.iter().position(|id| *id == r.id))
+                            .map_or("Field", |k| names[k]);
+                        let note = format!("✖ {field} not applied: {note}");
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(label_layout(&v.label(), 15.5, TEXT_COLOR));
+                            let response = ui.label(label_layout(&v.label(), 15.5, TEXT_COLOR));
+                            if !v.description.is_empty() {
+                                response.on_hover_text(&v.description);
+                            }
                             ui.label(RichText::new(note).color(ERROR_COLOR));
                         });
                     }
@@ -4328,13 +4366,23 @@ impl XRayApp {
                 data.number_rows()
             ),
             (None, Some(result)) => format!(
-                "Shown: model {} v{}, {} projections, {} samples each",
-                result.configuration.evaluator_id,
+                "Shown: {} v{} · {} projections × {} samples",
+                short_model_name(&result.configuration.evaluator_id),
                 result.configuration.evaluator_version,
                 result.projections.len(),
                 result.configuration.samples_per_pair
             ),
             (None, None) => format!("Model {} v{}", live.evaluator_id, live.evaluator_version),
+        };
+        let full_context = match self.session.projection_result() {
+            Some(result) if live.sample_data.is_none() => format!(
+                "Shown samples: model {} version {}, {} projections, {} samples each.",
+                result.configuration.evaluator_id,
+                result.configuration.evaluator_version,
+                result.projections.len(),
+                result.configuration.samples_per_pair
+            ),
+            _ => context.clone(),
         };
         let columns = live.maximum_number_of_plots_per_row;
         let projections: Vec<[usize; 2]> = self
@@ -4398,28 +4446,11 @@ impl XRayApp {
                     }
                     ui.add_space(8.0);
                     self.view_menu(ui);
+                    self.dense_toggle(ui);
                 } else {
                     self.view_menu(ui);
-                    let dense = self.marker_scale == DENSE_MARKER_SCALE
-                        && self.marker_opacity == DENSE_MARKER_OPACITY;
-                    let mut label = RichText::new("Dense markers");
-                    if dense {
-                        label = label.strong().color(BOX_COLOR);
-                    }
-                    if ui
-                        .add(egui::Button::new(label).selected(dense))
-                        .on_hover_text("Smaller and lighter markers, so dense regions show their mixture. Every sample stays drawn and counted. Click again for the default markers.")
-                        .clicked()
-                    {
-                        if dense {
-                            self.marker_scale = 1.0;
-                            self.marker_opacity = 1.0;
-                        } else {
-                            self.marker_scale = DENSE_MARKER_SCALE;
-                            self.marker_opacity = DENSE_MARKER_OPACITY;
-                        }
-                    }
-                    ui.add_space(8.0);
+                    self.dense_toggle(ui);
+                    ui.separator();
                     let mut shown = columns;
                     let response = drag_value(ui, egui::DragValue::new(&mut shown).range(1..=16));
                     if response.changed() && shown != columns {
@@ -4485,7 +4516,8 @@ impl XRayApp {
                             ui.add(
                                 egui::Label::new(RichText::new(&context).color(WEAK_TEXT_COLOR))
                                     .truncate(),
-                            );
+                            )
+                            .on_hover_text(full_context.clone());
                         }
                     }
                 });
@@ -4572,13 +4604,30 @@ impl XRayApp {
         }
         let mut right = banner.right() - 4.0;
         let mut update = false;
+        let mut fill_width = false;
+        if !busy && !historical && self.wide_margin && !self.larger_plots && self.focused.is_none()
+        {
+            let button = Rect::from_min_max(
+                Pos2::new(banner.right() - 150.0, banner.top() + 2.0),
+                Pos2::new(banner.right() - 3.0, banner.bottom() - 2.0),
+            );
+            fill_width = ui
+                .put(
+                    button,
+                    egui::Button::new("Fill the width")
+                        .shortcut_text(RichText::new("L").monospace().color(WEAK_TEXT_COLOR)),
+                )
+                .on_hover_text("The plots fit the panel height and leave width unused. Larger plots fill the width, and the grid scrolls. This changes only the display.")
+                .clicked();
+            right = button.left() - 8.0;
+        }
         if historical {
             let button = Rect::from_min_max(
                 Pos2::new(banner.right() - 150.0, banner.top() + 2.0),
                 Pos2::new(banner.right() - 3.0, banner.bottom() - 2.0),
             );
             update = ui
-                .put(button, command_button("Update Plot", "U", true))
+                .put(button, command_button("Update Plot", "U", false))
                 .on_hover_text("Evaluate the current inputs. Shortcut: U.")
                 .clicked();
             right = button.left() - 8.0;
@@ -4595,6 +4644,9 @@ impl XRayApp {
             let answer = self.refresh();
             self.handle(answer);
         }
+        if fill_width {
+            self.larger_plots = true;
+        }
     }
     /// Draw the Display menu: the plot text size, the marker size and opacity, and a preset for dense plots.
     /// Every choice changes only the display: all samples stay drawn and counted. The label states
@@ -4605,8 +4657,8 @@ impl XRayApp {
         let custom = self.marker_scale != 1.0
             || self.marker_opacity != 1.0
             || self.text_scale != 1.0
-            || self.dot_outline;
-        let label = if dense && self.text_scale == 1.0 && !self.dot_outline {
+            || self.dot_outline.is_some();
+        let label = if dense && self.text_scale == 1.0 && self.dot_outline.is_none() {
             "Display: dense markers"
         } else if custom {
             "Display: custom"
@@ -4639,15 +4691,20 @@ impl XRayApp {
                         .fixed_decimals(2),
                 );
                 ui.horizontal(|ui| {
+                    let mut dense = self.marker_scale == DENSE_MARKER_SCALE
+                        && self.marker_opacity == DENSE_MARKER_OPACITY;
                     if ui
-                        .button("Dense markers")
+                        .checkbox(&mut dense, "Dense markers")
                         .on_hover_text(
                             "Smaller and lighter markers, so dense regions show their mixture.",
                         )
-                        .clicked()
+                        .changed()
                     {
-                        self.marker_scale = DENSE_MARKER_SCALE;
-                        self.marker_opacity = DENSE_MARKER_OPACITY;
+                        (self.marker_scale, self.marker_opacity) = if dense {
+                            (DENSE_MARKER_SCALE, DENSE_MARKER_OPACITY)
+                        } else {
+                            (1.0, 1.0)
+                        };
                     }
                     if ui.button("Reset markers").clicked() {
                         self.marker_scale = 1.0;
@@ -4657,8 +4714,15 @@ impl XRayApp {
                         self.text_scale = 1.0;
                     }
                 });
-                ui.checkbox(&mut self.dot_outline, "White outline on good dots")
-                    .on_hover_text("Keeps dense good dots separate. With many samples, drawing takes about 15 % longer.");
+                ui.label(RichText::new("White outline on good dots").strong());
+                ui.radio_value(
+                    &mut self.dot_outline,
+                    None,
+                    format!("Automatic: on up to {AUTOMATIC_OUTLINE_SAMPLES} samples per plot"),
+                )
+                .on_hover_text("The outline keeps dense good dots separate. It adds drawing work for every dot, so it turns off for many samples.");
+                ui.radio_value(&mut self.dot_outline, Some(true), "On");
+                ui.radio_value(&mut self.dot_outline, Some(false), "Off");
             })
             .response
             .on_hover_text("Choose the plot text size and the marker size and opacity.");
@@ -4674,6 +4738,26 @@ impl XRayApp {
         ));
     }
 
+    /// Draw the Dense markers toggle. Its selected state shows whether the preset is active.
+    fn dense_toggle(&mut self, ui: &mut egui::Ui) {
+        let dense =
+            self.marker_scale == DENSE_MARKER_SCALE && self.marker_opacity == DENSE_MARKER_OPACITY;
+        let mut label = RichText::new("Dense markers");
+        if dense {
+            label = label.strong().color(BOX_COLOR);
+        }
+        if ui
+            .add(egui::Button::new(label).selected(dense))
+            .on_hover_text("Smaller and lighter markers, so dense regions show their mixture. Every sample stays drawn and counted. Click again for the default markers.")
+            .clicked()
+        {
+            (self.marker_scale, self.marker_opacity) = if dense {
+                (1.0, 1.0)
+            } else {
+                (DENSE_MARKER_SCALE, DENSE_MARKER_OPACITY)
+            };
+        }
+    }
     /// Draw the plot-size choice: all plots fit the panel, or larger plots fill the width and scroll.
     fn layout_choice(&mut self, ui: &mut egui::Ui) {
         let options = [
@@ -4704,15 +4788,15 @@ impl XRayApp {
                 }
                 if ui
                     .add(button)
-                    .on_hover_text(format!("{tip} Shortcut: L switches the plot size."))
+                    .on_hover_text(format!(
+                        "Plot size: {tip} Shortcut: L switches the plot size."
+                    ))
                     .clicked()
                 {
                     self.larger_plots = larger;
                 }
             }
         });
-        ui.add_space(4.0);
-        ui.label("Plot size");
     }
 
     /// Draw the Solution Space panel: square projection tiles and one legend tile on a white ground.
@@ -4743,7 +4827,12 @@ impl XRayApp {
         // view. Fit all moves the legend beside the grid when the free width holds it and no plot
         // becomes smaller; the grid and the legend are then centered together.
         let full = ui.available_rect_before_wrap();
-        let legend_column = LEGEND_COLUMN_WIDTH + 8.0;
+        let legend_column = 8.0
+            + if self.legend_collapsed {
+                COLLAPSED_LEGEND_WIDTH
+            } else {
+                LEGEND_COLUMN_WIDTH
+            };
         let requested_columns = live.maximum_number_of_plots_per_row;
         let (side_legend, grid_area) = if focused.is_some() {
             (false, full)
@@ -4755,30 +4844,10 @@ impl XRayApp {
                 Rect::from_min_size(full.min, Vec2::new(width, full.height())),
             )
         } else {
-            let in_grid = projection_grid(full.size(), requested_columns, count + 1).ok();
-            let beside = projection_grid(
-                Vec2::new((full.width() - legend_column).max(1.0), full.height()),
-                requested_columns,
-                count.max(1),
-            )
-            .ok();
-            match (in_grid, beside) {
-                (Some(a), Some(b))
-                    if b.tile >= a.tile
-                        && b.columns as f32 * b.tile + legend_column <= full.width() =>
-                {
-                    let grid_width = b.columns as f32 * b.tile;
-                    let left =
-                        full.left() + ((full.width() - grid_width - legend_column) / 2.0).max(0.0);
-                    (
-                        true,
-                        Rect::from_min_size(
-                            Pos2::new(left, full.top()),
-                            Vec2::new(grid_width, full.height()),
-                        ),
-                    )
-                }
-                _ => (false, full),
+            let (side, _) = fit_layout(full, requested_columns, count, legend_column);
+            match side {
+                Some(area) => (true, area),
+                None => (false, full),
             }
         };
         let available = grid_area.size();
@@ -4835,6 +4904,12 @@ impl XRayApp {
         };
         self.displayed_columns = columns;
         self.shown_columns = columns;
+        // Fit all leaves a wide margin when the height limits square plots in a wide panel.
+        self.wide_margin = focused.is_none()
+            && !self.larger_plots
+            && (columns as f32 * placements.first().map_or(0.0, |(_, tile)| tile.width()))
+                + if side_legend { legend_column } else { 0.0 }
+                < 0.72 * full.width();
         let pixels_per_point = ui.ctx().pixels_per_point();
         let identity = evidence_identity(&self.session, result);
         let colors: Vec<[u8; 3]> = display
@@ -4891,10 +4966,23 @@ impl XRayApp {
         // An enlarged projection draws larger markers and labels. The View menu scales the plot text.
         let scale = if focused.is_some() { 1.4 } else { 1.0 };
         let text = self.text_scale * if focused.is_some() { 1.2 } else { 1.0 };
+        // Small plots draw slightly smaller markers, so dense regions overlap less.
+        let side = placements
+            .first()
+            .map_or(300.0, |(_, tile)| plot_rect(*tile, text).width());
+        let fit = (side / 260.0).clamp(0.8, 1.0);
+        let most = result
+            .projections
+            .iter()
+            .map(|p| p.samples.nrows())
+            .max()
+            .unwrap_or(0);
         let style = MarkerStyle {
-            scale: self.marker_scale * scale,
+            scale: self.marker_scale * scale * fit,
             opacity: self.marker_opacity,
-            outline: self.dot_outline,
+            outline: self
+                .dot_outline
+                .unwrap_or(most <= AUTOMATIC_OUTLINE_SAMPLES),
         };
         self.panel_caches.resize_with(count, || None);
         self.plot_rects = vec![None; count];
@@ -4977,7 +5065,7 @@ impl XRayApp {
                         // the centered title and of the power of ten of the vertical axis.
                         let badge = painter.layout_no_wrap(
                             "Selected sample".to_owned(),
-                            FontId::proportional(11.0),
+                            FontId::proportional(11.5 * text),
                             Color32::WHITE,
                         );
                         let rect = Rect::from_min_size(
@@ -5119,8 +5207,13 @@ impl XRayApp {
                         } else {
                             "Enlarge this projection. Double-clicking its title does the same."
                         });
+                    let action_name = format!(
+                        "{action} {} × {}",
+                        shown_name(&display.variables[a].display_name, &display.variables[a].name),
+                        shown_name(&display.variables[b].display_name, &display.variables[b].name)
+                    );
                     icon_response.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, action)
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &action_name)
                     });
                     let tile_hovered = ui.rect_contains_pointer(tile);
                     let active = icon_response.hovered() || icon_response.has_focus();
@@ -5272,10 +5365,27 @@ impl XRayApp {
                     toggle_class = legend_area(ui, &painter, area, cached, &legend_state).0;
                 }
             });
-        if side_legend && let Some(cached) = &self.legend {
+        let mut collapse = None;
+        if side_legend && self.legend_collapsed {
+            let column = Rect::from_min_size(
+                Pos2::new(grid_area.right() + 8.0, full.top()),
+                Vec2::new(COLLAPSED_LEGEND_WIDTH, 32.0),
+            );
+            if ui
+                .put(column, egui::Button::new("Show legend"))
+                .on_hover_text("Show the legend beside the plots again.")
+                .clicked()
+            {
+                collapse = Some(false);
+            }
+        } else if side_legend && let Some(cached) = &self.legend {
             let column = Rect::from_min_size(
                 Pos2::new(grid_area.right() + 8.0, full.top()),
                 Vec2::new(LEGEND_COLUMN_WIDTH, full.height()),
+            );
+            let hide = Rect::from_min_size(
+                Pos2::new(column.right() - 58.0, column.top() + 8.0),
+                Vec2::new(50.0, 22.0),
             );
             let painter = ui.painter_at(column);
             // The frame fits the legend content, so the column does not look empty below it.
@@ -5297,8 +5407,19 @@ impl XRayApp {
                     egui::StrokeKind::Inside,
                 )),
             );
+            // The button comes after the frame, so the frame does not paint over it.
+            if ui
+                .put(hide, egui::Button::new("Hide").small())
+                .on_hover_text("Collapse the legend to a button, so the plots get its width. The legend explains the markers and the box lines.")
+                .clicked()
+            {
+                collapse = Some(true);
+            }
         }
         ui.advance_cursor_after_rect(full);
+        if let Some(collapsed) = collapse {
+            self.legend_collapsed = collapsed;
+        }
         if let Some(index) = toggle_focus {
             self.focused = if focused.is_some() { None } else { Some(index) };
         }
@@ -5814,6 +5935,12 @@ fn number_column_width<'a>(texts: impl IntoIterator<Item = &'a str>) -> f32 {
         .max()
         .unwrap_or(1);
     characters as f32 * FIELD_FONT_SIZE * MONOSPACE_ADVANCE + 6.0
+}
+
+/// Return the last dotted part of a model identity, such as `constant_force_crash` for
+/// `examples.constant_force_crash`, for a compact summary. The hover text shows the full identity.
+fn short_model_name(id: &str) -> &str {
+    id.rsplit('.').next().unwrap_or(id)
 }
 
 /// Return the text with its first letter in upper case.
@@ -6642,9 +6769,14 @@ fn draw_axes(
             [Pos2::new(plot.left(), y), Pos2::new(plot.left() + 4.0, y)],
             axis,
         );
+        let anchor = if (y - plot.bottom()).abs() < 6.0 {
+            egui::Align2::RIGHT_BOTTOM
+        } else {
+            egui::Align2::RIGHT_CENTER
+        };
         painter.text(
             Pos2::new(plot.left() - 5.0, y),
-            egui::Align2::RIGHT_CENTER,
+            anchor,
             label,
             tick_font.clone(),
             Color32::BLACK,
@@ -6787,6 +6919,42 @@ fn legend_entries(
     (entries, valid_counts)
 }
 
+/// Choose the Fit all layout in `full` with at most `columns` per row for `count` projections.
+///
+/// The legend goes beside the grid when the free width holds its column of `legend_column` and the
+/// plots become larger; the grid and the legend are then centered together, and the returned area
+/// holds the grid. Otherwise the legend takes one grid cell. Return that choice and the grid layout.
+fn fit_layout(
+    full: Rect,
+    columns: usize,
+    count: usize,
+    legend_column: f32,
+) -> (Option<Rect>, GridLayout) {
+    let fallback = GridLayout {
+        columns: 1,
+        tile: full.width().max(1.0),
+    };
+    let in_grid = projection_grid(full.size(), columns, count + 1).unwrap_or(fallback);
+    let Ok(beside) = projection_grid(
+        Vec2::new((full.width() - legend_column).max(1.0), full.height()),
+        columns,
+        count.max(1),
+    ) else {
+        return (None, in_grid);
+    };
+    let grid_width = beside.columns as f32 * beside.tile;
+    if beside.tile > in_grid.tile && grid_width + legend_column <= full.width() {
+        let left = full.left() + ((full.width() - grid_width - legend_column) / 2.0).max(0.0);
+        let area = Rect::from_min_size(
+            Pos2::new(left, full.top()),
+            Vec2::new(grid_width, full.height()),
+        );
+        (Some(area), beside)
+    } else {
+        (None, in_grid)
+    }
+}
+
 /// Draw the legend in `area`, return the sample class whose row the user clicked, and return the
 /// bottom edge of the drawn content.
 ///
@@ -6812,6 +6980,14 @@ fn legend_area(
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "How to read these plots")
             });
+            if response.has_focus() {
+                painter.rect_stroke(
+                    rect,
+                    3.0,
+                    Stroke::new(1.5_f32, BOX_COLOR),
+                    egui::StrokeKind::Inside,
+                );
+            }
             if response.clicked() {
                 let open = ui
                     .ctx()
@@ -6844,12 +7020,23 @@ fn legend_area(
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text("Click to hide or show these samples. The counts stay unchanged.");
         let shown = !state.hidden.contains(&class);
+        let name = cached
+            .entries
+            .iter()
+            .find(|entry| entry.class == class)
+            .map_or_else(String::new, |entry| {
+                if entry.name.is_empty() {
+                    entry.label.clone()
+                } else {
+                    format!("{}: {}", entry.name, entry.label)
+                }
+            });
         response.widget_info(|| {
             egui::WidgetInfo::selected(
                 egui::WidgetType::Checkbox,
                 true,
                 shown,
-                "Show these samples",
+                format!("Show {name}"),
             )
         });
         if response.has_focus() {
@@ -6871,12 +7058,12 @@ fn legend_area(
 fn legend_note(state: &LegendState<'_>) -> String {
     if state.stored {
         format!(
-            "Axes span the design space. Each plot shows the stored rows whose other variables lie inside the box of the shown samples. Titles count the {} rows of the whole plot. Click a class to hide or show its samples.",
+            "Axes span the design space. Each plot shows the stored rows whose other variables lie inside the box of the shown samples. Titles count the {} rows of the whole plot. Rows are evidence; they do not certify every design in the box. Click a class to hide or show its samples.",
             state.valid_word
         )
     } else {
         format!(
-            "Axes span the design space. The other variables are sampled inside the box of the shown samples. Titles count the {} samples of the whole plot. Click a class to hide or show its samples.",
+            "Axes span the design space. The other variables are sampled inside the box of the shown samples. Titles count the {} samples of the whole plot. Samples are evidence; they do not certify every design in the box. Click a class to hide or show its samples.",
             state.valid_word
         )
     }
@@ -7007,6 +7194,7 @@ fn draw_legend(
         (current, 0),
         ("Box of the shown samples", 1),
         ("Coincident bounds: blue over black", 2),
+        ("Blue tint: inside the current box", 3),
     ] {
         let galley = painter.layout_job(row_job("", label, text));
         let middle = y + first_row(&galley) / 2.0;
@@ -7014,11 +7202,23 @@ fn draw_legend(
             Pos2::new(symbol(16.0), middle),
             Pos2::new(symbol(38.0), middle),
         ];
-        if kind >= 1 {
-            painter.line_segment(ends, Stroke::new(4.0_f32, Color32::BLACK));
-        }
-        if kind != 1 {
-            painter.line_segment(ends, Stroke::new(2.0_f32, BOX_COLOR));
+        if kind == 3 {
+            let swatch =
+                Rect::from_two_pos(ends[0] - Vec2::new(0.0, 6.0), ends[1] + Vec2::new(0.0, 6.0));
+            painter.rect_filled(swatch, 2.0, BOX_FILL);
+            painter.rect_stroke(
+                swatch,
+                2.0,
+                Stroke::new(1.5_f32, BOX_COLOR),
+                egui::StrokeKind::Inside,
+            );
+        } else {
+            if kind >= 1 {
+                painter.line_segment(ends, Stroke::new(4.0_f32, Color32::BLACK));
+            }
+            if kind != 1 {
+                painter.line_segment(ends, Stroke::new(2.0_f32, BOX_COLOR));
+            }
         }
         let height = galley.size().y;
         painter.galley(Pos2::new(text_left, y), galley, text);

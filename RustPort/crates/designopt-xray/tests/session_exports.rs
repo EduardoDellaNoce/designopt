@@ -176,7 +176,9 @@ fn shipped_crash_workbook_maps_monitor_and_projection_layout() {
 #[cfg(feature = "gui")]
 #[test]
 fn monitor_and_grid_plans_preserve_requested_display_semantics() {
-    use designopt_xray::gui::{MonitorGeometry, egui::Vec2, plan_monitor_placement, projection_grid};
+    use designopt_xray::gui::{
+        MonitorGeometry, egui::Vec2, plan_monitor_placement, projection_grid,
+    };
     let monitors = vec![
         MonitorGeometry {
             name: "Primary".into(),
