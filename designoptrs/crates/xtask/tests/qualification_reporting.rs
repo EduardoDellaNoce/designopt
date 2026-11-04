@@ -254,7 +254,9 @@ fn failure_policy_controls_later_checks_without_hiding_failure() {
     let fixture = Fixture::new();
     fixture.add_package("native_second", "");
     fs::write(
-        fixture.root.join("designoptrs/crates/native_first/src/lib.rs"),
+        fixture
+            .root
+            .join("designoptrs/crates/native_first/src/lib.rs"),
         "compile_error!(\"intentional test fixture failure\");\n",
     )
     .expect("write deliberate compile error");
@@ -554,7 +556,9 @@ fn behavior_group_compiles_binaries_with_required_features() {
 fn package_examples_enable_required_native_features_and_preserve_default_builds() {
     let fixture = Fixture::new();
     fixture.add_package("native_first", "[features]\ndefault = []\ncatalogue = []\n[[example]]\nname = \"catalogue\"\nrequired-features = [\"catalogue\"]\n");
-    let examples = fixture.root.join("designoptrs/crates/native_first/examples");
+    let examples = fixture
+        .root
+        .join("designoptrs/crates/native_first/examples");
     fs::create_dir(&examples).expect("create example folder");
     fs::write(examples.join("plain.rs"), "/// Compile only. Execution must not occur.\nfn main() { panic!(\"example must not execute\"); }\n").expect("write featureless example");
     fs::write(examples.join("catalogue.rs"), "#[cfg(not(feature = \"catalogue\"))]\ncompile_error!(\"catalogue feature was not enabled\");\n/// Compile only. Execution must not occur.\nfn main() { panic!(\"example must not execute\"); }\n").expect("write feature-required example");
@@ -639,7 +643,9 @@ fn native_example_features_reject_runtime_dependencies_before_build_and_preserve
     )
     .expect("write external bridge library");
     fixture.add_package("native_first", "[package.metadata.qualification]\nlane = \"native\"\n[dependencies]\ndisplay_api = { package = \"eframe\", path = \"../eframe\", optional = true }\npython_api = { package = \"pyo3\", path = \"../pyo3\", optional = true }\nbridge_alias = { package = \"external_bridge\", path = \"../../../external_bridge\", optional = true, default-features = false }\n[features]\ndefault = []\nneeds_gui = [\"dep:display_api\"]\nneeds_python = [\"dep:python_api\"]\nneeds_transitive_python = [\"bridge_alias/binding\"]\n[[example]]\nname = \"forbidden_gui\"\nrequired-features = [\"needs_gui\"]\n[[example]]\nname = \"forbidden_python\"\nrequired-features = [\"needs_python\"]\n[[example]]\nname = \"forbidden_transitive\"\nrequired-features = [\"needs_transitive_python\"]\n");
-    let examples = fixture.root.join("designoptrs/crates/native_first/examples");
+    let examples = fixture
+        .root
+        .join("designoptrs/crates/native_first/examples");
     fs::create_dir(&examples).expect("create guarded example folder");
     for name in [
         "forbidden_gui",
