@@ -25,7 +25,7 @@ pub(super) enum NativeClassifier {
 /// probabilities. A one-label SVM fit learns the occupied design region; a
 /// one-label logistic fit is explicitly constant. Failed fitting preserves the
 /// last successful native state. Numerical convergence is not predictive accuracy.
-#[pyclass(name = "Classifier", module = "designopt_rust")]
+#[pyclass(name = "Classifier", module = "designoptrs")]
 pub(super) struct PyClassifier {
     pub(super) inner: NativeClassifier,
 }

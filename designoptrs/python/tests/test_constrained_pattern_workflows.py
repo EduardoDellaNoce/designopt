@@ -4,8 +4,8 @@ import unittest
 
 import numpy as np
 
-from designopt_rust import ConstraintResiduals, DesignBox, pattern_search_with_constraints
-from designopt_rust.contracts import FloatArray
+from designoptrs import ConstraintResiduals, DesignBox, pattern_search_with_constraints
+from designoptrs.contracts import FloatArray
 
 
 class NativeConstrainedPatternBehavior(unittest.TestCase):

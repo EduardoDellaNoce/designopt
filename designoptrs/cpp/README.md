@@ -11,7 +11,7 @@ The checks used the native release library. Qualify changed native libraries and
 ## Language standard policy
 
 C++17 is the public minimum. C++20 consumers use the same wrapper without an adapter or alternate implementation.
-`DesignOpt::Cpp` declares the minimum through CMake's `cxx_std_17` compile feature.
+`DesignOptRs::DesignOptRs` declares the minimum through CMake's `cxx_std_17` compile feature.
 This requirement does not lower a consumer's C++20 setting.
 Select C++20 with `-DCMAKE_CXX_STANDARD=20 -DCMAKE_CXX_STANDARD_REQUIRED=ON`.
 The required setting makes configuration fail when the compiler cannot provide the requested mode.
@@ -345,10 +345,10 @@ foreach ($designoptStandard in @(17, 20)) {
     $designoptCmakeOutput = Join-Path $designoptCmakeRoot "cpp$designoptStandard"
     New-Item -ItemType Directory -Path $designoptCmakeOutput -ErrorAction Stop | Out-Null
     Write-Host "Configure and build C++$designoptStandard."
-    cmake -S RustPort/cpp -B $designoptCmakeOutput `
+    cmake -S designoptrs/cpp -B $designoptCmakeOutput `
         -DCMAKE_CXX_STANDARD=$designoptStandard -DCMAKE_CXX_STANDARD_REQUIRED=ON `
-        -DDESIGNOPT_LIBRARY="$PWD/RustPort/target/release/designopt_c.dll.lib" `
-        -DDESIGNOPT_RUNTIME_LIBRARY="$PWD/RustPort/target/release/designopt_c.dll" `
+        -DDESIGNOPT_LIBRARY="$PWD/designoptrs/target/release/designopt_c.dll.lib" `
+        -DDESIGNOPT_RUNTIME_LIBRARY="$PWD/designoptrs/target/release/designopt_c.dll" `
         -DDESIGNOPT_CPP_BUILD_TESTS=ON `
         1> "$designoptCmakeOutput/configure.stdout.log" 2> "$designoptCmakeOutput/configure.stderr.log"
     if ($LASTEXITCODE -ne 0) { throw "C++$designoptStandard configuration failed." }
@@ -368,7 +368,7 @@ Keep static, behavior, and package qualification logs separate within the dated 
 On Unix, set `DESIGNOPT_LIBRARY` to the shared library path.
 The runtime library must be discoverable by the operating system's loader.
 The optional runtime path copies the Windows DLL beside each executable.
-Applications link `DesignOpt::Cpp` and include generated headers from the build tree.
+Applications link `DesignOptRs::DesignOptRs` and include generated headers from the build tree.
 Cross-compilation needs a generator executable that can run against the host's native library.
 
 ## Build directly with MSVC
@@ -379,15 +379,15 @@ Run commands from the repository root.
 These commands prepare separate object and executable outputs in a dated artifact folder.
 
 ```powershell
-$designoptCpp = Join-Path $PWD 'RustPort/cpp'
-$designoptNative = Join-Path $PWD 'RustPort/target/release'
+$designoptrsCpp = Join-Path $PWD 'designoptrs/cpp'
+$designoptNative = Join-Path $PWD 'designoptrs/target/release'
 $designoptOutput = Join-Path $PWD ('.artifacts/' + (Get-Date -Format 'yyyy-MM-dd-HH-mm-ss') + '_cpp-qualification')
 New-Item -ItemType Directory -Path $designoptOutput | Out-Null
 $designoptFlags = @('/nologo', '/std:c++17', '/W4', '/permissive-', '/EHsc', '/utf-8',
-    "/I$designoptCpp/include", "/I$PWD/RustPort/crates/designopt-capi/include")
+    "/I$designoptrsCpp/include", "/I$PWD/designoptrs/crates/designopt-capi/include")
 
 # Package preparation: build the describe-only generator and create the facades.
-& cl.exe @designoptFlags "$designoptCpp/tools/generate_operations.cpp" `
+& cl.exe @designoptFlags "$designoptrsCpp/tools/generate_operations.cpp" `
     "/Fe:$designoptOutput/designopt_generate_operations.exe" "/Fo:$designoptOutput/generate_operations.obj" `
     /link "$designoptNative/designopt_c.dll.lib"
 if ($LASTEXITCODE -ne 0) { throw 'C++ generator compilation failed.' }

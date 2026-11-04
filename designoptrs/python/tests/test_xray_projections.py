@@ -6,8 +6,8 @@ from typing import TypedDict, cast
 
 import numpy as np
 
-from designopt_rust import DesignBox, DesignEvaluation, XRayDomain, XRayEvaluation, compute_xray_projections
-from designopt_rust.contracts import FloatArray, XRayChunkedMetadata
+from designoptrs import DesignBox, DesignEvaluation, XRayDomain, XRayEvaluation, compute_xray_projections
+from designoptrs.contracts import FloatArray, XRayChunkedMetadata
 
 
 class RetainedBatchMetadata(TypedDict):

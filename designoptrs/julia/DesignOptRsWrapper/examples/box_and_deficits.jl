@@ -1,5 +1,5 @@
 # Explore fixed-coordinate boxes, seeded samples, and signed engineering requirements.
-using DesignOptRust
+using DesignOptRsWrapper
 
 """
     box_and_deficits()

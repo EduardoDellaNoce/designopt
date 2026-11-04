@@ -8,8 +8,8 @@ import unittest
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt_rust import Classifier
-from designopt_rust.contracts import ClassifierKind, SvmClassifierOptions
+from designoptrs import Classifier
+from designoptrs.contracts import ClassifierKind, SvmClassifierOptions
 
 FloatArray = NDArray[np.float64]
 
@@ -19,8 +19,8 @@ class NativeClassifierBehavior(unittest.TestCase):
 
     def test_rich_classifier_workflow_retains_physical_infinity_and_native_retry_evidence(self) -> None:
         """A one-class fit gains the other label after a native duplicate retry, with complete pre-update snapshots."""
-        from designopt_rust import ClassificationPredicate, DesignBox, LearningEvaluation, ResponseLimits, WorkflowClassifier, train_classifier_workflow
-        from designopt_rust.contracts import LearningFitStage
+        from designoptrs import ClassificationPredicate, DesignBox, LearningEvaluation, ResponseLimits, WorkflowClassifier, train_classifier_workflow
+        from designoptrs.contracts import LearningFitStage
 
         initial = LearningEvaluation[str](np.full((3, 1), np.inf), np.empty((3, 0)), "initial")
         counts: list[int] = []
@@ -85,7 +85,7 @@ class NativeClassifierBehavior(unittest.TestCase):
 
     def test_rich_classifier_resume_costs_no_initial_work_and_preserves_callback_errors(self) -> None:
         """Explicit historical labels support narrowed domains, and native sampler failures keep Python identity."""
-        from designopt_rust import ClassificationPredicate, DesignBox, LearningEvaluation, ResponseLimits, WorkflowClassifier, train_classifier_workflow
+        from designoptrs import ClassificationPredicate, DesignBox, LearningEvaluation, ResponseLimits, WorkflowClassifier, train_classifier_workflow
 
         classifier = Classifier("logistic")
         classifier.fit([[-2.0], [-1.0], [1.0], [2.0]], [False, False, True, True])

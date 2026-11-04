@@ -12,14 +12,14 @@ from collections.abc import Generator
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt_rust import (
+from designoptrs import (
     AssignmentScheme, BatchCaseLimits, CaseLimitsWarning, CandidateRegion, DesignBox, DesignEvaluation, assignment_schemes,
     descriptive_statistics, find_common_design, group_intervals, iter_assignment_schemes,
     optimize_product_family, paired_difference_statistics, read_box_batch_cases,
     run_box_batch, write_batch_cases,
 )
 
-from designopt_rust.contracts import BoxBatchCase, BoxSsoOptions, FamilyOptimizerReport, FamilyOptimizerRequest, FamilyTrial
+from designoptrs.contracts import BoxBatchCase, BoxSsoOptions, FamilyOptimizerReport, FamilyOptimizerRequest, FamilyTrial
 
 FloatArray = NDArray[np.float64]
 

@@ -7,7 +7,7 @@ import unittest
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt_rust import Surrogate, ValidationPlan, with_gaussian_selection_loss
+from designoptrs import Surrogate, ValidationPlan, with_gaussian_selection_loss
 
 FloatArray = NDArray[np.float64]
 

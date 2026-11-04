@@ -4,7 +4,7 @@ import unittest
 
 import numpy as np
 
-from designopt_rust import DesignBox, Ellipsoid, FunctionalVariable, InterpolationCurve, build_functional_samples, pairwise_distances
+from designoptrs import DesignBox, Ellipsoid, FunctionalVariable, InterpolationCurve, build_functional_samples, pairwise_distances
 
 
 class NativeGeometryAndFunctionsBehavior(unittest.TestCase):

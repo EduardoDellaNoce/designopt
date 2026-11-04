@@ -195,7 +195,7 @@ fn native_error(error: DesignOptError) -> PyErr {
 ///
 /// Bounds are copied from one-dimensional real arrays. Fixed coordinates are
 /// valid. Empty, nonfinite, reversed, and mismatched bounds raise ValueError.
-#[pyclass(name = "DesignBox", frozen, module = "designopt_rust")]
+#[pyclass(name = "DesignBox", frozen, module = "designoptrs")]
 pub(crate) struct PyDesignBox {
     inner: DesignBox,
 }
@@ -322,7 +322,7 @@ impl PyDesignBox {
 /// Nonpositive deficits satisfy requirements. Positive infinity violates them.
 /// Negative infinity marks inactive requirements. NaN is invalid. A missing
 /// physical group has zero columns and preserves the performance row count.
-#[pyclass(name = "DesignEvaluation", frozen, module = "designopt_rust")]
+#[pyclass(name = "DesignEvaluation", frozen, module = "designoptrs")]
 pub(crate) struct PyDesignEvaluation {
     inner: DesignEvaluation,
 }

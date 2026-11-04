@@ -271,7 +271,7 @@ Equality on any face remains inside.
 Membership is constant within each cell. Boundary faces have zero ambient measure.
 The policy checks the complete cell count before cell enumeration.
 More cells than `maximum_cells`, or cell arithmetic that is not representable, return `None`, which selects the Monte Carlo estimate.
-The Python package uses the same rule, with the same default of 100000 cells. The exact value has the same expectation and no sampling error.
+DesignOptPy uses the same rule, with the same default of 100000 cells. The exact value has the same expectation and no sampling error.
 Growth moves each removed orthant away from the retained region and expands the envelope.
 The removed set can only shrink inside the outer domain.
 
@@ -308,7 +308,7 @@ The method validates each cut's coordinate dimension before applying it.
 `sample_uniform` draws independent uniform box rows, including fixed coordinates.
 `sample_rejection` rejects proposal-box rows outside the region.
 Its accepted rows are independent uniform region samples when the proposal box contains the region.
-The default limit is 1000 batches, and the default batch holds the requested row count, as in the Python package.
+The default limit is 1000 batches, and the default batch holds the requested row count, as in DesignOptPy.
 There is no default proposal cap. An empty region therefore ends after at most `1000 * count` proposals.
 Each batch is bounded by the requested count, the optional batch size, and the remaining proposal allowance.
 An exhausted limit returns `RegionError::SamplingLimit` and no partial sample, because a partial sample would not have the requested size.
@@ -395,7 +395,7 @@ No complete path infers geometry from sampled volume equality.
 ## Work and failure signals
 
 `GeometryWorkPolicy` defaults to 100,000 live hull facets, 100,000 exact geometry cells, and one million planar boundary combinations.
-`maximum_facets` has no the Python package counterpart. It exists because allocation is the real hazard of a high-dimensional hull.
+`maximum_facets` has no DesignOptPy counterpart. It exists because allocation is the real hazard of a high-dimensional hull.
 `maximum_linear_programs` defaults to `None` and counts the complete requested convex comparison.
 `maximum_linear_program_iterations` defaults to `None`, which uses `10 * (rows + variables)` pivots, so a larger program can use more pivots.
 A floor of 1000 pivots applies, because Bland's rule can need more pivots than the dual simplex method.
@@ -411,7 +411,7 @@ Unrepresentable positive measures do not become numeric zero.
 
 ## Qualification
 
-Run `cargo test -p designopt-regions` from `RustPort` with the repository development environment.
+Run `cargo test -p designopt-regions` from `designoptrs` with the repository development environment.
 The behavioral fixtures cover real simplex/cube geometry, strict cut boundaries, work caps,
 bounded sampling, reproducible measure estimation, and component-ready trimming masks.
 This crate does not claim full Python region-option parity.

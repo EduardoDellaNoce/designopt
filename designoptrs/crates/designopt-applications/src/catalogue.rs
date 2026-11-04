@@ -2,7 +2,7 @@
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Facet-score conventions derive from PythonPort's DesignOpt geometry interfaces.
+// Facet scores use the same sign convention as the DesignOptPy geometry interfaces.
 
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_regions::{

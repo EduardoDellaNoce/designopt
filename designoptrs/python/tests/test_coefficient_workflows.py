@@ -5,12 +5,12 @@ import warnings
 
 import numpy as np
 
-from designopt_rust import (
+from designoptrs import (
     FunctionEvaluation, extract_affine_coefficients, extract_quadratic_coefficients,
     solve_linear_program_callbacks, solve_quadratic_program_callbacks,
     validate_affine_coefficients, validate_quadratic_coefficients,
 )
-from designopt_rust.contracts import FloatArray
+from designoptrs.contracts import FloatArray
 
 
 class NativeCoefficientBehavior(unittest.TestCase):

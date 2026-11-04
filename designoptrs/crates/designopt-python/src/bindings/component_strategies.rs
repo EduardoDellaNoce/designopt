@@ -153,7 +153,7 @@ fn request_to_python<'py>(
     name = "ComponentStrategyCut",
     frozen,
     unsendable,
-    module = "designopt_rust"
+    module = "designoptrs"
 )]
 struct PyComponentStrategyCut {
     inner: RegionCut,

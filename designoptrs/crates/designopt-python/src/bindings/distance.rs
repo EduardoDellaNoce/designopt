@@ -108,7 +108,7 @@ pub(super) fn metric_to_python<'py>(
 }
 
 /// Immutable prepared native geometry; population estimates remain fixed for later pairwise comparisons.
-#[pyclass(name = "PreparedDistanceMetric", frozen, module = "designopt_rust")]
+#[pyclass(name = "PreparedDistanceMetric", frozen, module = "designoptrs")]
 pub(super) struct PyPreparedDistance {
     pub(super) inner: PreparedDistanceMetric,
 }

@@ -83,7 +83,7 @@ The returned `XRayEvaluation` exposes copied deficits and optional direct measur
 ## Run the compiled demo
 
 Use the compiler and environment settings in [PORTING.md](../../PORTING.md).
-Run these commands from `RustPort`:
+Run these commands from `designoptrs`:
 
 ```powershell
 cargo run -p designopt-xray --features gui -- --demo --seed 4
@@ -544,7 +544,7 @@ Supported populated workbook options are monitor, maximum plots per row, sample 
 marker criterion, raw-measure retention, projection view, sample reuse of equivalent pairs, and native SSO options represented as JSON.
 `Initial View` and `Reuse Transposed Pair Samples` have the names that the Python workbook reader uses, so one workbook serves both ports.
 Unsupported nonempty options fail clearly.
-`read_xray_workbook` reads a blank `Color of points where violated` cell from its fill, including `rgb`, `indexed`, and tinted `theme` colors. A cell without a fill gives red, as in the Python package.
+`read_xray_workbook` reads a blank `Color of points where violated` cell from its fill, including `rgb`, `indexed`, and tinted `theme` colors. A cell without a fill gives red, as in DesignOptPy.
 The value-tree route `configuration_from_workbook` has no fills, so a blank color is red. The reader does not import Python literals or arbitrary plotting dictionaries.
 It reads cached formula results and never calculates workbook formulas.
 `ConfigurationSource` provides an extension interface for other configuration loaders.
@@ -579,7 +579,7 @@ This copy keeps native component qualification independent of the Python source 
 Use `cargo test -p designopt-xray --features gui` to include headless egui qualification.
 Use `cargo test -p designopt-xray --no-default-features` for the engine-only build.
 Automated checks create no native window.
-This implementation does not claim complete parity with the Python application.
+This implementation does not claim complete parity with the DesignOptPy application.
 
 Toolkit API references are [eframe 0.33.3 App](https://docs.rs/eframe/0.33.3/eframe/trait.App.html)
 and [egui 0.33.3 Context](https://docs.rs/egui/0.33.3/egui/struct.Context.html).

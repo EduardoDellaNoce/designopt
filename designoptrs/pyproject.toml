@@ -3,7 +3,7 @@ requires = ["maturin>=1.9,<2"]
 build-backend = "maturin"
 
 [project]
-name = "designopt-rust"
+name = "designoptrs"
 version = "0.1.0"
 description = "Native DesignOpt numerical workflows with checked NumPy interfaces"
 readme = "python/README.md"
@@ -15,7 +15,7 @@ dependencies = ["numpy>=2.0"]
 [tool.maturin]
 manifest-path = "crates/designopt-python/Cargo.toml"
 python-source = "python"
-module-name = "designopt_rust._native"
+module-name = "designoptrs._native"
 features = ["python"]
 include = [
     { path = "python/tests/**/*.py", format = "sdist" },

@@ -32,10 +32,10 @@ impl Fixture {
             std::process::id(),
             std::thread::current().id()
         ));
-        fs::create_dir_all(root.join("RustPort")).expect("create test workspace");
+        fs::create_dir_all(root.join("designoptrs")).expect("create test workspace");
         fs::create_dir(root.join(".artifacts")).expect("create artifact root");
         fs::write(
-            root.join("RustPort/Cargo.toml"),
+            root.join("designoptrs/Cargo.toml"),
             "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"2\"\n",
         )
         .expect("write workspace manifest");
@@ -48,7 +48,7 @@ impl Fixture {
     /// Add a small library package with optional manifest content to this fixture.
     /// Inputs are fixture-controlled names and TOML text. No compiler process runs here.
     fn add_package(&self, name: &str, extra_manifest: &str) {
-        let package = self.root.join("RustPort/crates").join(name);
+        let package = self.root.join("designoptrs/crates").join(name);
         fs::create_dir_all(package.join("src")).expect("create package source folder");
         fs::write(package.join("Cargo.toml"), format!("[package]\nname = {name:?}\nversion = \"0.1.0\"\nedition = \"2024\"\n{extra_manifest}"))
             .expect("write package manifest");
@@ -62,7 +62,7 @@ impl Fixture {
         Command::new(env!("CARGO_BIN_EXE_xtask"))
             .arg(action)
             .arg("--manifest-path")
-            .arg(self.root.join("RustPort/Cargo.toml"))
+            .arg(self.root.join("designoptrs/Cargo.toml"))
             .arg("--artifacts")
             .arg(self.root.join(".artifacts").join(folder))
             .arg("--offline")
@@ -174,7 +174,7 @@ fn inventory_discovers_current_packages_without_git_metadata() {
 fn explicit_target_directory_receives_cargo_products_and_is_reported() {
     let fixture = Fixture::new();
     fs::write(
-        fixture.root.join("RustPort/crates/native_first/src/main.rs"),
+        fixture.root.join("designoptrs/crates/native_first/src/main.rs"),
         "/// Report successful headless execution.\nfn main() { println!(\"target override binary ran\"); }\n",
     )
     .expect("write headless fixture binary");
@@ -254,7 +254,7 @@ fn failure_policy_controls_later_checks_without_hiding_failure() {
     let fixture = Fixture::new();
     fixture.add_package("native_second", "");
     fs::write(
-        fixture.root.join("RustPort/crates/native_first/src/lib.rs"),
+        fixture.root.join("designoptrs/crates/native_first/src/lib.rs"),
         "compile_error!(\"intentional test fixture failure\");\n",
     )
     .expect("write deliberate compile error");
@@ -381,7 +381,7 @@ fn foreign_inventory_rejects_a_declared_dependency_outside_the_capi_boundary() {
 fn native_binary_discovery_runs_entry_points_and_preserves_exit_codes() {
     let fixture = Fixture::new();
     fixture.add_package("native_first", "[features]\ndefault = []\ngui = []\n[package.metadata.qualification]\nbinary_runtime = \"headless\"\n");
-    let binary_directory = fixture.root.join("RustPort/crates/native_first/src/bin");
+    let binary_directory = fixture.root.join("designoptrs/crates/native_first/src/bin");
     fs::create_dir(&binary_directory).expect("create binary source folder");
     fs::write(
         binary_directory.join("first_discovered.rs"),
@@ -432,14 +432,14 @@ fn headless_engine_and_optional_gui_have_separate_qualification_configurations()
         "[package.metadata.qualification]\nlane = \"gui\"\n",
     );
     fs::write(
-        fixture.root.join("RustPort/crates/eframe/src/lib.rs"),
+        fixture.root.join("designoptrs/crates/eframe/src/lib.rs"),
         "//! Local graphical dependency fixture.\npub const READY: bool = true;\n",
     )
     .expect("write graphical dependency fixture");
     fixture.add_package("native_engine", "[dependencies]\neframe = { path = \"../eframe\", optional = true }\n[features]\ndefault = []\ngui = [\"dep:eframe\"]\n");
-    fs::write(fixture.root.join("RustPort/crates/native_engine/src/lib.rs"), "//! Headless numerical engine fixture.\n#[cfg(all(test, feature = \"gui\"))]\nmod tests {\n    /// Check that the explicit GUI lane activates its optional dependency.\n    #[test]\n    fn optional_gui_dependency_is_active() { assert!(eframe::READY); }\n}\n")
+    fs::write(fixture.root.join("designoptrs/crates/native_engine/src/lib.rs"), "//! Headless numerical engine fixture.\n#[cfg(all(test, feature = \"gui\"))]\nmod tests {\n    /// Check that the explicit GUI lane activates its optional dependency.\n    #[test]\n    fn optional_gui_dependency_is_active() { assert!(eframe::READY); }\n}\n")
         .expect("write optional graphical feature check");
-    fs::write(fixture.root.join("RustPort/crates/native_engine/src/main.rs"), "/// Fail if qualification invokes this GUI-capable runtime without explicit instructions.\nfn main() { std::process::exit(9); }\n")
+    fs::write(fixture.root.join("designoptrs/crates/native_engine/src/main.rs"), "/// Fail if qualification invokes this GUI-capable runtime without explicit instructions.\nfn main() { std::process::exit(9); }\n")
         .expect("write GUI-capable binary guard");
     fixture.add_package(
         "native_application",
@@ -525,7 +525,7 @@ fn headless_engine_and_optional_gui_have_separate_qualification_configurations()
 fn behavior_group_compiles_binaries_with_required_features() {
     let fixture = Fixture::new();
     fixture.add_package("native_first", "[features]\ndefault = []\ncatalogue = []\n[[bin]]\nname = \"catalogue_lesson\"\npath = \"src/bin/catalogue_lesson.rs\"\nrequired-features = [\"catalogue\"]\n");
-    let binaries = fixture.root.join("RustPort/crates/native_first/src/bin");
+    let binaries = fixture.root.join("designoptrs/crates/native_first/src/bin");
     fs::create_dir(&binaries).expect("create binary folder");
     fs::write(
         binaries.join("catalogue_lesson.rs"),
@@ -554,7 +554,7 @@ fn behavior_group_compiles_binaries_with_required_features() {
 fn package_examples_enable_required_native_features_and_preserve_default_builds() {
     let fixture = Fixture::new();
     fixture.add_package("native_first", "[features]\ndefault = []\ncatalogue = []\n[[example]]\nname = \"catalogue\"\nrequired-features = [\"catalogue\"]\n");
-    let examples = fixture.root.join("RustPort/crates/native_first/examples");
+    let examples = fixture.root.join("designoptrs/crates/native_first/examples");
     fs::create_dir(&examples).expect("create example folder");
     fs::write(examples.join("plain.rs"), "/// Compile only. Execution must not occur.\nfn main() { panic!(\"example must not execute\"); }\n").expect("write featureless example");
     fs::write(examples.join("catalogue.rs"), "#[cfg(not(feature = \"catalogue\"))]\ncompile_error!(\"catalogue feature was not enabled\");\n/// Compile only. Execution must not occur.\nfn main() { panic!(\"example must not execute\"); }\n").expect("write feature-required example");
@@ -623,7 +623,7 @@ fn native_example_features_reject_runtime_dependencies_before_build_and_preserve
         fs::write(
             fixture
                 .root
-                .join("RustPort/crates")
+                .join("designoptrs/crates")
                 .join(name)
                 .join("src/lib.rs"),
             "compile_error!(\"a forbidden runtime dependency was compiled\");\n",
@@ -632,14 +632,14 @@ fn native_example_features_reject_runtime_dependencies_before_build_and_preserve
     }
     let external = fixture.root.join("external_bridge");
     fs::create_dir_all(external.join("src")).expect("create external bridge source");
-    fs::write(external.join("Cargo.toml"), "[package]\nname = \"external_bridge\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n[dependencies]\narray_api = { package = \"numpy\", path = \"../RustPort/crates/numpy\", optional = true }\n[features]\ndefault = []\nbinding = [\"dep:array_api\"]\n").expect("write external bridge manifest");
+    fs::write(external.join("Cargo.toml"), "[package]\nname = \"external_bridge\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n[dependencies]\narray_api = { package = \"numpy\", path = \"../designoptrs/crates/numpy\", optional = true }\n[features]\ndefault = []\nbinding = [\"dep:array_api\"]\n").expect("write external bridge manifest");
     fs::write(
         external.join("src/lib.rs"),
         "//! External dependency fixture.\n",
     )
     .expect("write external bridge library");
     fixture.add_package("native_first", "[package.metadata.qualification]\nlane = \"native\"\n[dependencies]\ndisplay_api = { package = \"eframe\", path = \"../eframe\", optional = true }\npython_api = { package = \"pyo3\", path = \"../pyo3\", optional = true }\nbridge_alias = { package = \"external_bridge\", path = \"../../../external_bridge\", optional = true, default-features = false }\n[features]\ndefault = []\nneeds_gui = [\"dep:display_api\"]\nneeds_python = [\"dep:python_api\"]\nneeds_transitive_python = [\"bridge_alias/binding\"]\n[[example]]\nname = \"forbidden_gui\"\nrequired-features = [\"needs_gui\"]\n[[example]]\nname = \"forbidden_python\"\nrequired-features = [\"needs_python\"]\n[[example]]\nname = \"forbidden_transitive\"\nrequired-features = [\"needs_transitive_python\"]\n");
-    let examples = fixture.root.join("RustPort/crates/native_first/examples");
+    let examples = fixture.root.join("designoptrs/crates/native_first/examples");
     fs::create_dir(&examples).expect("create guarded example folder");
     for name in [
         "forbidden_gui",

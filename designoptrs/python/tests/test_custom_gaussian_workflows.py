@@ -9,8 +9,8 @@ from typing import cast
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from designopt_rust import CallbackSurrogate, DesignBox, Prediction, Surrogate, cross_validate, select_model, train_active
-from designopt_rust.contracts import GaussianProcessOptions
+from designoptrs import CallbackSurrogate, DesignBox, Prediction, Surrogate, cross_validate, select_model, train_active
+from designoptrs.contracts import GaussianProcessOptions
 
 FloatArray = NDArray[np.float64]
 
@@ -20,8 +20,8 @@ class CustomGaussianWorkflows(unittest.TestCase):
 
     def test_covariance_optimizer_generator_copies_controls_and_keeps_actual_work_separate(self) -> None:
         """Native likelihood queries remain synchronous, with copied controls and absent reported work preserved."""
-        from designopt_rust import with_gaussian_covariance_optimizer
-        from designopt_rust.contracts import (
+        from designoptrs import with_gaussian_covariance_optimizer
+        from designoptrs.contracts import (
             GaussianCovarianceGradientEvaluation, GaussianCovarianceGradientQuery,
             GaussianCovarianceProblem, GaussianCovarianceSolution,
         )
@@ -76,8 +76,8 @@ class CustomGaussianWorkflows(unittest.TestCase):
 
     def test_covariance_optimizer_failures_preserve_python_identity_and_previous_fit(self) -> None:
         """Provider failures bypass reduced fitting fallback, and Boolean report counts remain invalid."""
-        from designopt_rust import with_gaussian_covariance_optimizer
-        from designopt_rust.contracts import GaussianCovarianceProblem, GaussianCovarianceSolution
+        from designoptrs import with_gaussian_covariance_optimizer
+        from designoptrs.contracts import GaussianCovarianceProblem, GaussianCovarianceSolution
 
         failure = LookupError("original covariance optimizer failure")
         mode = ["valid"]

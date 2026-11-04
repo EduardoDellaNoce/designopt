@@ -1,6 +1,6 @@
 //! Evaluate two steel tube designs under a 60 kN downward load.
 //!
-//! Run `cargo run -p designopt-truss --example two_bar_tubes` from RustPort.
+//! Run `cargo run -p designopt-truss --example two_bar_tubes` from designoptrs.
 //! Lengths use metres, forces use newtons, and moduli use pascals.
 //! Change the radius, thickness, or modulus below to inspect stiffness and mass tradeoffs.
 

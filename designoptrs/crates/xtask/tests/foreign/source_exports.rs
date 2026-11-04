@@ -38,7 +38,7 @@ impl Fixture {
             root,
             inventory: Vec::new(),
         };
-        let workspace = fixture.root.join("RustPort");
+        let workspace = fixture.root.join("designoptrs");
         let bridge = workspace.join("crates/designopt-bridge");
         let capi = workspace.join("crates/designopt-capi");
         fs::create_dir_all(bridge.join("src")).expect("create bridge source");
@@ -111,7 +111,7 @@ impl Fixture {
         check_sources(
             &self
                 .root
-                .join("RustPort")
+                .join("designoptrs")
                 .canonicalize()
                 .expect("workspace path"),
             &self.inventory,

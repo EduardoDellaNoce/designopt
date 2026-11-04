@@ -9,7 +9,7 @@ use pyo3::prelude::*;
 /// A closed point domain with finite or outward-infinite endpoints.
 /// Lower negative infinity and upper positive infinity leave a coordinate unrestricted.
 /// Designs evaluated by a solver remain finite. Fixed finite coordinates are valid.
-#[pyclass(name = "PointBounds", frozen, module = "designopt_rust")]
+#[pyclass(name = "PointBounds", frozen, module = "designoptrs")]
 pub(crate) struct PyPointBounds {
     pub(crate) inner: PointBounds,
 }

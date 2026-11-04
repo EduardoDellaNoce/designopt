@@ -19,7 +19,7 @@ pub(super) fn interpolation_method(method: &str) -> PyResult<InterpolationMethod
 }
 
 /// Own finite scalar support data and native linear or shape-preserving cubic interpolation.
-#[pyclass(name = "InterpolationCurve", frozen, module = "designopt_rust")]
+#[pyclass(name = "InterpolationCurve", frozen, module = "designoptrs")]
 pub(super) struct PyInterpolationCurve {
     pub(super) inner: InterpolationCurve,
 }
@@ -71,7 +71,7 @@ impl PyInterpolationCurve {
 }
 
 /// Own free support locations and prescribed fixed function values.
-#[pyclass(name = "FunctionalVariable", frozen, module = "designopt_rust")]
+#[pyclass(name = "FunctionalVariable", frozen, module = "designoptrs")]
 pub(super) struct PyFunctionalVariable {
     pub(super) inner: FunctionalVariable,
 }
@@ -146,7 +146,7 @@ fn build_functional_samples(
 }
 
 /// Own checked center, positive semi-axes, and an orthonormal local-to-global rotation.
-#[pyclass(name = "Ellipsoid", frozen, module = "designopt_rust")]
+#[pyclass(name = "Ellipsoid", frozen, module = "designoptrs")]
 struct PyEllipsoid {
     inner: Ellipsoid,
 }

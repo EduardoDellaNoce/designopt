@@ -98,7 +98,7 @@ This permits normal Rust unwinding to poison an interrupted native object borrow
 
 ## Use and qualify
 
-Start with the [C++ guide](../../cpp/README.md) or [Julia guide](../../julia/DesignOptRust/README.md).
+Start with the [C++ guide](../../cpp/README.md) or [Julia guide](../../julia/DesignOptRsWrapper/README.md).
 The [C API guide](../designopt-capi/README.md) defines ownership and thread rules.
 Run the separate local lanes in [qualification.md](../../qualification.md#foreign-rust-qualification).
 Rust tests and static checks do not replace C++ compiler tests or Julia package tests.

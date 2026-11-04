@@ -8,8 +8,8 @@ from typing import cast
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt_rust import DesignBox, DesignEvaluation, NativeEvaluator, box_sso_defaults, component_sso_defaults, optimize_box, prediction_range_from_training, trim_box
-from designopt_rust.contracts import CompensationDiagnostics, FastForwardDiagnostics, MultiFidelityDiagnostics, TrimOptions, TrimResult
+from designoptrs import DesignBox, DesignEvaluation, NativeEvaluator, box_sso_defaults, component_sso_defaults, optimize_box, prediction_range_from_training, trim_box
+from designoptrs.contracts import CompensationDiagnostics, FastForwardDiagnostics, MultiFidelityDiagnostics, TrimOptions, TrimResult
 
 FloatArray = NDArray[np.float64]
 BooleanArray = NDArray[np.bool_]

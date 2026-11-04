@@ -6,8 +6,8 @@ import unittest
 
 import numpy as np
 
-from designopt_rust import DesignBox, backtracking_search, golden_section_search, optimize_gradient
-from designopt_rust.contracts import CustomLineSearchSelection, FloatArray
+from designoptrs import DesignBox, backtracking_search, golden_section_search, optimize_gradient
+from designoptrs.contracts import CustomLineSearchSelection, FloatArray
 
 
 class Selection(TypedDict):

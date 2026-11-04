@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
-project(DesignOptCpp VERSION 0.1.0 LANGUAGES CXX)
+project(DesignOptRs VERSION 0.1.0 LANGUAGES CXX)
 
 # Build the native library separately. This project never builds Rust or starts Python.
 set(DESIGNOPT_LIBRARY "" CACHE FILEPATH "DesignOpt native link library (.lib, .so, or .dylib)")
@@ -59,7 +59,7 @@ add_custom_command(OUTPUT "${designopt_generated_header}"
 add_custom_target(designopt_operations DEPENDS "${designopt_generated_header}")
 
 add_library(designopt_cpp INTERFACE)
-add_library(DesignOpt::Cpp ALIAS designopt_cpp)
+add_library(DesignOptRs::DesignOptRs ALIAS designopt_cpp)
 target_link_libraries(designopt_cpp INTERFACE designopt_abi)
 target_include_directories(designopt_cpp INTERFACE "${designopt_generated_include}")
 add_dependencies(designopt_cpp designopt_operations)

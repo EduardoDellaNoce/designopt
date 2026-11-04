@@ -7,7 +7,7 @@ import unittest
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt_rust import (
+from designoptrs import (
     BoxIteration,
     CandidateRegion,
     ComponentLayout,

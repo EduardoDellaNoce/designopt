@@ -4,12 +4,12 @@ import unittest
 
 import numpy as np
 
-from designopt_rust import (
+from designoptrs import (
     DesignBox, arithmetic_crossover, boundary_mutation, heuristic_crossover,
     inverse_fitness, normalized_fitness, optimize_population_domain,
     roulette_wheel_selection, uniform_mutation, variable_exchange_crossover,
 )
-from designopt_rust.contracts import FloatArray
+from designoptrs.contracts import FloatArray
 
 
 class NativeGeneticOperatorBehavior(unittest.TestCase):

@@ -24,7 +24,7 @@ $repo = (Get-Location).Path
 $env:PATH = 'C:\Users\del\.cargo\bin;' + $env:PATH
 $env:CARGO_HOME = Join-Path $repo '.cargo-home'
 $env:CARGO_TARGET_DIR = Join-Path $repo '.artifacts/2026-10-22_rust-port/build'
-cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin tutorial_01_system_mapping
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin tutorial_01_system_mapping
 ```
 
 Select another binary with `--bin NAME`.
@@ -38,7 +38,7 @@ This option saves self-contained scalable vector graphics (SVG) files without op
 For example:
 
 ```powershell
-cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin tutorial_02_box_solution_space -- --diagnostics --output .artifacts/2026-10-22_rust-port/examples/my-box
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin tutorial_02_box_solution_space -- --diagnostics --output .artifacts/2026-10-22_rust-port/examples/my-box
 ```
 
 Ordinary SVG lesson files overwrite the same named plot in the chosen output directory.
@@ -66,7 +66,7 @@ The defining algorithm calls and decisions remain visible in each file.
 | 08 | [tutorial_08_requirement_spaces](src/bin/tutorial_08_requirement_spaces.rs) | Separate performance satisfaction, physical feasibility, acceptance, and usefulness. | Four input rows cover every performance/physical label combination. The selected rule changes labels, not physical evidence. |
 | 09 | [tutorial_09_component_solution_space](src/bin/tutorial_09_component_solution_space.rs) | Search the Cartesian product of separate planar and corner-removal components. Validate sampled combinations. | Exact acceptable component lengths are two and one. Planar measures can be estimates. Finite samples do not certify all combinations. |
 
-The sequence corresponds to the concepts in the PythonPort tutorials.
+The sequence corresponds to the concepts in the DesignOptPy tutorials.
 These native lessons use current Rust interfaces and explicit native algorithm choices.
 Tutorial 07 uses uniform samples rather than normal samples, with its corresponding analytic standard error.
 These choices preserve the learning objective. They do not claim numerical or feature parity.
@@ -81,7 +81,7 @@ Increase `options.trimming.measure.number_samples` to study that tradeoff.
 
 ## Continue with a bounded workflow
 
-These short lessons cover the same topics as the Python examples.
+These short lessons cover the same topics as the DesignOptPy examples.
 
 | Binary and source | What the lesson teaches | Reference and limits |
 | --- | --- | --- |
@@ -156,8 +156,8 @@ Random populations can miss a basin. Larger populations and more probes change c
 Run these workflows from the repository root:
 
 ```powershell
-cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin bayesian_point_optimization -- --diagnostics
-cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin global_compensation -- --diagnostics
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin bayesian_point_optimization -- --diagnostics
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin global_compensation -- --diagnostics
 ```
 
 ## Connect the methods to applications
@@ -176,7 +176,7 @@ The beam and crash equations live in [src/lib.rs](src/lib.rs).
 Their documentation gives input domains, response columns, units, assumptions, and failure behavior.
 Application models are defined in Rust source.
 The crash workbook is copied under [data](data/README.md), with its source license.
-Default commands read no model or data file outside `RustPort` at runtime.
+Default commands read no model or data file outside `designoptrs` at runtime.
 
 ### Bridge beam responses to a point solver
 
@@ -217,7 +217,7 @@ The retained response history serves evidence selection only. It never serves ca
 `final_checked` means the solver has final residual evidence. It does not require another physical experiment.
 
 ```powershell
-cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin application_beam_point -- --diagnostics
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_beam_point -- --diagnostics
 ```
 
 The point tutorial's optional SVG history uses actual retained iteration coordinates and labels its horizontal axis `Iteration`.
@@ -226,8 +226,8 @@ It preserves gaps between retained records rather than assigning equally spaced 
 Run the shipped workbook from any current directory by passing the absolute manifest path, or from the repository root:
 
 ```powershell
-cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin application_crash_workbook
-cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin application_bead_descent -- --diagnostics
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_crash_workbook
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_bead_descent -- --diagnostics
 ```
 
 The workbook launcher has its own `--help` flags.
@@ -241,7 +241,7 @@ The package metadata declares this headless runtime contract for automated quali
 For manual desktop learning, run:
 
 ```powershell
-cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --features gui --bin application_crash_workbook -- --gui
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --features gui --bin application_crash_workbook -- --gui
 ```
 
 The bead model uses `v=sqrt(2*g*drop)` from conservation of energy.
@@ -285,7 +285,7 @@ Stored starts are candidates. Every accepted seed receives a fresh finite-coordi
 Failed starts can use a native sequential quadratic phase-I repair, defaulting to 60 iterations, damped BFGS curvature, and Armijo backtracking.
 The slack coordinate uses truly unbounded point bounds.
 Solver success alone never qualifies a seed. Signed-infinite rejection is converted only for solver guidance.
-The native SQP method differs in detail from the SciPy SLSQP solver of the Python package, so equal iteration limits do not imply equal work or repair quality.
+The native SQP method differs in detail from the SciPy SLSQP solver of DesignOptPy, so equal iteration limits do not imply equal work or repair quality.
 This example implements seed qualification and repair only.
 `application_uav_product_family` adds box search for each product and a search for shared designs. It needs the same catalogue arguments.
 With the catalogue in `designopt-applications/data/quadrotor_catalogues`, the native repair qualifies all five stored starts. The solver usually stops with `no_feasible_step` or `stalled`. The independent check, not the solver status, qualifies each seed.
@@ -321,21 +321,21 @@ Store logs and generated output under the ignored `.artifacts/2026-10-22_rust-po
 From the repository root, with the environment above:
 
 ```powershell
-cargo test --manifest-path RustPort/Cargo.toml -p designopt-examples --test physical_model_behavior
-cargo test --manifest-path RustPort/Cargo.toml -p designopt-examples --test bayesian_observed_incumbent --test global_compensation_evidence --test crash_workbook_model --test bead_travel_physics
-cargo test --manifest-path RustPort/Cargo.toml -p designopt-examples --test beam_point_evidence
-cargo check --manifest-path RustPort/Cargo.toml -p designopt-examples --all-targets
-cargo clippy --manifest-path RustPort/Cargo.toml -p designopt-examples --all-targets --no-deps
+cargo test --manifest-path designoptrs/Cargo.toml -p designopt-examples --test physical_model_behavior
+cargo test --manifest-path designoptrs/Cargo.toml -p designopt-examples --test bayesian_observed_incumbent --test global_compensation_evidence --test crash_workbook_model --test bead_travel_physics
+cargo test --manifest-path designoptrs/Cargo.toml -p designopt-examples --test beam_point_evidence
+cargo check --manifest-path designoptrs/Cargo.toml -p designopt-examples --all-targets
+cargo clippy --manifest-path designoptrs/Cargo.toml -p designopt-examples --all-targets --no-deps
 ```
 
 Run a representative analytic path:
 
 ```powershell
-cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin tutorial_01_system_mapping
-cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin tutorial_06_point_optimization
-cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin application_truss
-cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin application_xray -- --output .artifacts/2026-10-22_rust-port/examples/my-xray
-cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin application_xray_stored_data -- --optimize
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin tutorial_01_system_mapping
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin tutorial_06_point_optimization
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_truss
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_xray -- --output .artifacts/2026-10-22_rust-port/examples/my-xray
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_xray_stored_data -- --optimize
 ```
 
 Do not enable the optional X-Ray GUI feature during automated qualification.

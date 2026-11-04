@@ -91,7 +91,7 @@ fn result_to_python<'py>(
 ///
 /// The native plan shares base evaluations and keeps sample-first evaluation order.
 /// Independent optional bounds fit each coordinate's stencil before any model call.
-#[pyclass(name = "StencilDifferentiationPlan", frozen, module = "designopt_rust")]
+#[pyclass(name = "StencilDifferentiationPlan", frozen, module = "designoptrs")]
 struct PyStencilPlan {
     inner: StencilDifferentiationPlan,
 }

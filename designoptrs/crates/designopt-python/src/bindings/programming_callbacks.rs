@@ -19,7 +19,7 @@ use std::{cell::RefCell, collections::BTreeMap};
 /// Each matrix has one row per submitted design. Empty-width groups represent
 /// absent response families. Native recovery checks row counts, stable widths,
 /// and finite values at every callback boundary. Metadata does not affect math.
-#[pyclass(name = "FunctionEvaluation", frozen, module = "designopt_rust")]
+#[pyclass(name = "FunctionEvaluation", frozen, module = "designoptrs")]
 struct PyFunctionEvaluation {
     inner: FunctionEvaluation,
 }
@@ -57,7 +57,7 @@ impl PyFunctionEvaluation {
 }
 
 /// Store finite affine response coefficients, with one row per output column.
-#[pyclass(name = "AffineCoefficients", frozen, module = "designopt_rust")]
+#[pyclass(name = "AffineCoefficients", frozen, module = "designoptrs")]
 struct PyAffineCoefficients {
     inner: AffineCoefficients,
 }
@@ -101,7 +101,7 @@ impl PyAffineCoefficients {
 }
 
 /// Store finite quadratic response coefficients in x.T*Q*x + linear*x + constant convention.
-#[pyclass(name = "QuadraticCoefficients", frozen, module = "designopt_rust")]
+#[pyclass(name = "QuadraticCoefficients", frozen, module = "designoptrs")]
 struct PyQuadraticCoefficients {
     inner: QuadraticCoefficients,
 }

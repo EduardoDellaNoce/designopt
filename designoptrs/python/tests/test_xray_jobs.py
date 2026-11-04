@@ -6,12 +6,12 @@ import unittest
 
 import numpy as np
 
-from designopt_rust import (
+from designoptrs import (
     CheckedXRayResult, DesignBox, DesignEvaluation, XRayDomain, XRayEvaluation,
     XRayEvaluatorRegistry, XRayInputSnapshot, XRayJobControl, XRaySamplingOutcome,
     XRaySession, XRayWorker,
 )
-from designopt_rust.contracts import (
+from designoptrs.contracts import (
     FloatArray, XRayEvaluator, XRayEvaluatorFactory, XRayInputEvaluatorFactory,
     XRaySamplingPolicy, XRaySampler,
 )

@@ -19,7 +19,7 @@ use rand_chacha::ChaCha8Rng;
 use std::cell::RefCell;
 
 /// Immutable canonical labels identifying which variants share each component design.
-#[pyclass(name = "AssignmentScheme", frozen, module = "designopt_rust")]
+#[pyclass(name = "AssignmentScheme", frozen, module = "designoptrs")]
 #[derive(Clone)]
 pub(super) struct PyAssignmentScheme {
     pub(super) inner: AssignmentScheme,
@@ -58,7 +58,7 @@ impl PyAssignmentScheme {
 }
 
 /// Lazy native partition traversal with storage proportional to variant count and supplied restrictions.
-#[pyclass(name = "AssignmentIterator", module = "designopt_rust")]
+#[pyclass(name = "AssignmentIterator", module = "designoptrs")]
 struct PyAssignmentIterator {
     inner: AssignmentIter,
 }

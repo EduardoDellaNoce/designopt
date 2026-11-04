@@ -1,5 +1,5 @@
 """
-    DesignOptRust
+    DesignOptRsWrapper
 
 Call the native DesignOpt numerical library through its versioned C interface.
 The package uses Base and Libdl only. It does not load Python.
@@ -10,7 +10,7 @@ Use `call(name, args...; kwargs...)`, `new_object`, and `call_method` for every 
 Runtime-generated module functions provide the same calls with native names.
 See `describe()` for signatures, numerical domains, defaults, and method documentation.
 """
-module DesignOptRust
+module DesignOptRsWrapper
 
 using Libdl
 

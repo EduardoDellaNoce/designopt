@@ -9,7 +9,7 @@ from typing import Literal, cast
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from designopt_rust import (
+from designoptrs import (
     CandidateRegion,
     ComponentLayout,
     DesignBox,
@@ -24,7 +24,7 @@ from designopt_rust import (
     optimize_components,
     trim_components_with_strategies,
 )
-from designopt_rust.contracts import (
+from designoptrs.contracts import (
     BoxIteration,
     BoxSsoOptions,
     ComponentCutDiagnostic,

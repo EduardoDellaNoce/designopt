@@ -1,15 +1,15 @@
 # Native Python interfaces
 
-`designopt-rust` exposes native Rust numerical workflows through NumPy arrays.
-Import the package as `designopt_rust`. This package is independent of `PythonPort`.
-It does not replace the Python package or claim parity with it.
+`designoptrs` is the Python interface of DesignOptRs. It exposes native Rust numerical workflows through NumPy arrays.
+Import the package as `designoptrs`. This package is independent of DesignOptPy, the Python implementation.
+It does not replace DesignOptPy or claim parity with it.
 
 ## Build
 
 Use the existing Rust compiler described in `../PORTING.md`.
 Create an isolated Python environment. Install `maturin` and `numpy` there.
 Run `maturin develop --manifest-path crates/designopt-python/Cargo.toml --features python`
-from `RustPort`. Use `maturin build` to create an installable wheel.
+from `designoptrs`. Use `maturin build` to create an installable wheel.
 Add `--release` for an optimized wheel.
 
 The extension requires PyO3 0.30 and rust-numpy 0.30.
@@ -54,7 +54,7 @@ Their declaration protocol distinguishes observed inputs from unverifiable hidde
 
 ```python
 import numpy as np
-from designopt_rust import DesignBox, DesignEvaluation, sample_box, score_deficits
+from designoptrs import DesignBox, DesignEvaluation, sample_box, score_deficits
 
 domain = DesignBox([-1.0, -1.0], [1.0, 1.0])
 samples = sample_box(domain, 100, seed=7)
@@ -93,7 +93,7 @@ Each control accepts a real scalar or one-dimensional array.
 Scalars and one-entry arrays apply to every response column.
 
 ```python
-from designopt_rust import measure_to_deficit
+from designoptrs import measure_to_deficit
 
 deficits, factors = measure_to_deficit(
     [[2.0, 4.0], [5.0, 3.0]],
@@ -119,8 +119,8 @@ See [native conversion](../crates/designopt-core/README.md) for the complete num
 ## Sampled box optimization
 
 ```python
-from designopt_rust import DesignBox, DesignEvaluation, optimize_box
-from designopt_rust.contracts import FloatArray
+from designoptrs import DesignBox, DesignEvaluation, optimize_box
+from designoptrs.contracts import FloatArray
 
 def evaluate_disk(samples: FloatArray) -> DesignEvaluation:
     """Return one signed squared-radius requirement for each sampled design."""
@@ -177,8 +177,8 @@ See [native box optimization](../crates/designopt-sso/README.md) for algorithm d
 ## Point optimization
 
 ```python
-from designopt_rust import DesignBox, limited_memory_bfgs
-from designopt_rust.contracts import FloatArray
+from designoptrs import DesignBox, limited_memory_bfgs
+from designoptrs.contracts import FloatArray
 
 def quadratic(point: FloatArray) -> float:
     """Return a finite smooth scalar over the two-coordinate box."""
@@ -416,7 +416,7 @@ NaN and a negative-infinite objective stay errors under both policies.
 The augmented Lagrangian updates physical multipliers and quadratic penalty strength.
 All methods use a real native bounded inner optimizer.
 Nested `options["common"]` controls budgets, physical verification, history, and the inner solver.
-The default inner solver follows the Python package: differential evolution for penalty and barrier, and quasi-Newton for augmented Lagrangian.
+The default inner solver follows DesignOptPy: differential evolution for penalty and barrier, and quasi-Newton for augmented Lagrangian.
 `inner_solver` also takes `"limited-memory-bfgs"` and `"pattern-search"`; `inner_options` overrides the controls of a named solver.
 Omitted tolerances use the absolute tolerance `1e-6` on every residual row.
 
@@ -586,13 +586,13 @@ Workbook input and output preserve values rather than formulas, formatting, macr
 ## Local qualification
 
 Build and install the wheel in an isolated environment.
-From the repository root, run `python -m unittest discover -s RustPort/python/tests -v`.
+From the repository root, run `python -m unittest discover -s designoptrs/python/tests -v`.
 Keep behavior output separate from build and static-check output under `.artifacts`.
 `qualification/check_sources.py --output PATH` checks discovered annotations and documentation without Git metadata.
 It writes the current component source inventory to the selected evidence path.
 
-`qualification/compare_trim.py` optionally compares fixed samples with the existing PythonPort.
-It needs PythonPort's existing dependencies. These are not runtime dependencies of `designopt-rust`.
+`qualification/compare_trim.py` optionally compares fixed samples with DesignOptPy, the Python implementation in `designoptpy`.
+It needs the DesignOptPy dependencies. These are not runtime dependencies of `designoptrs`.
 The script checks geometry and logical work before timing unchanged full greedy search.
 Its timing evidence applies only to that fixture and includes interface overhead.
 
@@ -603,7 +603,7 @@ Mapping metadata records use `CallableMappingMetadata` and `SurrogateMappingMeta
 Grid results retain opaque callback evidence in `function_metadata`.
 
 Region policies expose shape-evidence selection and cut-adding redundancy cadence.
-Component trimming defaults to `"reduced"` passes, as in the Python package. Budgets of designs are the only caps.
+Component trimming defaults to `"reduced"` passes, as in DesignOptPy. Budgets of designs are the only caps.
 
 `XRaySampleData` supplies immutable stored observations to `XRayDomain.from_samples`.
 Stored projection and box trimming use those rows without evaluator calls.

@@ -1,5 +1,5 @@
 using Test
-using DesignOptRust
+using DesignOptRsWrapper
 
 @testset "Point status, strict inputs, counted probes, and callback identity" begin
     bounds = new_object("PointBounds", [-2.0], [2.0])

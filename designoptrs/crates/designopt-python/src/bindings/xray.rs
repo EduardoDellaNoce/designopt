@@ -24,7 +24,7 @@ pub(super) type InputBinder =
 
 /// Immutable native observations with finite design rows and aligned direct measures.
 /// Measures may contain signed infinity but never NaN. Getter arrays are independent copies.
-#[pyclass(name = "XRaySampleData", frozen, module = "designopt_rust")]
+#[pyclass(name = "XRaySampleData", frozen, module = "designoptrs")]
 pub(super) struct PyXRaySampleData {
     inner: designopt_xray::XRaySampleData,
 }
@@ -160,7 +160,7 @@ pub(super) fn xray_error(error: XRayError) -> PyErr {
 /// upper zero, lower negative infinity; activation defaults true. Deficit callbacks
 /// already own conversion. Use configuration_json/from_json for other metadata,
 /// activation, pair order, native solver controls, and resource-limit settings.
-#[pyclass(name = "XRayDomain", frozen, module = "designopt_rust")]
+#[pyclass(name = "XRayDomain", frozen, module = "designoptrs")]
 pub(super) struct PyXRayDomain {
     pub(super) inner: XRayDomain,
     pub(super) errors: Option<XRayErrors>,
@@ -653,7 +653,7 @@ fn evaluator_metadata_to_python<'py>(
 }
 
 /// Optional raw channels accompany already converted native deficit evidence.
-#[pyclass(name = "XRayEvaluation", frozen, module = "designopt_rust")]
+#[pyclass(name = "XRayEvaluation", frozen, module = "designoptrs")]
 pub(super) struct PyXRayEvaluation {
     pub(super) inner: XRayEvaluation,
 }

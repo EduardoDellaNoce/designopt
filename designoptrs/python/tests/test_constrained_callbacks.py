@@ -5,12 +5,12 @@ import unittest
 
 import numpy as np
 
-from designopt_rust import (
+from designoptrs import (
     ConstraintResiduals, DesignBox, PointBounds, LinearProgram, MmaSubproblem, QuadraticProgram,
     find_feasible_start, mma_subproblem, optimize_constrained,
     solve_linear_program, solve_quadratic_program,
 )
-from designopt_rust.contracts import (
+from designoptrs.contracts import (
     ActiveSetOptions, ConstrainedCallbacks, ConstrainedMethod,
     ConstrainedOptimizationResult, CustomInnerSelection, CustomLineSearchSelection,
     FloatArray, ProgramResult, SimplexOptions,

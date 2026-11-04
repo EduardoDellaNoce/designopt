@@ -233,7 +233,7 @@ Hull membership does not prove that a sold component has the listed properties.
 
 ## Native example and local qualification
 
-From `RustPort`, run the caller-data example:
+From `designoptrs`, run the caller-data example:
 
 ```text
 cargo run -p designopt-applications --features catalogue-io --example quadrotor_catalogue -- <caller-owned-catalogue-folder>

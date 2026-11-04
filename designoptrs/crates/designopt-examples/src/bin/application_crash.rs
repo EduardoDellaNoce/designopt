@@ -1,5 +1,5 @@
 //! Convert a constant-force crash model to a sampled two-force solution space.
-//! From `RustPort`: `cargo run -p designopt-examples --bin application_crash -- --diagnostics --output YOUR_DIRECTORY`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin application_crash -- --diagnostics --output YOUR_DIRECTORY`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

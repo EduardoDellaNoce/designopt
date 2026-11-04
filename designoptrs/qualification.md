@@ -3,7 +3,7 @@
 `xtask` runs local quality assurance and retains command evidence.
 It reads the current workspace through `cargo metadata`.
 It does not read Git metadata or require a Git checkout.
-It does not establish feature parity with the Python package.
+It does not establish feature parity with DesignOptPy.
 
 ## Prepare the installed compiler
 
@@ -15,7 +15,7 @@ They change the current process environment only.
 $env:PATH = 'C:\Users\del\.cargo\bin;' + $env:PATH
 $env:CARGO_HOME = Join-Path $PWD '.cargo-home'
 $env:CARGO_TARGET_DIR = Join-Path $PWD '.artifacts/2026-10-22_rust-port/build'
-cargo build --manifest-path RustPort/Cargo.toml --package xtask
+cargo build --manifest-path designoptrs/Cargo.toml --package xtask
 if ($LASTEXITCODE -ne 0) { throw 'xtask build failed.' }
 $qaLaunch = Join-Path $PWD ('.artifacts/' + (Get-Date -Format 'yyyy-MM-dd-HH-mm-ss') + '_qualification-runner')
 New-Item -ItemType Directory -Path $qaLaunch | Out-Null

@@ -38,7 +38,7 @@ type Model = ClassifierWorkflowModel<NativeClassifier>;
 type Iteration = LearningWorkflowIteration<Model, ArrayD<f64>, ClassifierBoundaryDiagnostics>;
 
 /// Immutable response-channel and normalized-limit rule for retained classifier labels.
-#[pyclass(name = "ClassificationPredicate", frozen, module = "designopt_rust")]
+#[pyclass(name = "ClassificationPredicate", frozen, module = "designoptrs")]
 pub(super) struct PyClassificationPredicate {
     pub(super) inner: ClassificationPredicate,
 }
@@ -87,7 +87,7 @@ fn copied_model(model: &Model) -> Result<Model> {
 }
 
 /// Own a native classifier together with its exact finite zero/one orchestration targets.
-#[pyclass(name = "WorkflowClassifier", unsendable, module = "designopt_rust")]
+#[pyclass(name = "WorkflowClassifier", unsendable, module = "designoptrs")]
 struct PyWorkflowClassifier {
     inner: Model,
 }

@@ -150,7 +150,7 @@ The start budget limits local work. An incomplete search does not prove global i
 
 ## Native entry points
 
-From `RustPort`, run the continuous-area example with:
+From `designoptrs`, run the continuous-area example with:
 
 ```text
 cargo run -p designopt-examples --bin application_continuous_area_stiffness

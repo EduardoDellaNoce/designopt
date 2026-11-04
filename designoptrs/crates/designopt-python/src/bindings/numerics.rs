@@ -21,7 +21,7 @@ use std::cell::RefCell;
 /// The coefficient matrix is finite and strictly lower triangular. Row sums
 /// equal the time nodes; final weights sum to one. These checks establish
 /// explicitness and consistency. They do not prove a higher convergence order.
-#[pyclass(name = "RungeKuttaTableau", frozen, module = "designopt_rust")]
+#[pyclass(name = "RungeKuttaTableau", frozen, module = "designoptrs")]
 struct PyRungeKuttaTableau {
     inner: RungeKuttaTableau,
 }

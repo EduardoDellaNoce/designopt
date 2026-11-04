@@ -1,5 +1,5 @@
 //! Compare three population searches on the four-well Himmelblau function.
-//! From `RustPort`: `cargo run -p designopt-examples --bin population_search`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin population_search`.
 //!
 //! The Himmelblau function `(x^2 + y - 11)^2 + (x + y^2 - 7)^2` has four equal minima of value zero in `[-4, 4]^2`.
 //! A population search keeps many designs at once, moves them with random rules, and returns the best design that it saw.

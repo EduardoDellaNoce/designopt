@@ -1,5 +1,5 @@
 //! Solve a supported two-bar truss and compare axial forces with hand statics.
-//! From `RustPort`: `cargo run -p designopt-examples --bin application_truss -- --diagnostics --output YOUR_DIRECTORY`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin application_truss -- --diagnostics --output YOUR_DIRECTORY`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

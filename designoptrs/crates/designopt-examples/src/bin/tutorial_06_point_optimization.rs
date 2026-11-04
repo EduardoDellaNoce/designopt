@@ -1,6 +1,6 @@
 //! Minimize a convex quadratic with steepest descent and a line search, and inspect a budget-limited search.
 //! Steepest descent moves along the negative gradient. A line search then selects how far to move.
-//! From `RustPort`: `cargo run -p designopt-examples --bin tutorial_06_point_optimization -- --diagnostics`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin tutorial_06_point_optimization -- --diagnostics`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

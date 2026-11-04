@@ -1,5 +1,5 @@
 //! Optimize the position of one free truss node for displacement, mass, and a combined score.
-//! From `RustPort`: `cargo run -p designopt-examples --bin truss_movable_nodes`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin truss_movable_nodes`.
 //!
 //! A two-bar planar truss has fixed supports at `(0, 0)` and `(0, 1)`. A free node carries a 1000 N downward load.
 //! The design variables are the two coordinates of the free node, in metres. They enter the model as NaN placeholders.

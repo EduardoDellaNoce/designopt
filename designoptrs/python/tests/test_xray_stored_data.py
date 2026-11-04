@@ -4,7 +4,7 @@ import unittest
 
 import numpy as np
 
-from designopt_rust import (
+from designoptrs import (
     DesignBox,
     DesignEvaluation,
     XRayDomain,
@@ -12,7 +12,7 @@ from designopt_rust import (
     XRaySession,
     compute_xray_projections,
 )
-from designopt_rust.contracts import FloatArray
+from designoptrs.contracts import FloatArray
 
 
 class XRayStoredDataDefaults(unittest.TestCase):

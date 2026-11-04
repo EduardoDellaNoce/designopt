@@ -1,6 +1,6 @@
-# DesignOpt Rust workspace
+# DesignOptRs
 
-This workspace implements DesignOpt numerical methods in Rust.
+DesignOptRs is the Rust implementation of the DesignOpt numerical methods.
 Native numerical crates run without a Python runtime.
 Python, C++, and Julia interfaces expose native workflows to other languages.
 The C++ interface requires C++17 or later.
@@ -10,21 +10,21 @@ Python keeps its separate PyO3 conversion path. The adapters share native policy
 constrained callback applicability, and named counter evidence without a universal conversion layer.
 Language-specific array, object, metadata, and exception behavior stays in each host adapter.
 
-The port is under active development. Feature parity is not yet established.
-The baseline alignment uses Python commit `fe61e1b8669cb93d2516c9e2b9a7859c1d39e2c2`.
+DesignOptRs is under active development. Feature parity with DesignOptPy, the Python implementation, is not yet established.
+DesignOptPy implements the same methods in Python.
+The last alignment with DesignOptPy used repository commit `fe61e1b8669cb93d2516c9e2b9a7859c1d39e2c2`.
 Its split reference is `6ff130540d7e6ae49444d41c0bc13cf409e350ca`.
 The latest applicable source delta uses `dev-del` commit `d63fbe1dcdab1bb497a503b640faaad9188fbe67`.
 It aligns region policies, component trimming, truss conditioning, stored-observation X-Ray workflows, and public names.
-Option values and native result names have one spelling, usually hyphenated, and bindings report the native names unchanged. These names follow Python exactly: the Runge-Kutta methods such as `ForwardEuler` and `3/8Rule`, the distance names of SciPy such as `sqeuclidean` and `cityblock`, the Gaussian selectors `length_scale`, `signal`, `noise`, and `shape`, the requirement spaces `Omega0` to `Omega3`, and the line search kind `backtracking_search`. Point method names use the hyphenated Python spelling, such as `quasi-newton` and `slp`. Solver status and stop-reason values keep the underscores of the Python reference.
+Option values and native result names have one spelling, usually hyphenated, and bindings report the native names unchanged. These names agree exactly with DesignOptPy: the Runge-Kutta methods such as `ForwardEuler` and `3/8Rule`, the distance names of SciPy such as `sqeuclidean` and `cityblock`, the Gaussian selectors `length_scale`, `signal`, `noise`, and `shape`, the requirement spaces `Omega0` to `Omega3`, and the line search kind `backtracking_search`. Point method names use the hyphenated spelling of DesignOptPy, such as `quasi-newton` and `slp`. Solver status and stop-reason values keep the underscores of DesignOptPy.
 Prepared conversion settings, row-wise box volumes, exact box trials, and separate trimming clocks remain in use.
-The live `../PythonPort` tree remains separate from the pinned reference snapshots.
 Each implemented method documents its algorithm, numerical domain, and result signals.
 The applicable source changes are integrated and locally qualified with native and fresh-wheel behavior checks.
 Performance comparisons distinguish unchanged work from changed algorithms and unavailable comparisons.
-These checks do not establish complete Python parity. Historical timings do not qualify the changed source.
+These checks do not establish complete parity with DesignOptPy. Historical timings do not qualify the changed source.
 
 Budgets of designs are the only caps on model evaluations. Evaluators report their row counts as metadata.
-Component trimming defaults to reduced passes, and box trimming defaults to full passes, as in the Python package.
+Component trimming defaults to reduced passes, and box trimming defaults to full passes, as in DesignOptPy.
 C++ and Julia reach truss analysis through the generic bridge call.
 Python alone exposes plotting, X-Ray, and scientific file and table IO, because the host languages own those.
 No binding exposes `designopt-applications`.
@@ -47,7 +47,7 @@ Native exact geometry and checked numerical kernels remain separate from NumPy-s
 | [X-Ray](crates/designopt-xray/README.md) | Headless projection/session engine, workbook and session exchange, and optional native desktop interface. |
 | [Python interfaces](python/README.md) | Optional NumPy interfaces over native algorithms. |
 | [C++ interfaces](cpp/README.md) | Header-only ownership, typed values, callbacks, and generated facades. C++17 minimum; C++20 also qualified. |
-| [Julia interfaces](julia/DesignOptRust/README.md) | Native numerical calls, Julia arrays, scoped callbacks, and copied diagnostic evidence. |
+| [Julia interfaces](julia/DesignOptRsWrapper/README.md) | Native numerical calls, Julia arrays, scoped callbacks, and copied diagnostic evidence. |
 | [Operation bridge](crates/designopt-bridge/README.md) | Shared native dispatch, typed values, and truthful result/error transport. |
 
 Start with the [native tutorials and applications](crates/designopt-examples/README.md).
@@ -68,13 +68,13 @@ Follow the [ordered core roadmap](crates/designopt-core/README.md#rust-basics-te
 Each stop names an existing symbol. Each language lesson appears at one selected use.
 The teaching comments stay inside the core crate and preserve its numerical steps.
 Continue with the [Python guide](python/README.md), [operation bridge](crates/designopt-bridge/README.md),
-[C++ guide](cpp/README.md), or [Julia guide](julia/DesignOptRust/README.md) after the core path.
+[C++ guide](cpp/README.md), or [Julia guide](julia/DesignOptRsWrapper/README.md) after the core path.
 
 ## Use C++ or Julia
 
-Build the shared native library with `cargo build --release -p designopt-capi` from `RustPort`.
+Build the shared native library with `cargo build --release -p designopt-capi` from `designoptrs`.
 The [C++ guide](cpp/README.md) shows CMake configuration and native callback examples.
-The [Julia guide](julia/DesignOptRust/README.md) shows local package setup and shared-library selection.
+The [Julia guide](julia/DesignOptRsWrapper/README.md) shows local package setup and shared-library selection.
 Both expose core numerics, point optimization, regions, solution-space workflows, surrogate models, and truss analysis.
 Their scope excludes scientific file/table IO, application workflows, plotting, and X-Ray.
 
@@ -92,8 +92,8 @@ Set each path to the corresponding folder in your local copy:
 
 ```toml
 [dependencies]
-designopt-core = { path = "../designopt/RustPort/crates/designopt-core" }
-designopt-point = { path = "../designopt/RustPort/crates/designopt-point" }
+designopt-core = { path = "../designopt/designoptrs/crates/designopt-core" }
+designopt-point = { path = "../designopt/designoptrs/crates/designopt-point" }
 ndarray = "0.17"
 ```
 
@@ -102,7 +102,7 @@ shows a complete native objective, analytic gradient, progress callback, and res
 Run it from the repository root:
 
 ```shell
-cargo run --manifest-path RustPort/Cargo.toml -p designopt-point --example bounded_quadratic
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-point --example bounded_quadratic
 ```
 
 Python is optional. These path dependencies do not enable the Python extension or desktop interface.
@@ -154,6 +154,6 @@ The native examples need no Python environment. The X-Ray desktop interface is a
 ## Python interfaces
 
 Use [the optional package guide](python/README.md) to build a wheel with maturin.
-Import the package as `designopt_rust`. Numerical crates do not load Python.
+Import the package as `designoptrs`. Numerical crates do not load Python.
 The extension preserves copied inputs, callback exceptions, and missing diagnostic values.
-It is independent of the existing `PythonPort` installation.
+It is independent of a DesignOptPy installation.

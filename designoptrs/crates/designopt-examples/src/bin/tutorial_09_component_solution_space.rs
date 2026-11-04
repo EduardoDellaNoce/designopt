@@ -1,5 +1,5 @@
 //! Grow separate component regions and evaluate their combined designs against system requirements.
-//! From `RustPort`: `cargo run -p designopt-examples --bin tutorial_09_component_solution_space -- --diagnostics`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin tutorial_09_component_solution_space -- --diagnostics`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

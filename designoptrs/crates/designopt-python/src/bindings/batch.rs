@@ -15,13 +15,13 @@ use rand_chacha::ChaCha8Rng;
 use std::{cell::RefCell, collections::BTreeMap, path::PathBuf};
 
 pyo3::create_exception!(
-    designopt_rust,
+    designoptrs,
     CaseLimitsWarning,
     pyo3::exceptions::PyUserWarning
 );
 
 /// Common batch execution limits. Sample counts must be positive; iteration/evaluation caps can be zero.
-#[pyclass(name = "BatchCaseLimits", frozen, module = "designopt_rust")]
+#[pyclass(name = "BatchCaseLimits", frozen, module = "designoptrs")]
 struct PyBatchCaseLimits {
     inner: BatchCaseLimits,
 }

@@ -1,6 +1,6 @@
 # Native surrogate behavior through the generic Julia wrapper.
 using Test
-using DesignOptRust
+using DesignOptRsWrapper
 
 @testset "Native surrogate behavior" begin
     model = new_object("Surrogate")

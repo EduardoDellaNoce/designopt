@@ -9,19 +9,19 @@ from typing import Literal, cast
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from designopt_rust import (
+from designoptrs import (
     CandidateRegion, ComponentLayout, DesignBox, DesignEvaluation,
     component_phase_iterations, component_sso_defaults, estimate_region_measure,
     initialize_component_regions, optimize_components, sample_individual_feasible, sample_region,
 )
 
-from designopt_rust import (
+from designoptrs import (
     RegionMetadata, RegionRegistry, analytical_region, common_bounds, dynamic_region, find_common_design,
     apply_dynamic_trimmings, dynamic_region_with_evidence, dynamic_subset_evidence,
     dynamic_trimming_candidates, group_regions, initialize_dynamic_region, region_metadata,
     trim_components_with_strategies,
 )
-from designopt_rust.contracts import (
+from designoptrs.contracts import (
     ComponentCutDiagnostic, ComponentCutMeasureQuery, ComponentIterationRecord, ComponentMeasureReply,
     ComponentPassDiagnostic, ComponentTrimmerOutput, ComponentTrimmerRequest, ComponentTrimmingControls,
     ComponentTrimmingOptions, DynamicGeometryEvidence, DynamicProviderProposal, PlanarCutTag,

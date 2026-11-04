@@ -24,7 +24,7 @@ use pyo3::types::PyDict;
 use std::{cell::RefCell, rc::Rc};
 
 /// Copy predicted means and optional aligned standard deviations with an explicit convention.
-#[pyclass(name = "Prediction", frozen, module = "designopt_rust")]
+#[pyclass(name = "Prediction", frozen, module = "designoptrs")]
 pub(super) struct PyPrediction {
     pub(super) inner: Prediction,
 }
@@ -647,7 +647,7 @@ fn regression_factory(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Native
 /// are filtered natively. Queries must be finite. Failed fits preserve the last
 /// successful model. Missing predictive uncertainty remains None, never zero.
 /// Models stay on their creating Python thread. Callback arguments are owned copies.
-#[pyclass(name = "Surrogate", unsendable, module = "designopt_rust")]
+#[pyclass(name = "Surrogate", unsendable, module = "designoptrs")]
 pub(super) struct PySurrogate {
     pub(super) inner: NativeSurrogate,
     pub(super) errors: Rc<RefCell<Option<PyErr>>>,

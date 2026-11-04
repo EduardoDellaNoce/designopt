@@ -60,7 +60,7 @@ pub(super) fn regions_to_python<'py>(
 }
 
 /// Ordered, complete disjoint partition of zero-based full-design coordinate indices.
-#[pyclass(name = "ComponentLayout", frozen, module = "designopt_rust")]
+#[pyclass(name = "ComponentLayout", frozen, module = "designoptrs")]
 #[derive(Clone)]
 pub(super) struct PyComponentLayout {
     pub(super) inner: ComponentLayout,

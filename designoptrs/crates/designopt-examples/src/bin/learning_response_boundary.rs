@@ -1,5 +1,5 @@
 //! Add native model observations near an uncertain requirement boundary and retain explicit learning work.
-//! From `RustPort`: `cargo run -p designopt-examples --bin learning_response_boundary -- --diagnostics`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin learning_response_boundary -- --diagnostics`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

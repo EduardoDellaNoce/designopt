@@ -17,7 +17,7 @@ Workbook cells provide configuration values. They do not load executable source.
 Run from the repository root, with the porting environment configured:
 
 ```powershell
-cargo run --manifest-path RustPort/Cargo.toml -p designopt-examples --bin application_crash_workbook
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_crash_workbook
 ```
 
 The default computes projections without opening a window.

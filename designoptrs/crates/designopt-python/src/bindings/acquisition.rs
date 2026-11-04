@@ -14,7 +14,7 @@ use pyo3::types::PyDict;
 use std::cell::RefCell;
 
 /// Inclusive per-output response intervals. NaN endpoints disable the corresponding bound.
-#[pyclass(name = "ResponseLimits", frozen, module = "designopt_rust")]
+#[pyclass(name = "ResponseLimits", frozen, module = "designoptrs")]
 pub(super) struct PyResponseLimits {
     pub(super) inner: ResponseLimits,
 }

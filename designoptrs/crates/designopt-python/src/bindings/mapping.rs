@@ -16,7 +16,7 @@ use std::{cell::RefCell, rc::Rc};
 ///
 /// Both matrices exclude NaN and preserve signed infinity. A missing physical
 /// group has zero columns. Properties return new independent float64 arrays.
-#[pyclass(name = "MappingResponse", frozen, module = "designopt_rust")]
+#[pyclass(name = "MappingResponse", frozen, module = "designoptrs")]
 pub(super) struct PyMappingResponse {
     pub(super) inner: MappingResponse,
 }
@@ -96,7 +96,7 @@ impl BottomUpMapping for PythonMapping {
 /// Observed-scale normalization is rejected because scales must remain independent
 /// of stochastic batches. Raw positive infinity retains explicit model rejection.
 /// This adapter is thread-affine and must be used on its creating Python thread.
-#[pyclass(name = "MappedDesignEvaluator", unsendable, module = "designopt_rust")]
+#[pyclass(name = "MappedDesignEvaluator", unsendable, module = "designoptrs")]
 struct PyMappedDesignEvaluator {
     inner: MappedDesignEvaluator<PythonMapping>,
     errors: Rc<RefCell<Option<PyErr>>>,

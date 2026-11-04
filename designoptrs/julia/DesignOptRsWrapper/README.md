@@ -1,4 +1,4 @@
-# DesignOptRust for Julia
+# DesignOptRsWrapper for Julia
 
 This package calls the native DesignOpt numerical library through C interface version 1.0.
 It uses Base and Libdl at runtime. Tests add the Test standard library.
@@ -13,34 +13,34 @@ The interface is under development. Qualify the exact native library and package
 
 ## Load the package
 
-Build the DesignOpt C library through the maintained RustPort qualification workflow.
+Build the DesignOpt C library through the maintained designoptrs qualification workflow.
 Set the library location before starting Julia:
 
 ~~~powershell
-$juliaPreviousLibrary = [Environment]::GetEnvironmentVariable('DESIGNOPT_RUST_LIBRARY', 'Process')
+$juliaPreviousLibrary = [Environment]::GetEnvironmentVariable('DESIGNOPTRS_LIBRARY', 'Process')
 try {
-    $env:DESIGNOPT_RUST_LIBRARY = 'C:\path\to\RustPort\target\release\designopt_c.dll'
-    julia --threads=2 --project=RustPort/julia/DesignOptRust
+    $env:DESIGNOPTRS_LIBRARY = 'C:\path\to\designoptrs\target\release\designopt_c.dll'
+    julia --threads=2 --project=designoptrs/julia/DesignOptRsWrapper
 } finally {
-    [Environment]::SetEnvironmentVariable('DESIGNOPT_RUST_LIBRARY', $juliaPreviousLibrary, 'Process')
+    [Environment]::SetEnvironmentVariable('DESIGNOPTRS_LIBRARY', $juliaPreviousLibrary, 'Process')
 }
 ~~~
 
-Without that variable, the package checks RustPort/target/release relative to its installed folder.
+Without that variable, the package checks designoptrs/target/release relative to its installed folder.
 The filenames are designopt_c.dll on Windows, libdesignopt_c.so on Linux, and libdesignopt_c.dylib on macOS.
 An explicit environment path must name a file. A missing library fails with its path in the message.
 The loader also requires every frozen C symbol and the exact interface version 1.0.
 The library must provide dopt_error_details for typed native error evidence.
 
 ~~~julia
-using DesignOptRust
+using DesignOptRsWrapper
 println(library_path())
 registry = describe()
 println(registry.families)
 println([operation.name for operation in registry.operations])
 ~~~
 
-Keep the package inside RustPort/julia for relative discovery. Otherwise use the environment variable.
+Keep the package inside designoptrs/julia for relative discovery. Otherwise use the environment variable.
 The library stays loaded until process exit, so pending native references remain valid.
 
 ## Complete generic API
@@ -101,12 +101,12 @@ The Julia layer performs value conversion and ownership management. It does not 
 ## Native names and class members
 
 The package reads dopt_describe during runtime initialization.
-Safe, unused Julia identifiers become documented callable bindings under DesignOptRust.
+Safe, unused Julia identifiers become documented callable bindings under DesignOptRsWrapper.
 
 ~~~julia
-box = DesignOptRust.DesignBox([-1.0, 0.5], [1.0, 0.5])
+box = DesignOptRsWrapper.DesignBox([-1.0, 0.5], [1.0, 0.5])
 try
-    samples = DesignOptRust.sample_box(box, 20; seed=9)
+    samples = DesignOptRsWrapper.sample_box(box, 20; seed=9)
     println(box.dimension)
     println(box.contains(samples))
 finally
@@ -368,7 +368,7 @@ Changing a numerical search policy can change fit quality; such changes require 
 ## Local qualification
 
 Run package checks as an ordinary user. Julia 1.13.2 is the locally qualified runtime.
-Set DESIGNOPT_RUST_LIBRARY to the qualified release library.
+Set DESIGNOPTRS_LIBRARY to the qualified release library.
 Use two default Julia threads for the owner-thread tests.
 Keep package, behavior, and static qualification results in separate artifact folders.
 
@@ -389,23 +389,23 @@ It restores both environment variables after success or failure.
 $juliaQualificationName = [DateTime]::Now.ToString('yyyy-MM-dd-HH-mm-ss') + '_julia-package-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
 $juliaQualificationRoot = Join-Path (Join-Path (Get-Location).Path '.artifacts') $juliaQualificationName
 New-Item -ItemType Directory -Path $juliaQualificationRoot -ErrorAction Stop | Out-Null
-$juliaPackageCopy = Join-Path $juliaQualificationRoot 'DesignOptRust'
-Copy-Item -LiteralPath 'RustPort/julia/DesignOptRust' -Destination $juliaPackageCopy -Recurse -ErrorAction Stop
-$juliaQualifiedLibrary = (Resolve-Path -LiteralPath 'RustPort/target/release/designopt_c.dll' -ErrorAction Stop).Path
+$juliaPackageCopy = Join-Path $juliaQualificationRoot 'DesignOptRsWrapper'
+Copy-Item -LiteralPath 'designoptrs/julia/DesignOptRsWrapper' -Destination $juliaPackageCopy -Recurse -ErrorAction Stop
+$juliaQualifiedLibrary = (Resolve-Path -LiteralPath 'designoptrs/target/release/designopt_c.dll' -ErrorAction Stop).Path
 $juliaQualificationStdout = Join-Path $juliaQualificationRoot 'stdout.log'
 $juliaQualificationStderr = Join-Path $juliaQualificationRoot 'stderr.log'
 $juliaPreviousThreads = [Environment]::GetEnvironmentVariable('JULIA_NUM_THREADS', 'Process')
-$juliaPreviousLibrary = [Environment]::GetEnvironmentVariable('DESIGNOPT_RUST_LIBRARY', 'Process')
+$juliaPreviousLibrary = [Environment]::GetEnvironmentVariable('DESIGNOPTRS_LIBRARY', 'Process')
 try {
     $env:JULIA_NUM_THREADS = '2'
-    $env:DESIGNOPT_RUST_LIBRARY = $juliaQualifiedLibrary
+    $env:DESIGNOPTRS_LIBRARY = $juliaQualifiedLibrary
     julia --startup-file=no --history-file=no --threads=2 "--project=$juliaPackageCopy" -e 'using Pkg; Pkg.test()' 1> $juliaQualificationStdout 2> $juliaQualificationStderr
     if ($LASTEXITCODE -ne 0) {
         throw "Julia package qualification failed. Read logs in $juliaQualificationRoot."
     }
 } finally {
     [Environment]::SetEnvironmentVariable('JULIA_NUM_THREADS', $juliaPreviousThreads, 'Process')
-    [Environment]::SetEnvironmentVariable('DESIGNOPT_RUST_LIBRARY', $juliaPreviousLibrary, 'Process')
+    [Environment]::SetEnvironmentVariable('DESIGNOPTRS_LIBRARY', $juliaPreviousLibrary, 'Process')
 }
 ~~~
 

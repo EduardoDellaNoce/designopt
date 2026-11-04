@@ -1,5 +1,5 @@
 //! Correct selected approximate responses near a requirement boundary with a detailed native model.
-//! From `RustPort`: `cargo run -p designopt-examples --bin tutorial_04_multi_fidelity -- --diagnostics`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin tutorial_04_multi_fidelity -- --diagnostics`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

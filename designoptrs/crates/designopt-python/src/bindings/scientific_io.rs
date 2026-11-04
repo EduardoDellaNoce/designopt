@@ -151,7 +151,7 @@ fn metadata_value(value: &Bound<'_, PyAny>) -> PyResult<MetadataValue> {
 }
 
 /// Checked immutable run metadata and arbitrary-rank copied arrays, including nonfinite bit patterns.
-#[pyclass(name = "RunArchive", frozen, module = "designopt_rust")]
+#[pyclass(name = "RunArchive", frozen, module = "designoptrs")]
 pub(super) struct PyRunArchive {
     pub(super) inner: RunArchive,
 }
@@ -242,7 +242,7 @@ impl PyRunArchive {
 }
 
 /// Typed immutable workbook cell; missing cells remain distinct from zero, empty text, and NaN.
-#[pyclass(name = "WorkbookCell", frozen, module = "designopt_rust")]
+#[pyclass(name = "WorkbookCell", frozen, module = "designoptrs")]
 #[derive(Clone)]
 struct PyWorkbookCell {
     inner: CellValue,
@@ -299,7 +299,7 @@ impl PyWorkbookCell {
 }
 
 /// Immutable ordered workbook tables with literal values and bounded native XLSX persistence.
-#[pyclass(name = "Workbook", frozen, module = "designopt_rust")]
+#[pyclass(name = "Workbook", frozen, module = "designoptrs")]
 struct PyWorkbook {
     inner: WorkbookData,
 }
@@ -458,7 +458,7 @@ fn py_write_numeric(
 }
 
 /// A native parsed spreadsheet literal with explicit scalar, matrix, or nested-cell kind.
-#[pyclass(name = "SpreadsheetValue", frozen, module = "designopt_rust")]
+#[pyclass(name = "SpreadsheetValue", frozen, module = "designoptrs")]
 struct PySpreadsheetValue {
     inner: SpreadsheetValue,
 }

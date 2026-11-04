@@ -188,7 +188,7 @@ assert!(result.lloyd.is_some());
 
 ## Source contract
 
-The behavior follows PythonPort's `core/sampling.py` choice of SciPy's `optimization="lloyd"`.
+The behavior follows the DesignOptPy `core/sampling.py` choice of SciPy's `optimization="lloyd"`.
 The update, boundary rejection, decay formula, defaults, and strict L1-change test follow
 [SciPy's primary implementation](https://github.com/scipy/scipy/blob/v1.18.0/scipy/stats/_qmc.py).
 The source-specific geometry comparison also used installed SciPy 1.16.0.

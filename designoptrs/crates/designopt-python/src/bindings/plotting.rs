@@ -99,7 +99,7 @@ fn matrix_rows<const N: usize>(array: RealArray2) -> PyResult<Vec<[f64; N]>> {
 }
 
 /// An immutable native SVG document with actual emitted and omitted item counts.
-#[pyclass(name = "SvgPlot", frozen, module = "designopt_rust")]
+#[pyclass(name = "SvgPlot", frozen, module = "designoptrs")]
 pub(super) struct PySvgPlot {
     pub(super) inner: SvgPlot,
 }
@@ -359,7 +359,7 @@ fn py_diagnostic(
 }
 
 /// Immutable sampled level segments; they describe a piecewise-linear interpolant, not an exact model boundary.
-#[pyclass(name = "ContourData", frozen, module = "designopt_rust")]
+#[pyclass(name = "ContourData", frozen, module = "designoptrs")]
 pub(super) struct PyContourData {
     pub(super) inner: ContourData,
 }
@@ -391,7 +391,7 @@ impl PyContourData {
     }
 }
 /// Immutable sampled level triangles, retaining missing-voxel evidence without claiming exact model normals.
-#[pyclass(name = "IsosurfaceData", frozen, module = "designopt_rust")]
+#[pyclass(name = "IsosurfaceData", frozen, module = "designoptrs")]
 pub(super) struct PyIsosurfaceData {
     pub(super) inner: IsosurfaceData,
 }
@@ -600,7 +600,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 /// Detached candidate geometry. Grid sampling is complete before this record is returned.
-#[pyclass(name = "CandidateSliceData", frozen, module = "designopt_rust")]
+#[pyclass(name = "CandidateSliceData", frozen, module = "designoptrs")]
 struct PyCandidateSliceData {
     inner: CandidateSliceData,
 }

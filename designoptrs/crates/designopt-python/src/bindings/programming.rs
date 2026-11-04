@@ -68,7 +68,7 @@ fn constraints_to_python<'py>(
 /// Minimize linear dot x + constant. Inequality rows use A*x <= b; equality rows
 /// use E*x = d. Bounds permit outward infinities. Coefficients and right sides
 /// must be finite. Numerical methods target small and moderate dense models.
-#[pyclass(name = "LinearProgram", frozen, module = "designopt_rust")]
+#[pyclass(name = "LinearProgram", frozen, module = "designoptrs")]
 pub(super) struct PyLinearProgram {
     pub(super) inner: LinearProgram,
 }
@@ -128,7 +128,7 @@ impl PyLinearProgram {
 /// The Hessian is Q + Q.T. Only the symmetric part affects the scalar. Affine
 /// rows and outward-infinite bounds follow LinearProgram. Negative curvature
 /// beyond the native numerical tolerance is rejected before optimization.
-#[pyclass(name = "QuadraticProgram", frozen, module = "designopt_rust")]
+#[pyclass(name = "QuadraticProgram", frozen, module = "designoptrs")]
 pub(super) struct PyQuadraticProgram {
     pub(super) inner: QuadraticProgram,
 }

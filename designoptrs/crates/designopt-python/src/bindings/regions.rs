@@ -373,7 +373,7 @@ fn corner_cuts(values: &Bound<'_, PyAny>) -> PyResult<Vec<CornerCut>> {
     name = "CandidateRegion",
     frozen,
     unsendable,
-    module = "designopt_rust"
+    module = "designoptrs"
 )]
 #[derive(Clone)]
 pub(super) struct PyCandidateRegion {

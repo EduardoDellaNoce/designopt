@@ -1,5 +1,5 @@
 //! Run the packaged crash workbook with its actual compiled native evaluator.
-//! From `RustPort`: `cargo run -p designopt-examples --bin application_crash_workbook -- --headless`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin application_crash_workbook -- --headless`.
 //! Optional desktop use: add `--features gui` before `--bin`, then pass `--gui` after `--`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce

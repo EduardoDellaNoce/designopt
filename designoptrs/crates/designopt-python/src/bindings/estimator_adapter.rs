@@ -20,7 +20,7 @@ struct EstimatorState {
 }
 
 /// Own an actual estimator and explicit adapters without requiring its numerical methods to have a particular Python signature.
-#[pyclass(unsendable, module = "designopt_rust._native")]
+#[pyclass(unsendable, module = "designoptrs._native")]
 struct EstimatorCallback {
     state: Rc<EstimatorState>,
     fitter: Py<PyAny>,
@@ -75,7 +75,7 @@ impl EstimatorCallback {
 }
 
 /// Create independent estimator wrappers and reject reuse of an accepted or in-flight estimator.
-#[pyclass(unsendable, module = "designopt_rust._native")]
+#[pyclass(unsendable, module = "designoptrs._native")]
 struct EstimatorFactory {
     factory: Py<PyAny>,
     fitter: Py<PyAny>,

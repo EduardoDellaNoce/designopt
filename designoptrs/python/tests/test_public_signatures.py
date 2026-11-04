@@ -8,7 +8,7 @@ import unittest
 
 import numpy as np
 
-from designopt_rust import (
+from designoptrs import (
     CallableMapping, DesignBox, GridResponse, LearningEvaluation, MappingPrediction,
     MappingResult, MeasureOutput, SurrogateMapping, closest_points_with_different_labels,
     grown_initial_sampling_region,

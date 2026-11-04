@@ -82,10 +82,10 @@ const _callback_roots = Dict{UInt,_CallbackState}()
 const _next_callback = Ref{UInt}(0)
 const _invoke_pointer = Ref{Ptr{Cvoid}}(C_NULL)
 const _release_pointer = Ref{Ptr{Cvoid}}(C_NULL)
-const _OPERATION_KEY = :DesignOptRust_active_operation
-const _BACKTRACE_KEY = :DesignOptRust_last_callback_failure
-const _SCOPE_KEY = :DesignOptRust_active_scope
-const _CALLBACK_ENCODING_KEY = :DesignOptRust_callback_encoding_scope
+const _OPERATION_KEY = :DesignOptRsWrapper_active_operation
+const _BACKTRACE_KEY = :DesignOptRsWrapper_last_callback_failure
+const _SCOPE_KEY = :DesignOptRsWrapper_active_scope
+const _CALLBACK_ENCODING_KEY = :DesignOptRsWrapper_callback_encoding_scope
 
 """Require a borrowed scope to remain active on its owner thread before any C call."""
 function _require_scope(scope::Scope)

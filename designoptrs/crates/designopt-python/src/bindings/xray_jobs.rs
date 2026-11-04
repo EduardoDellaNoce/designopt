@@ -173,7 +173,7 @@ fn require_callable(value: &Bound<'_, PyAny>, name: &str) -> PyResult<()> {
 /// Factories opt into worker execution. They must construct independent models
 /// there. They must not return or capture a native unsendable Surrogate instance.
 /// Input-aware factories receive the exact copied native submission snapshot.
-#[pyclass(name = "XRayEvaluatorRegistry", unsendable, module = "designopt_rust")]
+#[pyclass(name = "XRayEvaluatorRegistry", unsendable, module = "designoptrs")]
 pub(super) struct PyXRayEvaluatorRegistry {
     evaluators: BTreeMap<String, FactoryEntry>,
     samplers: BTreeMap<String, FactoryEntry>,
@@ -381,7 +381,7 @@ impl PyXRayEvaluatorRegistry {
 /// model call that does not return can keep this worker busy indefinitely.
 /// Poll returns a checked native candidate. Only a separate session commit can
 /// install that candidate after checking the original live configuration.
-#[pyclass(name = "XRayWorker", unsendable, module = "designopt_rust")]
+#[pyclass(name = "XRayWorker", unsendable, module = "designoptrs")]
 pub(super) struct PyXRayWorker {
     inner: XRayWorker,
     errors: Option<XRayErrors>,

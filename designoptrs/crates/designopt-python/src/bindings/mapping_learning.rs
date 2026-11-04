@@ -70,7 +70,7 @@ fn scoped_callbacks<'short, 'long: 'short>(
 }
 
 /// Own optional sample-major physical channels and opaque Python metadata; unavailable and present-empty groups stay distinct.
-#[pyclass(name = "LearningEvaluation", frozen, module = "designopt_rust")]
+#[pyclass(name = "LearningEvaluation", frozen, module = "designoptrs")]
 pub(super) struct PyLearningEvaluation {
     pub(super) inner: LearningEvaluation<Metadata>,
 }

@@ -11,7 +11,7 @@ use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-pyo3::create_exception!(designopt_rust, TrussDesignRejected, PyRuntimeError);
+pyo3::create_exception!(designoptrs, TrussDesignRejected, PyRuntimeError);
 
 /// Preserve physical rejection as a separate exception from input and arithmetic failures.
 pub(super) fn truss_error(error: TrussError) -> PyErr {
@@ -64,7 +64,7 @@ fn element_values(array: RealArrayDyn, name: &str) -> PyResult<ElementValues> {
 /// Areas and moduli are positive finite scalars or per-element vectors.
 /// Finite prescribed displacements fix coordinates; NaN marks free coordinates.
 /// Use consistent engineering units throughout the model.
-#[pyclass(name = "TrussModel", frozen, module = "designopt_rust")]
+#[pyclass(name = "TrussModel", frozen, module = "designoptrs")]
 struct PyTrussModel {
     inner: TrussModel,
 }
@@ -129,7 +129,7 @@ impl PyTrussModel {
 /// Prepared immutable geometry and support-rigidity evidence for matching truss models.
 ///
 /// Each analysis rebuilds material stiffness. Preparation does not cache its factorization.
-#[pyclass(name = "TrussGeometry", frozen, module = "designopt_rust")]
+#[pyclass(name = "TrussGeometry", frozen, module = "designoptrs")]
 struct PyTrussGeometry {
     inner: TrussGeometry,
 }

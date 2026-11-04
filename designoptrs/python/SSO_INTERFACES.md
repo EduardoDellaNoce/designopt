@@ -439,7 +439,7 @@ Added checked native candidate-region construction, classification, expansion, s
 Added ordered component layouts, native phase planning, component sampling, trimming, and optimization interfaces.
 Results retain native work counts, elapsed times, geometry failures, optional diagnostics, and original callback exceptions.
 Evidence conversion preserves signed infinity, Boolean and integer dtypes, zero axes, and None.
-These additions do not establish complete PythonPort parity.
+These additions do not establish complete parity with DesignOptPy.
 
 ## Stateful composite evaluators
 
@@ -518,7 +518,7 @@ Native growth and sampling can use a temporary sampling-box size without claimin
 MeasureOptions.number_samples defaults to None. The native region resolves its applicable sample-count default.
 refresh defaults to False. confidence_level defaults to 0.95.
 
-The default multi-fidelity physical policy trusts low-fidelity physical deficits on unselected rows, as the Python package does.
+The default multi-fidelity physical policy trusts low-fidelity physical deficits on unselected rows, as DesignOptPy does.
 The `"verify-all"` policy evaluates every physical row with high fidelity. It costs more rows and can change physical labels.
 A low-model positive-infinity rejection forces high-fidelity replacement.
 Selection callbacks return Boolean arrays. Numeric truthiness is invalid.
@@ -1662,7 +1662,7 @@ Models with mutable arrays or nested models must also detach those values explic
 ```pycon
 >>> import numpy as np
 >>> from numpy.typing import NDArray
->>> from designopt_rust import DesignBox, analytical_region
+>>> from designoptrs import DesignBox, analytical_region
 >>> class ThresholdScore:
 ...     def __init__(self, threshold: float) -> None:
 ...         """Store the finite scalar threshold for one-dimensional real query rows."""

@@ -7,7 +7,7 @@ import unittest
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt_rust import DesignBox, sample_box_region, sample_hit_and_run, sample_latin_hypercube_with_options
+from designoptrs import DesignBox, sample_box_region, sample_hit_and_run, sample_latin_hypercube_with_options
 
 FloatArray = NDArray[np.float64]
 BoolArray = NDArray[np.bool_]
@@ -18,7 +18,7 @@ class CoreSamplingWorkflows(unittest.TestCase):
 
     def test_modified_lloyd_keeps_actual_geometry_work_and_nonconverged_resource_caps(self) -> None:
         """Native vertex means retain outside vertices while rejected proposals and zero-work caps preserve valid samples."""
-        from designopt_rust import relax_lloyd_unit
+        from designoptrs import relax_lloyd_unit
 
         samples = np.array([[0.1, 0.1], [0.8, 0.15], [0.2, 0.75], [0.9, 0.9], [0.43, 0.4], [0.55, 0.8]])
         original = samples.copy()
