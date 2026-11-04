@@ -211,6 +211,9 @@ Use only a trusted workbook and evaluator module.
 
 The window has three regions.
 A splitter separates the configuration tabs on the left from the projections on the right. Drag it to give the projections more width.
+The tab panel starts at the narrowest width that still shows full-precision values.
+**« Hide Tabs (T)** at the right end of the tab bar hides it, and **» Show Tabs (T)** in the projection header shows it again.
+A window whose projection panel would be narrower than 600 pixels starts with the tabs hidden, until you show or hide them yourself.
 The lower row shows the outcome of the last operation and the commands.
 
 Each tab page has a fixed header with a title, a short explanation, and, where fields form columns, the column headings.
@@ -218,34 +221,38 @@ The panels below the header scroll, so the headings stay in view.
 
 | Tab | Content |
 | --- | --- |
-| Variables | One panel per design variable: its name, unit, and description, a **Design space** row and a **Solution box** row with a lower and an upper field each, and a range slider. Design-space fields have a gray background, because they change less often. **Compact view** hides the page explanation, the descriptions, and the sliders. |
+| Variables | One panel per design variable: its name, unit, and description, a **Design space** row and a **Solution box** row with a lower and an upper field each, and a range slider. Design-space fields have a gray background, because they change less often. **Show descriptions** and **Show sliders** hide the descriptions or the sliders independently. |
 | Parameters | One row per constant parameter. The tab appears only for a function evaluator, which is the only evaluator that receives the parameters. |
-| Quantities | One panel per quantity of interest (QoI), a model output that describes or classifies a design: **Apply limits**, the lower and upper limits, and a **Violation** row with the **Color…** button, the marker shape of the class, and the violation text. |
-| Inspect | The selected sample: the projection where it was selected, its class, its model response and physical feasibility, all design values, and all QoI values with their limit states. |
-| Export | The save folder with **Browse…** and the complete path, and the optimization result with **Discard Optimization Result**. |
+| Quantities | One panel per quantity of interest (QoI), a model output that describes or classifies a design: **Apply limits**, the lower and upper limits, and a **Violation** row with the **Color…** button and, below it, the marker shape of the class and the violation text. `-Inf` or `Inf` means no limit on that side. |
+| Inspect (I) | The selected sample: the projection where it was selected, its class, its model response and physical feasibility, all design values, and all QoI values with their limit states. |
+| Export | The save folder with **Browse…**, and the optimization result with **Discard Optimization Result**. A path longer than its field shows a leading "…" and its last folders. |
 
 Tab tooltips hold the full names. Names and units render TeX-style subscripts and superscripts, as the axis labels do.
 
 The projection panel holds, from top to bottom:
 
-- **View** choices, which change no model input:
-  the layout (**Auto (scrolls)**, **All at once**, **2 per row**, **1 per row**), the marker size, and the projection selector with ◀ and ▶.
-  Choosing one pair opens a single-projection view with one large plot. **Show All Projections** returns to the grid.
-- A hint that states what the plots show and what a click does on the current tab.
+- A header with display choices, which change no model input:
+  **Show explanations**, the layout (**Auto (scrolls)**, **All at once**, **2 per row**, **1 per row**), the marker size (**Auto**, **Small**, **Normal**, **Large**),
+  and, after a thin divider, **View:** with the projection selector and ◀ and ▶.
+  Choosing one pair opens a single-projection view with one large plot that fills the panel width. **Show All Projections** returns to the grid.
+  On a narrow panel, the choices from **Layout** to ▶ move to a second header line.
+- A guidance line that states what the plots show and what a click does on the current tab.
   Every tab states that samples are evidence and not a proof that every design in the box is good.
+  **Show explanations** hides this text and the explanations at the top of every tab; one short line of the main actions then stays.
+  A window shorter than 800 pixels starts without explanations.
 - A colored notice: green when the plot shows the current inputs, amber after an input change, blue while a job runs, and gray without samples.
-  **Revert Box** appears beside an amber notice when bounds changed.
-- A legend strip, in as many columns as fit. It stays visible while the grid scrolls and in the single-projection view.
-  It lists only the classes that some projection shows.
+  **Revert Box** and **Show All Projections** sit inside the notice at its right end. The notice keeps the height of its longest text, so the plots do not move.
+- A legend strip with the same marker icons as the tabs. Its groups wrap into balanced rows. It lists only the classes that some projection shows.
 - The grid of square projections. **Auto (scrolls)** chooses the column count from the panel size and scrolls when a tile would get too small to read.
-  While a job runs, a pale layer covers the plots and states that they show the previous result.
+  While a job runs, a pale layer dims the plots; the notice states that they show the previous result.
 
 The lower row holds these controls:
 
 - The status area shows the outcome of the last operation, and during a job its progress. The application opens no outcome dialogs.
-- **Samples per plot** sets the samples of each projection. An empty field selects the automatic count. With stored data, **Data points: N** replaces it.
+- **Samples per projection** sets the samples of each projection. An empty field selects the automatic count. With stored data, **Data points: N** replaces it.
 - **Update Plot (U)** evaluates the current inputs. **Optimize (O)** optimizes the box. **Cancel (Esc)** requests that a running job stops.
 - **Save (S)** writes the exports. It is disabled, with the reason in its tooltip, while a save cannot succeed: during a job, while the plot does not show the current inputs, or while a stored optimization result is out of date.
+  The S key then writes the reason to the status as a warning.
 
 After a plot update, the status states how many shown samples inside the solution box are valid, summed over all projections.
 This count is sampled evidence. It is not a proof that every design in the box is valid.
@@ -260,18 +267,26 @@ The black outline is wider, and the dashes have white gaps, so both outlines sta
 A gray band outside the white design space shows where no sample can lie, so a bound at the edge of the design space stays visible.
 Large values use prefixes, such as `250k` and `1M`, on the axes and on the sliders, which share their tick positions.
 Each violated requirement has its own marker shape as well as its own color, so the classes stay distinct without color.
+Good-design dots have a thin edge in a darker shade of their own color.
+The **Auto** marker size draws small markers in a projection whose normal markers would together cover more than its plot area, and normal markers otherwise.
+The rule uses the tile size and the number of samples. It changes only the display: every sample stays drawn.
+A long axis, as in the single-projection view, uses up to 10 round tick intervals.
 
 ### Editing values
 
 - A field applies its value when you press Enter or leave the field.
-- Fields show the shortest decimal text that converts back to exactly the same number, so a field never rounds a value. A field without the focus shows the start of its text.
+- Fields show the shortest decimal text that converts back to exactly the same number, so a field never rounds a value.
+  A field without the focus whose text is too long shows a shortened text with "…": its sign, its leading digits, and always its exponent, for example `1.234567890123…e-05`.
+  Its tooltip then adds the full value, and the focused field shows all digits.
 - A box bound outside its allowed interval moves to the nearest end of that interval. The status reports `Input adjusted` as a warning.
 - A design-space bound that excludes part of the box also moves the box bound.
 - Rejected text returns to the accepted value. The status reports `Invalid input` as an error, names the field, and states the value that the field keeps.
-  A solid red border marks the field until the next accepted edit or plot update.
-- An accepted edit appears in the status, for example `Changed F₁ solution-box upper bound.`
+  A solid red border and an error symbol mark the field until the next accepted edit or plot update.
+  While the mark stays, every later status message ends with a line that names the field and the value that it keeps.
+- An accepted edit appears in the status, for example `Changed F₁ solution-box upper bound. Save needs a plot update first.`
 - A bound field that differs from the bounds of the shown samples has an amber background and a dashed border.
-  Its context menu offers **Revert to Value at Last Plot Update**. **Revert Box** reverts every bound at once.
+  A **↶** button at the end of its row label restores both bounds of that row.
+  The field's context menu offers **Revert to Value at Last Plot Update** for that one bound. **Revert Box** reverts every bound at once.
 - A pointer that rests on a control shows its explanation.
 - Raw-measure callables and response methods permit quantity-limit edits.
   An `evaluate` method supplies normalized deficits and controls its own conversion limits, so the limit fields are then disabled.
@@ -291,9 +306,13 @@ Main keyboard shortcuts:
 | O | Optimize |
 | S | Save |
 | Escape | Cancel |
+| T | Hide or show the tabs |
+| I | Open the Inspect tab |
 | Ctrl+arrow keys | On Inspect, select the nearest sample in that direction |
 
 A text field that has the focus receives letter keys first, so typing never starts a command.
+After the focus moves by the keyboard, the focused control has a 2-pixel blue ring; a mouse click hides it.
+A focused slider handle and a focused tab get their own ring. While a job runs, the focus waits on **Cancel**, and afterwards it returns.
 
 ### Inspect a sample
 
@@ -422,7 +441,7 @@ The application distribution does not include those scripts or workbooks.
 ## Window design and input limits
 
 - The window has configuration tabs, projections, and a status row.
-  This application uses Qt controls, one Matplotlib canvas for the projections, and one for the legend strip.
+  This application uses Qt controls, including the legend strip, and one Matplotlib canvas for the projections.
   It offers the Inspect class and limit states, the single-projection view, the layout and marker-size choices, Revert Box, and field marks.
 - The application evaluates on a background worker, so the window stays responsive. **Cancel** and the keyboard shortcuts control the worker.
 - Fields show the shortest text that reads back as the exact stored number.

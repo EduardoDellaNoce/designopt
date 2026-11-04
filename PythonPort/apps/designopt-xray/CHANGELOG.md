@@ -9,22 +9,28 @@ The `designopt.sso.xray` engine of `designopt-sso` performs the calculations. Im
 - Window: a Qt window replaces the Matplotlib widgets and the separate editor window.
   Tabs (Variables, Parameters, Quantities, Inspect, Export) hold design variables, system parameters, quantities of interest, the selected sample, and the export settings.
   Each tab has a fixed header with an explanation and the column headings. A splitter sets the width of the tabs and the projections.
-  The projections use square tiles. A legend strip above them stays visible while the grid scrolls; a saved figure holds the legend as a tile.
-  The grid chooses its columns from the panel size. View choices set the layout, the marker size, and a single-projection view.
+  The projections use square tiles. A legend strip of Qt widgets above them stays visible while the grid scrolls; a saved figure holds the legend as a tile.
+  The grid chooses its columns from the panel size. Header choices set the layout, the marker size (with an **Auto** size), and a single-projection view
+  that fills the panel width. The header wraps on a narrow panel. **« Hide Tabs (T)** and **» Show Tabs (T)** collapse the tabs, and a narrow window starts with them hidden.
+  **Show explanations** hides the explanations of the whole window.
   Moving a window no longer redraws the canvas.
   A bound drag redraws only the box lines of the projections that show the moved variable, so it stays fast with many samples.
 - Readability: labeled design-space and solution-box rows, rendered subscripts in the controls, descriptions on the pages,
   SI tick prefixes shared by the axes and the sliders, a dashed current box over the wider black box of the last plot update,
-  a marker shape per violated requirement, a gray band outside the design space, and a compact view of the variables.
-- Feedback: a colored notice above the projections states whether the plot shows the current inputs, with Revert Box after bound edits.
-  Changed bound fields have an amber background and a dashed border. A rejected field has a red border, and the error names the field and its kept value.
-  Save is disabled, with the reason, while a save cannot succeed. A pale layer covers the plots during a job.
+  a marker shape per violated requirement, good-design dots with a darker edge, a gray band outside the design space,
+  and **Show descriptions** and **Show sliders** for a compact Variables page.
+  Labels and slider ticks stay readable while a job locks the controls. A shortened number keeps its exponent, and a shortened path keeps its end.
+- Feedback: a colored notice above the projections states whether the plot shows the current inputs, with Revert Box inside it after bound edits.
+  Changed bound fields have an amber background and a dashed border, and a ↶ button restores the bounds of a row.
+  A rejected field has a red border and an error symbol, and the status names the field and its kept value until the mark goes.
+  Save is disabled, with the reason, while a save cannot succeed; the S key then states the reason. A pale layer dims the plots during a job.
   After a plot update, the status counts the valid samples inside the box. It reports durations.
 - Optimization outcome: the status states the termination reason in plain words, the iteration count, the duration, and the box volume before and after.
   A model optimization that stops without convergence, for example at the iteration limit, is now a warning. Before, its status was neutral.
 - Inspect: the selected sample is circled in every projection. The tab shows its class, whether each quantity meets its limits,
   and decimal-aligned values. Clear Selection and Ctrl+arrow keys select without a mouse.
-- Keyboard: the range sliders accept Tab, the arrow keys, Page Up, Page Down, Home, and End.
+- Keyboard: the range sliders accept Tab, the arrow keys, Page Up, Page Down, Home, and End. T hides or shows the tabs, and I opens Inspect.
+  After keyboard use, the focused control has a 2-pixel blue ring. The focus waits on Cancel during a job.
   A bound field's context menu reverts that bound to its value at the last plot update.
   `XRayRenderPolicy.panel_inches` replaces the three earlier panel and control sizes.
   `XRayController.window` and `legend_axes` replace the widget attributes `sliders`, `buttons`, `qoi_checkboxes`, `editor_figure`, and `editors`, and `open_editor` is removed.
