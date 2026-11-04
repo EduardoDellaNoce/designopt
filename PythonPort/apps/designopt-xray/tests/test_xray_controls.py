@@ -20,7 +20,9 @@ from matplotlib.backend_bases import MouseEvent, ResizeEvent
 from matplotlib.patches import Rectangle
 from numpy.testing import assert_allclose
 from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QPalette
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QLabel, QWidget
 from xray_domains import (
     RadialDeficits,
     constant_measure_domain,
@@ -43,8 +45,9 @@ from designopt.sso.xray import (
     XRaySampleData,
     XRaySession,
 )
-from designopt.xray import XRayRenderPolicy, create_xray_gui
-from designopt.xray._widgets import RangeSlider
+from designopt.xray import XRayController, XRayRenderPolicy, create_xray_gui
+from designopt.xray._widgets import RangeSlider, _contrast_with_white
+from designopt.xray._window import layout_choices, projection_grid
 
 
 def test_sliders_show_the_current_solution_box(tmp_path: Path) -> None:
@@ -103,7 +106,7 @@ def test_slider_edit_requires_refresh_before_sample_selection(tmp_path: Path) ->
         assert_allclose(controller.domain.solution_box.as_array()[:, 0], [3, 7], atol=1e-12)
         displayed = displayed_text(controller)
         assert "Inputs changed since the last plot update" in displayed
-        assert "Press Update Plot to evaluate them" in displayed
+        assert "Press Update Plot to evaluate the new inputs" in displayed
         assert controller.select_nearest((0, 1), 0, 0) is None
         controller.refresh()
         displayed = displayed_text(controller)
@@ -226,7 +229,7 @@ def test_controller_drag_events_update_only_the_selected_box_bound(tmp_path: Pat
 
 
 def test_press_selects_only_on_the_values_tab_and_never_drags_there(tmp_path: Path) -> None:
-    """The Values from Plot tab turns every press into a selection, also on a bound line.
+    """The Inspect tab turns every press into a selection, also on a bound line.
 
     Parameters
     ----------
@@ -299,7 +302,10 @@ def test_boundary_patches_honor_domain_patch_configuration(tmp_path: Path) -> No
     try:
         axes = next(iter(controller.axes.values()))
         pair = next(iter(controller.axes))
-        patch_artists = [item for item in axes.patches if isinstance(item, Rectangle)]
+        # The draggable highlights are animated; the white design-space background is not.
+        patch_artists = [
+            item for item in axes.patches if isinstance(item, Rectangle) and item.get_animated()
+        ]
         assert patch_artists
         for patch_artist in patch_artists:
             assert patch_artist.get_alpha() == pytest.approx(0.4)
@@ -317,7 +323,10 @@ def test_boundary_patches_honor_domain_patch_configuration(tmp_path: Path) -> No
         press_mouse_sequence(
             controller, pair, [(lower + 0.1 * span, 0.0), (lower + 0.2 * span, 0.0)]
         )
-        assert domain.variables[pair[0]].box_lower == pytest.approx(lower + 0.2 * span)
+        # A Matplotlib mouse event holds whole pixels, so the drag lands within one pixel.
+        transform = controller.axes[pair].transData.inverted()
+        pixel = abs(transform.transform((1.0, 0.0))[0] - transform.transform((0.0, 0.0))[0])
+        assert domain.variables[pair[0]].box_lower == pytest.approx(lower + 0.2 * span, abs=pixel)
     finally:
         controller.close()
 
@@ -384,8 +393,11 @@ def test_render_failure_preserves_valid_drag_controls_and_recovers() -> None:
         controller.refresh()
         assert controller.ready
         press_mouse_sequence(controller, (0, 1), [(-0.5, 150), (-0.4, 150)])
+        # A Matplotlib mouse event holds whole pixels, so the drag lands within one pixel.
+        transform = controller.axes[(0, 1)].transData.inverted()
+        pixel = abs(transform.transform((1.0, 0.0))[0] - transform.transform((0.0, 0.0))[0])
         np.testing.assert_allclose(
-            controller.domain.solution_box.as_array()[:, 0], [-0.4, 0.5], atol=1e-12
+            controller.domain.solution_box.as_array()[:, 0], [-0.4, 0.5], atol=pixel
         )
     finally:
         controller.close()
@@ -712,7 +724,7 @@ def test_space_field_moves_a_box_bound_that_the_new_space_excludes() -> None:
         finish_field_edit(window.space_fields[0][1], "-5")
         assert controller.domain.variables[0].upper == 0.0
         assert window.space_fields[0][1].text() == "0"
-        assert "Error: Invalid Input" in displayed_text(controller)
+        assert "Error: Invalid input" in displayed_text(controller)
     finally:
         controller.close()
 
@@ -877,7 +889,8 @@ def test_sample_count_edit_waits_for_update_before_worker_evaluation() -> None:
         assert controller.active_job is not None
         assert window.buttons["cancel"].isEnabled()
         assert not window.buttons["update"].isEnabled()
-        assert not window.tabs.isEnabled()
+        assert not window.tabs.tabBar().isEnabled()
+        assert not window.space_fields[0][0].isEnabled()
         assert controller.cancel_background_job()
     finally:
         release.set()
@@ -1026,7 +1039,7 @@ def test_evaluator_change_updates_the_meaning_of_limit_fields() -> None:
         before = domain.quantities_of_interest[0].upper
         controller.window.limit_edited.emit(0, 1, "123")
         assert domain.quantities_of_interest[0].upper == before
-        assert "Error: Invalid Input" in displayed_text(controller)
+        assert "Error: Invalid input" in displayed_text(controller)
     finally:
         controller.close()
 
@@ -1167,5 +1180,312 @@ def test_record_change_rebuilds_tabs_without_old_selected_values() -> None:
         window = controller.window
         assert len(window.limit_fields) == 2
         assert {field.text() for field in window.selected_fields} == {"N/A"}
+    finally:
+        controller.close()
+
+
+def test_bound_moves_redraw_the_same_pixels_as_a_full_redraw(tmp_path: Path) -> None:
+    """A bound move redraws only the changed projections and still matches a full redraw.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A slider move redraws only the overlays of the projections that show the moved variable.
+    It restores the kept pixels of those projections and draws their box lines again.
+
+    Regression: a partial pixel restore at the wrong rows or offset, which leaves old box lines
+    or copies another part of the canvas into a projection.
+    """
+    controller = editing_controller(tmp_path)
+    try:
+        canvas = controller.figure.canvas
+        canvas.draw()
+        for upper in (7.5, 7.0, 6.0):
+            controller.window.sliders[0].values_changed.emit(2.0, upper)
+        moved = np.asarray(canvas.buffer_rgba()).copy()
+        canvas.draw()
+        np.testing.assert_array_equal(moved, np.asarray(canvas.buffer_rgba()))
+    finally:
+        controller.close()
+
+
+def test_locked_labels_and_slider_ticks_keep_a_readable_contrast(tmp_path: Path) -> None:
+    """Labels and slider ticks stay readable while a job locks the controls.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A running job disables the tabs, but the user still reads the variable names, units, row
+    labels, and slider ticks. Each disabled text must keep a contrast ratio of at least 4.5:1
+    against white, the level that the Web Content Accessibility Guidelines (WCAG) require for
+    normal text.
+
+    Regression: a disabled text color that does not reach the labels, for example because Qt
+    does not pass a window palette down through widgets that have a style sheet. The labels then
+    use the light style default of about 1.9:1.
+    """
+    controller = editing_controller(tmp_path)
+    try:
+        window = controller.window
+        window.set_controls_enabled(False)
+        widgets: list[QWidget] = [*window.tabs.findChildren(QLabel), *window.sliders]
+        assert window.sliders
+        for widget in widgets:
+            widget.ensurePolished()
+            assert not widget.isEnabled()
+            color = widget.palette().color(
+                QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText
+            )
+            assert _contrast_with_white(color) >= 4.5, (widget.objectName(), color.name())
+    finally:
+        controller.close()
+
+
+def test_selected_sample_marker_uses_its_own_requirement_with_repeated_violation_texts() -> None:
+    """The selection shows the color of the selected sample's requirement, not of a namesake.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Two requirements share one violation text but have different colors. Every sample meets
+    the first requirement and violates the second, so a selected sample belongs to the second
+    class and its marker must use the second color.
+
+    Regression: finding the marker of the selected class by its legend text, which then shows
+    the color of the first requirement with the same text.
+    """
+    domain = zero_measure_domain()
+
+    def second_violated(samples: np.ndarray) -> np.ndarray:
+        """Return a met first quantity and a violated second quantity for every sample.
+
+        Parameters
+        ----------
+        samples : np.ndarray
+            Finite real design matrix with one sample per row.
+
+        Returns
+        -------
+        np.ndarray
+            Floating matrix with shape (len(samples), 2): zeros, then ones.
+        """
+        return np.column_stack((np.zeros(len(samples)), np.ones(len(samples))))
+
+    domain.evaluator = second_violated
+    domain.set_quantities_of_interest(
+        (
+            QuantityOfInterest("q1", upper=0, violation_text="violated", violation_color=(1, 0, 0)),
+            QuantityOfInterest("q2", upper=0, violation_text="violated", violation_color=(0, 0, 1)),
+        )
+    )
+    controller = create_xray_gui(domain, show=False)
+    try:
+        pair = next(iter(controller.axes))
+        assert controller.select_nearest(pair, 0.0, 0.0) is not None
+        marker = controller._selected_marker
+        assert marker is not None
+        assert marker[1] == "#0000ff"
+    finally:
+        controller.close()
+
+
+def test_layout_box_offers_fixed_counts_up_to_the_configured_maximum() -> None:
+    """The layout box offers fixed counts up to the configured maximum, then the matrix view.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The fixed counts stop at ``maximum_number_of_plots_per_row`` and at the projection count,
+    so many projections do not give a long list of narrow layouts. A fixed count places exactly
+    that many projections per row.
+
+    Regression: a layout box with one choice per projection, or without the fixed counts.
+    """
+    assert [rule for _, rule, _ in layout_choices(10, 4, 2)] == [
+        "auto",
+        "all",
+        1,
+        2,
+        3,
+        4,
+        "matrix",
+    ]
+    assert [rule for _, rule, _ in layout_choices(2, 4)] == ["auto", "all", 1, 2]
+    assert projection_grid(10, 4, 1000.0, 700.0, 3)[:2] == (4, 3)
+
+
+def _three_variable_controller(tmp_path: Path, **options: object) -> XRayController:
+    """Create a hidden controller of three variables that shows the first pair only.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for the save folder.
+    **options : object
+        Further XRayDomain options, such as ``initial_view``.
+
+    Returns
+    -------
+    XRayController
+        Controller after its first evaluation. The caller closes it.
+    """
+    variables = tuple(DesignVariable(name, 0, 1, 0.2, 0.8) for name in ("a", "b", "c"))
+    domain = XRayDomain(
+        RadialDeficits(),
+        variables,
+        (QuantityOfInterest("q", upper=0.0),),
+        desired_pairs=((0, 1),),
+        number_samples_per_plot=12,
+        **options,
+    )
+    runtime = XRaySession(domain, save_directory=tmp_path)
+    return create_xray_gui(domain, runtime, show=False, rng=np.random.default_rng(5))
+
+
+# Every ordered pair of three variables in matrix order: row i has variable i on the y axis.
+_MATRIX_PAIRS = [(1, 0), (2, 0), (0, 1), (2, 1), (0, 2), (1, 2)]
+
+
+def test_matrix_view_evaluates_missing_pairs_and_returns_to_the_earlier_projections(
+    tmp_path: Path,
+) -> None:
+    """The matrix view evaluates its missing pairs once; leaving it restores the earlier plots.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for the save folder.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The normal view shows one pair, so the matrix view of three variables needs new samples.
+    Its transposed pairs reuse the samples of their pairs. A change back to the normal view
+    and then to the matrix view again shows the earlier results without a job.
+
+    Regression: a matrix view without its missing pairs, a normal view that keeps the matrix
+    pairs after the change back, or a view change that evaluates retained pairs again.
+    """
+    controller = _three_variable_controller(tmp_path)
+    try:
+        normal = controller.runtime.projection_result
+        box = controller.window.plot_size_box
+        box.setCurrentIndex(box.findData("matrix"))
+        handle = controller.active_job
+        assert handle is not None
+        assert controller.job_service.wait(handle, 5)
+        controller.poll_jobs()
+        matrix = controller.runtime.projection_result
+        assert matrix is not None
+        assert list(controller.axes) == _MATRIX_PAIRS
+        assert [item.dimensions for item in matrix.projections] == _MATRIX_PAIRS
+        assert matrix.work_plan.reused_pair_count == 3
+        assert controller.ready
+        box.setCurrentIndex(box.findData("auto"))
+        assert controller.active_job is None
+        assert controller.runtime.projection_result is normal
+        assert list(controller.axes) == [(0, 1)]
+        assert controller.ready
+        box.setCurrentIndex(box.findData("matrix"))
+        assert controller.active_job is None
+        assert controller.runtime.projection_result is matrix
+        assert box.currentData() == "matrix"
+    finally:
+        controller.close()
+
+
+def test_initial_matrix_view_evaluates_the_matrix_pairs_at_start(tmp_path: Path) -> None:
+    """The initial_view option starts the window in the matrix view with one evaluation.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for the save folder.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A session that starts in the matrix view evaluates the matrix pairs directly, so it does
+    not first evaluate the normal view.
+
+    Regression: an initial view option that the window ignores.
+    """
+    controller = _three_variable_controller(tmp_path, initial_view="matrix")
+    try:
+        result = controller.runtime.projection_result
+        assert result is not None
+        assert [item.dimensions for item in result.projections] == _MATRIX_PAIRS
+        assert list(controller.axes) == _MATRIX_PAIRS
+        assert controller.window.plot_size_box.currentData() == "matrix"
+        assert controller.ready
+    finally:
+        controller.close()
+
+
+def test_reverted_bound_returns_the_notice_to_unchanged_inputs(tmp_path: Path) -> None:
+    """Reverting a changed row returns the input notice to unchanged inputs.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The row revert restores the bounds of the last plot update, so the plot shows the current
+    inputs again and needs no update.
+
+    Regression: a notice that kept reporting changed inputs after the revert.
+    """
+    controller = editing_controller(tmp_path)
+    try:
+        controller.window.sliders[0].values_changed.emit(3.0, 7.0)
+        assert "Inputs changed since the last plot update" in displayed_text(controller)
+        controller.window.row_revert_requested.emit(0, True)
+        assert "Inputs unchanged since the last plot update" in displayed_text(controller)
+        assert controller.runtime.is_current("projection")
     finally:
         controller.close()

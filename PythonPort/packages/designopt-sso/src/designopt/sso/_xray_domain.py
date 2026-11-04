@@ -10,11 +10,11 @@ display options. Every edit validates a complete replacement before it stores an
 Notes
 -----
 Results stay bound to the inputs that produced them. The domain declares those inputs in
-``configuration_snapshot``: its identity, its revision counter, the records, the
-collaborators, and the computation options. A session compares two such declarations to
-decide whether a result is current. ``plan_workload`` checks the total projection sample
-count of a model projection request, the admission rule of model work, before any array
-is allocated. The configuration itself accepts any size.
+``configuration_snapshot``: its identity, the records, the collaborators, and the computation
+options. A session compares two such declarations to decide whether a result is current, so
+inputs that return to their earlier values make the result current again. ``plan_workload``
+checks the total projection sample count of a model projection request, the admission rule of
+model work, before any array is allocated. The configuration itself accepts any size.
 """
 
 from __future__ import annotations
@@ -68,6 +68,7 @@ _COMPUTATION_FIELDS = frozenset(
         "physical_deficit_options",
         "physical_lower",
         "physical_upper",
+        "reuse_transposed_pair_samples",
     }
 )
 
@@ -100,7 +101,12 @@ _VALIDATED_OPTIONS = (
     "physical_deficit_options",
     "physical_lower",
     "physical_upper",
+    "initial_view",
+    "reuse_transposed_pair_samples",
 )
+# Views that an application can show first: one projection per selected pair, or the matrix
+# of every ordered pair.
+_INITIAL_VIEWS = ("normal", "matrix")
 
 # The Matplotlib object that draws each plotting option group. A scatter collection and a
 # line take different marker keywords, so the target selects the marker option names.
@@ -154,7 +160,19 @@ class XRayDomain:
     optimization_options : BoxSsoOptions | Mapping[str, object] | None
         Box solution space optimization options, or a mapping that converts to them.
     maximum_number_of_plots_per_row : int
-        Subplot columns of the application figure.
+        Largest number of projection columns of the application layouts: the automatic
+        layouts and the fixed per-row choices. The matrix view, with one row per variable, is
+        the one exception.
+    initial_view : {"normal", "matrix"}
+        View that the application shows first. ``"normal"`` shows one projection per
+        selected pair. ``"matrix"`` shows every ordered pair: row ``i`` holds variable ``i``
+        on the vertical axis against every other variable. A display setting: it changes
+        no computation input.
+    reuse_transposed_pair_samples : bool
+        True gives a pair ``(b, a)`` the samples of an earlier pair ``(a, b)`` with the
+        axes swapped, so each unordered pair is evaluated once. False evaluates every
+        ordered pair with its own samples. Both sample the same distribution; True saves
+        model evaluations.
     sampling_method : Sampler | None
         Projection sampler, called as ``sampling_method(box, count, rng, **options)`` as
         in :func:`designopt.sso.plotting.evaluate_selective_projection`. ``None`` samples
@@ -205,10 +223,12 @@ class XRayDomain:
     Notes
     -----
     The identity distinguishes separately constructed domains. The revision counts the
-    assignments to computation inputs. Both are part of ``configuration_snapshot``, which a
-    session compares to decide whether a result is current. A collaborator can declare its
-    own inputs with ``configuration_snapshot``. Undeclared state inside a callable stays
-    unverifiable.
+    assignments to computation inputs; a background computation records it, so the session
+    can discard a result whose domain changed while it ran. ``configuration_snapshot`` holds
+    the identity and the input values, which a session compares to decide whether a result is
+    current. It holds no revision, because an edit followed by its reverse changes no input.
+    A collaborator can declare its own inputs with ``configuration_snapshot``. Undeclared
+    state inside a callable stays unverifiable.
 
     A direct assignment to an option field, such as ``domain.patch_alpha = 0.5``, applies
     the same value checks as ``configure``. A rejected value raises and changes nothing.
@@ -246,6 +266,8 @@ class XRayDomain:
     physical_lower: ArrayLike = -np.inf
     physical_upper: ArrayLike = 0.0
     sample_data: XRaySampleData | None = None
+    initial_view: str = "normal"
+    reuse_transposed_pair_samples: bool = True
 
     _revision: int = field(default=0, init=False, repr=False)
     _identity: str = field(default_factory=lambda: uuid.uuid4().hex, init=False, repr=False)
@@ -465,7 +487,9 @@ class XRayDomain:
         -------
         int
             Nonnegative revision count incremented by accepted assignments to computation
-            inputs. Result freshness compares this count with the saved revision.
+            inputs. A background result records it, so a result whose domain changed during
+            its computation can be discarded. Result freshness compares input values instead;
+            see ``configuration_snapshot``.
         """
         return self._revision
 
@@ -477,8 +501,8 @@ class XRayDomain:
         Returns
         -------
         tuple[Mapping[str, object], bool]
-            ``(inputs, complete)``. ``inputs`` holds the identity, the revision, the record
-            values, the collaborators, and the computation options. ``complete`` is True for
+            ``(inputs, complete)``. ``inputs`` holds the identity, the record values, the
+            collaborators, and the computation options. ``complete`` is True for
             this exact class; a subclass must declare its added inputs to claim completeness.
 
         Notes
@@ -486,10 +510,12 @@ class XRayDomain:
         :func:`designopt.core.configuration.capture_configuration` copies this
         declaration. Display settings are excluded, so a color edit keeps results current.
         Nested collaborator declarations detect coefficient edits that bypass the domain.
+        Every assignment that increments the revision also changes a value of this
+        declaration, so the revision itself is not part of it: an edit and its reverse leave
+        a result current.
         """
         return {
             "identity": self.identity,
-            "revision": self.revision,
             "variables": tuple(
                 (item.name, item.lower, item.upper, item.box_lower, item.box_upper)
                 for item in self.variables
@@ -507,6 +533,7 @@ class XRayDomain:
             "physical_deficit_options": self.physical_deficit_options,
             "physical_lower": self.physical_lower,
             "physical_upper": self.physical_upper,
+            "reuse_transposed_pair_samples": self.reuse_transposed_pair_samples,
         }, type(self) is XRayDomain
 
     def snapshot(self) -> XRayDomain:
@@ -928,7 +955,11 @@ class XRayDomain:
             physical_deficit_options=self.physical_deficit_options,
         )
 
-    def plan_workload(self, number_samples: int | None = None) -> XRayWorkPlan:
+    def plan_workload(
+        self,
+        number_samples: int | None = None,
+        pairs: Sequence[tuple[int, int]] | None = None,
+    ) -> XRayWorkPlan:
         """Count the work of one projection request and check its total sample count.
 
         A projection request calls this method before it draws the first sample. A caller
@@ -939,6 +970,10 @@ class XRayDomain:
         number_samples : int | None
             Samples per model projection. ``None`` uses ``number_samples_per_plot`` and
             then 3,000. Stored-data sessions require ``None`` and select every eligible row.
+        pairs : Sequence[tuple[int, int]] | None, default=None
+            Ordered pairs of the request, validated as ``desired_pairs`` are. ``None`` uses
+            ``desired_pairs``. A request can show other pairs, such as every ordered pair of
+            a matrix view, without changing the configuration.
 
         Returns
         -------
@@ -959,14 +994,23 @@ class XRayDomain:
         admission rule. The counts of variables, quantities, and pairs have no separate
         limit. The rule belongs to the request, not to the configuration, so a
         configuration above it stays editable: for example, raise the samples first and
-        select fewer pairs next. Python integers avoid overflow.
+        select fewer pairs next. Python integers avoid overflow. With
+        ``reuse_transposed_pair_samples``, a pair whose transpose comes earlier reuses those
+        samples, so it adds sample rows but no evaluator rows; ``reused_pair_count`` counts
+        these pairs.
 
         Stored projections count the rows inside the design space whose nondisplayed
         coordinates lie in the solution box. Panel counts can differ or equal zero.
         Their evaluator-row count is zero because stored responses need no model call.
         Stored rows bypass the sampling-work cap and remain limited by available memory.
         """
-        pairs = self.desired_pairs
+        pairs = (
+            self.desired_pairs
+            if pairs is None
+            else _normalize_pairs(tuple(pairs), self.variables)
+            if pairs
+            else ()
+        )
         if self.sample_data is not None:
             if number_samples is not None:
                 raise ValueError(
@@ -1009,13 +1053,14 @@ class XRayDomain:
         if count is None:
             count = _DEFAULT_SAMPLES_PER_PLOT
         count = _positive_integer(count, "number_samples")
-        total = count * len(pairs)
+        reused = sum(transposed_earlier(pairs)) if self.reuse_transposed_pair_samples else 0
         return XRayWorkPlan(
             pairs=pairs,
             samples_per_pair=count,
-            sample_count=total,
-            evaluation_count=total,
+            sample_count=count * len(pairs),
+            evaluation_count=count * (len(pairs) - reused),
             figure_count=len(pairs),
+            reused_pair_count=reused,
         ).validate()
 
     def _validated_option(self, name: str, value: object) -> object:
@@ -1103,6 +1148,14 @@ class XRayDomain:
             if not 0 <= number <= 1:
                 raise ValueError("patch_alpha must lie in [0, 1]")
             return number
+        if name == "initial_view":
+            if value is None or (isinstance(value, str) and not value.strip()):
+                return "normal"
+            if not isinstance(value, str) or value.strip().casefold() not in _INITIAL_VIEWS:
+                raise ValueError("initial_view must be 'normal' or 'matrix'")
+            return value.strip().casefold()
+        if name == "reuse_transposed_pair_samples":
+            return _boolean(value, name)
         return value
 
     def _require_variables(self) -> None:
@@ -1463,6 +1516,64 @@ def _box_from_array(value: ArrayLike) -> Box:
     if array.ndim != 2 or array.shape[0] != 2:
         raise ValueError("box bounds must be a 2-by-dimension array")
     return Box(array[0], array[1])
+
+
+def transposed_earlier(pairs: Sequence[tuple[int, int]]) -> tuple[bool, ...]:
+    """Return, for each ordered pair, whether its transpose comes earlier in the sequence.
+
+    Parameters
+    ----------
+    pairs : Sequence[tuple[int, int]]
+        Ordered zero-based pairs without repeats.
+
+    Returns
+    -------
+    tuple of bool
+        True for a pair ``(b, a)`` after a pair ``(a, b)``. Such a pair can reuse the
+        samples of its transpose with the axes swapped.
+    """
+    seen: set[tuple[int, int]] = set()
+    flags: list[bool] = []
+    for pair in pairs:
+        flags.append((pair[1], pair[0]) in seen)
+        seen.add((pair[0], pair[1]))
+    return tuple(flags)
+
+
+def _boolean(value: object, name: str) -> bool:
+    """Return a Boolean option from a bool, a 0 or 1 number, or a true/false text.
+
+    Parameters
+    ----------
+    value : object
+        Option value, for example from a workbook cell.
+    name : str
+        Option name for the error message.
+
+    Returns
+    -------
+    bool
+        The Boolean value.
+
+    Raises
+    ------
+    ValueError
+        If the value is not a recognized Boolean.
+    """
+    if isinstance(value, (bool, np.bool_)):
+        return bool(value)
+    if isinstance(value, Real) and float(value) in (0.0, 1.0):
+        return bool(float(value))
+    if isinstance(value, str) and value.strip().casefold() in {
+        "true",
+        "false",
+        "yes",
+        "no",
+        "on",
+        "off",
+    }:
+        return value.strip().casefold() in {"true", "yes", "on"}
+    raise ValueError(f"{name} must be true or false")
 
 
 def _positive_integer(value: object, name: str) -> int:

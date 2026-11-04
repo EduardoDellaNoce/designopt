@@ -90,6 +90,8 @@ _OPTION_ALIASES = {
     "physicaldeficitoptions": "physical_deficit_options",
     "physicallower": "physical_lower",
     "physicalupper": "physical_upper",
+    "initialview": "initial_view",
+    "reusetransposedpairsamples": "reuse_transposed_pair_samples",
 }
 
 

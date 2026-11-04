@@ -14,13 +14,16 @@ Recorded evidence cannot capture hidden state inside custom model functions.
 from __future__ import annotations
 
 import argparse
+import html
 import io
-import re
 import sys
-from collections.abc import Callable, Mapping, Sequence
+import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from math import ceil
+from functools import partial
+from math import ceil, floor
 from pathlib import Path
 from threading import get_ident
 from typing import Any, cast
@@ -31,13 +34,21 @@ import matplotlib.image as mpimg
 import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import Event, MouseButton, MouseEvent
+from matplotlib.collections import Collection, PathCollection
+from matplotlib.colors import to_hex
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
+from matplotlib.markers import MarkerStyle
 from matplotlib.mathtext import MathTextParser
-from matplotlib.patches import Rectangle
+from matplotlib.patches import Patch, Rectangle
+from matplotlib.path import Path as MarkerPath
+from matplotlib.ticker import FixedLocator
+from matplotlib.transforms import Bbox
 from PySide6.QtCore import Qt, QThread, QTimer
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QPixmap
+from PySide6.QtWidgets import QLineEdit
 
+from designopt.core.configuration import capture_configuration, configuration_status
 from designopt.sso.models import ProjectionEvaluation
 from designopt.sso.plotting import plot_projection
 from designopt.sso.xray import (
@@ -62,24 +73,88 @@ from ._jobs import (
     XRayJobTimedOut,
 )
 from ._rendering import XRayRenderPlan, XRayRenderPolicy
+from ._widgets import (
+    TICK_INTERVALS,
+    line_icon,
+    marker_icon,
+    patch_icon,
+    tick_formatter,
+    tick_values,
+)
 from ._window import (
     ERROR_COLOR,
+    MARKER_SCALES,
+    SCRIPT_MARK,
     WARNING_COLOR,
     FigureCanvasQTAgg,
     XRayWindow,
     exact_text,
     qt_application,
+    requirement_marker,
+    rich_text,
 )
 
 type SelectionCallback = Callable[[np.ndarray], None]
 
 # Space around each square projection, in inches. The space holds the tick labels and axis labels.
-_MARGIN_LEFT = 0.68
-_MARGIN_RIGHT = 0.22
-_MARGIN_BOTTOM = 0.56
-_MARGIN_TOP = 0.24
+# Stored-row projections also have a title with their row count, so they need more space on top.
+_MARGIN_LEFT = 0.62
+_MARGIN_RIGHT = 0.16
+_MARGIN_BOTTOM = 0.52
+_MARGIN_TOP = 0.14
+_MARGIN_TOP_WITH_TITLE = 0.34
+# Space between the legend and the edges of its tile, in inches.
+_LEGEND_INSET = 0.12
+# Legend labels wrap at this many characters, so the legend fits one tile.
+_LEGEND_CHARACTERS = 28
+# Smallest and largest legend font sizes, in points. The legend takes the largest size in this
+# range that fits its tile, so it fills a large tile and stays inside a small one.
+_LEGEND_FONT_RANGE = (7.0, 13.0)
+# Line widths, in points, of the solution box at the last plot update and of the current box. The
+# solid box is wider, so it stays visible on both sides of the dashed box when the two match.
+_SAMPLE_BOX_WIDTH = 3.2
+_CURRENT_BOX_WIDTH = 1.6
+# Each axis extends this fraction of its design-space length beyond the design space. A bound at
+# the edge of the design space then stays visible beside the axes frame.
+_AXIS_PADDING = 0.02
+# Color outside the design space, inside the padded axes.
+_OUTSIDE_COLOR = "#ececec"
+# Line width of the line-shaped requirement markers, such as + and the three-armed shapes. The
+# default width makes them hard to see on a small tile.
+_REQUIREMENT_LINE_WIDTH = 1.8
+# Edge color of a good-design dot, as a fraction of its fill color. A darker edge of the same hue
+# separates a dot from the markers around it and keeps the full fill saturation.
+_VALID_EDGE_SHADE = 0.55
+# Plain-language meaning of each termination reason of a box optimization, and whether the stop
+# is a convergence. The reason states why the stochastic search stopped. It is not a proof that
+# every design in the box is good. Every other stop is reported as a warning, because the box is
+# then the state of an unfinished search.
+_TERMINATION_TEXT = {
+    "not-run": ("did not run (no batch evaluated)", False),
+    "no-valid-sample": ("stopped: no valid sample supports the box", False),
+    "consolidation-complete": ("finished: consolidation met its purity target", True),
+    "exploration-converged": ("finished: exploration converged", True),
+    "work-limit": ("stopped at a work limit (not converged)", False),
+    "geometry-unavailable": ("stopped: box geometry unavailable", False),
+    "evaluation-limit": ("stopped at the evaluation limit (not converged)", False),
+    "consolidation-evaluation-limit": (
+        "stopped at the consolidation evaluation limit (purity not reached)",
+        False,
+    ),
+    "exploration-evaluation-limit": (
+        "stopped at the exploration evaluation limit (not converged)",
+        False,
+    ),
+    "geometry-incomplete": ("stopped: last convergence check unavailable", False),
+    "iteration-limit": ("stopped at the iteration limit (not converged)", False),
+}
 # A bound line accepts a press at least this close, even when its patch is thinner.
-_MINIMUM_GRAB_PIXELS = 5.0
+_MINIMUM_GRAB_PIXELS = 8.0
+# Prefix of the identifier (gid) of a requirement class collection; the requirement number follows.
+_REQUIREMENT_GID = "xray-requirement-"
+# Axis length in pixels per tick interval on a long axis, and the largest interval count there.
+_PIXELS_PER_TICK = 60.0
+_MOST_TICK_INTERVALS = 10
 
 _SESSION_CONTROLLERS: WeakValueDictionary[int, XRayController] = WeakValueDictionary()
 
@@ -141,7 +216,7 @@ class XRayController:
     """Coordinate an X-Ray domain, session, and Qt graphical user interface (GUI).
 
     The window has three regions: configuration tabs on the left,
-    a grid of square projections and one legend tile on the right, and a status row below.
+    a legend strip and a grid of square projections on the right, and a status row below.
     Quantities of interest (QoIs) are model outputs with configured acceptance limits. A handle
     is a Python reference to a window, widget, or plotted object. The controller stores its window
     handle; the engine session stores the numeric evidence. Synchronous work finishes before its
@@ -182,10 +257,12 @@ class XRayController:
         Figure of the projections, shown on the canvas of the window. Reading it before
         construction finishes or after ``close`` raises ``RuntimeError``.
     axes : dict[tuple[int, int], matplotlib.axes.Axes]
-        Projection axes keyed by zero-based design-variable pairs. Empty after ``close``.
+        Projection axes of the shown view, keyed by zero-based design-variable pairs in grid
+        order. Empty after ``close``.
     legend_axes : matplotlib.axes.Axes or None
-        Tile that holds the one legend of all projections, so the legend covers no sample.
-        None without projection pairs and after ``close``.
+        Hidden axes that hold the one legend of all projections. A save shows them as an extra
+        tile of the exported figure. The window shows the same legend in a fixed strip above the
+        projections. None without projection pairs and after ``close``.
     last_error : Exception or None
         Most recent recoverable evaluation, rendering, optimization, input, or save failure.
     last_render_plan : XRayRenderPlan or None
@@ -229,6 +306,18 @@ class XRayController:
     the bound lines. A bound change restores those pixels, draws the lines on them, and shows
     the result. This method is called blitting.
 
+    The window has two views. The normal view shows ``domain.desired_pairs``. The matrix view
+    shows every ordered pair: row ``i`` holds variable ``i`` on the vertical axis against each
+    other variable. ``domain.initial_view`` selects the first view, so a session that starts in
+    the matrix view evaluates its pairs once. A view change shows, without new samples, the
+    last result of the target view when it is current, or else the shown result rearranged for
+    the target pairs when that result is current. A rearranged result takes each missing pair
+    from its transpose, with the axes swapped (``reuse_transposed_pair_samples``). Without a
+    current candidate, the change shows an earlier candidate, which the notice reports as
+    outdated. Without any candidate, a background job evaluates the target pairs, and the plots
+    change when it completes. Leaving the matrix view therefore returns to the earlier normal
+    projections, not to a selection of matrix projections.
+
     Controllers use identity equality and hashing. Callback registries can therefore retain
     weak references to these mutable owners without hashing their arrays or session fields.
     """
@@ -247,9 +336,47 @@ class XRayController:
     _window: XRayWindow | None = field(init=False, default=None, repr=False)
     _figure: Figure | None = field(init=False, default=None, repr=False)
     _grid_shape: tuple[int, int] = field(init=False, default=(1, 1), repr=False)
+    # The handles and the labels of the legend. The window shows them in its legend strip, and
+    # ``legend_axes`` holds the same legend for exports.
+    _legend_entries: tuple[list[Any], list[str]] = field(
+        init=False, default_factory=lambda: ([], []), repr=False
+    )
     _boundary_lines: dict[Line2D, _Boundary] = field(init=False, default_factory=dict, repr=False)
     _boundary_patches: dict[Rectangle, _Boundary] = field(
         init=False, default_factory=dict, repr=False
+    )
+    # The dashed outline of the current solution box in each projection, keyed by its pair.
+    _box_outlines: dict[Line2D, tuple[int, int]] = field(
+        init=False, default_factory=dict, repr=False
+    )
+    # The two rings (a white halo under a black ring) that mark the selected design.
+    _selection_markers: dict[tuple[int, int], tuple[Line2D, ...]] = field(
+        init=False, default_factory=dict, repr=False
+    )
+    # Duration of the job whose result the next redraw shows, or None outside a job result.
+    _job_seconds: float | None = field(init=False, default=None, repr=False)
+    _job_started: float = field(init=False, default=0.0, repr=False)
+    # Outcome of a committed model optimization, shown with the plot update that follows it.
+    _pending_optimization_outcome: tuple[str, bool] | None = field(
+        init=False, default=None, repr=False
+    )
+    # Factor on the marker areas, from the marker size choice of the window. None selects Auto;
+    # see _auto_marker_scale.
+    _marker_scale: float | None = field(init=False, default=None, repr=False)
+    # Factor that each projection's markers currently use, so a new tile size can rescale them.
+    _applied_marker_scale: dict[Axes, float] = field(init=False, default_factory=dict, repr=False)
+    # Reason why Save is unavailable, or the empty text while a save can succeed.
+    _save_reason: str = field(init=False, default="", repr=False)
+    # Rich-text note about the field whose last entry was rejected, or the empty text. Every
+    # status message repeats it while the field keeps its error mark.
+    _rejected_note: str = field(init=False, default="", repr=False)
+    # Projection pair and row of the selected sample, for keyboard steps to a neighbor.
+    _selected_pair: tuple[int, int] | None = field(init=False, default=None, repr=False)
+    # Key of the class collection of the selected design; see _selected_class.
+    _selected_key: str = field(init=False, default="", repr=False)
+    # Marker outline, color, and fill of the class of the selected design.
+    _selected_marker: tuple[MarkerPath, str, bool] | None = field(
+        init=False, default=None, repr=False
     )
     # Canvas pixels without the bound lines, or None when a redraw must create them.
     _background: Any = field(init=False, default=None, repr=False)
@@ -268,6 +395,18 @@ class XRayController:
     # The generator converted from rng; every model computation draws its child seed here.
     _generator: np.random.Generator = field(init=False, repr=False)
     _stored_source: bool = field(init=False, repr=False)
+    # True while the figure shows the matrix view; see the class notes.
+    _matrix_view: bool = field(init=False, default=False, repr=False)
+    # View that the running projection job will show, or None without a pending view change.
+    _requested_view: bool | None = field(init=False, default=None, repr=False)
+    # Last projection result of each view (False: normal, True: matrix) that the other view
+    # replaced. A change back to that view can show it without new samples.
+    _view_results: dict[bool, XRayProjectionResult] = field(
+        init=False, default_factory=dict, repr=False
+    )
+    # Every projection axes that the figure holds, shown or hidden, keyed by its pair. A view
+    # change hides the axes of the earlier view and reuses them when that view returns.
+    _axes_pool: dict[tuple[int, int], Axes] = field(init=False, default_factory=dict, repr=False)
 
     synchronous_initial: bool = True
 
@@ -308,6 +447,7 @@ class XRayController:
             raise TypeError("render_policy must be XRayRenderPolicy")
         self._generator = np.random.default_rng(self.rng)
         self._stored_source = self.domain.sample_data is not None
+        self._matrix_view = self.domain.initial_view == "matrix" and len(self.domain.variables) >= 2
         self._ui_thread_identifier = get_ident()
         previous_reference = _SESSION_JOB_SERVICES.get(self.runtime)
         previous_service = None if previous_reference is None else previous_reference()
@@ -464,8 +604,9 @@ class XRayController:
         Parameters
         ----------
         evaluate : bool, default=True
-            If true, request new projection samples from the runtime. If false,
-            redraw the runtime's cached projections without model evaluation.
+            If true, request new projection samples from the runtime for the pairs of the
+            shown view: ``domain.desired_pairs``, or every ordered pair in the matrix view. If
+            false, redraw the runtime's cached projections without model evaluation.
 
         Returns
         -------
@@ -504,16 +645,22 @@ class XRayController:
         self._render_stamp = None
         self._resized_stamp = None
         self.last_error = None
+        self.window.mark_invalid(None)
+        self._rejected_note = ""
         self._admit_canvas()
+        seconds = self._job_seconds
         if evaluate:
+            started = time.perf_counter()
             try:
-                self.runtime.evaluate_projections(rng=self._child_rng())
+                self.runtime.evaluate_projections(rng=self._child_rng(), pairs=self._view_pairs())
             except Exception as error:
                 # Retain the error so the window remains available for correction; the
                 # session keeps its earlier projections.
                 self.last_error = error
+            seconds = time.perf_counter() - started
         self.window.show_domain(self.domain)
         if self.runtime.selected_values is None:
+            self._selected_marker = None
             self.window.clear_selection()
         projections = self.runtime.projections
         self._update_freshness_notice()
@@ -522,6 +669,8 @@ class XRayController:
         projection_map = {item.dimensions: item for item in projections}
         self._boundary_lines.clear()
         self._boundary_patches.clear()
+        self._box_outlines.clear()
+        self._selection_markers.clear()
         self._background = None
         for pair, axes in self.axes.items():
             axes.clear()
@@ -543,9 +692,21 @@ class XRayController:
                     )
             self._format_axes(axes, pair)
             self._plot_boundaries(axes, pair)
+            self._plot_selection_marker(axes, pair)
+        selected_pair = self._selected_pair
+        if (
+            self.runtime.selected_values is not None
+            and selected_pair is not None
+            and self._selected_key
+            and selected_pair in self.axes
+        ):
+            # A redraw can change the class color, so the selection takes the drawn marker.
+            self._selected_marker = _artist_marker(self.axes[selected_pair], self._selected_key)
+            self.window.show_class_marker(self._selected_marker)
+        self._place_selection_markers()
         if projection_map and set(projection_map) != set(self.axes):
-            # The axes come from desired_pairs at construction. After a later pair edit, the
-            # figure has no axes for some retained projections, so it cannot show them.
+            # The axes come from the pairs of the shown view. After a later desired_pairs edit,
+            # the figure has no axes for some retained projections, so it cannot show them.
             rendered = False
             if self.last_error is None:
                 self.last_error = ValueError(
@@ -561,9 +722,17 @@ class XRayController:
             if projections and not self.runtime.is_current("projection"):
                 self._set_status("Plot update required before saving", warning=True)
             else:
-                self._set_status(f"Plot completed: {len(projections)} projections ready")
+                outcome, message, warning = self._completion_message(
+                    len(projections), seconds, new_samples=evaluate or self._job_seconds is not None
+                )
+                if outcome is None:
+                    self._set_status(message)
+                else:
+                    self._set_status(outcome, warning=warning, detail=message)
         else:
+            self._pending_optimization_outcome = None
             self._set_status(str(self.last_error), error=True)
+        self._update_optimization_state()
         try:
             # Render now, not at the next idle event: Matplotlib parses texts such as legend
             # labels only while it draws, so only a completed draw proves the figure.
@@ -574,7 +743,211 @@ class XRayController:
             rendered = False
         if rendered:
             self._render_stamp = _RenderStamp(drawn_result)
+        self._update_save_state()
         return projections
+
+    def _completion_message(
+        self, count: int, seconds: float | None, *, new_samples: bool
+    ) -> tuple[str | None, str, bool]:
+        """Return the status texts of a completed plot update and whether the first is a warning.
+
+        Parameters
+        ----------
+        count : int
+            Number of drawn projections.
+        seconds : float or None
+            Duration of the evaluation, or None for a redraw without evaluation.
+        new_samples : bool
+            True when the redraw shows samples that an evaluation just produced. Only then does
+            the text report a pending optimization outcome.
+
+        Returns
+        -------
+        tuple[str or None, str, bool]
+            The optimization outcome or None, the plot text, such as ``Plot completed in 1.2 s:
+            10 projections ready. Inside the box: 982 of 1,000 samples are valid (98.2 %).``, and
+            whether the outcome is a warning. An outcome exists only for the first plot update
+            after a model optimization. It is a warning when the optimization stopped without
+            convergence. The method then consumes the outcome, so a later update does not repeat
+            it.
+        """
+        duration = "" if seconds is None else f" in {_duration(seconds)}"
+        result = self.runtime.projection_result
+        reused = 0 if result is None else result.work_plan.reused_pair_count
+        # Transposed pairs show the samples of their pair, so the text states that they needed
+        # no model evaluation.
+        shared = (
+            f" ({reused} show the samples of their transposed pair)"
+            if reused and not self._stored_source
+            else ""
+        )
+        message = (
+            f"Plot completed{duration}: {count} projections ready{shared}. "
+            f"{self._inside_box_summary()}"
+        )
+        outcome = self._pending_optimization_outcome
+        if outcome is None or not new_samples:
+            return None, message, False
+        self._pending_optimization_outcome = None
+        text, converged = outcome
+        return text, message, not converged
+
+    def _inside_box_summary(self) -> str:
+        """Return how many shown samples inside the solution box are valid.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        str
+            Text such as ``Inside the box (summed over 10 projections): 982 of 1,000 samples are
+            valid (98.2 %).``
+
+        Notes
+        -----
+        A sample lies inside the box when its two plotted coordinates lie inside the box. Its
+        other coordinates lie inside the box already, because they were sampled there, or, for
+        stored data, because the projection shows only such rows. The count adds the samples of
+        all projections, so the text names that scope. A stored point can appear in several
+        projections, so with stored data the text says that it counts once per projection. A
+        transposed pair that reuses the samples of its pair counts those samples again, and the
+        text then says so. It is
+        a sampled estimate: it is evidence, not a proof that every design in the box is valid.
+        Both modes use the phrase "summed over", so the two texts describe the count alike.
+        The class word follows the legend: valid when physical feasibility requirements exist,
+        good otherwise.
+        """
+        total = valid = 0
+        physical = False
+        for projection in self.runtime.projections:
+            x, y = projection.dimensions
+            sample_x, sample_y = (0, 1) if projection.samples_are_projected else (x, y)
+            box = projection.solution_box
+            points = projection.samples
+            inside = (
+                (points[:, sample_x] >= box.lower[x])
+                & (points[:, sample_x] <= box.upper[x])
+                & (points[:, sample_y] >= box.lower[y])
+                & (points[:, sample_y] <= box.upper[y])
+            )
+            rejected = (
+                np.zeros(len(points), dtype=bool)
+                if projection.model_rejected is None
+                else projection.model_rejected
+            )
+            accepted = projection.is_good & projection.is_feasible & ~rejected
+            total += int(np.count_nonzero(inside))
+            valid += int(np.count_nonzero(inside & accepted))
+            required = projection.physical_feasibility_required
+            if required is None:
+                deficit = projection.physical_feasibility_deficit
+                required = deficit is None or deficit.shape[1] > 0
+            physical = physical or bool(required)
+        noun = "points" if self._stored_source else "samples"
+        if total == 0:
+            return f"No {noun[:-1]} lies inside the box."
+        word = "valid" if physical else "good"
+        count = len(self.runtime.projections)
+        scope = f"summed over {count} projection{'' if count == 1 else 's'}"
+        if self._stored_source:
+            scope += "; a point counts once per projection"
+        elif self.runtime.projection_result is not None and (
+            self.runtime.projection_result.work_plan.reused_pair_count
+        ):
+            scope += "; a transposed pair counts the samples of its pair again"
+        # Non-breaking spaces keep "N of M samples" on one line when the status wraps.
+        return (
+            f"Inside the box ({scope}): {valid:,}\u00a0of\u00a0{total:,}\u00a0{noun} are {word} "
+            f"({100 * valid / total:.3g}\u00a0%)."
+        )
+
+    def _optimization_outcome(
+        self, seconds: float | None, before: float
+    ) -> tuple[str, bool] | None:
+        """Return the outcome text of the stored model optimization result.
+
+        Parameters
+        ----------
+        seconds : float or None
+            Duration of the optimization in seconds, or None when unknown.
+        before : float
+            Fraction of the design space that the solution box covered before the optimization.
+
+        Returns
+        -------
+        tuple[str, bool] or None
+            Text that states, in plain words, why the optimization stopped, and on a second line
+            its iteration count, its duration, and the box volume before and after; and whether
+            the stop is a convergence. None for a stored-row result, which
+            ``_show_stored_optimization_outcome`` reports instead. The Export tab shows the reason
+            code.
+
+        Notes
+        -----
+        The termination reason states why the stochastic search stopped. It is not a proof
+        that every design in the box is good, so the text adds no verdict. A stop without
+        convergence, such as the iteration limit, makes the status a warning, and the text states
+        that the shown box is the last candidate of the stopped search. The volume
+        fraction is the product of the box widths divided by the design-space widths. It shows
+        how much the box grew or shrank, independent of the units of the variables.
+        """
+        result = self.runtime.optimization
+        reason = getattr(result, "termination_reason", None)
+        if reason is None:
+            return None
+        count = len(getattr(result, "iterations", ()))
+        duration = "" if seconds is None else f" in {_duration(seconds)}"
+        meaning, converged = _TERMINATION_TEXT.get(str(reason), (f"stopped ({reason})", False))
+        retained = "" if converged else "; the box shown is its last candidate"
+        text = (
+            f"Optimization {meaning}{retained}.\n"
+            f"{count} {'iteration' if count == 1 else 'iterations'}"
+            f"{duration}. Box volume: {100 * self._box_coverage():.3g} % of the design-space "
+            f"volume (was {100 * before:.3g} %)."
+        )
+        return text, converged
+
+    def _box_coverage(self) -> float:
+        """Return the fraction of the design space that the current solution box covers.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        float
+            Product over the variables of the box width divided by the design-space width, in
+            the range 0 to 1.
+        """
+        fraction = 1.0
+        for variable in self.domain.variables:
+            fraction *= (variable.box_upper - variable.box_lower) / (
+                variable.upper - variable.lower
+            )
+        return fraction
+
+    def _update_optimization_state(self) -> None:
+        """Show on the Export tab whether an optimization result is stored and current.
+
+        The method has no inputs and returns None. A stored result that no longer matches the
+        inputs blocks a combined export, so the text tells the user how to continue.
+        """
+        reason = getattr(self.runtime.optimization, "termination_reason", None)
+        code = "" if reason is None else f" Its termination reason code is {reason}."
+        if self.runtime.optimization_result is None:
+            self.window.show_optimization_state("No optimization result is stored.", False)
+        elif self.runtime.is_current("optimization"):
+            self.window.show_optimization_state(
+                "An optimization result is stored. It matches the current inputs, so a save "
+                f"includes it.{code}",
+                True,
+            )
+        else:
+            self.window.show_optimization_state(
+                "An optimization result is stored, but the inputs changed after the "
+                "optimization. A save requires a current result: discard it or optimize "
+                f"again.{code}",
+                True,
+            )
 
     def optimize(self) -> None:
         """Run box Solution Space Optimization (SSO), update sliders, and evaluate projections.
@@ -601,12 +974,21 @@ class XRayController:
         current bounds. With stored data, trimming starts from the valid rows and never grows
         the box. Regions without rows remain untested. Both paths draw one child seed from
         ``rng``, as their background jobs do.
+
+        The status then states why a model optimization stopped, with its iteration count and
+        the box coverage before and after, on a line before the plot outcome. Stored-row
+        trimming reports its row counts.
         """
 
         self._require_no_active_job()
         self._set_status("Optimizing…")
         try:
+            started = time.perf_counter()
+            before = self._box_coverage()
             self.runtime.optimize(rng=self._child_rng())
+            self._pending_optimization_outcome = self._optimization_outcome(
+                time.perf_counter() - started, before
+            )
             self.refresh()
             self._show_stored_optimization_outcome()
         except Exception as error:
@@ -895,6 +1277,11 @@ class XRayController:
         raw = quantities["performance_measure"]
         values = cast(np.ndarray, quantities["performance_deficit"] if raw is None else raw)
         prefix = "Deficit (dimensionless): " if raw is None else ""
+        classification, marker_key = self._selected_class(projection, row)
+        marker = _artist_marker(self.axes[pair], marker_key)
+        self._selected_marker = marker
+        self._selected_key = marker_key
+        names = [self.domain.variables[index].display_name or "" for index in pair]
         self.window.show_selection(
             [
                 *(exact_text(value) for value in selected),
@@ -903,10 +1290,370 @@ class XRayController:
             response_status,
             physical_status,
             raw is None,
+            classification=classification,
+            classification_marker=marker,
+            quantity_states=self._quantity_states(
+                np.asarray(quantities["performance_deficit"]), raw is None
+            ),
+            projection=f"{rich_text(names[0])} (horizontal) vs. {rich_text(names[1])} (vertical)",
         )
+        self._selected_pair = pair
+        self._place_selection_markers()
+        self._blit_overlays()
         for callback in self.selection_callbacks:
             callback(selected.copy())
         return selected
+
+    def _on_clear_selection(self) -> None:
+        """Remove the selected sample, its values, and its rings.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        if self._closed:
+            return
+        self.runtime.selected_values = None
+        self.runtime.selected_quantities.clear()
+        self._selected_pair = None
+        self._selected_marker = None
+        self.window.clear_selection()
+        self._place_selection_markers()
+        self._blit_overlays()
+
+    def _on_selection_step(self, horizontal: int, vertical: int) -> None:
+        """Select the nearest sample in one direction from the selected sample.
+
+        Parameters
+        ----------
+        horizontal, vertical : int
+            Direction in the projection of the selection: -1, 0, or 1 on each axis.
+
+        Returns
+        -------
+        None
+            No return value. Without a sample in that direction, the selection stays. Without a
+            selection, the step selects a first sample; see :meth:`_select_first_sample`.
+
+        Notes
+        -----
+        The step gives a keyboard path to every sample. It measures distances in fractions of
+        the design-space lengths, as a click does. It first looks inside a 90-degree cone around
+        the direction, so the step follows the arrow, and then anywhere ahead of the selection.
+        """
+        pair, selected = self._selected_pair, self.runtime.selected_values
+        if self._closed or not self.ready:
+            return
+        if pair is None or selected is None:
+            self._select_first_sample()
+            return
+        projection = next(
+            (item for item in self.runtime.projections if item.dimensions == pair), None
+        )
+        if projection is None:
+            return
+        dimensions = np.asarray(pair)
+        scale = self.domain.design_space.lengths[dimensions]
+        offsets = (projection.samples[:, dimensions] - selected[dimensions]) / scale
+        along = offsets @ np.asarray([horizontal, vertical], dtype=float)
+        across = np.abs(offsets @ np.asarray([-vertical, horizontal], dtype=float))
+        distance = np.linalg.norm(offsets, axis=1)
+        for candidates in (
+            np.flatnonzero((along > 0) & (across <= along)),
+            np.flatnonzero(along > 0),
+        ):
+            if candidates.size:
+                row = int(candidates[np.argmin(distance[candidates])])
+                x, y = projection.samples[row, dimensions]
+                self.select_nearest(pair, float(x), float(y))
+                return
+
+    def _select_first_sample(self) -> None:
+        """Select the sample nearest to the box center of the first projection, on Inspect.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value. Outside the Inspect tab, or without samples, nothing changes.
+
+        Notes
+        -----
+        The arrow keys step from the selected sample, so a keyboard user needs a first
+        selection. The box center lies among the samples that the box encloses.
+        """
+        if not self.window.values_tab_active():
+            return
+        for projection in self.runtime.projections:
+            pair = projection.dimensions
+            if pair not in self.axes or projection.samples.shape[0] == 0:
+                continue
+            box = projection.solution_box
+            center = (box.lower + box.upper) / 2.0
+            self.select_nearest(pair, float(center[pair[0]]), float(center[pair[1]]))
+            return
+
+    def _on_revert_box(self) -> None:
+        """Return the design space and the solution box to those of the shown samples.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        The revert undoes bound edits since the last plot update, so the user can try a bound and
+        go back. It changes no other input, such as a limit or a parameter.
+        """
+        projections = self.runtime.projections
+        if self._closed or not projections:
+            return
+        space, box = projections[0].design_space, projections[0].solution_box
+
+        def edit() -> None:
+            """Install the bounds of the shown samples. The function has no inputs or output."""
+            records = [
+                replace(
+                    variable,
+                    lower=float(space.lower[index]),
+                    upper=float(space.upper[index]),
+                    box_lower=float(box.lower[index]),
+                    box_upper=float(box.upper[index]),
+                )
+                for index, variable in enumerate(self.domain.variables)
+            ]
+            if records != list(self.domain.variables):
+                self.domain.set_design_variables(records)
+                self._set_status("Bounds reverted to those of the shown samples.")
+
+        self._apply_user_edit(edit, "the reverted bounds")
+
+    def _on_bound_revert(self, variable: int, box: bool, bound: int) -> None:
+        """Return one bound to its value at the last plot update.
+
+        Parameters
+        ----------
+        variable : int
+            Zero-based design-variable index.
+        box : bool
+            True for a solution-box bound, False for a design-space bound.
+        bound : int
+            0 for the lower bound, 1 for the upper bound.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        The revert passes the exact text of the plotted value through the edit of the field, so
+        it uses the same checks and messages as a typed value. Python's ``repr`` writes the
+        shortest text that converts back to the same number, so no digit is lost.
+        """
+        projections = self.runtime.projections
+        if self._closed or not projections:
+            return
+        source = projections[0].solution_box if box else projections[0].design_space
+        value = float((source.lower if bound == 0 else source.upper)[variable])
+        if box:
+            self._on_box_bound_edited(variable, bound, repr(value))
+        else:
+            self._on_space_bound_edited(variable, bound, repr(value))
+
+    def _on_row_revert(self, variable: int, box: bool) -> None:
+        """Return one row of bounds to its values at the last plot update.
+
+        Parameters
+        ----------
+        variable : int
+            Zero-based design-variable index.
+        box : bool
+            True for the solution box, False for the design space.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        Both bounds of the row change in one edit. Two separate edits could clip the first bound
+        at the other bound, which has not been reverted yet. A reverted design space keeps the box
+        inside it, and a reverted box that lies outside a changed design space is rejected with
+        a message.
+        """
+        projections = self.runtime.projections
+        if self._closed or not projections:
+            return
+        source = projections[0].solution_box if box else projections[0].design_space
+        lower, upper = float(source.lower[variable]), float(source.upper[variable])
+        name = self._variable_name(variable)
+        part = "solution box" if box else "design space"
+
+        def edit() -> None:
+            """Install the plotted row. The function has no inputs and no output."""
+            record = self.domain.variables[variable]
+            if box:
+                bounds = self.domain.solution_box.as_array()
+                if (bounds[0, variable], bounds[1, variable]) == (lower, upper):
+                    return
+                bounds[:, variable] = (lower, upper)
+                self.domain.set_solution_box(bounds)
+            else:
+                if (record.lower, record.upper) == (lower, upper):
+                    return
+                records = list(self.domain.variables)
+                records[variable] = replace(
+                    record,
+                    lower=lower,
+                    upper=upper,
+                    box_lower=min(max(record.box_lower, lower), upper),
+                    box_upper=min(max(record.box_upper, lower), upper),
+                )
+                self.domain.set_design_variables(records)
+            self._set_status(
+                f"Reverted the {name} {part} to its values at the last plot update.", rich=True
+            )
+
+        self._apply_user_edit(edit, f"the {name} {part}")
+
+    def _on_marker_scale_changed(self, scale: float | None) -> None:
+        """Draw the sample markers with a new size factor, without model evaluation.
+
+        Parameters
+        ----------
+        scale : float or None
+            Positive factor on the marker areas, or None for Auto; see
+            :meth:`_auto_marker_scale`.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        A marker size changes the display only, so current samples stay current. During a job,
+        the next redraw applies the new size.
+        """
+        self._marker_scale = scale
+        if not self._closed and self._active_job is None:
+            self.refresh(evaluate=False)
+
+    def _selected_class(self, projection: ProjectionEvaluation, row: int) -> tuple[str, str]:
+        """Return the class text of one projection row and the legend label of its marker.
+
+        Parameters
+        ----------
+        projection : ProjectionEvaluation
+            Retained projection that holds the row.
+        row : int
+            Zero-based row index.
+
+        Returns
+        -------
+        tuple[str, str]
+            The class text, such as ``Valid design`` or the violation text of a requirement,
+            and the key of the marker on top, which gives the class color: the identifier of a
+            requirement class, because violation texts can repeat, or a legend label.
+
+        Notes
+        -----
+        The class follows the categories of ``plot_projection``. A model rejection has no
+        requirement class. A row can violate a requirement and be physically infeasible at
+        once; the text then names both, as the plot draws both markers.
+        """
+        rejected = projection.model_rejected
+        if rejected is not None and rejected[row]:
+            label = "rejected row" if self._stored_source else "model rejected"
+            return label.capitalize(), label
+        parts: list[str] = []
+        labels: list[str] = []
+        violated = int(projection.requirement_violated[row])
+        if violated > 0:
+            quantities = self.domain.quantities_of_interest
+            if self.domain.marker_colors_criterion is None:
+                parts.append("Bad design")
+                labels.append("bad")
+            elif violated <= len(quantities):
+                parts.append(quantities[violated - 1].violation_text)
+                labels.append(f"{_REQUIREMENT_GID}{violated}")
+            else:
+                # plot_projection names an index without a quantity record this way.
+                parts.append(f"requirement {violated}")
+                labels.append(f"requirement {violated}")
+        if not projection.is_feasible[row]:
+            parts.append("physically infeasible")
+            labels.append("physically infeasible")
+        if not parts:
+            label = next(
+                (
+                    str(artist.get_label())
+                    for axes in self.axes.values()
+                    for artist in axes.collections
+                    if artist.get_label() in ("Valid design", "Good design")
+                ),
+                "Valid design",
+            )
+            return label, label
+        text = "; ".join(parts)
+        return text[:1].upper() + text[1:], labels[0]
+
+    def _quantity_states(
+        self, deficits: np.ndarray, dimensionless: bool
+    ) -> list[tuple[str, bool | None]]:
+        """Return, for each quantity of interest, whether the selected sample meets its limits.
+
+        Parameters
+        ----------
+        deficits : ndarray of shape (n_quantities,)
+            Normalized performance deficits of the selected sample.
+        dimensionless : bool
+            True when the shown values are deficits, so the limits are stated as deficits.
+
+        Returns
+        -------
+        list of tuple[str, bool or None]
+            State text and whether the sample meets the limits. None marks a quantity that is
+            not applied or a value that is unavailable.
+
+        Notes
+        -----
+        A deficit at or below zero meets the requirement, and a positive deficit violates it.
+        A positive infinite deficit is a model rejection. The text states the limits in the
+        units of the shown value, so the user can check the value against them.
+        """
+        states: list[tuple[str, bool | None]] = []
+        for quantity, deficit in zip(self.domain.quantities_of_interest, deficits, strict=False):
+            if not quantity.active:
+                states.append(("not applied", None))
+                continue
+            if np.isnan(deficit):
+                states.append(("unavailable", None))
+                continue
+            if deficit == np.inf:
+                states.append(("rejected", False))
+                continue
+            meets = bool(deficit <= 0)
+            verb = "meets" if meets else "violates"
+            if dimensionless:
+                text = f"{verb} deficit ≤ 0"
+            elif quantity.lower == -np.inf:
+                text = f"{verb} limit ≤ {exact_text(quantity.upper)}"
+            elif quantity.upper == np.inf:
+                text = f"{verb} limit ≥ {exact_text(quantity.lower)}"
+            else:
+                text = f"{verb} limits [{exact_text(quantity.lower)}, {exact_text(quantity.upper)}]"
+            states.append((text, meets))
+        return states
 
     def save(self, directory: str | Path | None = None) -> Path:
         """Save a timestamped combined figure, per-axis images, results table, and numeric archive.
@@ -948,7 +1695,8 @@ class XRayController:
         records which projection result the figure shows; a missing or different stamp,
         for example after a rendering failure, rejects the save before anything is written.
 
-        The save validates the size of every export image before writing. No pixel or byte
+        The images omit the selection ring, because it marks an interactive choice and not a
+        result. The save validates the size of every export image before writing. No pixel or byte
         limit applies to the images or the written files. An image that does not fit in memory
         raises the Matplotlib error or ``MemoryError``. The figure is rendered once at the
         export resolution, and the per-axis images are crops of that image. The writers fill a
@@ -967,15 +1715,91 @@ class XRayController:
         folder = root / f"XRay-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}"
         if folder.exists():
             raise FileExistsError(f"X-Ray save destination already exists: {folder}")
-        self._admit_save_canvases()
-        with _staged_export(folder) as staging:
-            self._save_images(staging)
-            if self.runtime.projections:
-                self.runtime.export_results_table(staging / "results.csv")
-            self.runtime.export_npz(staging / "data.npz")
+        with self._export_layout():
+            self._admit_save_canvases()
+            self._write_export(folder)
         self.runtime.save_directory = root
         self._set_status(f"Saved to {folder}")
         return folder
+
+    @contextmanager
+    def _export_layout(self) -> Iterator[None]:
+        """Show the legend as the first tile of the figure while a save writes it.
+
+        No explicit inputs.
+
+        Yields
+        ------
+        None
+            The figure holds the export layout until the block ends.
+
+        Notes
+        -----
+        The window shows the legend in a strip outside the figure, but a saved figure must hold
+        its own legend. The method adds one tile for the legend, grows the figure by the rows that
+        this tile needs, so every tile keeps its size, and places the axes again. In the matrix
+        view, the legend takes the whole first row, so row ``i + 1`` still holds variable ``i``
+        on every vertical axis, also when the window shows one projection. At the end it
+        restores the size and the layout of the window and redraws the canvas, so the kept pixels
+        of the window match the window again.
+        """
+        figure, legend_axes = self.figure, self.legend_axes
+        if legend_axes is None:
+            yield
+            return
+        width, height = figure.get_size_inches()
+        grid = self._grid_shape
+        rows, columns = grid
+        export_width = width
+        matrix_grid = self._default_grid(len(self.axes))
+        if self._matrix_view and grid != matrix_grid:
+            # The single-projection view reports one column, but a matrix export keeps one row
+            # per variable, with square tiles of the current tile height.
+            columns = matrix_grid[1]
+            self._grid_shape = matrix_grid
+            export_width = height * columns / rows
+        export_rows = ceil((len(self.axes) + self._legend_tiles()) / columns)
+        figure.set_size_inches(export_width, height * export_rows / rows, forward=False)
+        legend_axes.set_visible(True)
+        try:
+            self._place_axes(legend_tile=True)
+            self._fit_legend_tile()
+            yield
+        finally:
+            legend_axes.set_visible(False)
+            self._grid_shape = grid
+            figure.set_size_inches(width, height, forward=False)
+            self._place_axes()
+            self._background = None
+            cast(Any, figure.canvas).draw()
+
+    def _write_export(self, folder: Path) -> None:
+        """Write the images, the results table, and the archive into a new export folder.
+
+        Parameters
+        ----------
+        folder : pathlib.Path
+            New timestamped destination. A staged folder receives the files first.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        with _staged_export(folder) as staging:
+            # The selection ring marks an interactive choice, not a result, so images omit it.
+            markers = [ring for pair in self._selection_markers.values() for ring in pair]
+            shown = [ring.get_visible() for ring in markers]
+            for ring in markers:
+                ring.set_visible(False)
+            try:
+                self._save_images(staging)
+            finally:
+                for ring, visible in zip(markers, shown, strict=True):
+                    ring.set_visible(visible)
+            if self.runtime.projections:
+                self.runtime.export_results_table(staging / "results.csv")
+            self.runtime.export_npz(staging / "data.npz")
 
     def save_safely(self, directory: str | Path | None = None) -> Path | None:
         """Save outputs while retaining write failures as controller state.
@@ -1119,7 +1943,10 @@ class XRayController:
         # figure bounds override that setting for this call only.
         self.figure.savefig(buffer, format="rgba", dpi=dpi, bbox_inches=self.figure.bbox_inches)
         width_inches, height_inches = self.figure.get_size_inches()
-        rows, columns = int(height_inches * dpi), int(width_inches * dpi)
+        # Matplotlib truncates the render size, but it rounds up a size within 1e-8 pixel below
+        # an integer, so that a floating-point error does not lose a pixel row. The check uses
+        # the same rule; plain truncation rejected sizes such as 902.9999999999999 pixels.
+        rows, columns = (int(size * dpi + 1e-8) for size in (height_inches, width_inches))
         if buffer.getbuffer().nbytes != rows * columns * 4:
             raise RuntimeError("the export render does not have the expected pixel size")
         image = np.frombuffer(buffer.getbuffer(), dtype=np.uint8).reshape(rows, columns, 4)
@@ -1241,9 +2068,16 @@ class XRayController:
         window, self._window = self._window, None
         self._figure = None
         self.axes.clear()
+        self._axes_pool.clear()
+        self._view_results.clear()
+        self._requested_view = None
         self.legend_axes = None
         self._boundary_lines.clear()
         self._boundary_patches.clear()
+        self._box_outlines.clear()
+        self._selection_markers.clear()
+        self._applied_marker_scale.clear()
+        self._legend_entries = ([], [])
         self._background = None
         self._active_drag = None
         self._drag_axes = None
@@ -1342,8 +2176,10 @@ class XRayController:
     def _start_job(self, kind: XRayJobKind) -> None:
         """Submit projection evaluation or optimization to the background worker.
 
-        Update, Optimize, shortcuts, and a committed optimization request computation through
-        this method. Ignore the request while a job runs or after closure.
+        Update, Optimize, shortcuts, a committed optimization, and a view change without
+        retained samples request computation through this method. A projection job evaluates
+        the pairs of the requested view, or else of the shown view. Ignore the request while a
+        job runs or after closure.
         Reserve a worker generator, disable the controls that change model inputs, and report
         submission errors in the status. All Matplotlib updates stay on the controller thread.
 
@@ -1366,14 +2202,21 @@ class XRayController:
                 handle = self.job_service.submit_optimization(self.runtime, rng=self._child_rng())
             else:
                 handle = self.job_service.submit_projection_evaluation(
-                    self.runtime, rng=self._child_rng()
+                    self.runtime,
+                    rng=self._child_rng(),
+                    pairs=self._view_pairs(self._requested_view),
                 )
         except Exception as error:
             self.last_error = error
             self._set_status(str(error), error=True)
             return
         self._active_job = handle
+        self._job_started = time.perf_counter()
+        self.window.mark_invalid(None)
+        self._rejected_note = ""
         self._set_background_controls(False)
+        self.window.show_progress(0, 0)
+        self._update_freshness_notice()
         self._set_status(
             "Optimizing…" if kind is XRayJobKind.OPTIMIZATION else "Updating projections…"
         )
@@ -1411,13 +2254,19 @@ class XRayController:
             if self._active_job is None or event.handle != self._active_job:
                 continue
             if isinstance(event, XRayJobProgress):
-                action = (
-                    "Optimizing" if event.handle.kind is XRayJobKind.OPTIMIZATION else "Updating"
-                )
-                self._set_status(f"{action}… {event.completed}/{event.total}")
+                elapsed = time.perf_counter() - self._job_started
+                if event.handle.kind is XRayJobKind.OPTIMIZATION:
+                    self._set_status("Optimizing…")
+                    self.window.show_progress(0, 0, elapsed)
+                else:
+                    self.window.show_progress(event.completed, event.total, elapsed)
                 continue
             self._active_job = None
+            seconds = time.perf_counter() - self._job_started
             self._set_background_controls(True)
+            self.window.show_progress(None, None)
+            if not isinstance(event, XRayJobCompleted):
+                self._pending_optimization_outcome = None
             if isinstance(event, XRayJobCancelled):
                 self._set_status("Background job cancelled", warning=True)
             elif isinstance(event, XRayJobTimedOut):
@@ -1435,18 +2284,21 @@ class XRayController:
                     self.domain.identity,
                     self.domain.revision,
                 ):
+                    self._pending_optimization_outcome = None
                     self._set_status("Discarded stale background result", warning=True)
                 else:
                     try:
-                        self._apply_background_result(result)
+                        self._apply_background_result(result, seconds)
                     except Exception as error:
                         self.last_error = error
                         self._set_status(str(error), error=True)
+            self._end_view_request()
             self._update_freshness_notice()
 
     def _apply_background_result(
         self,
         result: XRayProjectionResult | XRayOptimizationResult,
+        seconds: float,
     ) -> None:
         """Commit a worker result into the session and redraw on the controller thread.
 
@@ -1457,6 +2309,8 @@ class XRayController:
         ----------
         result : XRayProjectionResult | XRayOptimizationResult
             Completed worker result whose producing domain matches the current domain.
+        seconds : float
+            Duration of the job in seconds. The status reports it.
 
         Returns
         -------
@@ -1468,12 +2322,33 @@ class XRayController:
         ValueError
             If the session rejects the result or the canvas size is not a positive finite
             number.
+
+        Notes
+        -----
+        The outcome of a model optimization waits until the plot update that follows it
+        completes. The status then reports both, so the redraw does not hide the termination
+        reason of the optimization.
         """
+        before = self._box_coverage()
+        shown = self.runtime.projection_result
         self.runtime.commit_result(result)
+        requested = self._requested_view
+        if isinstance(result, XRayProjectionResult) and requested is not None:
+            # The job evaluated the pairs of a requested view change: the earlier result stays
+            # available for a change back.
+            if shown is not None:
+                self._view_results[self._matrix_view] = shown
+            self._set_view(requested)
+            self._requested_view = None
         if isinstance(result, XRayProjectionResult):
-            self.refresh(evaluate=False)
+            self._job_seconds = seconds
+            try:
+                self.refresh(evaluate=False)
+            finally:
+                self._job_seconds = None
             self._show_stored_optimization_outcome()
             return
+        self._pending_optimization_outcome = self._optimization_outcome(seconds, before)
         self.refresh(evaluate=False)
         self._start_job(XRayJobKind.PROJECTION_EVALUATION)
 
@@ -1525,10 +2400,15 @@ class XRayController:
 
         No explicit inputs.
 
-        The method sizes the grid from ``domain.desired_pairs`` and the maximum plots per row, plus
-        one tile for the legend. It validates the render plan before it creates the figure. The
-        figure is not registered with ``matplotlib.pyplot``, so no global plotting state changes. A
-        callback is a function that Matplotlib or Qt calls when an input event occurs.
+        The method sizes the grid from the pairs of the first view: ``domain.desired_pairs`` and
+        the maximum plots per row, or every ordered pair in rows of the variable count minus one
+        for the matrix view. The window shows the legend in a strip above the grid, so it stays
+        visible while the grid
+        scrolls. A shown window later chooses its own column count for the panel size; see
+        ``_on_grid_changed``. The method validates the render plan before it creates the
+        figure. The figure is not registered with ``matplotlib.pyplot``, so no global plotting
+        state changes. A callback is a function that Matplotlib or Qt calls when an input event
+        occurs.
 
         Returns
         -------
@@ -1540,10 +2420,8 @@ class XRayController:
         ValueError
             If the planned canvas size or resolution is not a positive finite number.
         """
-        pairs = self.domain.desired_pairs
-        tiles = len(pairs) + 1 if pairs else 1
-        columns = min(self.domain.maximum_number_of_plots_per_row, tiles)
-        rows = ceil(tiles / columns)
+        pairs = self._view_pairs()
+        rows, columns = self._default_grid(max(len(pairs), 1))
         self._grid_shape = (rows, columns)
         size = self.render_policy.panel_inches
         self.last_render_plan = self.render_policy.plan(
@@ -1553,15 +2431,22 @@ class XRayController:
         figure = Figure(figsize=(size * columns, size * rows), dpi=self.render_policy.render_dpi)
         canvas: Any = cast(Any, FigureCanvasQTAgg)(figure)
         self._figure = figure
-        self.axes = {pair: figure.add_axes((0.1, 0.1, 0.8, 0.8)) for pair in pairs}
+        self.axes = {pair: self._pooled_axes(pair) for pair in pairs}
         if pairs:
             self.legend_axes = figure.add_axes((0.1, 0.1, 0.8, 0.8))
+            # Only an export shows these axes; the window shows the legend strip.
+            self.legend_axes.set_visible(False)
         else:
             figure.text(0.5, 0.5, "At least two variables are needed for projections", ha="center")
         self._place_axes()
         save_root = self.runtime.save_directory or Path.cwd() / "RESULTS" / "XRay"
-        window = XRayWindow(self.domain, canvas, rows, columns, str(save_root))
+        tiles = max(len(self.domain.desired_pairs), 1)
+        window = XRayWindow(self.domain, canvas, tiles, str(save_root))
         self._window = window
+        if self._matrix_view:
+            window.show_view(True, pairs)
+        window.grid_changed.connect(self._on_grid_changed)
+        window.matrix_view_requested.connect(self._on_matrix_view_requested)
         self._job_timer = QTimer(window)
         self._job_timer.setInterval(50)
         self._job_timer.timeout.connect(self.poll_jobs)
@@ -1581,12 +2466,23 @@ class XRayController:
         window.buttons["cancel"].clicked.connect(self._on_cancel)
         window.buttons["save"].clicked.connect(self._on_save)
         window.buttons["discard_optimization"].clicked.connect(self._on_discard)
+        window.marker_scale_changed.connect(self._on_marker_scale_changed)
+        window.revert_requested.connect(self._on_revert_box)
+        window.bound_revert_requested.connect(self._on_bound_revert)
+        window.row_revert_requested.connect(self._on_row_revert)
+        window.set_notice_texts([text for text, _ in self._notice_messages().values()])
+        window.clear_selection_requested.connect(self._on_clear_selection)
+        window.selection_step_requested.connect(self._on_selection_step)
         window.connect_shortcuts(
             {
                 "U": self._on_update,
                 "O": self._on_optimize,
                 "S": self._on_save,
                 "Esc": self._on_cancel,
+                "Ctrl+Left": partial(self._on_selection_step, -1, 0),
+                "Ctrl+Right": partial(self._on_selection_step, 1, 0),
+                "Ctrl+Down": partial(self._on_selection_step, 0, -1),
+                "Ctrl+Up": partial(self._on_selection_step, 0, 1),
             }
         )
         canvas.mpl_connect("draw_event", self._on_draw)
@@ -1594,6 +2490,191 @@ class XRayController:
         canvas.mpl_connect("button_press_event", self._on_mouse_press)
         canvas.mpl_connect("motion_notify_event", self._on_mouse_motion)
         canvas.mpl_connect("button_release_event", self._on_mouse_release)
+
+    def _view_pairs(self, matrix: bool | None = None) -> tuple[tuple[int, int], ...]:
+        """Return the pairs of the normal or the matrix view, in grid order.
+
+        Parameters
+        ----------
+        matrix : bool or None, default=None
+            True for the matrix view, False for the normal view, and None for the shown view.
+
+        Returns
+        -------
+        tuple of tuple[int, int]
+            ``domain.desired_pairs`` for the normal view. For the matrix view, every ordered
+            pair ``(j, i)`` with ``j != i``, row by row: row ``i`` puts variable ``i`` on the
+            vertical axis and the other variables, in order, on the horizontal axes.
+        """
+        if not (self._matrix_view if matrix is None else matrix):
+            return self.domain.desired_pairs
+        count = len(self.domain.variables)
+        return tuple(
+            (column, row) for row in range(count) for column in range(count) if column != row
+        )
+
+    def _default_grid(self, tiles: int) -> tuple[int, int]:
+        """Return the rows and the columns of the shown view before the window fits its panel.
+
+        Parameters
+        ----------
+        tiles : int
+            Positive number of projections of the shown view.
+
+        Returns
+        -------
+        tuple[int, int]
+            Rows and columns: the configured maximum per row, at most ``tiles``, or the
+            variable count minus one in the matrix view.
+        """
+        if self._matrix_view:
+            columns = max(len(self.domain.variables) - 1, 1)
+        else:
+            columns = min(self.domain.maximum_number_of_plots_per_row, tiles)
+        return ceil(tiles / columns), columns
+
+    def _pooled_axes(self, pair: tuple[int, int]) -> Axes:
+        """Return the axes of a pair, and create them at the first use.
+
+        Parameters
+        ----------
+        pair : tuple[int, int]
+            Zero-based design-variable pair.
+
+        Returns
+        -------
+        matplotlib.axes.Axes
+            Axes that the figure keeps for this pair, so a view change creates no axes twice.
+        """
+        axes = self._axes_pool.get(pair)
+        if axes is None:
+            axes = self.figure.add_axes((0.1, 0.1, 0.8, 0.8))
+            self._axes_pool[pair] = axes
+        return axes
+
+    def _set_view(self, matrix: bool) -> None:
+        """Show the axes and the grid of the normal or the matrix view.
+
+        Parameters
+        ----------
+        matrix : bool
+            True for the matrix view, False for the normal view.
+
+        Returns
+        -------
+        None
+            No return value. The caller redraws the projections.
+
+        Notes
+        -----
+        The axes of the earlier view are cleared and hidden. A hidden window keeps the figure
+        size of the default grid, so a save of the new view keeps the tile size; a shown window
+        sizes the canvas from its panel.
+        """
+        self._matrix_view = matrix
+        pairs = self._view_pairs()
+        for axes in self.axes.values():
+            axes.clear()
+            axes.set_visible(False)
+        self.axes = {pair: self._pooled_axes(pair) for pair in pairs}
+        for axes in self.axes.values():
+            axes.set_visible(True)
+        rows, columns = self._default_grid(max(len(pairs), 1))
+        self._grid_shape = (rows, columns)
+        if not cast(Any, self.figure.canvas).isVisible():
+            size = self.render_policy.panel_inches
+            self.figure.set_size_inches(size * columns, size * rows, forward=False)
+        self.window.show_view(matrix, pairs)
+        self._place_axes()
+
+    def _is_current(self, result: XRayProjectionResult) -> bool:
+        """Return whether a projection result belongs to the current inputs.
+
+        Parameters
+        ----------
+        result : XRayProjectionResult
+            Retained or cached projection result.
+
+        Returns
+        -------
+        bool
+            True when the domain identity and every declared input value match the producing
+            inputs of ``result``, as :meth:`XRaySession.is_current` decides for the retained
+            result.
+        """
+        if result.domain_identity != self.domain.identity:
+            return False
+        status = configuration_status(
+            capture_configuration(self.domain), result.producing_configuration
+        )
+        return bool(status["inputs_match"])
+
+    def _on_matrix_view_requested(self, matrix: bool) -> None:
+        """Change between the normal and the matrix view, with new samples only when needed.
+
+        Parameters
+        ----------
+        matrix : bool
+            True requests the matrix view, False the normal view.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        The class notes give the order of the candidates. A current candidate is preferred, so
+        a view change never replaces current samples with outdated ones. An outdated candidate
+        is still preferred to an evaluation, because an evaluation would also apply input edits
+        that the user did not yet submit with Update Plot. A running job keeps its view: the
+        window then selects the shown view again.
+        """
+        if self._closed:
+            return
+        if matrix == self._matrix_view or self._active_job is not None:
+            self.window.show_view(self._matrix_view, tuple(self.axes))
+            if self._active_job is not None:
+                self._set_status("Wait until the running job ends to change the view", warning=True)
+            return
+        pairs = self._view_pairs(matrix)
+        shown = self.runtime.projection_result
+        candidates = [self._view_results.get(matrix)]
+        if shown is not None:
+            candidates.append(self.runtime.rearranged_result(shown, pairs))
+        usable = [item for item in candidates if item is not None and item.work_plan.pairs == pairs]
+        chosen = next((item for item in usable if self._is_current(item)), None)
+        if chosen is None and usable:
+            chosen = usable[0]
+        if chosen is None:
+            # No retained samples hold these pairs, so a job evaluates them. The plots change
+            # when the job completes; see _apply_background_result.
+            self._requested_view = matrix
+            self._start_job(XRayJobKind.PROJECTION_EVALUATION)
+            if self._active_job is None:
+                self._end_view_request()
+            return
+        if shown is not None:
+            self._view_results[self._matrix_view] = shown
+        self.runtime.restore_projection_result(chosen)
+        self._set_view(matrix)
+        self.refresh(evaluate=False)
+
+    def _end_view_request(self) -> None:
+        """End a view change whose job ended without a result: the window shows the shown view.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value. Nothing changes without a pending view change.
+        """
+        if self._requested_view is None:
+            return
+        self._requested_view = None
+        if self._window is not None:
+            self._window.show_view(self._matrix_view, tuple(self.axes))
 
     def _admit_canvas(self) -> XRayRenderPlan:
         """Validate the current canvas size and resolution before drawing.
@@ -1622,10 +2703,14 @@ class XRayController:
         )
         return self.last_render_plan
 
-    def _place_axes(self) -> None:
-        """Place each projection and the legend tile on the grid as squares with fixed margins.
+    def _place_axes(self, *, legend_tile: bool = False) -> None:
+        """Place each projection, and optionally the legend tile, on the grid.
 
-        No explicit inputs.
+        Parameters
+        ----------
+        legend_tile : bool, default=False
+            True places the legend axes in the first tile, as an export shows them. False lays out
+            the projections only, as the window shows them.
 
         Returns
         -------
@@ -1634,24 +2719,178 @@ class XRayController:
 
         Notes
         -----
+        Each projection is a square, so the grid compares the projections at one scale. The
+        single-projection view is the exception: its one projection takes the full width of its
+        wide tile.
+
         The margins have fixed physical sizes, because tick labels and axis labels keep their font
         size when the canvas changes. A proportional margin would crop the labels on a small
         canvas. An automatic layout would measure every text at each resize, which costs time.
+
+        In an export, the legend takes the first tile. It has no tick labels, so it uses the
+        whole tile, with a small inset, instead of the square plot area. The grid then has one
+        more tile; see :meth:`_export_layout`.
         """
         rows, columns = self._grid_shape
+        lead = self._legend_tiles() if legend_tile else 0
+        if legend_tile:
+            rows = ceil((len(self.axes) + lead) / columns)
         width, height = self.figure.get_size_inches()
+        top = _MARGIN_TOP_WITH_TITLE if self._stored_source else _MARGIN_TOP
         tile_width, tile_height = width / columns, height / rows
         horizontal = tile_width - _MARGIN_LEFT - _MARGIN_RIGHT
-        vertical = tile_height - _MARGIN_BOTTOM - _MARGIN_TOP
+        vertical = tile_height - _MARGIN_BOTTOM - top
         side = max(min(horizontal, vertical), 0.1)
-        tiles = list(self.axes.values())
-        if self.legend_axes is not None:
-            tiles.append(self.legend_axes)
+        # The single-projection view shows one large projection in a wide tile, so its plot
+        # takes the full tile width instead of a square. An export keeps square plots.
+        wide = not legend_tile and self._wide_projection()
+        plot_width = max(horizontal, 0.1) if wide else side
+        plot_height = max(vertical, 0.1) if wide else side
+        tiles: list[Axes | None] = list(self.axes.values())
+        if legend_tile and self.legend_axes is not None:
+            tiles[:0] = [self.legend_axes] + [None] * (lead - 1)
         for index, axes in enumerate(tiles):
             row, column = divmod(index, columns)
-            left = column * tile_width + _MARGIN_LEFT + (horizontal - side) / 2.0
-            bottom = height - (row + 1) * tile_height + _MARGIN_BOTTOM + (vertical - side) / 2.0
-            axes.set_position((left / width, bottom / height, side / width, side / height))
+            if axes is None:
+                continue
+            if axes is self.legend_axes:
+                left = column * tile_width + _LEGEND_INSET
+                bottom = height - (row + 1) * tile_height + _LEGEND_INSET
+                axes.set_position(
+                    (
+                        left / width,
+                        bottom / height,
+                        max(tile_width - 2.0 * _LEGEND_INSET, 0.1) / width,
+                        max(tile_height - top - _LEGEND_INSET, 0.1) / height,
+                    )
+                )
+                continue
+            left = column * tile_width + _MARGIN_LEFT + (horizontal - plot_width) / 2.0
+            bottom = (
+                height - (row + 1) * tile_height + _MARGIN_BOTTOM + (vertical - plot_height) / 2.0
+            )
+            axes.set_box_aspect(None if wide else 1)
+            axes.set_position(
+                (left / width, bottom / height, plot_width / width, plot_height / height)
+            )
+
+    def _legend_tiles(self) -> int:
+        """Return the number of export tiles before the first projection.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        int
+            1 for the legend tile, or the column count in the matrix view, where the legend
+            takes a whole row so the rows keep their variables.
+        """
+        return self._grid_shape[1] if self._matrix_view else 1
+
+    def _wide_projection(self) -> bool:
+        """Return whether the window shows one wide projection instead of square tiles.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        bool
+            True in the single-projection view of an open window.
+        """
+        return self._window is not None and self._window.single_projection_view()
+
+    def _on_grid_changed(self, rows: int, columns: int) -> None:
+        """Place the tiles on the grid that a shown window chose for its panel size.
+
+        Parameters
+        ----------
+        rows, columns : int
+            Positive grid shape. The grid holds every projection.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        A narrow panel uses fewer columns of readable tiles, and a short panel uses more columns,
+        so the tiles stay as large as the panel allows. The canvas size usually changes with the
+        grid, and its resize event redraws. The method also requests a redraw for an unchanged
+        size. Until that draw finishes, the render stamp stays suspended, as after any resize.
+        """
+        if self._closed or (rows, columns) == self._grid_shape:
+            return
+        self._grid_shape = (rows, columns)
+        self._on_canvas_resized(None)
+        cast(Any, self.figure.canvas).draw_idle()
+
+    def _auto_marker_scale(self, axes: Axes, applied: float) -> float:
+        """Return the marker-size factor that the Auto choice gives one projection.
+
+        Parameters
+        ----------
+        axes : matplotlib.axes.Axes
+            Projection axes with its sample markers, at its current size on the canvas.
+        applied : float
+            Positive factor that the markers of the axes use now. Their areas divided by it
+            give the normal areas.
+
+        Returns
+        -------
+        float
+            The Small factor when the normal markers would together cover more than the plot
+            area, else 1.0 (Normal).
+
+        Notes
+        -----
+        The coverage is the sum of the normal marker areas, in square points, divided by the
+        plot area in square points. Above 1, the markers must overlap heavily, so small markers
+        show more single shapes; below 1, normal markers stay readable. The rule depends on the
+        tile size and on the number of samples, so a large tile or a small sample keeps normal
+        markers. Only the display changes: every sample stays drawn.
+        """
+        points = 72.0 / self.figure.dpi
+        area = axes.bbox.width * axes.bbox.height * points * points
+        covered = sum(
+            float(np.asarray(collection.get_offsets()).shape[0])
+            * float(np.mean(collection.get_sizes()))
+            / applied
+            for collection in axes.collections
+            if isinstance(collection, PathCollection) and np.size(collection.get_sizes())
+        )
+        small = cast(float, dict(MARKER_SCALES)["Small"])
+        return small if area <= 0 or covered > area else 1.0
+
+    def _rescale_auto_markers(self, axes: Axes) -> None:
+        """Resize the markers of one projection after its tile size changed, for Auto.
+
+        Parameters
+        ----------
+        axes : matplotlib.axes.Axes
+            Projection axes at its new size.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        A new tile size changes the coverage, so Auto can choose another factor. The method
+        multiplies the marker areas by the ratio of the new factor to the applied one, so the
+        projection needs no new plot. A fixed size choice keeps its factor.
+        """
+        applied = self._applied_marker_scale.get(axes)
+        if self._marker_scale is not None or applied is None:
+            return
+        scale = self._auto_marker_scale(axes, applied)
+        if scale == applied:
+            return
+        for collection in axes.collections:
+            if isinstance(collection, PathCollection):
+                collection.set_sizes(np.asarray(collection.get_sizes()) * (scale / applied))
+        self._applied_marker_scale[axes] = scale
 
     def _plot_projection(self, axes: Axes, projection: ProjectionEvaluation) -> None:
         """Draw one projection with the sample categories of ``plot_projection``.
@@ -1681,14 +2920,25 @@ class XRayController:
         recolor samples. Each requirement uses its quantity's violation color and text. With
         the criterion None, every violated row is drawn as one class in one common color.
 
-        The black dashed guides and the solid black box show the box of these samples. They stay
-        when the user moves a draggable line. A difference between the two shows that the samples
-        do not describe the current box.
+        The solid black box shows the box of these samples, and thin gray dashed guides extend its
+        bounds across the plot. They stay when the user moves a draggable line. A difference
+        between the two shows that the samples do not describe the current box.
+
+        The window changes five defaults of the library plot, and the domain plot options still
+        override each of them. Valid samples are filled circles with a thin edge in a darker shade
+        of their fill color, so they keep their full color and stay visible among the crosses.
+        Each violated requirement has its own marker shape as well as its own color, so a reader
+        who cannot separate the colors can still separate the classes; see
+        ``requirement_marker``. Line-shaped markers are slightly thicker. The guides are thin and
+        gray, so the two box outlines stand out. The marker size choice of the window then scales
+        every marker area.
         """
 
         quantities = self.domain.quantities_of_interest
         colors: tuple[object, ...] = tuple(item.violation_color for item in quantities)
-        labels = tuple(wrap_text_to_limit(item.violation_text, 36) for item in quantities)
+        labels = tuple(
+            wrap_text_to_limit(item.violation_text, _LEGEND_CHARACTERS) for item in quantities
+        )
         if self.domain.marker_colors_criterion is None:
             # One common color: merge every violated requirement into class 1.
             projection = replace(
@@ -1696,35 +2946,80 @@ class XRayController:
                 requirement_violated=np.minimum(projection.requirement_violated, 1),
             )
             colors, labels = ("C3",), ("bad",)
-        plot_projection(
+        artists = plot_projection(
             axes,
             projection,
             requirement_colors=colors or ("C3",),
             requirement_labels=labels,
             plot_intervals=True,
             plot_solution_box=False,
-            valid_options=self.domain.plot_options_valid,
+            valid_options={
+                "marker": "o",
+                "s": 13,
+                "linewidths": 0.6,
+                **dict(self.domain.plot_options_valid),
+            },
             bad_options=self.domain.plot_options_bad,
             infeasible_options=self.domain.plot_options_physically_infeasible,
-            interval_options=self.domain.plot_options_intervals,
+            interval_options={
+                "color": "0.45",
+                "linewidth": 0.8,
+                "linestyle": (0, (3, 3)),
+                **dict(self.domain.plot_options_intervals),
+            },
             fix_navigation=False,
         )
+        edge_keys = {"edgecolor", "edgecolors", "ec"}
+        if not edge_keys & {str(key).lower() for key in self.domain.plot_options_valid}:
+            for artist in artists:
+                faces = np.atleast_2d(artist.get_facecolor())
+                # Unfilled valid markers have no face color to shade, so they keep their edge.
+                if artist.get_label() in ("Valid design", "Good design") and faces.size:
+                    shade = (*(np.asarray(faces[0][:3]) * _VALID_EDGE_SHADE), 1.0)
+                    artist.set_edgecolor([shade])
+        configured = {str(key).lower() for key in self.domain.plot_options_bad}
+        # The collections after the physically infeasible one hold the requirement classes, in
+        # requirement order, so each requirement keeps its shape in every projection.
+        for index, artist in enumerate(artists[1 : 1 + len(labels)]):
+            if artist.get_label() != labels[index]:
+                continue
+            # Violation texts need not be unique, so the selection finds a class by this id.
+            artist.set_gid(f"{_REQUIREMENT_GID}{index + 1}")
+            if "marker" not in configured:
+                marker = MarkerStyle(requirement_marker(index, self.domain))
+                artist.set_paths([marker.get_path().transformed(marker.get_transform())])
+            if not configured & {"linewidth", "linewidths", "lw"}:
+                artist.set_linewidth(_REQUIREMENT_LINE_WIDTH)
+        scale = self._marker_scale
+        if scale is None:
+            scale = self._auto_marker_scale(axes, 1.0)
+        self._applied_marker_scale[axes] = scale
+        if scale != 1.0:
+            for artist in artists:
+                artist.set_sizes(np.asarray(artist.get_sizes()) * scale)
         x, y = projection.dimensions
         box = projection.solution_box
         cast(Any, axes).plot(
             [box.lower[x], box.upper[x], box.upper[x], box.lower[x], box.lower[x]],
             [box.lower[y], box.lower[y], box.upper[y], box.upper[y], box.lower[y]],
-            **{"color": "black", "linewidth": 2.0, **dict(self.domain.plot_options_box)},
+            **{
+                "color": "black",
+                "linewidth": _SAMPLE_BOX_WIDTH,
+                **dict(self.domain.plot_options_box),
+            },
         )
         if self.domain.sample_data is not None:
             count = projection.samples.shape[0]
-            axes.set_title(f"{count} {'point' if count == 1 else 'points'}", fontsize=10)
-            for artist in axes.collections:
-                if artist.get_label() == "model rejected":
-                    artist.set_label("rejected row")
+            total = self.domain.sample_data.number_rows
+            axes.set_title(
+                f"{count:,} of {total:,} {'point' if total == 1 else 'points'} shown", fontsize=10
+            )
+            for collection in axes.collections:
+                if collection.get_label() == "model rejected":
+                    collection.set_label("rejected row")
 
     def _draw_legend(self) -> None:
-        """Draw one legend in its own tile with the first drawn entry of each sample class.
+        """Draw one legend with the first drawn entry of each sample class, in the strip.
 
         No explicit inputs.
 
@@ -1737,14 +3032,25 @@ class XRayController:
         -----
         A projection can lack a class that another projection shows, so the legend collects the
         classes over all projections. A class without any sample has no legend entry. The order is
-        the valid class, then the other classes in drawing order, then the draggable lines. One
-        line represents all draggable lines.
+        the valid class, then the other classes in drawing order, then the two box outlines, the
+        selection ring, and the gray band. The solid black line is the solution box at the last
+        plot update, which the shown samples describe. The dashed line is the current solution
+        box. Both entries are needed, because the two boxes separate after an edit, and the reader
+        must know which one the samples describe. The texts name what a mark means, not what a
+        click does, because a click on a projection has another meaning on each tab.
+
+        The window shows the legend in a strip above the projections, with as many columns as fit
+        the strip. Its icons come from the drawn artists, so they show the plotted shapes and
+        colors. The hidden ``legend_axes`` hold the same legend for an export, which shows it as
+        a tile; see :meth:`_fit_legend_tile`. The method lays out the hidden legend, so an
+        invalid label fails here, before the window shows it.
         """
         legend_axes = self.legend_axes
         if legend_axes is None:
             return
         legend_axes.clear()
         legend_axes.set_axis_off()
+        self._legend_entries = ([], [])
         entries: dict[str, Any] = {}
         for axes in self.axes.values():
             for artist in axes.collections:
@@ -1752,6 +3058,7 @@ class XRayController:
                 if np.shape(artist.get_offsets())[0] and not label.startswith("_"):
                     entries.setdefault(label, artist)
         if not entries:
+            self.window.legend_strip.set_entries([])
             return
         valid_labels = ("Valid design", "Good design")
         labels = sorted(entries, key=lambda label: label not in valid_labels)
@@ -1763,27 +3070,122 @@ class XRayController:
                 **cast(
                     dict[str, Any],
                     {
-                        "color": self.domain.draggable_lines_color,
-                        "linestyle": "--",
-                        **dict(self.domain.draggable_line_options),
+                        "color": "black",
+                        "linewidth": _SAMPLE_BOX_WIDTH,
+                        **dict(self.domain.plot_options_box),
                     },
                 ),
             )
         )
-        labels.append("Draggable box lines")
-        options = {
-            "loc": "upper left",
-            "borderaxespad": 0.0,
-            "fontsize": 9,
-            **dict(self.domain.legend_options),
-        }
-        cast(Any, legend_axes).legend(handles, labels, **options)
+        labels.append("Solution box at last plot update")
+        handles.append(Line2D([], [], **self._draggable_style(_CURRENT_BOX_WIDTH)))
+        labels.append("Current solution box")
+        handles.append(
+            Line2D(
+                [],
+                [],
+                linestyle="none",
+                marker="o",
+                markersize=9,
+                markerfacecolor="none",
+                markeredgecolor="black",
+                markeredgewidth=2.0,
+            )
+        )
+        labels.append("Selected point" if self._stored_source else "Selected sample")
+        handles.append(Patch(facecolor=_OUTSIDE_COLOR, edgecolor="0.7"))
+        labels.append("Outside the design space")
+        self._legend_entries = (handles, labels)
+        legend = cast(Any, legend_axes).legend(handles, labels, **self._legend_options())
+        # Matplotlib parses label texts, such as math text, only while it lays them out. The
+        # hidden export legend is laid out here, so an invalid label fails in this redraw.
+        legend.get_window_extent(cast(Any, self.figure.canvas).get_renderer())
+        # The sample classes form the first group; the box outlines, the ring, and the band the
+        # second. The marks entries are the last four.
+        classes = len(handles) - 4
+        self.window.legend_strip.set_entries(
+            [
+                (_legend_icon(handle), label.replace("\n", " "), int(index >= classes))
+                for index, (handle, label) in enumerate(zip(handles, labels, strict=True))
+            ]
+        )
+
+    def _legend_options(self) -> dict[str, Any]:
+        """Return the legend options of the domain over the window defaults.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        dict[str, Any]
+            Matplotlib legend keywords.
+        """
+        return {"loc": "upper left", "borderaxespad": 0.0, **dict(self.domain.legend_options)}
+
+    def _fit_legend_tile(self) -> None:
+        """Draw the export legend with the largest font size that fits its tile.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        Without a configured font size, the legend uses the largest size in
+        ``_LEGEND_FONT_RANGE`` that fits the tile, so it fills a large tile and never covers the
+        labels of the next projection. The legend size grows in proportion to its font size,
+        because its spacing is defined in font units. One measurement at a reference size
+        therefore gives the fitting size, and a second measurement confirms it. Saved images omit
+        the selection ring, so the export legend omits its entry.
+        """
+        legend_axes, (all_handles, all_labels) = self.legend_axes, self._legend_entries
+        if legend_axes is None or not all_handles:
+            return
+        kept = [
+            (handle, label)
+            for handle, label in zip(all_handles, all_labels, strict=True)
+            if label not in ("Selected sample", "Selected point")
+        ]
+        handles, labels = [handle for handle, _ in kept], [label for _, label in kept]
+        options = self._legend_options()
+        if "fontsize" in options or "prop" in options:
+            cast(Any, legend_axes).legend(handles, labels, **options)
+            return
+        # A legend wider than its tile would cover the labels of the next projection.
+        renderer = cast(Any, self.figure.canvas).get_renderer()
+        room = legend_axes.get_window_extent(renderer)
+        smallest, largest = _LEGEND_FONT_RANGE
+        size = 10.0
+        for _ in range(4):
+            legend = cast(Any, legend_axes).legend(
+                handles, labels, **{"fontsize": size, "markerscale": size / 9.0, **options}
+            )
+            extent = legend.get_window_extent(renderer)
+            fits = extent.width <= room.width and extent.height <= room.height
+            if fits and size == largest:
+                return
+            scale = min(room.width / max(extent.width, 1.0), room.height / max(extent.height, 1.0))
+            # Round down to half points, so the scaled legend fits despite rounding of the text.
+            proposal = min(max(np.floor(2.0 * size * scale * 0.98) / 2.0, smallest), largest)
+            if fits and proposal <= size:
+                return
+            if proposal == size:
+                if fits or size == smallest:
+                    return
+                proposal = max(size - 0.5, smallest)
+            size = proposal
+        cast(Any, legend_axes).legend(
+            handles, labels, **{"fontsize": size, "markerscale": size / 9.0, **options}
+        )
 
     def _format_axes(self, axes: Axes, pair: tuple[int, int]) -> None:
-        """Apply variable limits, labels, units, and a square axes aspect.
+        """Apply variable limits, labels, units, tick format, and a square axes aspect.
 
-        ``axes`` shows the design-variable ``pair`` (x index, y index). Its limits are the
-        design-space intervals of these variables.
+        ``axes`` shows the design-variable ``pair`` (x index, y index). Its white area is the
+        design space of these variables.
 
         Parameters
         ----------
@@ -1796,12 +3198,38 @@ class XRayController:
         -------
         None
             No return value.
+
+        Notes
+        -----
+        The axis limits extend the design space by ``_AXIS_PADDING`` on each side, and a gray
+        band fills the extension. A bound at the edge of the design space therefore stays
+        visible, and the gray band shows where no sample can lie. Large values use the tick
+        formatter of the sliders, for example ``250k``, so a tick reads the same on both, and no
+        separate power-of-ten factor collides with the axis label. Each axis has at most
+        ``TICK_INTERVALS`` round intervals, chosen by the slider rule, so an axis and its slider
+        show the same ticks. A small projection then has no crowded labels, and a redraw creates
+        fewer tick artists, which takes less time.
         """
 
         x, y = pair
         variables = self.domain.variables
-        axes.set_xlim(variables[x].lower, variables[x].upper)
-        axes.set_ylim(variables[y].lower, variables[y].upper)
+        x_lower, x_upper = variables[x].lower, variables[x].upper
+        y_lower, y_upper = variables[y].lower, variables[y].upper
+        x_pad, y_pad = _AXIS_PADDING * (x_upper - x_lower), _AXIS_PADDING * (y_upper - y_lower)
+        axes.set_xlim(x_lower - x_pad, x_upper + x_pad)
+        axes.set_ylim(y_lower - y_pad, y_upper + y_pad)
+        axes.set_facecolor(_OUTSIDE_COLOR)
+        axes.add_patch(
+            Rectangle(
+                (x_lower, y_lower),
+                x_upper - x_lower,
+                y_upper - y_lower,
+                facecolor="white",
+                edgecolor="none",
+                zorder=0,
+                label="_design_space",
+            )
+        )
         label_options = dict(self.domain.axis_labels_options)
         if "size" not in label_options:
             label_options.setdefault("fontsize", 12)
@@ -1813,11 +3241,75 @@ class XRayController:
             _axis_label(variables[y].display_name, variables[y].unit),
             **cast(dict[str, Any], label_options),
         )
-        axes.set_box_aspect(1)
-        axes.spines["top"].set_visible(False)
-        axes.spines["right"].set_visible(False)
-        axes.tick_params(direction="in", labelsize=9, pad=6)
+        axes.set_box_aspect(None if self._wide_projection() else 1)
+        for spine in axes.spines.values():
+            spine.set_visible(False)
+        axes.tick_params(direction="out", length=3, labelsize=9, pad=3, color="0.5")
         axes.ticklabel_format(useMathText=True)
+        self._set_ticks(axes, pair)
+        for axis, (lower, upper) in (
+            (axes.xaxis, (x_lower, x_upper)),
+            (axes.yaxis, (y_lower, y_upper)),
+        ):
+            formatter = tick_formatter(lower, upper)
+            if formatter is not None:
+                axis.set_major_formatter(formatter)
+
+    def _set_ticks(self, axes: Axes, pair: tuple[int, int]) -> None:
+        """Choose round ticks for the design spaces of a projection and its current size.
+
+        Parameters
+        ----------
+        axes : matplotlib.axes.Axes
+            Projection axes.
+        pair : tuple[int, int]
+            Zero-based horizontal and vertical design-variable indices.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        The method tries up to ``TICK_INTERVALS`` round intervals, chosen by the slider rule, and
+        keeps the largest count whose labels stay apart. A long axis, such as the axes of the
+        single-projection view, may use one interval per ``_PIXELS_PER_TICK`` pixels, up to
+        ``_MOST_TICK_INTERVALS``. The horizontal axis needs the width of
+        its longest label between two ticks; the vertical axis needs one text line. Short labels,
+        such as ``0.2``, therefore keep four intervals on a small projection, while long labels,
+        such as ``250k``, drop to fewer intervals.
+        """
+        width = axes.get_position().width * self.figure.bbox.width
+        height = axes.get_position().height * self.figure.bbox.height
+        # Approximate size, in pixels, of one character and one line of the 9-point tick labels.
+        character = 0.65 * 9.0 * self.figure.dpi / 72.0
+        line = 1.4 * 9.0 * self.figure.dpi / 72.0
+        for axis, variable, side in ((axes.xaxis, pair[0], width), (axes.yaxis, pair[1], height)):
+            # A long axis, as in the single-projection view, may use more intervals.
+            most = min(max(TICK_INTERVALS, int(side // _PIXELS_PER_TICK)), _MOST_TICK_INTERVALS)
+            record = self.domain.variables[variable]
+            lower, upper = record.lower, record.upper
+            formatter = tick_formatter(lower, upper)
+            span = (upper - lower) * (1.0 + 2.0 * _AXIS_PADDING)
+            ticks = tick_values(lower, upper, 1)
+            for count in range(most, 0, -1):
+                candidate = tick_values(lower, upper, count)
+                if len(candidate) < 2:
+                    continue
+                spacing = side * (candidate[1] - candidate[0]) / span
+                if axis is axes.xaxis:
+                    labels = [
+                        f"{value:.4g}" if formatter is None else formatter(value)
+                        for value in candidate
+                    ]
+                    needed = character * max(len(label) for label in labels) + 10.0
+                else:
+                    needed = line
+                if spacing >= needed:
+                    ticks = candidate
+                    break
+            axis.set_major_locator(FixedLocator(ticks))
 
     def _plot_boundaries(self, axes: Axes, pair: tuple[int, int]) -> None:
         """Draw four draggable solution-box lines and register their bound identities.
@@ -1826,7 +3318,7 @@ class XRayController:
         orientation, so a bound edit moves the same bound in every projection that shows the
         variable. The method draws a translucent selection rectangle behind each line. The
         rectangle spans the full opposite-axis range. Its half-width is
-        ``patch_relative_width`` times the line's own axis range.
+        ``patch_relative_width`` times the design-space length of the line's variable.
 
         Parameters
         ----------
@@ -1845,19 +3337,16 @@ class XRayController:
         The lines and rectangles are marked as animated. A normal draw then skips them, so the
         pixels that the canvas keeps do not contain them; see :meth:`_on_draw`. An export draws
         them, because Matplotlib draws animated artists into saved files.
+
+        Full-length lines show where a bound lies across the whole plot, but four crossing lines
+        read as a grid. The method therefore draws a thick dashed outline of the current box,
+        which reads as one rectangle, and shows the thin full-length line of a bound only while
+        the user drags it. A press still grabs a bound anywhere along its full length.
         """
 
         x, y = pair
         box = self.domain.solution_box
-        style = cast(
-            dict[str, Any],
-            {
-                "color": self.domain.draggable_lines_color,
-                "linestyle": "--",
-                "linewidth": 1.2,
-                **dict(self.domain.draggable_line_options),
-            },
-        )
+        style = self._draggable_style(1.0)
         boundaries = (
             _Boundary(x, True, True),
             _Boundary(x, False, True),
@@ -1875,15 +3364,121 @@ class XRayController:
         )
         for line, boundary in zip(lines, boundaries, strict=True):
             line.set_animated(True)
+            line.set_visible(boundary == self._active_drag)
             self._boundary_lines[line] = boundary
+        (outline,) = cast(Any, axes).plot(
+            *_outline(box.lower[x], box.upper[x], box.lower[y], box.upper[y]),
+            **self._draggable_style(_CURRENT_BOX_WIDTH),
+        )
+        outline.set_label("_nolegend_")
+        outline.set_animated(True)
+        self._box_outlines[outline] = pair
+
+    def _draggable_style(self, linewidth: float) -> dict[str, Any]:
+        """Return the line style of the current solution box.
+
+        Parameters
+        ----------
+        linewidth : float
+            Default line width in points. ``draggable_line_options`` of the domain can replace it.
+
+        Returns
+        -------
+        dict[str, Any]
+            Matplotlib line keywords: the draggable-lines color, a dashed style with white gaps,
+            the width, and the domain options. The white gaps keep the dashes distinct where the
+            current box lies on the black box of the last plot update.
+        """
+        return cast(
+            dict[str, Any],
+            {
+                "color": self.domain.draggable_lines_color,
+                "linestyle": "--",
+                "gapcolor": "white",
+                "linewidth": linewidth,
+                **dict(self.domain.draggable_line_options),
+            },
+        )
+
+    def _plot_selection_marker(self, axes: Axes, pair: tuple[int, int]) -> None:
+        """Create the hidden rings that mark the selected design in one projection.
+
+        Parameters
+        ----------
+        axes : matplotlib.axes.Axes
+            Projection axes that receive the rings.
+        pair : tuple[int, int]
+            Zero-based design-variable indices on the horizontal and vertical axes.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        A white halo lies under a black ring, so the ring stays visible on markers of every
+        color. The rings are animated, so a selection redraws only the overlays, as a drag does.
+        Every projection shows the selected design at its own two coordinates. The design is
+        one sample of the projection where the user clicked. In another projection, the ring
+        marks where that same design lies; that projection holds other samples. The class marker
+        of the design inside the ring therefore shows its class in every projection.
+        """
+        rings = []
+        for color, width in (("white", 5.0), ("black", 2.4)):
+            (ring,) = cast(Any, axes).plot(
+                [],
+                [],
+                linestyle="none",
+                marker="o",
+                markersize=14,
+                markerfacecolor="none",
+                markeredgecolor=color,
+                markeredgewidth=width,
+                label="_nolegend_",
+            )
+            ring.set_animated(True)
+            rings.append(ring)
+        (mark,) = cast(Any, axes).plot(
+            [], [], linestyle="none", marker="o", markersize=7, label="_nolegend_"
+        )
+        mark.set_animated(True)
+        self._selection_markers[pair] = (rings[0], rings[1], mark)
+
+    def _place_selection_markers(self) -> None:
+        """Move the selection rings to the selected design, or hide them without a selection.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        selected = self.runtime.selected_values
+        marker = self._selected_marker
+        for (x, y), rings in self._selection_markers.items():
+            for ring in rings:
+                # An invisible artist costs nothing when a drag redraws the overlays.
+                ring.set_visible(selected is not None)
+                if selected is not None:
+                    ring.set_data([selected[x]], [selected[y]])
+            mark = rings[-1]
+            mark.set_visible(selected is not None and marker is not None)
+            if marker is not None:
+                path, color, filled = marker
+                mark.set_marker(MarkerStyle(path))
+                mark.set_markeredgecolor(color)
+                mark.set_markerfacecolor(color if filled else "none")
+                mark.set_markeredgewidth(1.6)
 
     def _plot_boundary_patch(self, axes: Axes, boundary: _Boundary, position: float) -> None:
         """Draw and register a rectangular selection area around one solution bound.
 
         The rectangle is centered on the bound line. Its thickness across the line is
-        ``2 * patch_relative_width`` times the current axis range of the bound's coordinate.
-        Along the line, it spans the other coordinate's full range, so a thin line remains
-        easy to select.
+        ``2 * patch_relative_width`` times the design-space length of the bound's variable,
+        which is also the grab distance of the line. Along the line, it spans the full axis
+        range, so a thin line remains easy to select.
 
         Parameters
         ----------
@@ -1902,6 +3497,8 @@ class XRayController:
 
         x_lower, x_upper = axes.get_xlim()
         y_lower, y_upper = axes.get_ylim()
+        record = self.domain.variables[boundary.variable]
+        half_width = self.domain.patch_relative_width * (record.upper - record.lower)
         style = cast(
             dict[str, Any],
             {
@@ -1912,7 +3509,6 @@ class XRayController:
             },
         )
         if boundary.vertical:
-            half_width = self.domain.patch_relative_width * (x_upper - x_lower)
             rectangle = Rectangle(
                 (position - half_width, y_lower),
                 2.0 * half_width,
@@ -1920,7 +3516,6 @@ class XRayController:
                 **style,
             )
         else:
-            half_width = self.domain.patch_relative_width * (y_upper - y_lower)
             rectangle = Rectangle(
                 (x_lower, position - half_width),
                 x_upper - x_lower,
@@ -1958,27 +3553,84 @@ class XRayController:
         self._draw_boundaries()
         if self._resized_stamp is not None:
             self._render_stamp, self._resized_stamp = self._resized_stamp, None
+            self._update_save_state()
 
-    def _draw_boundaries(self) -> None:
-        """Draw the bound rectangles and lines into the canvas pixels.
+    def _draw_boundaries(self, only: set[Axes] | None = None) -> None:
+        """Draw the bound rectangles, the bound lines, the box outlines, and the selection rings.
 
-        No explicit inputs.
+        Parameters
+        ----------
+        only : set of Axes or None, default=None
+            Projections whose overlays are drawn. None draws the overlays of every projection.
 
         Returns
         -------
         None
             No return value.
         """
-        for artist in (*self._boundary_patches, *self._boundary_lines):
-            cast(Axes, artist.axes).draw_artist(artist)
+        rings = [ring for pair in self._selection_markers.values() for ring in pair]
+        for artist in (*self._boundary_patches, *self._boundary_lines, *self._box_outlines, *rings):
+            axes = cast(Axes, artist.axes)
+            if only is None or axes in only:
+                axes.draw_artist(artist)
 
-    def _on_canvas_resized(self, _event: Event) -> None:
+    def _blit_overlays(self, only: set[Axes] | None = None) -> None:
+        """Show moved overlays: the box lines, the box outlines, and the selection rings.
+
+        Parameters
+        ----------
+        only : set of Axes or None, default=None
+            Projections whose overlays changed. None redraws the overlays of every projection.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        With kept pixels, the method restores them and draws only the overlays, which takes a
+        small fraction of the time of a full draw. Without kept pixels, it requests a full draw.
+        A moved bound changes only the projections that show its variable. For a given set, the
+        method therefore restores, draws, and shows only the areas of those projections. Every
+        overlay is clipped to its axes, so no pixel outside these areas changes. A display box
+        counts rows from the bottom of the canvas, and the kept pixel buffer counts them from
+        the top, so the method converts the rows of each area before it restores the area.
+        Matplotlib places a partial area relative to the origin of the kept buffer, so the
+        method passes that origin as the destination.
+        """
+        if self._figure is None:
+            return
+        canvas = cast(Any, self.figure.canvas)
+        if self._background is None:
+            canvas.draw_idle()
+            return
+        if only is None:
+            canvas.restore_region(self._background)
+            self._draw_boundaries()
+            canvas.blit(self.figure.bbox)
+            return
+        height = self.figure.bbox.height
+        origin = self._background.get_extents()[:2]
+        for axes in only:
+            # One pixel of margin keeps the antialiased edge of a line at the axes border.
+            area = Bbox.intersection(axes.bbox.padded(1.0), self.figure.bbox)
+            if area is None:
+                continue
+            left, bottom, right, top = area.extents
+            buffer_rows = (floor(left), floor(height - top), ceil(right), ceil(height - bottom))
+            canvas.restore_region(self._background, bbox=buffer_rows, xy=origin)
+            self._draw_boundaries({axes})
+            canvas.blit(area)
+
+    def _on_canvas_resized(self, _event: Event | None) -> None:
         """Place the axes for the new canvas size, drop the kept pixels, and suspend the stamp.
 
         Parameters
         ----------
-        _event : Event
-            Unused Matplotlib resize event. The figure already holds the new size.
+        _event : Event or None
+            Unused Matplotlib resize event, or None after a grid change. The figure already
+            holds the new size.
 
         Returns
         -------
@@ -1995,6 +3647,9 @@ class XRayController:
             self._resized_stamp, self._render_stamp = self._render_stamp, None
         self._background = None
         self._place_axes()
+        for pair, axes in self.axes.items():
+            self._set_ticks(axes, pair)
+            self._rescale_auto_markers(axes)
 
     def _move_boundaries(self) -> None:
         """Move registered lines and patches to the current domain bounds without sampling.
@@ -2012,12 +3667,18 @@ class XRayController:
 
         Notes
         -----
-        With kept pixels, the method restores them and draws only the bound artists, which takes
-        a small fraction of the time of a full draw. Without kept pixels, it requests a full draw.
+        The redraw uses :meth:`_blit_overlays` for the projections whose bound lines moved. A drag
+        of one bound therefore redraws only the overlays of the projections that show its
+        variable.
         """
+        changed: set[Axes] = set()
         for line, boundary in self._boundary_lines.items():
             variable = self.domain.variables[boundary.variable]
             value = variable.box_lower if boundary.is_lower else variable.box_upper
+            shown = line.get_xdata() if boundary.vertical else line.get_ydata()
+            if cast(Sequence[float], shown)[0] == value:
+                continue
+            changed.add(cast(Axes, line.axes))
             if boundary.vertical:
                 line.set_xdata([value, value])
             else:
@@ -2029,16 +3690,16 @@ class XRayController:
                 patch.set_x(value - patch.get_width() / 2.0)
             else:
                 patch.set_y(value - patch.get_height() / 2.0)
+        box = self.domain.solution_box
+        for outline, (x, y) in self._box_outlines.items():
+            outline.set_data(*_outline(box.lower[x], box.upper[x], box.lower[y], box.upper[y]))
         self._update_freshness_notice()
-        canvas = cast(Any, self.figure.canvas)
-        if self._background is None:
-            canvas.draw_idle()
-            return
-        canvas.restore_region(self._background)
-        self._draw_boundaries()
-        canvas.blit(self.figure.bbox)
+        if changed:
+            self._blit_overlays(changed)
 
-    def _apply_user_edit(self, edit: Callable[[], None]) -> None:
+    def _apply_user_edit(
+        self, edit: Callable[[], None], target: str, field: QLineEdit | None = None
+    ) -> None:
         """Run one edit from a control, report a rejection, and show the accepted values.
 
         Parameters
@@ -2047,6 +3708,13 @@ class XRayController:
             Function that validates the proposed value and installs it in the domain. It raises an
             exception to reject the value. It changes nothing for a value equal to the current
             one, because the changed domain revision would mark current samples as historical.
+        target : str
+            Rich-text name of the edited value, such as the F_1 solution-box upper bound, with a
+            rendered subscript. A rejection message names it, so the user knows which field to
+            correct.
+        field : QLineEdit or None, default=None
+            Field that holds the edited text. After a rejection, it gets a red border and an error
+            symbol until the next accepted edit, and the message states the value that it keeps.
 
         Returns
         -------
@@ -2057,19 +3725,112 @@ class XRayController:
         -----
         A closed controller ignores the edit. An edit during a job restores the accepted value,
         because a job evaluates a copy of the earlier inputs. Input edits do not evaluate the
-        model. The samples stay historical until Update Plot, and the notice states this.
+        model. The samples stay historical until Update Plot, and the notice states this. An
+        accepted change is also reported in the status, unless the edit reported an adjustment
+        itself. After a rejection, the field shows the value in use again, and the message says
+        so.
         """
         if self._closed:
             return
         if self._active_job is None:
+            revision, shown = self.domain.revision, self.window.status_field.text()
+            # The edit reports its own outcome, such as an adjustment, so the note of an earlier
+            # rejection must not follow it.
+            self._rejected_note = ""
             try:
                 self._require_source_mode()
                 edit()
             except Exception as error:
                 self.last_error = error
-                self._set_status(f"Invalid Input: {error}", error=True)
+                self.window.show_domain(self.domain)
+                kept = "" if field is None else f" The field keeps {html.escape(field.text())}."
+                self._set_status(
+                    f"Invalid input for {target}: {html.escape(str(error))}.{kept}",
+                    error=True,
+                    rich=True,
+                )
+                marked = self.window.mark_invalid(field)
+                self._rejected_note = (
+                    f"{target}: the last entry was rejected; the field keeps "
+                    f"{html.escape(field.text())}."
+                    if marked and field is not None
+                    else ""
+                )
+            else:
+                self.window.mark_invalid(None)
+                self._rejected_note = ""
+                if self.domain.revision != revision and self.window.status_field.text() == shown:
+                    self._set_status(self._edit_message(target), rich=True)
         self.window.show_domain(self.domain)
+        self._update_optimization_state()
         self._move_boundaries()
+
+    def _edit_message(self, target: str) -> str:
+        """Return the status message of an accepted edit, with the steps that it makes available.
+
+        Parameters
+        ----------
+        target : str
+            Rich-text name of the edited value.
+
+        Returns
+        -------
+        str
+            Rich-text message. It names the Save condition only while the plot does not show the
+            current inputs, and the revert button only while a bound differs from the last plot
+            update. The notice above the projections asks for Update Plot.
+
+        Notes
+        -----
+        A display-only edit, such as a color, keeps the plot current. The message then states
+        only the change, so it never asks for an update that is not needed.
+        """
+        message = f"Changed {target}."
+        if self.runtime.result_configuration_status("projection")["inputs_changed"]:
+            # The notice above the projections already asks for Update Plot, so the status
+            # names only the consequence for Save.
+            message += " Save needs a plot update first."
+        if any(any(flags) for flags in self._changed_bounds()):
+            # The arrow glyph is small at the text size, so it uses the size of the button glyph.
+            # A non-breaking hyphen and non-breaking spaces keep the right-click phrase on one line.
+            message += (
+                ' The <span style="font-size:12pt; font-weight:700;">↶</span> button beside a '
+                "changed row restores both bounds of that row; "
+                "right\u2011click\u00a0a\u00a0changed\u00a0field to revert one bound."
+            )
+        return message
+
+    def _variable_name(self, index: int) -> str:
+        """Return the rich-text display name of one design variable for status messages.
+
+        Parameters
+        ----------
+        index : int
+            Zero-based design-variable index.
+
+        Returns
+        -------
+        str
+            Display name, or the record name when the display name is empty.
+        """
+        record = self.domain.variables[index]
+        return rich_text(record.display_name or record.name)
+
+    def _quantity_name(self, index: int) -> str:
+        """Return the rich-text display name of one QoI for status messages.
+
+        Parameters
+        ----------
+        index : int
+            Zero-based quantity-of-interest (QoI) index.
+
+        Returns
+        -------
+        str
+            Display name, or the record name when the display name is empty.
+        """
+        record = self.domain.quantities_of_interest[index]
+        return rich_text(record.display_name or record.name)
 
     def _on_box_bound_edited(self, variable: int, bound: int, text: str) -> None:
         """Apply a solution-box bound typed into a field.
@@ -2094,10 +3855,11 @@ class XRayController:
         [space lower, box upper], and an upper bound lies in [box lower, space upper]. The status
         reports this as a warning, so the user sees that the box differs from the typed value.
         """
+        target = f"{self._variable_name(variable)} solution-box {('lower', 'upper')[bound]} bound"
 
         def edit() -> None:
             """Clip the proposed bound and install it. The function has no inputs and no output."""
-            value = float(text)
+            value = _parse_number(text)
             if not np.isfinite(value):
                 raise ValueError("a solution-box bound must be a finite number")
             record = self.domain.variables[variable]
@@ -2107,16 +3869,18 @@ class XRayController:
             clipped = min(max(value, allowed[0]), allowed[1])
             if clipped != value:
                 self._set_status(
-                    f"Input adjusted: box bound {value:.17g} lies outside "
-                    f"[{allowed[0]:.17g}, {allowed[1]:.17g}]. Using {clipped:.17g}.",
+                    f"Input adjusted for {target}: {exact_text(value)} lies outside "
+                    f"[{exact_text(allowed[0])}, {exact_text(allowed[1])}]. "
+                    f"Using {exact_text(clipped)}.",
                     warning=True,
+                    rich=True,
                 )
             bounds = self.domain.solution_box.as_array()
             if clipped != bounds[bound, variable]:
                 bounds[bound, variable] = clipped
                 self.domain.set_solution_box(bounds)
 
-        self._apply_user_edit(edit)
+        self._apply_user_edit(edit, target, self.window.box_fields[variable][bound])
 
     def _on_space_bound_edited(self, variable: int, bound: int, text: str) -> None:
         """Apply a design-space bound typed into a field, and keep the box inside the new space.
@@ -2143,7 +3907,7 @@ class XRayController:
 
         def edit() -> None:
             """Validate the proposed bound and install it. The function has no inputs or output."""
-            value = float(text)
+            value = _parse_number(text)
             record = self.domain.variables[variable]
             lower = value if bound == 0 else record.lower
             upper = value if bound == 1 else record.upper
@@ -2160,7 +3924,11 @@ class XRayController:
                 )
                 self.domain.set_design_variables(records)
 
-        self._apply_user_edit(edit)
+        self._apply_user_edit(
+            edit,
+            f"{self._variable_name(variable)} design-space {('lower', 'upper')[bound]} bound",
+            self.window.space_fields[variable][bound],
+        )
 
     def _on_box_interval_edited(self, variable: int, lower: float, upper: float) -> None:
         """Apply both solution-box bounds of one variable from its range slider.
@@ -2185,7 +3953,7 @@ class XRayController:
                 bounds[:, variable] = (lower, upper)
                 self.domain.set_solution_box(bounds)
 
-        self._apply_user_edit(edit)
+        self._apply_user_edit(edit, f"{self._variable_name(variable)} solution box")
 
     def _on_parameter_edited(self, parameter: int, text: str) -> None:
         """Apply a constant-parameter value typed into a field.
@@ -2205,13 +3973,18 @@ class XRayController:
 
         def edit() -> None:
             """Install a changed value. The function has no inputs and no output."""
-            value = float(text)
+            value = _parse_number(text)
             if value != self.domain.parameters[parameter].value:
                 records = list(self.domain.parameters)
                 records[parameter] = replace(records[parameter], value=value)
                 self.domain.set_system_parameters(records)
 
-        self._apply_user_edit(edit)
+        record = self.domain.parameters[parameter]
+        self._apply_user_edit(
+            edit,
+            f"{rich_text(record.display_name or record.name)} value",
+            self.window.parameter_fields[parameter],
+        )
 
     def _on_limit_edited(self, quantity: int, bound: int, text: str) -> None:
         """Apply a quantity-of-interest (QoI) limit typed into a field.
@@ -2235,7 +4008,7 @@ class XRayController:
             """Install a changed limit. The function has no inputs and no output."""
             if hasattr(self.domain.evaluator, "evaluate"):
                 raise ValueError("measure limits are unavailable for normalized-deficit evaluators")
-            value = float(text)
+            value = _parse_number(text)
             records = list(self.domain.quantities_of_interest)
             current = records[quantity]
             if value != (current.lower if bound == 0 else current.upper):
@@ -2244,7 +4017,11 @@ class XRayController:
                 )
                 self.domain.set_quantities_of_interest(records)
 
-        self._apply_user_edit(edit)
+        self._apply_user_edit(
+            edit,
+            f"{self._quantity_name(quantity)} {('lower', 'upper')[bound]} limit",
+            self.window.limit_fields[quantity][bound],
+        )
 
     def _on_active_toggled(self, quantity: int, active: bool) -> None:
         """Apply the activation checkbox of one quantity of interest (QoI).
@@ -2270,7 +4047,7 @@ class XRayController:
                 records[quantity] = replace(records[quantity], active=active)
                 self.domain.set_quantities_of_interest(records)
 
-        self._apply_user_edit(edit)
+        self._apply_user_edit(edit, f"{self._quantity_name(quantity)} Apply limits")
 
     def _on_color_edited(self, quantity: int, color: tuple[float, float, float]) -> None:
         """Apply a violation color, and redraw the retained samples without model evaluation.
@@ -2304,10 +4081,15 @@ class XRayController:
             self.refresh(evaluate=False)
         except Exception as error:
             self.last_error = error
-            self._set_status(f"Invalid Input: {error}", error=True)
+            self._set_status(
+                f"Invalid input for {self._quantity_name(quantity)} violation color: "
+                f"{html.escape(str(error))}",
+                error=True,
+                rich=True,
+            )
 
     def _on_samples_edited(self, text: str) -> None:
-        """Apply the Points per Figure field.
+        """Apply the Samples per projection field.
 
         Parameters
         ----------
@@ -2322,11 +4104,14 @@ class XRayController:
 
         def edit() -> None:
             """Install a changed count. The function has no inputs and no output."""
-            count = int(text) if text.strip() else None
+            try:
+                count = int(text) if text.strip() else None
+            except ValueError:
+                raise ValueError(f"{text.strip()!r} is not a whole number") from None
             if count != self.domain.number_samples_per_plot:
                 self.domain.configure(number_samples_per_plot=count)
 
-        self._apply_user_edit(edit)
+        self._apply_user_edit(edit, "Samples per projection", self.window.samples_field)
 
     def _on_save_path_edited(self, text: str) -> None:
         """Store the parent folder of exports. This edit does not change any model input.
@@ -2390,8 +4175,16 @@ class XRayController:
         -------
         None
             No return value.
+
+        Notes
+        -----
+        The S key works also while the Save button is disabled. The status then gives the reason
+        as a warning, so the user does not need the tooltip of the button to learn it.
         """
-        if self._closed or self._active_job is not None:
+        if self._closed:
+            return
+        if self._save_reason:
+            self._set_status(f"Save is not available: {self._save_reason}", warning=True)
             return
         self.save_safely(self.runtime.save_directory)
 
@@ -2460,7 +4253,7 @@ class XRayController:
         return boundary if distance <= 1.0 else None
 
     def _on_mouse_press(self, event: MouseEvent) -> None:
-        """Select a sample on the Values from Plot tab, and otherwise start dragging a bound.
+        """Select a sample on the Inspect tab, and otherwise start dragging a bound.
 
         A separate tab for selection means that a press near a bound always has one meaning. An
         active job, another mouse button, or a press outside the projection axes is ignored.
@@ -2497,6 +4290,7 @@ class XRayController:
         if boundary is not None:
             self._active_drag = boundary
             self._drag_axes = event.inaxes
+            self._show_drag_lines()
 
     def _on_mouse_motion(self, event: MouseEvent) -> None:
         """Move the dragged bound, or show which action a press would start.
@@ -2521,7 +4315,9 @@ class XRayController:
             return
         boundary, axes = self._active_drag, self._drag_axes
         if boundary is None or axes is None or self._active_job is not None:
-            self._active_drag = self._drag_axes = None
+            if boundary is not None:
+                self._active_drag = self._drag_axes = None
+                self._show_drag_lines()
             self._update_cursor(event)
             return
 
@@ -2542,7 +4338,10 @@ class XRayController:
                 bounds[row, boundary.variable] = value
                 self.domain.set_solution_box(bounds)
 
-        self._apply_user_edit(edit)
+        side = "lower" if boundary.is_lower else "upper"
+        self._apply_user_edit(
+            edit, f"{self._variable_name(boundary.variable)} solution-box {side} bound"
+        )
 
     def _update_cursor(self, event: MouseEvent) -> None:
         """Set the pointer shape from the action that a press at the pointer would start.
@@ -2597,35 +4396,218 @@ class XRayController:
         None
             No return value.
         """
+        dragged = self._active_drag is not None
         self._active_drag = None
         self._drag_axes = None
+        if dragged:
+            self._show_drag_lines()
+
+    def _show_drag_lines(self) -> None:
+        """Show the full-length lines of the dragged bound, and hide all others.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        While the user drags a bound, its line crosses every projection that shows its variable,
+        so the user can read the bound against the samples and the ticks of the whole plot.
+        """
+        changed: set[Axes] = set()
+        for line, boundary in self._boundary_lines.items():
+            visible = boundary == self._active_drag
+            if line.get_visible() != visible:
+                line.set_visible(visible)
+                changed.add(cast(Axes, line.axes))
+        if changed:
+            self._blit_overlays(changed)
 
     def _update_freshness_notice(self) -> None:
         """Show whether current inputs changed since the last retained plot update.
 
         The method has no explicit inputs and returns None. It reads the session's projection
-        configuration evidence and updates the persistent text. An unchanged opaque model
-        remains unverifiable because its hidden inputs cannot be inspected.
+        configuration evidence and updates the persistent text above the projections. An
+        unchanged opaque model remains unverifiable because its hidden inputs cannot be
+        inspected. While a job runs, the notice states what the job does, because Update Plot is
+        then disabled.
+
+        Notes
+        -----
+        The notice has four colors. Green means that the plot shows the current inputs. Amber
+        means that the inputs changed, so the samples describe earlier inputs. Blue means that a
+        job runs. Gray means that no samples exist or their inputs cannot be compared. The
+        method also marks each bound field that differs from the bounds of the shown samples,
+        offers Revert Box for such a difference, and enables Save only when a save can succeed.
         """
+        messages = self._notice_messages()
+        job = self._active_job
+        changed = self._changed_bounds()
+        self.window.show_changed_bounds(changed)
+        if job is not None:
+            key = "optimizing" if job.kind is XRayJobKind.OPTIMIZATION else "updating"
+            self.window.show_freshness(*messages[key])
+            self._update_save_state()
+            return
         status = self.runtime.result_configuration_status("projection")
+        tooltip = ""
         if not status["producing_inputs_available"]:
-            message = "No samples are shown. Press Update Plot to evaluate the inputs."
+            key = "empty"
         elif status["inputs_changed"]:
-            message = (
-                "Inputs changed since the last plot update. Press Update Plot to evaluate them."
+            key = "changed"
+            tooltip = (
+                "The plots show the samples of the earlier inputs, and Save needs an updated plot. "
+                "The ↶ button beside a changed row reverts that row; Revert Box reverts every "
+                "bound."
             )
         elif not status["inputs_match"]:
-            message = "Inputs of the last plot update cannot be checked. Press Update Plot."
+            key = "unchecked"
+        elif status["provenance_verifiable"]:
+            key = "current"
         else:
-            message = "Inputs unchanged since the last plot update."
-            if not status["provenance_verifiable"]:
-                message += " Changes inside the model cannot be checked."
-        if self.domain.sample_data is not None:
-            message = message.replace("evaluate the inputs", "select and label the stored rows")
-            message = message.replace("evaluate them", "select and label the stored rows")
-        self.window.show_freshness(message, changed=bool(status["inputs_changed"]))
+            key = "current_opaque"
+        self.window.show_freshness(
+            *messages[key], revert=any(any(flags) for flags in changed), tooltip=tooltip
+        )
+        self._update_save_state(bool(status["inputs_match"]))
 
-    def _set_status(self, message: str, *, error: bool = False, warning: bool = False) -> None:
+    def _notice_messages(self) -> dict[str, tuple[str, str]]:
+        """Return every text of the notice above the projections, with its color state.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        dict[str, tuple[str, str]]
+            Text and state (``current``, ``changed``, ``running``, or ``neutral``) for each
+            situation. The texts are short, so the notice usually needs one line.
+
+        Notes
+        -----
+        The window keeps the notice at the height of the longest of these texts, so the
+        projections do not move when the state changes.
+        """
+        stored = self._stored_source
+        evaluate = "select and label the stored rows" if stored else "evaluate the new inputs"
+        first = "select and label the stored rows" if stored else "evaluate the inputs"
+        updating = (
+            "Selecting and labeling the stored rows. The projections show the previous result "
+            "until the update ends."
+            if stored
+            else "Updating the projections. They show the previous result until the update ends."
+        )
+        unchanged = "Inputs unchanged since the last plot update."
+        return {
+            "optimizing": (
+                "Optimizing. The projections show the previous result until the update after the "
+                "optimization ends.",
+                "running",
+            ),
+            "updating": (updating, "running"),
+            "empty": (f"No samples are shown. Press Update Plot to {first}.", "neutral"),
+            "changed": (
+                f"Inputs changed since the last plot update. Press Update Plot to {evaluate}.",
+                "changed",
+            ),
+            "unchecked": (
+                "Inputs of the last plot update cannot be checked. Press Update Plot.",
+                "neutral",
+            ),
+            "current": (unchanged, "current"),
+            "current_opaque": (
+                f"{unchanged} Hidden changes inside the model code cannot be detected.",
+                "current",
+            ),
+        }
+
+    def _changed_bounds(self) -> list[tuple[bool, bool, bool, bool]]:
+        """Return, for each variable, which bounds differ from those of the shown samples.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        list of tuple of bool
+            For each variable: the design-space lower and upper bounds, then the solution-box
+            lower and upper bounds. Without shown samples, every flag is False.
+
+        Notes
+        -----
+        Every retained projection holds the design space and the solution box of its samples,
+        and one plot update draws all projections with one box, so the first one suffices.
+        """
+        projections = self.runtime.projections
+        if not projections:
+            return [(False, False, False, False)] * len(self.domain.variables)
+        space, box = projections[0].design_space, projections[0].solution_box
+        return [
+            (
+                bool(variable.lower != space.lower[index]),
+                bool(variable.upper != space.upper[index]),
+                bool(variable.box_lower != box.lower[index]),
+                bool(variable.box_upper != box.upper[index]),
+            )
+            for index, variable in enumerate(self.domain.variables)
+        ]
+
+    def _update_save_state(self, inputs_match: bool | None = None) -> None:
+        """Enable Save only when a save can succeed, and state the reason otherwise.
+
+        Parameters
+        ----------
+        inputs_match : bool or None, default=None
+            Whether the inputs of the shown samples match the current inputs, when the caller
+            already computed it. None computes it.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        A save requires the conditions that :meth:`save` checks: no running job, shown samples
+        whose inputs match the current inputs, a figure that shows them, and a current
+        optimization result if one is stored. The S key then reports the same reason in the
+        status; see :meth:`_on_save`.
+        """
+        if self._closed:
+            return
+        if inputs_match is None:
+            inputs_match = bool(
+                self.runtime.result_configuration_status("projection")["inputs_match"]
+            )
+        if self._active_job is not None:
+            available, reason = False, "a background job is running."
+        elif not self.runtime.projections or not inputs_match:
+            available, reason = (
+                False,
+                "the plot does not show the current inputs. Press Update Plot.",
+            )
+        elif not self._figure_shows_retained_projections():
+            available, reason = False, "the figure is not drawn completely yet."
+        elif self.runtime.optimization_result is not None and not self.runtime.is_current(
+            "optimization"
+        ):
+            available = False
+            reason = "the optimization result is out of date. Discard it or optimize again."
+        else:
+            available, reason = True, ""
+        self._save_reason = reason
+        self.window.set_save_available(available, reason)
+
+    def _set_status(
+        self,
+        message: str,
+        *,
+        error: bool = False,
+        warning: bool = False,
+        rich: bool = False,
+        detail: str = "",
+    ) -> None:
         """Show the last outcome, using red for errors and dark orange for warnings.
 
         ``message`` replaces the status text. An error takes precedence over a warning.
@@ -2639,16 +4621,32 @@ class XRayController:
             True adds an Error prefix and uses red text.
         warning : bool, optional
             True adds a Warning prefix and uses dark orange text when error is False.
+        rich : bool, optional
+            True when ``message`` and ``detail`` are Qt rich text, for example with rendered
+            subscripts in a variable name. The caller then escapes every other part of the text.
+        detail : str, optional
+            Second part in the normal text color, on its own line, such as the plot outcome
+            after an optimization warning.
 
         Returns
         -------
         None
             No return value.
+
+        Notes
+        -----
+        While a field keeps the mark of a rejected entry, every message ends with a line that
+        names the field and the value that it keeps. A later message therefore never leaves the
+        mark without an explanation on screen.
         """
 
+        if self._rejected_note:
+            if not rich:
+                message, detail, rich = html.escape(message), html.escape(detail), True
+            detail = f"{detail}<br>{self._rejected_note}" if detail else self._rejected_note
         prefix = "Error: " if error else "Warning: " if warning else ""
         color = ERROR_COLOR if error else WARNING_COLOR if warning else None
-        self.window.show_status(prefix + message, color)
+        self.window.show_status(prefix + message, color, rich=rich, detail=detail)
 
 
 def create_xray_gui(
@@ -2814,8 +4812,165 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 _MATH_TEXT_PARSER = MathTextParser("path")
-# A mark applies to a braced group or to one letter or digit that ends its word.
-_SCRIPT_MARK = re.compile(r"[_^](\{[^{}]*\}|[^\W_](?![^\W_]))")
+
+
+def _duration(seconds: float) -> str:
+    """Return a duration with two significant digits below one second.
+
+    Parameters
+    ----------
+    seconds : float
+        Nonnegative duration.
+
+    Returns
+    -------
+    str
+        Text such as ``0.043 s`` or ``4.1 s``. A fast step then does not read as ``0.0 s``.
+    """
+    return f"{seconds:.2g} s" if seconds < 1.0 else f"{seconds:.1f} s"
+
+
+def _parse_number(text: str) -> float:
+    """Convert field text to a number, with a message that a user can act on.
+
+    Parameters
+    ----------
+    text : str
+        Field text. Python's ``float`` rules apply, so ``Inf``, ``-Inf``, and exponents such as
+        ``1e6`` are accepted.
+
+    Returns
+    -------
+    float
+        Converted number. Callers apply their own finiteness rules.
+
+    Raises
+    ------
+    ValueError
+        If the text is not a number. The message quotes the text, for example
+        ``'abc' is not a number``.
+    """
+    try:
+        return float(text)
+    except ValueError:
+        raise ValueError(f"{text.strip()!r} is not a number") from None
+
+
+def _outline(
+    x_lower: float, x_upper: float, y_lower: float, y_upper: float
+) -> tuple[list[float], list[float]]:
+    """Return the corner coordinates of a closed rectangle outline.
+
+    Parameters
+    ----------
+    x_lower, x_upper, y_lower, y_upper : float
+        Rectangle bounds in data coordinates.
+
+    Returns
+    -------
+    tuple[list[float], list[float]]
+        Horizontal and vertical coordinates of five corners. The last corner repeats the first,
+        so a line through them closes the rectangle.
+    """
+    return (
+        [x_lower, x_upper, x_upper, x_lower, x_lower],
+        [y_lower, y_lower, y_upper, y_upper, y_lower],
+    )
+
+
+def _legend_icon(handle: object) -> QPixmap:
+    """Draw the icon of one legend entry from its Matplotlib handle.
+
+    Parameters
+    ----------
+    handle : object
+        Scatter collection, line, or patch of the legend.
+
+    Returns
+    -------
+    QPixmap
+        Marker icon for a sample class or a ring, line icon for a box outline, and rectangle
+        icon for an area. Other handles give an empty icon.
+
+    Notes
+    -----
+    The icons use the renderer of the Quantities and Inspect pages, so a class marker has one
+    look everywhere in the window.
+    """
+    if isinstance(handle, Collection):
+        marker = _collection_marker(handle)
+        if marker is not None:
+            return marker_icon(*marker, size=16, width=22)
+    if isinstance(handle, Line2D):
+        if str(handle.get_linestyle()) in ("None", "none", "", " "):
+            style = MarkerStyle(cast(Any, handle.get_marker()))
+            path = style.get_path().transformed(style.get_transform())
+            filled = str(handle.get_markerfacecolor()) not in ("none", "None")
+            return marker_icon(path, to_hex(handle.get_markeredgecolor()), filled, 16, 22)
+        gap = cast(Any, handle).get_gapcolor()
+        return line_icon(
+            to_hex(handle.get_color()),
+            float(handle.get_linewidth()),
+            dashed=str(handle.get_linestyle()) not in ("-", "solid"),
+            gap=None if gap is None else to_hex(gap),
+        )
+    if isinstance(handle, Patch):
+        return patch_icon(to_hex(handle.get_facecolor()), to_hex(handle.get_edgecolor()))
+    return QPixmap(22, 16)
+
+
+def _collection_marker(collection: Collection) -> tuple[MarkerPath, str, bool] | None:
+    """Return the drawn marker of a scatter collection.
+
+    Parameters
+    ----------
+    collection : matplotlib.collections.Collection
+        Scatter collection of one sample class.
+
+    Returns
+    -------
+    tuple of (matplotlib.path.Path, str, bool) or None
+        Marker outline, hexadecimal color, and whether the marker is filled, or None for a
+        collection without a path or a visible color. A cross has no visible face, so its edge
+        color is the drawn color, and it is not filled.
+    """
+    if not collection.get_paths():
+        return None
+    faces = [color for color in np.atleast_2d(collection.get_facecolor()) if color[3] > 0]
+    edges = [color for color in np.atleast_2d(collection.get_edgecolor()) if color[3] > 0]
+    colors = faces or edges
+    if not colors:
+        return None
+    return collection.get_paths()[0], to_hex(colors[0]), bool(faces)
+
+
+def _artist_marker(axes: Axes, key: str) -> tuple[MarkerPath, str, bool] | None:
+    """Return the drawn marker of one sample class in one projection.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Projection axes that hold the scatter collections.
+    key : str
+        Identifier (gid) of a requirement class, or the legend label of another class. Violation
+        texts can repeat, so a requirement class is found by its identifier.
+
+    Returns
+    -------
+    tuple of (matplotlib.path.Path, str, bool) or None
+        Marker outline, hexadecimal color, and whether the marker is filled, or None when the
+        projection has no such class. A cross has no visible face, so its edge color is the
+        drawn color, and it is not filled.
+    """
+    # A requirement key matches only an identifier, so a violation text equal to an identifier
+    # cannot select another class.
+    by_gid = key.startswith(_REQUIREMENT_GID)
+    for artist in axes.collections:
+        if key == (artist.get_gid() if by_gid else artist.get_label()):
+            marker = _collection_marker(artist)
+            if marker is not None:
+                return marker
+    return None
 
 
 def _math_text(text: str) -> str:
@@ -2842,7 +4997,7 @@ def _math_text(text: str) -> str:
     """
     if ("_" not in text and "^" not in text) or "$" in text:
         return text
-    remainder = _SCRIPT_MARK.sub("", text)
+    remainder = SCRIPT_MARK.sub("", text)
     if "_" in remainder or "^" in remainder or text.startswith(("_", "^")):
         return text
     escaped = text.replace(" ", r"\ ")

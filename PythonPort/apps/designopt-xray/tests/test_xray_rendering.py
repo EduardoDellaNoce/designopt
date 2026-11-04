@@ -104,7 +104,12 @@ def test_marker_size_keys_reach_the_box_outline_and_sample_markers() -> None:
     controller = create_xray_gui(domain, show=False)
     try:
         axes = controller.axes[(0, 1)]
-        outlines = [line for line in axes.get_lines() if len(line.get_xdata()) == 5]
+        # The solid outline is the box of the shown samples; the dashed one is the current box.
+        outlines = [
+            line
+            for line in axes.get_lines()
+            if len(line.get_xdata()) == 5 and line.get_linestyle() == "-"
+        ]
         assert len(outlines) == 1
         assert outlines[0].get_markersize() == pytest.approx(4)
         sizes = [item.get_sizes() for item in axes.collections if len(item.get_offsets())]

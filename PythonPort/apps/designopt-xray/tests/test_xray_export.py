@@ -198,6 +198,39 @@ def test_saved_figure_and_archive_always_show_the_same_projection_rows(tmp_path:
         controller.close()
 
 
+def test_save_accepts_a_figure_width_just_below_a_whole_pixel(tmp_path: Path) -> None:
+    """A save succeeds when the export width lies a rounding error below a whole pixel.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A width of 3.01 inches at 300 dots per inch gives 902.9999999999999 pixels in floating
+    point. Matplotlib renders 903 pixels, because it rounds up a size within 1e-8 pixel below
+    an integer. The pixel check of the save must use the same rule.
+
+    Regression: a save that raised "the export render does not have the expected pixel size"
+    for window sizes whose export size lies just below a whole pixel.
+    """
+    controller = editing_controller(tmp_path)
+    try:
+        controller.figure.set_size_inches(3.01, 3.0, forward=False)
+        controller.refresh(evaluate=False)
+        folder = controller.save(tmp_path / "export")
+        with Image.open(folder / "projections.png") as image:
+            assert image.width == 903
+    finally:
+        controller.close()
+
+
 @pytest.mark.parametrize("failure", ["artist option", "math text", "pair edit"])
 def test_figure_that_cannot_show_the_retained_projections_blocks_saving(
     tmp_path: Path, failure: str
