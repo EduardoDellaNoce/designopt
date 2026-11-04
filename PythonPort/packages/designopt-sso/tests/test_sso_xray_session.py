@@ -2796,3 +2796,65 @@ def test_reversed_input_edit_leaves_the_projections_current() -> None:
     domain.set_solution_box(bounds)
     assert session.is_current("projection")
     assert not session.result_configuration_status("projection")["inputs_changed"]
+
+
+def test_transposed_pair_reuses_the_samples_of_its_pair() -> None:
+    """With sample reuse on, a transposed pair shows the samples of its pair without new rows.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The projection of ``(a, b)`` and the projection of ``(b, a)`` sample one distribution, so
+    the second can show the first samples with the axes swapped. With the option off, each
+    ordered pair gets its own samples. A request for explicit pairs leaves ``desired_pairs``
+    unchanged, and a rearrangement takes a missing pair from its transpose.
+
+    Regression: a matrix view that evaluates every transposed pair again, a reuse that ignores
+    the option, or a pair request that edits the configuration.
+    """
+    rows: list[int] = []
+
+    def measure(samples: np.ndarray) -> np.ndarray:
+        """Count the evaluated rows and return a zero measure.
+
+        Parameters
+        ----------
+        samples : np.ndarray
+            Design rows of one evaluation call.
+
+        Returns
+        -------
+        np.ndarray
+            One zero measure per row.
+        """
+        rows.append(len(samples))
+        return np.zeros((len(samples), 1))
+
+    domain = _offset_domain(measure)
+    session = XRaySession(domain)
+    pairs = ((0, 1), (1, 0))
+    shared = session.compute_projections(rng=np.random.default_rng(3), pairs=pairs)
+    first, second = shared.projections
+    assert second.dimensions == (1, 0)
+    assert_allclose(
+        second.samples, first.samples[:, ::-1] if first.samples_are_projected else first.samples
+    )
+    assert sum(rows) == shared.work_plan.evaluation_count == 2
+    assert shared.work_plan.reused_pair_count == 1
+    assert domain.desired_pairs == ((0, 1),)
+    single = session.compute_projections(rng=np.random.default_rng(3))
+    rearranged = session.rearranged_result(single, pairs)
+    assert rearranged is not None
+    assert [item.dimensions for item in rearranged.projections] == list(pairs)
+    domain.reuse_transposed_pair_samples = False
+    assert session.rearranged_result(single, pairs) is None
+    rows.clear()
+    separate = session.compute_projections(rng=np.random.default_rng(3), pairs=pairs)
+    assert sum(rows) == separate.work_plan.evaluation_count == 4
+    assert separate.work_plan.reused_pair_count == 0

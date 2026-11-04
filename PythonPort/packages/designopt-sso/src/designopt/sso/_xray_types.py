@@ -72,8 +72,9 @@ class XRayWorkPlan:
         Total sample rows across all selected projections. A projection-table export has
         one data row per sample row.
     evaluation_count : int
-        Total evaluator rows. It equals ``sample_count`` in model mode and zero in stored
-        mode. The separate field states the evaluator work directly.
+        Total evaluator rows: the samples per pair times the pairs that are evaluated, so
+        it is below ``sample_count`` when pairs reuse the samples of their transposes. Zero
+        in stored mode. The separate field states the evaluator work directly.
     figure_count : int
         Projection panels that a display renders, one per pair.
     numeric_array_layout : tuple[tuple[str, int, int], ...]
@@ -86,6 +87,9 @@ class XRayWorkPlan:
         Whether rows are sampled and evaluated or selected from stored observations.
     per_pair_counts : tuple[int, ...]
         Eligible rows per stored-data panel, including zero. Empty in model mode.
+    reused_pair_count : int
+        Pairs whose samples are the samples of an earlier transposed pair, with the axes
+        swapped. They need no evaluator rows.
         Stored mode uses ``samples_per_pair=0`` and ``evaluation_count=0``.
 
     Notes
@@ -105,6 +109,7 @@ class XRayWorkPlan:
     retained_numeric_bytes: int = 0
     source_mode: Literal["model", "stored"] = "model"
     per_pair_counts: tuple[int, ...] = ()
+    reused_pair_count: int = 0
 
     def __post_init__(self) -> None:
         """Require nonnegative counts that agree with the pairs and samples per pair.
@@ -118,8 +123,10 @@ class XRayWorkPlan:
 
         Notes
         -----
-        Model rows equal the pair count times samples per pair. Stored rows equal the
-        sum of panel counts and need no evaluator rows. Panel count equals pair count.
+        Model rows equal the pair count times samples per pair. Evaluator rows equal the
+        samples per pair times the pairs that do not reuse a transposed pair. Stored rows
+        equal the sum of panel counts and need no evaluator rows. Panel count equals pair
+        count.
         """
         normalized_pairs = tuple(tuple(pair) for pair in self.pairs)
         if any(
@@ -164,9 +171,15 @@ class XRayWorkPlan:
                 raise ValueError("stored work needs one count per pair and samples_per_pair=0")
             if self.sample_count != sum(counts) or self.evaluation_count != 0:
                 raise ValueError("stored sample counts must match the panels with no evaluations")
-        elif self.sample_count != expected or self.evaluation_count != expected or counts:
+        elif (
+            self.sample_count != expected
+            or self.reused_pair_count > len(self.pairs)
+            or self.evaluation_count
+            != self.samples_per_pair * (len(self.pairs) - self.reused_pair_count)
+            or counts
+        ):
             raise ValueError(
-                "model sample and evaluation counts must match pairs x samples_per_pair"
+                "model counts must match pairs x samples_per_pair, and the evaluated pairs"
             )
         if self.figure_count != len(self.pairs):
             raise ValueError("figure_count must match the number of selected pairs")

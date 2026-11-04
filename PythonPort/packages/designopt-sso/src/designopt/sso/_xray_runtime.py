@@ -14,7 +14,7 @@ model. Their optimization trims only the stored evidence and never grows the box
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -37,7 +37,13 @@ from ._projection import (
     projection_row_indices,
     select_projection_evidence,
 )
-from ._xray_domain import _DEFAULT_SAMPLES_PER_PLOT, XRayDomain, _positive_integer
+from ._xray_domain import (
+    _DEFAULT_SAMPLES_PER_PLOT,
+    XRayDomain,
+    _normalize_pairs,
+    _positive_integer,
+    transposed_earlier,
+)
 from ._xray_export import (
     _export_npz,
     _export_results_table,
@@ -54,6 +60,33 @@ from .models import (
     ProjectionEvaluation,
     TrimmingPasses,
 )
+
+
+def transposed_projection(projection: ProjectionEvaluation) -> ProjectionEvaluation:
+    """Return a projection with its two axes swapped and the same samples.
+
+    Parameters
+    ----------
+    projection : ProjectionEvaluation
+        Projection of the pair ``(a, b)``.
+
+    Returns
+    -------
+    ProjectionEvaluation
+        Projection of the pair ``(b, a)``: the same sample rows, labels, scores, and
+        measures. Samples that hold only the two shown coordinates swap their columns.
+
+    Notes
+    -----
+    A projection of ``(a, b)`` samples ``a`` and ``b`` over the design space and the other
+    coordinates inside the solution box; a projection of ``(b, a)`` samples the same
+    distribution. The transposed projection is therefore a valid projection of ``(b, a)``.
+    """
+    first, second = projection.dimensions
+    samples = (
+        projection.samples[:, ::-1] if projection.samples_are_projected else projection.samples
+    )
+    return replace(projection, dimensions=(second, first), samples=samples)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -311,6 +344,7 @@ class XRaySession:
         rng: np.random.Generator | int | None = None,
         cancel_requested: Callable[[], bool] | None = None,
         progress_callback: Callable[[int, int], None] | None = None,
+        pairs: Sequence[tuple[int, int]] | None = None,
     ) -> tuple[ProjectionEvaluation, ...]:
         """Compute the configured projections, commit them, and return them.
 
@@ -332,6 +366,10 @@ class XRaySession:
             Zero-argument cancellation function, as in :meth:`compute_projections`.
         progress_callback : callable, optional
             Called as ``progress_callback(completed_pairs, total_pairs)`` after each pair.
+        pairs : Sequence[tuple[int, int]] | None, default=None
+            Ordered pairs to compute, validated as ``desired_pairs`` are. ``None`` uses
+            ``desired_pairs``. Other pairs, such as every ordered pair of a matrix view,
+            leave the configuration unchanged, so the result stays current with it.
 
         Returns
         -------
@@ -355,6 +393,7 @@ class XRaySession:
             rng=rng,
             cancel_requested=cancel_requested,
             progress_callback=progress_callback,
+            pairs=pairs,
         )
         self.commit_result(result)
         return self.projections
@@ -368,6 +407,7 @@ class XRaySession:
         rng: np.random.Generator | int | None = None,
         cancel_requested: Callable[[], bool] | None = None,
         progress_callback: Callable[[int, int], None] | None = None,
+        pairs: Sequence[tuple[int, int]] | None = None,
     ) -> XRayProjectionResult:
         """Compute the configured projections without changing the session.
 
@@ -388,6 +428,10 @@ class XRaySession:
             batch. True raises :class:`XRayEvaluationCancelledError`.
         progress_callback : callable, optional
             Called as ``progress_callback(completed_pairs, total_pairs)`` after each pair.
+        pairs : Sequence[tuple[int, int]] | None, default=None
+            Ordered pairs to compute, validated as ``desired_pairs`` are. ``None`` uses
+            ``desired_pairs``. Other pairs, such as every ordered pair of a matrix view,
+            leave the configuration unchanged, so the result stays current with it.
 
         Returns
         -------
@@ -425,6 +469,12 @@ class XRaySession:
         The computation uses a copy of the domain. A declared input that changes during the
         computation makes the result stale, and this method rejects it.
 
+        With ``reuse_transposed_pair_samples``, a pair ``(b, a)`` after a pair ``(a, b)``
+        gets the samples of ``(a, b)`` with the axes swapped (see
+        :func:`transposed_projection`). Both pairs sample their two coordinates over the
+        design space and the others inside the box, so the samples have the same
+        distribution; the reuse saves the model evaluations of the second pair.
+
         A stored session converts its direct measures once with the current limits. Each
         panel then selects rows inside the same coordinate bounds used by a sampled panel.
         Panel sizes can differ and can be zero. Metadata ``source_row_indices`` gives the
@@ -443,6 +493,7 @@ class XRaySession:
                 rng=rng,
                 cancel_requested=cancel_requested,
                 progress_callback=progress_callback,
+                pairs=pairs,
             )
         count = domain.number_samples_per_plot if number_samples is None else number_samples
         count = _positive_integer(
@@ -456,7 +507,9 @@ class XRaySession:
             Literal["worst", "random"], domain.marker_colors_criterion or "worst"
         )
         # The total-sample rule rejects an oversized request here, before the first sample.
-        base_plan = domain.plan_workload(count)
+        base_plan = domain.plan_workload(count, pairs)
+        work_pairs = base_plan.pairs
+        reuse = domain.reuse_transposed_pair_samples
         generator = np.random.default_rng(rng)
         initial_rng_state = cast(
             Mapping[str, object], snapshot_value(generator.bit_generator.state)
@@ -502,8 +555,15 @@ class XRaySession:
             )
 
         projections: list[ProjectionEvaluation] = []
-        for pair_index, pair in enumerate(domain.desired_pairs):
+        evaluated: dict[tuple[int, int], ProjectionEvaluation] = {}
+        for pair_index, pair in enumerate(work_pairs):
             _raise_if_cancelled(cancel_requested)
+            source = evaluated.get((pair[1], pair[0])) if reuse else None
+            if source is not None:
+                projections.append(transposed_projection(source))
+                if progress_callback is not None:
+                    progress_callback(pair_index + 1, len(work_pairs))
+                continue
             pair_result = evaluate_projection_pair(
                 evaluator,
                 solution_box,
@@ -541,8 +601,9 @@ class XRaySession:
                     > 0,
                 )
             )
+            evaluated[pair] = projections[-1]
             if progress_callback is not None:
-                progress_callback(pair_index + 1, len(domain.desired_pairs))
+                progress_callback(pair_index + 1, len(work_pairs))
         if configuration_status(capture_configuration(domain), producing_configuration)[
             "inputs_changed"
         ]:
@@ -578,6 +639,7 @@ class XRaySession:
         rng: np.random.Generator | int | None,
         cancel_requested: Callable[[], bool] | None,
         progress_callback: Callable[[int, int], None] | None,
+        pairs: Sequence[tuple[int, int]] | None = None,
     ) -> XRayProjectionResult:
         """Classify stored rows once and select the rows of each projection.
 
@@ -597,6 +659,9 @@ class XRaySession:
             Generator used only by a random marker criterion.
         cancel_requested, progress_callback : callable or None
             Cooperative cancellation and completed-pair notifications.
+        pairs : Sequence[tuple[int, int]] | None, default=None
+            Ordered pairs to select, or ``None`` for ``desired_pairs``. Selection is
+            symmetric, so a transposed pair selects the same rows.
 
         Returns
         -------
@@ -604,7 +669,7 @@ class XRaySession:
             Panel-specific row evidence, original source indices, and zero evaluator work.
             Panel sizes can differ and can be zero. No model or sampler runs.
         """
-        plan = domain.plan_workload(number_samples)
+        plan = domain.plan_workload(number_samples, pairs)
         _positive_integer(maximum_evaluation_batch_size, "maximum_evaluation_batch_size")
         generator = np.random.default_rng(rng)
         initial_rng_state = cast(
@@ -627,7 +692,7 @@ class XRaySession:
             marker_colors_criterion=criterion,
         )
         projections: list[ProjectionEvaluation] = []
-        for pair_index, pair in enumerate(domain.desired_pairs):
+        for pair_index, pair in enumerate(plan.pairs):
             _raise_if_cancelled(cancel_requested)
             indices = projection_row_indices(
                 data.design_samples, domain.solution_box, domain.design_space, pair
@@ -653,7 +718,7 @@ class XRaySession:
                 )
             )
             if progress_callback is not None:
-                progress_callback(pair_index + 1, len(domain.desired_pairs))
+                progress_callback(pair_index + 1, len(plan.pairs))
         _raise_if_cancelled(cancel_requested)
         if configuration_status(capture_configuration(domain), producing_configuration)[
             "inputs_changed"
@@ -841,6 +906,106 @@ class XRaySession:
             self.domain.set_solution_box(result.solution_box)
             self.optimization_result = result
             self.optimization_configuration = capture_configuration(self.domain)
+
+    def restore_projection_result(self, result: XRayProjectionResult) -> None:
+        """Show an earlier projection result of this domain again, current or not.
+
+        Parameters
+        ----------
+        result : XRayProjectionResult
+            Result that this domain produced earlier, for example the projections of the
+            normal view after a matrix view.
+
+        Returns
+        -------
+        None
+            No return value. The selection is cleared, as after a commit.
+
+        Raises
+        ------
+        TypeError
+            If ``result`` is not a projection result.
+        ValueError
+            If ``result`` belongs to another domain.
+
+        Notes
+        -----
+        Unlike :meth:`commit_result`, the method accepts a result whose inputs differ from
+        the current inputs, because it shows evidence that the session already held.
+        :meth:`result_configuration_status` and :meth:`is_current` then report whether the
+        result is current, so no stale result is presented as current.
+        """
+        if not isinstance(result, XRayProjectionResult):
+            raise TypeError("result must be an XRayProjectionResult")
+        if result.domain_identity != self.domain.identity:
+            raise ValueError("the projection result belongs to another domain")
+        self.projection_result = result
+        self.selected_values = None
+        self.selected_quantities.clear()
+
+    def rearranged_result(
+        self, result: XRayProjectionResult, pairs: Sequence[tuple[int, int]]
+    ) -> XRayProjectionResult | None:
+        """Return the projections of a result for other pairs, without new samples.
+
+        Parameters
+        ----------
+        result : XRayProjectionResult
+            Result of this domain.
+        pairs : Sequence[tuple[int, int]]
+            Ordered pairs of the new arrangement, validated as ``desired_pairs`` are.
+
+        Returns
+        -------
+        XRayProjectionResult or None
+            A result with one projection per pair, in pair order, and the provenance of
+            ``result``. ``None`` when a pair has no projection in ``result``: neither the
+            pair itself nor, with ``reuse_transposed_pair_samples``, its transpose.
+
+        Notes
+        -----
+        A pair present in ``result`` keeps its projection. With
+        ``reuse_transposed_pair_samples``, a missing pair whose transpose is present gets the
+        transposed projection, as a computation would give it. The work plan counts the new
+        pairs and keeps the sample count per pair, the array layout, and the source mode.
+        No model runs, so the arrangement is as current as ``result``.
+        """
+        normalized = _normalize_pairs(tuple(pairs), self.domain.variables)
+        lookup = {item.dimensions: item for item in result.projections}
+        reuse = self.domain.reuse_transposed_pair_samples
+        projections: list[ProjectionEvaluation] = []
+        for pair in normalized:
+            if pair in lookup:
+                projections.append(lookup[pair])
+            elif reuse and (pair[1], pair[0]) in lookup:
+                projections.append(transposed_projection(lookup[(pair[1], pair[0])]))
+            else:
+                return None
+        plan = result.work_plan
+        per_row = plan.retained_numeric_bytes // plan.sample_count if plan.sample_count else 0
+        if plan.source_mode == "stored":
+            counts = tuple(int(item.samples.shape[0]) for item in projections)
+            work_plan = replace(
+                plan,
+                pairs=normalized,
+                sample_count=sum(counts),
+                figure_count=len(normalized),
+                per_pair_counts=counts,
+                retained_numeric_bytes=per_row * sum(counts),
+            )
+        else:
+            reused = sum(transposed_earlier(normalized)) if reuse else 0
+            sample_count = plan.samples_per_pair * len(normalized)
+            work_plan = replace(
+                plan,
+                pairs=normalized,
+                sample_count=sample_count,
+                evaluation_count=plan.samples_per_pair * (len(normalized) - reused),
+                figure_count=len(normalized),
+                reused_pair_count=reused,
+                retained_numeric_bytes=per_row * sample_count,
+            )
+        return replace(result, projections=tuple(projections), work_plan=work_plan)
 
     def is_current(self, kind: str = "projection") -> bool:
         """Return whether a retained result of ``kind`` belongs to the current inputs.
