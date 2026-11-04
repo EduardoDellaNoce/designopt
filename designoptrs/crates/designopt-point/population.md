@@ -388,7 +388,7 @@ An exact violation tie then compares finite original objectives.
 This rule does not require arbitrary penalty weights or objective/constraint unit conversion.
 The violation still uses the supplied residual units after applying tolerances.
 Rescaling one residual changes infeasible ranking. Scale its tolerance consistently.
-This rule applies to every constrained population method by default, and the Python package shares it.
+This rule applies to every constrained population method by default, and DesignOptPy shares it.
 Rust has no scalar-merit mode and no penalty option.
 Tradeoff: a run can use more evaluations than a scalar search, because infeasible objective agreement cannot stop it.
 
@@ -629,7 +629,7 @@ These are the only successful scalar/Pareto stopping reasons for their respectiv
 They can still return useful finite designs or tradeoffs through `feasible`.
 `NoFiniteCandidate`, `NoValidObjective`, `InsufficientValidOffspring`, and `NumericalError` also remain unsuccessful.
 Read the exact status instead of interpreting a nonempty result as convergence.
-`status()` returns the public `OptimizationStatus` with the names of the Python package, such as `converged` and `evaluations_completed`. The bridge and the Python binding report it as `status`.
+`status()` returns the public `OptimizationStatus` with the names of DesignOptPy, such as `converged` and `evaluations_completed`. The bridge and the Python binding report it as `status`.
 `as_str` keeps the test that stopped the run, such as `population_spread` or `samples_exhausted`. The bindings report it as `solver_status`.
 
 ## Retain diagnostics without changing the search
@@ -681,7 +681,7 @@ Perm functions take explicit finite beta values.
 Power-sum targets are optional; defaults require four coordinates.
 Custom Langermann terms use `langermann_with_terms` with finite aligned coefficient and center arrays.
 
-`BENCHMARK_REGISTRY` retains the exact case-sensitive collection keys of the Python package.
+`BENCHMARK_REGISTRY` retains the exact case-sensitive collection keys of DesignOptPy.
 `get_benchmark` returns shared immutable `BenchmarkDefinition` metadata.
 It includes the display label, native callback, search bounds, desired response limits, and compensation-coordinate flags.
 Desired response limits define the study task. They are not known minimum values.
@@ -710,7 +710,7 @@ Run the owned component suites with the installed compiler:
 $env:PATH = 'C:\Users\del\.cargo\bin;' + $env:PATH
 $env:CARGO_HOME = Join-Path (Get-Location) '.cargo-home'
 $env:CARGO_TARGET_DIR = Join-Path (Get-Location) '.artifacts/2026-10-22_rust-port/build'
-cargo test --offline --manifest-path RustPort/Cargo.toml -p designopt-point --test population_behavior --test population_domain_behavior --test population_mixed_domain_extension_behavior --test benchmark_behavior
+cargo test --offline --manifest-path designoptrs/Cargo.toml -p designopt-point --test population_behavior --test population_domain_behavior --test population_mixed_domain_extension_behavior --test benchmark_behavior
 ```
 
 These tests check behavior, budgets, replay, boundary handling, diagnostics, and selected mathematical reference values.

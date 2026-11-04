@@ -1,6 +1,6 @@
 //! Solve a braced planar bridge with a pin support and a roller support.
 //!
-//! Run `cargo run -p designopt-truss --example braced_bridge` from RustPort.
+//! Run `cargo run -p designopt-truss --example braced_bridge` from designoptrs.
 //! Coordinates use metres. Area uses square metres. Modulus uses pascals. Loads use newtons.
 //! Change `bays` to inspect sparse storage growth. Change `load` to inspect linear response scaling.
 

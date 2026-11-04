@@ -1,4 +1,4 @@
-//! Native input and output for DesignOpt numerical workflows.
+//! Native input and output for DesignOptRs numerical workflows.
 //!
 //! Archives retain all floating-point bit patterns. Workbook and comma-separated
 //! value readers use explicit size limits. They never run formulas or external programs.

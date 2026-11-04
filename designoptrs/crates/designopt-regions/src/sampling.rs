@@ -19,7 +19,7 @@ use serde::Serialize;
 use std::time::Instant;
 
 /// Rejection sampler limits and optional diagnostics.
-/// The defaults are 1000 batches per request, a batch of the requested row count, and no proposal cap.
+/// The defaults are 1000 batches per request, a batch of the requested row count, and no proposal cap, as in DesignOptPy.
 #[derive(Debug, Clone, Serialize)]
 pub struct RegionSamplingOptions {
     /// Maximum region membership rows per request, including rejected proposals. Default None, no cap.

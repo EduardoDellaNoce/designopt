@@ -20,7 +20,7 @@
   Before, the single-fit shortcut was the default. A seeded search found 6 of 199,975 nearly flat 3D inputs where it
   returned a membership while the full trial raised `degenerate`: the preliminary fit sees the rows in trial order, and its
   rank test failed. Trimming then reported a complete search where the exact rule reports an incomplete one.
-- With the option, the hull tries the guarded shortcut of the Python package (`removed_rows_leave_kept_hull`, with the same conditions
+- With the option, the hull tries the guarded shortcut of DesignOptPy (`removed_rows_leave_kept_hull`, with the same conditions
   and thresholds), then the single-fit shortcut, then the full trial. The guard assumes a facet bound of `1024 * eps * E`
   that hull fitting does not certify. Both shortcuts skip fits whose failures are then not recorded.
 - `Region::trimming_trial_membership` returns `TrialMembership`: the labels and the `TrialMembershipRule` that gave them.
@@ -38,7 +38,7 @@
   Their masks form the direction of each cut once, instead of once per row. The arithmetic is unchanged.
   Proposal construction took about three quarters of the planar and box component trimming time before this change.
 
-### Agreement across Python and Rust
+### Agreement with DesignOptPy
 
 - A hull fit whose physical volume underflows or overflows now succeeds. Its membership is available, and `exact_measure`
   returns `ArithmeticUnavailable`. Before, the fit itself returned `ArithmeticUnavailable`, so a component trial lost its
@@ -52,7 +52,7 @@
 - A hull facet projection starts at the first facet vertex, and the automatic allowance uses the coordinate range of the hull points, as Python. On random hulls in 2 to 7 dimensions, this usually gave 5 to 40 times less rounding than the facet center. A label can change within rounding of a facet.
 - The hull rank cutoff is `max(rows, columns) * eps * largest`, with no spacing helper. Availability can change within a factor of two of the cutoff.
 - Comparison rounding sends ties to even, as NumPy does.
-- An analytical region without a score function and a box has NaN scores, which mean unavailable, as in the Python package. `DynamicRegionProvider::score_is_unavailable` declares this case.
+- An analytical region without a score function and a box has NaN scores, which mean unavailable, as in DesignOptPy. `DynamicRegionProvider::score_is_unavailable` declares this case.
 
 ### Region geometry alignment
 
@@ -69,7 +69,7 @@
 - `HitAndRunOptions` holds `maximum_proposals`, `maximum_transitions`, and `retain_history`, and no longer holds unused sampling controls.
 - Box scores divide by the width of the box, and a fixed coordinate uses its physical distance. This changes scores, not labels.
   An analytical region without a score function reports the box score.
-- The automatic planar allowance is `10 * eps`, as in the Python package, and no longer `32 * eps`. This can change a label on a plane by rounding.
+- The automatic planar allowance is `10 * eps`, as in DesignOptPy, and no longer `32 * eps`. This can change a label on a plane by rounding.
 - `PlanarCut::new` rejects normalization entries that are not positive.
 - Planar pruning merges only exactly equal unit normals, and detailed proofs do the rest. A cut that retains the domain stays until growth or a detailed proof removes it, so later anchors can change.
 - Planar growth moves each cut before its deletion test. An axis-aligned sampling box uses exact faces.

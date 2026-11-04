@@ -23,7 +23,7 @@ use std::{cell::RefCell, rc::Rc};
 ///
 /// NaN is invalid. Positive infinity rejects an inequality; negative infinity
 /// marks it inactive. Either equality infinity rejects the design.
-#[pyclass(name = "ConstraintResiduals", frozen, module = "designopt_rust")]
+#[pyclass(name = "ConstraintResiduals", frozen, module = "designoptrs")]
 pub(super) struct PyConstraintResiduals {
     pub(super) inner: ConstraintResiduals,
 }

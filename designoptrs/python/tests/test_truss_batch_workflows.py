@@ -9,7 +9,7 @@ from typing import cast
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt_rust import (
+from designoptrs import (
     TrussApplicationDefinition, evaluate_movable_node_truss,
     evaluate_truss_bar_properties, evaluate_truss_bar_properties_fixed_material,
     two_bar_definition,

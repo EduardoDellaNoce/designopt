@@ -5,8 +5,8 @@ import unittest
 
 import numpy as np
 
-from designopt_rust import ConstraintResiduals, DesignBox, PointBounds, nelder_mead, optimize_least_squares, trust_region
-from designopt_rust.contracts import FloatArray
+from designoptrs import ConstraintResiduals, DesignBox, PointBounds, nelder_mead, optimize_least_squares, trust_region
+from designoptrs.contracts import FloatArray
 
 
 class NativeResidualAndModelBehavior(unittest.TestCase):

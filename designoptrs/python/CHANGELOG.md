@@ -11,6 +11,11 @@
 
 ## Unreleased
 
+- **Breaking.** The distribution and the import package are `designoptrs`, and the native module is `designoptrs._native`.
+  No alias keeps the earlier names. Install the `designoptrs` wheel and write `import designoptrs`.
+- **Breaking.** `read_box_batch_cases`, `read_component_batch_cases`, and `write_batch_cases` use the batch-table schema of
+  `designopt-sso`: the headers `id` and `reference_id` and the option names of DesignOptPy as columns, with one Boolean column per
+  `save_*` array. The earlier column names fail as unknown columns. See `crates/designopt-sso/batch.md`.
 - `ComponentTrimResult` and `ComponentLeannessResult` add `rank_deficient_trials`. `ComponentIterationRecord` adds
   `trimming_rank_deficient_trials` and `leanness_rank_deficient_trials`. They count hull trials rejected because their
   inside rows cannot span a full-dimensional hull (a point or a segment in 2D). Before, those trials were unavailable
@@ -29,7 +34,7 @@
 - `Surrogate("support-vector-regression")` takes `tolerance` (the maximal violating pair gap, default 1e-6) instead of `objective_tolerance`.
   Its diagnostics report `maximum_violation` and `violation_history` instead of `maximum_pair_improvement` and `improvement_history`.
   The native solver is now LIBSVM's second-order SMO. `initial_weight_scale` of the neural network now multiplies the Glorot uniform bound (default 1).
-- Follow the agreement with the Python package: `barrier` with `barrier_function`, `nonfinite_policy`, `jacobian_step`, `hessian_step`, `options.initial_designs`, `generations`, `crossover_fraction`, `Omega0` to `Omega3`, one batch-table schema, the metric fields, and the names of `RustPort/CHANGELOG.md`. Population `status` has the Python names, and `solver_status` keeps the detail. `violation_measure`, `violation_scale`, and `scaled_violation` are removed.
+- Follow the agreement with DesignOptPy: `barrier` with `barrier_function`, `nonfinite_policy`, `jacobian_step`, `hessian_step`, `options.initial_designs`, `generations`, `crossover_fraction`, `Omega0` to `Omega3`, one batch-table schema, the metric fields, and the names of `designoptrs/CHANGELOG.md`. Population `status` has the Python names, and `solver_status` keeps the detail. `violation_measure`, `violation_scale`, and `scaled_violation` are removed.
 - `optimize_constrained` applies the documented `1e-6` to every residual row when both tolerance families are omitted. Before, this call failed.
 - Follow the native audit remediation. Option values and native result names are hyphenated. `model_work`, the strategy limits, and `cross_validate_with_weights`, `select_model_with_weights`, and `select_model_with_policy` are gone. See the workspace changelog.
 - Expose row-wise `box_volumes` with checked real arrays and native scalar-kernel rounding.
@@ -98,7 +103,7 @@ Shared exports, schemas, and native execution require coordinated qualification.
 - Add an optional PyO3 0.30 and NumPy 0.30 native extension.
 - Add checked box and evaluation records with copied array properties.
 - Expose native uniform box sampling and signed deficit scoring.
-- Add maturin wheel packaging and an independent `designopt_rust` package.
+- Add maturin wheel packaging and an independent `designoptrs` package.
 - Add native requirement conversion with scalar or vector controls and returned normalization factors.
 - Add box optimization and trimming with explicit termination and optional sampled diagnostics.
 - Add projected limited-memory BFGS with analytic or numerical gradients and bounded objective budgets.

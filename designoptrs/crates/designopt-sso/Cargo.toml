@@ -1,6 +1,6 @@
 [package]
 name = "designopt-sso"
-description = "DesignOpt solution space optimization algorithms"
+description = "DesignOptRs solution space optimization algorithms"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -250,7 +250,7 @@ pub struct SimplexOptions {
 impl Default for SimplexOptions {
     /// Return 100 pivots, 1e-10 endpoint tolerances, and retained history.
     ///
-    /// The Python package `simplex` uses the same pivot limit and tolerance.
+    /// DesignOptPy `simplex` uses the same pivot limit and tolerance.
     fn default() -> Self {
         Self {
             max_iterations: 100,
@@ -292,7 +292,7 @@ pub struct ActiveSetOptions {
 impl Default for ActiveSetOptions {
     /// Return 100 active-set attempts, 100 repair pivots, 1e-10 tolerances, and retained history.
     ///
-    /// The the Python package active-set solver uses the same limits and tolerances.
+    /// The DesignOptPy active-set solver uses the same limits and tolerances.
     fn default() -> Self {
         Self {
             max_iterations: 100,
@@ -534,7 +534,7 @@ enum PhaseEnd {
 /// Budget or numerical termination returns a non-successful result.
 ///
 /// # Algorithm and limits
-/// The tableau has the same formulation as the Python package `simplex`.
+/// The tableau has the same formulation as DesignOptPy `simplex`.
 /// Rounding differences aside, the same pivot rule therefore follows the same pivots on the same problem.
 /// 1. Scale each coordinate by its finite positive bound width, and shift it by its scaled lower bound: `z = x / s - lower / s >= 0`.
 ///    Equal unit ranges make Dantzig compare objective change per full range, rather than per caller unit.
@@ -549,7 +549,7 @@ enum PhaseEnd {
 /// Ratios within the relative feasibility tolerance of the minimum are ties.
 /// Dantzig takes the lowest tied row. Bland takes the row with the lowest-index basic variable.
 /// Pivots use plain Gauss-Jordan elimination, with no refactorization. Rounding can therefore accumulate over many pivots.
-/// A rounding-level positive coefficient is an eligible pivot, as in the Python package, and it can produce a large candidate.
+/// A rounding-level positive coefficient is an eligible pivot, as in DesignOptPy, and it can produce a large candidate.
 /// The endpoint checks then return `NumericalError` rather than a false optimum.
 /// Multipliers come from a separate least-squares solve with the unmodified rows of the final basis.
 /// Independent original-coordinate residuals qualify every claimed optimum or recession ray.

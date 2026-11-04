@@ -9,14 +9,14 @@ from typing import cast
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt_rust import (
+from designoptrs import (
     CallbackSurrogate, Classifier, DesignBox, Prediction, ResponseLimits, Surrogate,
     expected_improvement, find_uncertainty_score, optimize_acquisition,
     sample_exploration_optimal_acquisition, sample_limit_optimal_acquisition,
     sample_exploration_line_search, sample_limit_random,
     train_active, train_classifier_active, validate_uncertainty_threshold,
 )
-from designopt_rust.contracts import (
+from designoptrs.contracts import (
     EffectiveAcquisitionOptimizerOptions, SamplingOptimizationQuery, SamplingOptimizationReport,
 )
 
@@ -28,7 +28,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
 
     def test_default_full_checkpoint_copies_mutable_callback_model_state(self) -> None:
         """A default pre-update checkpoint owns its callback state after the original fitted object changes."""
-        from designopt_rust import train_learning_workflow
+        from designoptrs import train_learning_workflow
 
         class MutableModel:
             """Retain a mutable response shift to expose shared Python model state."""
@@ -69,7 +69,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
 
     def test_default_checkpoint_preserves_original_deepcopy_exception(self) -> None:
         """A failed callback deepcopy propagates the original exception before a physical update."""
-        from designopt_rust import train_learning_workflow
+        from designoptrs import train_learning_workflow
 
         failure = LookupError("original default checkpoint deepcopy failure")
 
@@ -105,7 +105,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
 
     def test_scheduled_native_selectors_retain_sampler_evidence_and_actual_request_counts(self) -> None:
         """Random, ray, and optimal replacements preserve native request accounting and complete regional evidence."""
-        from designopt_rust import ScheduledSelector, train_learning_workflow
+        from designoptrs import ScheduledSelector, train_learning_workflow
 
         def optimizer(start: FloatArray, bounds: DesignBox, options: EffectiveAcquisitionOptimizerOptions) -> Generator[SamplingOptimizationQuery, FloatArray, SamplingOptimizationReport]:
             """Query the scoped native acquisition and return the supplied bounded start without fabricated convergence."""
@@ -148,7 +148,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
 
     def test_scheduled_selector_callbacks_preserve_errors_and_reject_unrelated_controls(self) -> None:
         """A scheduled native sampler preserves original Python errors and validates algorithm-specific controls strictly."""
-        from designopt_rust import ScheduledSelector, train_learning_workflow
+        from designoptrs import ScheduledSelector, train_learning_workflow
 
         failure = LookupError("original scheduled regional sampler failure")
 
@@ -179,8 +179,8 @@ class SurrogateLearningWorkflows(unittest.TestCase):
 
     def test_mapping_learning_keeps_complete_channels_metadata_and_copied_trace_arrays(self) -> None:
         """Native regression learns finite performance while retaining signed-infinite physical evidence and opaque metadata."""
-        from designopt_rust import LearningEvaluation, train_mapping_workflow
-        from designopt_rust.contracts import MappingLearningEvent
+        from designoptrs import LearningEvaluation, train_mapping_workflow
+        from designoptrs.contracts import MappingLearningEvent
 
         marker = ["physical batch"]
         order: list[str] = []
@@ -208,7 +208,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
             order.append("base")
             self.assertTrue(np.all(record["designs"] <= 1.0))
 
-        from designopt_rust.contracts import LearningWorkflowIteration
+        from designoptrs.contracts import LearningWorkflowIteration
         result = train_mapping_workflow(Surrogate(), evaluate, DesignBox([0.0], [1.0]),
                                         initialization="observations", initial_designs=[[0.0], [1.0]],
                                         initial_evaluation=initial, strategy="distance",
@@ -230,7 +230,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
 
     def test_mapping_learning_missing_history_and_selector_error_remain_explicit(self) -> None:
         """Fitted-model initialization cannot invent physical history; selector failures retain their original identity."""
-        from designopt_rust import LearningEvaluation, train_mapping_workflow
+        from designoptrs import LearningEvaluation, train_mapping_workflow
 
         model = Surrogate()
         model.fit([[-1.0], [2.0]], [[-1.0], [5.0]])
@@ -259,8 +259,8 @@ class SurrogateLearningWorkflows(unittest.TestCase):
 
     def test_bayesian_batch_optimizer_preserves_native_peroutput_counts_and_unknown_evidence(self) -> None:
         """Two output requests share a ledger; native joint novelty evaluates their common best design once."""
-        from designopt_rust import train_bayesian_workflow, grown_initial_sampling_region
-        from designopt_rust.contracts import BayesianOptimizationReport
+        from designoptrs import train_bayesian_workflow, grown_initial_sampling_region
+        from designoptrs.contracts import BayesianOptimizationReport
 
         class FormulaModel:
             """Provide finite analytical means and increasing uncertainty without a Python fitting algorithm."""
@@ -320,8 +320,8 @@ class SurrogateLearningWorkflows(unittest.TestCase):
 
     def test_bayesian_optimizer_exception_keeps_original_identity_and_template(self) -> None:
         """A failing full-batch provider cannot become a successful native optimizer report or mutate the template fit."""
-        from designopt_rust import train_bayesian_workflow
-        from designopt_rust.contracts import BayesianOptimizationReport
+        from designoptrs import train_bayesian_workflow
+        from designoptrs.contracts import BayesianOptimizationReport
 
         failure = LookupError("original Bayesian batch optimizer failure")
         model = Surrogate("gaussian-process", options={"optimize_hyperparameters": False, "kernel_candidates": None, "basis_candidates": None})
@@ -344,8 +344,8 @@ class SurrogateLearningWorkflows(unittest.TestCase):
 
     def test_workflow_reuses_fitted_model_and_copies_preupdate_parameter_snapshots(self) -> None:
         """Model initialization spends no initial work and parameter snapshots describe the pre-update fitted data."""
-        from designopt_rust import train_learning_workflow
-        from designopt_rust.contracts import LearningWorkflowIteration
+        from designoptrs import train_learning_workflow
+        from designoptrs.contracts import LearningWorkflowIteration
 
         model = Surrogate()
         model.fit([[0.0], [1.0]], [[1.0], [3.0]])
@@ -403,8 +403,8 @@ class SurrogateLearningWorkflows(unittest.TestCase):
 
     def test_workflow_initialization_draws_once_and_keeps_typed_fit_stages(self) -> None:
         """Custom initialization draws once and gives the fitter copied initial-stage data."""
-        from designopt_rust import train_learning_workflow
-        from designopt_rust.contracts import LearningFitStage
+        from designoptrs import train_learning_workflow
+        from designoptrs.contracts import LearningFitStage
 
         calls: list[int] = []
         stages: list[LearningFitStage] = []
@@ -458,7 +458,7 @@ class SurrogateLearningWorkflows(unittest.TestCase):
 
     def test_scheduled_workflow_skips_unscheduled_iterations_and_keeps_route_settings(self) -> None:
         """Mean-only exploration uses one route-owned pool on its scheduled round."""
-        from designopt_rust import train_learning_workflow
+        from designoptrs import train_learning_workflow
 
         model = Surrogate()
         model.fit([[0.0], [1.0]], [[0.0], [1.0]])
@@ -483,8 +483,8 @@ class SurrogateLearningWorkflows(unittest.TestCase):
 
     def test_workflow_trace_failure_preserves_original_exception_and_template_state(self) -> None:
         """A fallible trace preserves Python error identity after real evaluation while the caller's template stays usable."""
-        from designopt_rust import train_learning_workflow
-        from designopt_rust.contracts import LearningWorkflowIteration
+        from designoptrs import train_learning_workflow
+        from designoptrs.contracts import LearningWorkflowIteration
 
         model = Surrogate()
         model.fit([[0.0], [1.0]], [[0.0], [1.0]])

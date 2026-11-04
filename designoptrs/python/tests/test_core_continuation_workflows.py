@@ -6,12 +6,12 @@ from collections.abc import Sequence
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt_rust import (
+from designoptrs import (
     OdeEvaluation, StencilDifferentiationPlan, derivative_with_low_pass_filter,
     filter_first_order, gradient_from_function_values,
     integrate_ode_runge_kutta_with_outputs, signal_derivative,
 )
-from designopt_rust.contracts import FloatArray
+from designoptrs.contracts import FloatArray
 
 
 class CoreContinuationBehavior(unittest.TestCase):

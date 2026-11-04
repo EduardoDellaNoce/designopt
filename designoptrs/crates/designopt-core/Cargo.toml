@@ -1,6 +1,6 @@
 [package]
 name = "designopt-core"
-description = "DesignOpt shared numerical contracts and algorithms"
+description = "DesignOptRs shared numerical contracts and algorithms"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

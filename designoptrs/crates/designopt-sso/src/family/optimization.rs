@@ -38,7 +38,7 @@ impl FamilyGeometry<'_> {
 
 /// Canonical-label genetic search controls. This remains an explicit heuristic alternative.
 ///
-/// The defaults are those of the Python package `AssignmentGeneticOptions`.
+/// The defaults are those of DesignOptPy `AssignmentGeneticOptions`.
 /// More individuals or generations cost more assignment solves and can find a better assignment. No setting certifies a global optimum.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AssignmentGeneticOptions {

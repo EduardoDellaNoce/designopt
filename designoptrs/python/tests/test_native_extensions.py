@@ -4,12 +4,12 @@ import unittest
 
 import numpy as np
 
-from designopt_rust import (
+from designoptrs import (
     DesignBox, MappedDesignEvaluator, MappingResponse, differentiate, expand_fixed_variables,
     finite_differences_coefficients, finite_differences_derivative, integrate_ode_runge_kutta,
     pattern_search, sample_full_factorial, sample_latin_hypercube, sample_rejection, score_deficits,
 )
-from designopt_rust.contracts import BoolArray, FloatArray
+from designoptrs.contracts import BoolArray, FloatArray
 
 
 class NativeExtensionBehavior(unittest.TestCase):

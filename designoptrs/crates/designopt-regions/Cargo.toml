@@ -1,6 +1,6 @@
 [package]
 name = "designopt-regions"
-description = "Native candidate-region geometry and sampling for DesignOpt"
+description = "Native candidate-region geometry and sampling for DesignOptRs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

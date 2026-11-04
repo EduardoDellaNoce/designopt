@@ -1,7 +1,7 @@
 # Native quadrotor applications
 
 `designopt-applications` evaluates quadrotor physical responses and empirical component costs in native Rust.
-It preserves the source application's 13 design variables, five responses, and fleet quantity rules.
+The model has 13 design variables, five responses, and fleet quantity rules.
 Every evaluation requires five caller-supplied catalogue boundaries. No catalogue boundary is inferred.
 The folder `data/quadrotor_catalogues` holds one catalogue that a caller can load explicitly.
 
@@ -30,10 +30,10 @@ Payload is additional carried mass in grams. It excludes all listed component ma
 | 12 | Total mass of four propellers | g |
 
 All 13 values must be strictly positive and finite. Payload must be finite and nonnegative.
-The source convention uses four motors but one controller mass and one four-propeller set mass.
-The port retains this convention. It does not silently substitute four controllers.
+The model uses four motors but one controller mass and one four-propeller set mass.
+It does not silently substitute four controllers.
 
-`reference_quadrotor_design()` returns the source example's one-row mathematical design.
+`reference_quadrotor_design()` returns the one-row reference design of the quadrotor example.
 It supplies no catalogue membership or product-availability evidence.
 
 ## Caller-provided catalogue boundaries
@@ -42,7 +42,7 @@ Construct `CatalogueHull::from_facets(facet_points, inward_normals)` for each co
 Each finite matrix has one facet per row and one coordinate per component variable.
 A facet is a flat boundary face. Its inward normal points toward allowed designs.
 The point and normal matrices must have equal nonempty shapes. Every normal must be nonzero.
-The port retains the supplied plane locations and normal magnitudes. It does not normalize stored normals.
+The constructor keeps the supplied plane locations and normal magnitudes. It does not normalize stored normals.
 
 `QuadrotorCatalogues::new(motor, frame, esc, battery, propeller)` checks coordinate widths `3,2,2,3,3`.
 `QuadrotorComponent` provides each component's column range, catalogue file name, and property names.
@@ -58,8 +58,7 @@ The returned score is the largest `raw_deficit - allowance` across all supplied 
 Nonpositive scores satisfy every inequality. Scores can depend on source units and nonunit normal scaling.
 They are not generally Euclidean distances.
 
-The default `CatalogueTolerance::LocalRoundoff` matches the source geometry helper.
-It subtracts ten floating-point spacings at the larger local scale:
+The default `CatalogueTolerance::LocalRoundoff` subtracts ten floating-point spacings at the larger local scale:
 
 ```text
 query_scale = sum(abs(query - facet_point) * abs(normal))
@@ -118,23 +117,23 @@ The energy formula alone does not establish that installed propulsion can provid
 
 ### Physical algorithm
 
-The implementation keeps the source steps visible in `src/quadrotor.rs`:
+The implementation keeps these steps visible in `src/quadrotor.rs`:
 
 1. Convert grams to kilograms, inches to metres, and milliampere-hours to coulombs.
 2. Add four motor masses, one frame, one controller, one battery, one propeller set, and payload.
 3. Compute weight using `9.81 m/s^2` and torque constant `60/(2*pi*kv)`.
 4. Limit per-motor current by motor rating, controller rating, and one quarter of battery discharge current.
-5. Evaluate the source propeller thrust and torque coefficient fits from pitch.
+5. Evaluate the empirical propeller thrust and torque coefficient fits from pitch.
 6. Solve torque balance, limit rotational speed by the motor's voltage-based no-load bound, then compute thrust.
 7. If thrust supports weight, calculate available horizontal force and balance it against quadratic drag.
 8. Divide battery energy by ideal hover power from momentum theory and convert seconds to minutes.
-9. Compute collision clearance and package size from the source frame geometry.
+9. Compute collision clearance and package size from the frame geometry.
 
 Air density is fixed at `1.225 kg/m^3` and drag coefficient at `1.1`.
 Battery voltage defaults to `24 V`. `QuadrotorConfig::with_battery_voltage` accepts positive finite volts.
 `FleetConfig::with_battery_voltage` forwards the same setting without changing cost multipliers.
-The source empirical frame-area formula is `4.5e-4 * frame_size_inches^2` in square metres.
-Using frame size in metres in this fit would change the model. The port retains inches here.
+The empirical frame-area formula is `4.5e-4 * frame_size_inches^2` in square metres.
+Using frame size in metres in this fit would change the model. The fit uses inches.
 With `q = (pitch_inches-1)/7`, the coefficient fits are `Ct = 0.04+0.03*q` and `Cq = 0.005+0.008*q`.
 Torque balance gives `n_torque = sqrt(maximum_torque/(Cq*air_density*diameter_metres^5))` in revolutions per second.
 The motor bound is `n_voltage = Kv*voltage/60` in the same units.
@@ -145,6 +144,8 @@ When thrust supports weight, horizontal force is `sqrt(max(thrust^2-weight^2, 0)
 The inclination is `asin(weight/thrust)`. Drag area is the empirical frame area times `1+cos(inclination)`.
 Balancing that horizontal force with quadratic drag gives `speed = sqrt(2*force/(air_density*1.1*drag_area))`.
 Ideal hover power is `weight^1.5 / sqrt(2 * air_density * total_propeller_disc_area)`.
+Collision clearance is `frame_size_metres - diameter_metres`. A negative value means geometric overlap.
+Package size is `(sqrt(2) * frame_size_metres + diameter_metres) / 0.0254` in inches.
 The model omits motor losses, battery voltage sag, detailed aerodynamics, and flight control.
 It is an idealized engineering response model, not a certified flight-performance prediction.
 
@@ -158,9 +159,9 @@ Finite result checks remain active when optional diagnostics are disabled.
 ## Empirical costs and fleet API
 
 Each cost function requires its complete positive finite component row, even when its fit uses only the first variable.
-Costs retain the source catalogue's monetary units. No currency is invented.
+Costs keep the monetary units of the cost fits. No currency is invented.
 
-| Function | Single-component source formula |
+| Function | Single-component cost formula |
 | --- | --- |
 | `motor_cost` | `159220*kv^-1.3409 + 578.5293*kv^-0.4142` |
 | `frame_cost` | `2.7722*size_inches^2 + 18.553` |
@@ -177,8 +178,8 @@ assert!((cost[0] - 42.0971).abs() < 1e-10);
 ```
 
 `FleetConfig::new(payload_grams, number_units, economies_of_scale_factor)` validates a positive integer fleet count
-and a finite real exponent. Large integer counts use rounded `f64` arithmetic, as in the source quantity conversion.
-Component quantities are `4*N, N, N, N, 4*N`. The source model uses one controller per aircraft in this scaling.
+and a finite real exponent. Large integer counts use rounded `f64` arithmetic in the quantity conversion.
+Component quantities are `4*N, N, N, N, 4*N`. The model uses one controller per aircraft in this scaling.
 Each fleet component cost is `single_cost * quantity * quantity^exponent`.
 A negative exponent reduces effective unit cost with increasing quantity. Zero removes that adjustment.
 
@@ -223,17 +224,15 @@ A missing or unreadable file returns `DesignOptError::Io`. Malformed content ret
 
 Files are read only during explicit load calls. Evaluation reuses the resulting immutable in-memory boundaries.
 Reload explicitly after editing a catalogue file. There is no implicit disk cache or automatic refresh.
-The loader has no default folder, and the crate embeds no catalogue file.
-The folder `data/quadrotor_catalogues` holds one quadrotor component catalogue in this format.
-Its five files have 40, 6, 10, 26, and 32 facets. Pass that folder to the loader to use it.
-Eduardo Rodrigues Della Noce compiled the catalogue in October and November 2025 from product specifications
-listed on getfpv.com and rotorriot.com. The values are listed values, not measurements.
-The data uses the MIT OR Apache-2.0 license.
+This crate embeds no catalogue file and uses no default folder.
+The folder `data/quadrotor_catalogues` holds a catalogue in this format.
+DesignOptPy distributes a catalogue in this format in `designoptpy/examples/application_examples/data/quadrotor_catalogues`.
+That folder states its own provenance and license.
 Hull membership does not prove that a sold component has the listed properties.
 
 ## Native example and local qualification
 
-From `RustPort`, run the caller-data example:
+From `designoptrs`, run the caller-data example:
 
 ```text
 cargo run -p designopt-applications --features catalogue-io --example quadrotor_catalogue -- <caller-owned-catalogue-folder>
@@ -245,20 +244,19 @@ cargo clippy -p designopt-applications --all-features --all-targets -- -D warnin
 The example requires the explicit folder argument. It reports conditional hover support and signed catalogue scores.
 It does not substitute fabricated catalogue points when data are missing.
 Use the existing compiler and paths in `../../PORTING.md` for qualification.
-Tests compare source-formula constants, mass/energy scaling, conditional hover behavior, costs, fleet scaling,
+Tests compare model-formula constants, mass/energy scaling, conditional hover behavior, costs, fleet scaling,
 caller-facet geometry, native point hulls, invalid inputs, and numerical range errors.
 Artificial test boxes are clearly marked test geometry. They are not product catalogue evidence.
 
-`DesignOptError::InvalidInput` reports malformed source data or configuration.
+`DesignOptError::InvalidInput` reports malformed catalogue data or configuration.
 `DesignOptError::Numerical` reports unrepresentable derived values, including required positive values that underflow to zero.
 Native point-hull construction can return an explicit evaluation error when complete geometry is unavailable.
 File failures return `DesignOptError::Io`.
 No failure is converted into a successful feasible row.
 
-## Code attribution
+## License
 
-Quadrotor response and empirical cost formulas are ported from
-`PythonPort/examples/application_examples/quadrotor_uav.py`.
-All files of this crate use MIT OR Apache-2.0. The license texts are in `LICENSE-MIT` and `LICENSE-APACHE`.
+All files of this crate use the MIT OR Apache-2.0 license. The license texts are in `LICENSE-MIT` and `LICENSE-APACHE`.
+DesignOptPy implements the same quadrotor model in Python.
 Third-party dependencies retain their own notices.
 The catalogue data in `data/quadrotor_catalogues` uses MIT OR Apache-2.0.

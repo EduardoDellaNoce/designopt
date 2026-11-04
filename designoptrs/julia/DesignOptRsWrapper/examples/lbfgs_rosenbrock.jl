@@ -1,5 +1,5 @@
 # Inspect projected limited-memory BFGS termination, callback arguments, and retained history.
-using DesignOptRust
+using DesignOptRsWrapper
 
 """
     rosenbrock_objective(point::AbstractVector{<:Real})::Float64

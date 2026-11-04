@@ -1,10 +1,10 @@
-XRayInputCarCrash.xlsx is a copied test fixture from this repository:
-PythonPort/examples/application_examples/data/XRayInputCarCrash.xlsx
+XRayInputCarCrash.xlsx is a copy of the DesignOptPy example workbook
+designoptpy/examples/application_examples/data/XRayInputCarCrash.xlsx.
 
-The workbook describes the constant-force car-crash example. This copy lets
-the native X-Ray component tests run without the Python source tree or an
-adjacent examples package.
+The workbook describes the constant-force car-crash example. Its Other Options
+sheet uses the option names number_samples_per_plot, monitor, and
+maximum_number_of_plots_per_row. This copy lets the native X-Ray component
+tests run without the DesignOptPy source tree or an adjacent examples package.
 
-The copied workbook is licensed under MIT OR Apache-2.0, as is the rest of the Rust implementation.
-
-The copied files are licensed under MIT OR Apache-2.0, as is the rest of the Rust implementation.
+The workbook is licensed under the MIT OR Apache-2.0 license, as is
+the rest of DesignOptRs. The license texts are in the LICENSE-MIT and LICENSE-APACHE files of this crate.

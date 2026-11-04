@@ -1,5 +1,5 @@
 //! Solve a bounded constrained point problem with explicit physical checks and work budgets.
-//! From `RustPort`: `cargo run -p designopt-examples --bin starting_recipes -- --diagnostics`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin starting_recipes -- --diagnostics`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

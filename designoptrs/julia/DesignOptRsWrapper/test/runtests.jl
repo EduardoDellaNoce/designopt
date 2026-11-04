@@ -1,9 +1,9 @@
 # Run foundation transport checks and the family-owned behavioral test files.
 using Test
 using Libdl
-using DesignOptRust
+using DesignOptRsWrapper
 
-@testset "DesignOptRust" begin
+@testset "DesignOptRsWrapper" begin
     include("foundation.jl")
     include("error_and_finalizer_lifetimes.jl")
     foundation_only = get(ENV, "DESIGNOPT_JULIA_FOUNDATION_ONLY", "0") == "1"

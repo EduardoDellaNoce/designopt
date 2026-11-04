@@ -1,6 +1,6 @@
-"""Compare identical greedy trimming work through native and PythonPort interfaces.
+"""Compare identical greedy trimming work through DesignOptRs and DesignOptPy interfaces.
 
-Run this script with an installed native wheel and PythonPort dependencies.
+Run this script with an installed native wheel and the DesignOptPy dependencies.
 The script compares selected geometry and reported work before timing either path.
 It restores the module search path and writes measured evidence to an explicit file.
 """
@@ -19,8 +19,8 @@ from typing import TypedDict
 
 import numpy as np
 
-from designopt_rust import DesignBox, TrimResult, trim_box
-from designopt_rust.contracts import BoolArray, FloatArray
+from designoptrs import DesignBox, TrimResult, trim_box
+from designoptrs.contracts import BoolArray, FloatArray
 
 
 @dataclass(frozen=True)
@@ -85,13 +85,13 @@ def qualify(repository_root: Path, output: Path, repeats: int, native_profile: s
     """Compare equivalent work, time the full fixture, and write a JSON evidence file."""
     original_path = sys.path.copy()
     sys.path[:0] = [
-        str(repository_root / "PythonPort/packages/designopt-core/src"),
-        str(repository_root / "PythonPort/packages/designopt-sso/src"),
+        str(repository_root / "designoptpy/packages/designoptpy-core/src"),
+        str(repository_root / "designoptpy/packages/designoptpy-sso/src"),
     ]
     try:
-        from designopt.core.geometry import Box
-        from designopt.sso.box import BoxTrimmingControls, trim_box as python_trim
-        from designopt.sso.models import TrimmingPasses
+        from designoptpy.core.geometry import Box
+        from designoptpy.sso.box import BoxTrimmingControls, trim_box as python_trim
+        from designoptpy.sso.models import TrimmingPasses
 
         evidence: list[CaseEvidence] = []
         fixtures = cases()

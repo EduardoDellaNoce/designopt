@@ -20,7 +20,7 @@ fn filter_kind(value: &str) -> PyResult<FilterKind> {
 ///
 /// Values and time are finite. The effective time constant is positive and finite.
 /// A continuation call separately validates that new times advance this record.
-#[pyclass(name = "FilterState", frozen, module = "designopt_rust")]
+#[pyclass(name = "FilterState", frozen, module = "designoptrs")]
 struct PyFilterState {
     inner: FilterState,
 }

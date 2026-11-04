@@ -1,10 +1,10 @@
 # Julia API
 
-This document defines the maintained Julia interface to the native DesignOpt numerical library.
+This document defines the maintained Julia interface to the native DesignOptRs numerical library.
 The package uses Base and Libdl. See README.md for loading and isolated local qualification.
 
 ```julia
-using DesignOptRust
+using DesignOptRsWrapper
 
 call(name::Union{Symbol,AbstractString}, args...; kwargs...)
 new_object(class::Union{Symbol,AbstractString}, args...; kwargs...)::Object
@@ -81,7 +81,7 @@ Captured details remain valid after native handles close or another operation st
 The native C interface is ABI 1.0, header revision 2, including dopt_error_details.
 
 Registry names become module functions at runtime, when safe Julia identifiers do not collide.
-Call generated names as `DesignOptRust.sample_box(...)` or `DesignOptRust.DesignBox(...)`.
+Call generated names as `DesignOptRsWrapper.sample_box(...)` or `DesignOptRsWrapper.DesignBox(...)`.
 These constructor functions return `Object`, rather than new Julia types.
 Generic functions above work for every registry name, including names that cannot be generated.
 `object.method(args...; kwargs...)` calls a native method.
@@ -98,6 +98,6 @@ The full test runner includes transport checks and these numerical component sui
 `test/runtests.jl` includes each file when present. Missing family files require explicit
 `DESIGNOPT_JULIA_FOUNDATION_ONLY=1`; the default suite reports missing family files as failures.
 Tests use only `Test`, `Libdl`, and `Base`. Tests must close native objects explicitly.
-Library selection uses `DESIGNOPT_RUST_LIBRARY`, then the package-relative RustPort release library.
+Library selection uses `DESIGNOPTRS_LIBRARY`, then the package-relative designoptrs release library.
 The C interface header is ../../crates/designopt-capi/include/designopt.h.
 Run qualification from a fresh artifact copy, as shown in README.md.

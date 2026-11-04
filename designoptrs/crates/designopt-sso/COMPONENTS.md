@@ -4,9 +4,9 @@
 
 Trimming order names are `score-ascending`, `score-descending`, `score-ascending-then-descending`, and `random`.
 The default examines both stable score orders. Exact ties retain their prior order.
-Component trimming defaults to `Reduced`, as in the Python package: an anchor group runs only for a viable row that no best pass retained.
+Component trimming defaults to `Reduced`, as in DesignOptPy: an anchor group runs only for a viable row that no best pass retained.
 `Full` runs one group per initial viable row. The search is greedy, so `Full` costs more passes and can select other regions, without a certificate of a better one.
-Seeded trajectories differ from the Python package, because the random generators differ.
+Seeded trajectories differ from DesignOptPy, because the random generators differ.
 
 Each trim first updates every region with the supplied rows and no cut, so earlier extrema and anchors become evidence.
 The update keeps earlier extrema and every anchor. A refresh that is unavailable or changes the observed membership keeps the region.
@@ -337,7 +337,7 @@ Work limits and unavailable geometry retain accepted geometry. Incomplete trimmi
 A trimmed or leaner region without an available measure keeps the last accepted regions, and the run continues with an incomplete trim.
 An interrupted model batch is never started when it exceeds the whole-batch row budget.
 
-The default sampler limit is 1000 batches per component and no proposal cap, as in the Python package.
+The default sampler limit is 1000 batches per component and no proposal cap, as in DesignOptPy.
 Each component counts its own batches. One batch holds the requested row count, so the limit does not depend on the size of the region inside its box.
 An exhausted limit stops the run with `work-limit`, charges the attempted work, keeps the last accepted regions, and runs final leanness, as Python does. This is the expected end for an empty region.
 An explicit `maximum_proposals` also applies. Each advanced shape-completion call uses the same limits and disables padding.

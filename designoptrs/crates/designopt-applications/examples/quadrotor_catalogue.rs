@@ -2,7 +2,6 @@
 //!
 //! The folder holds the five component facet files `motor_facets.csv`, `frame_facets.csv`, `esc_facets.csv`,
 //! `battery_facets.csv`, and `propeller_facets.csv`. The crate README describes their columns.
-//! The crate folder `data/quadrotor_catalogues` holds one such catalogue.
 //!
 //! Run with `cargo run -p designopt-applications --features catalogue-io --example quadrotor_catalogue -- <folder>`.
 //! Source designs use rpm/V, amperes, grams, inches, and milliampere-hours. Physical outputs retain documented units.

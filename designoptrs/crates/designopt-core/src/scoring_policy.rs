@@ -31,7 +31,7 @@ pub enum BadScorePolicy {
 }
 
 impl GoodScorePolicy {
-    /// Return the hyphenated name that the Python package also uses.
+    /// Return the hyphenated name that DesignOptPy also uses.
     /// Archive serialization keeps its independent serde representation.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -52,7 +52,7 @@ impl GoodScorePolicy {
 }
 
 impl BadScorePolicy {
-    /// Return the hyphenated name that the Python package also uses.
+    /// Return the hyphenated name that DesignOptPy also uses.
     /// Archive serialization keeps its independent serde representation.
     pub const fn as_str(self) -> &'static str {
         match self {

@@ -185,6 +185,7 @@ impl XRaySampleData {
 }
 
 /// Okabe-Ito colorblind-safe palette in eight-bit RGB, in the published order: black, orange, sky blue,
+/// bluish green, yellow, blue, vermilion, and reddish purple.
 /// The first entry is black. `XRayDomain::from_stored_data` assigns these colors to quantities in order, and repeats them.
 pub const OKABE_ITO: [[u8; 3]; 8] = [
     [0, 0, 0],

@@ -12,14 +12,14 @@ from collections.abc import Generator
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt_rust import (
+from designoptrs import (
     AssignmentScheme, BatchCaseLimits, CaseLimitsWarning, CandidateRegion, DesignBox, DesignEvaluation, assignment_schemes,
     descriptive_statistics, find_common_design, group_intervals, iter_assignment_schemes,
     optimize_product_family, paired_difference_statistics, read_box_batch_cases,
     run_box_batch, write_batch_cases,
 )
 
-from designopt_rust.contracts import BoxBatchCase, BoxSsoOptions, FamilyOptimizerReport, FamilyOptimizerRequest, FamilyTrial
+from designoptrs.contracts import BoxBatchCase, BoxSsoOptions, FamilyOptimizerReport, FamilyOptimizerRequest, FamilyTrial
 
 FloatArray = NDArray[np.float64]
 
@@ -250,8 +250,9 @@ class FamilyBatchBehavior(unittest.TestCase):
         self.assertEqual(paired["missing"], 1)
         with tempfile.TemporaryDirectory(prefix="designopt-native-batch-") as directory:
             path = Path(directory) / "cases.csv"
-            write_batch_cases(path, [{"id": "baseline", "options": {"NumberSamplesPerIteration": ""}},
-                                     {"id": "candidate", "reference_id": "baseline", "options": {"NumberSamplesPerIteration": "7"}}])
+            write_batch_cases(path, [{"id": "baseline", "options": {"number_samples": ""}},
+                                     {"id": "candidate", "reference_id": "baseline", "options": {"number_samples": "7"}}])
+            self.assertTrue(path.read_text(encoding="utf-8").startswith("id,reference_id,number_samples"))
             cases = read_box_batch_cases(path, fixed_options={"number_samples": 3})
             self.assertEqual(cases[0]["options"]["number_samples"], 3)
             self.assertEqual(cases[1]["options"]["number_samples"], 7)

@@ -5,10 +5,10 @@
 - `sample_exploration_line_search` returns a numerical error for a chord point that is not finite, before it clips the
   point to the box. The clip turned an infinite point into a box face. The weighted sum `(1 - t) * first + t * second`
   has no overflowing difference, and no case near the largest double overflowed in 2,000,000 trials, so seeded results
-  do not change. The Python package raises for such a point too.
+  do not change. DesignOptPy raises for such a point too.
 
 - Make `BayesianUncertaintyStrategy` evaluate the novel refined maximum of each output, in output order,
-  as the Python package `train_bayesian_uncertainty` and `train_bayesian_workflow` do. It ranked the per-output maxima
+  as DesignOptPy `train_bayesian_uncertainty` and `train_bayesian_workflow` do. It ranked the per-output maxima
   by raw deviation across outputs, which can have different scales, and kept only `batch_size` of them (default 1).
   Add `CandidateStrategy::evaluates_all_proposals`. When it returns true, only the evaluation budget caps a round.
   Runs with several outputs now evaluate up to one row per output in each round.
@@ -114,16 +114,16 @@
   Results are bit-identical. The release benchmark `gp_fit_optimized` took 191 ms and now takes 148 ms.
 
 - Raise the `NeuralNetworkOptions` default iteration limit to 1000. The base stays 10 hidden hyperbolic-tangent units, zero L2,
-  L-BFGS, and standardized inputs and outputs, now in the Python package and the Rust implementation, because a comparison on smooth responses favored it.
+  L-BFGS, and standardized inputs and outputs, now in DesignOptPy and DesignOptRs, because a comparison on smooth responses favored it.
   The cascade network keeps its limit of 500 iterations.
 
-- Add the `Svm` family to `RegressionFactoryFamily`, with the `svm` search space of the Python package.
+- Add the `Svm` family to `RegressionFactoryFamily`, with the `svm` search space of DesignOptPy.
   `RegressionFactoryParameters::Svm` reports the drawn C, gamma, and epsilon. Automatic search draws them in that order.
   The base `SupportVectorRegressionOptions` keep all other controls, including the iteration limit.
 
 ### Audit remediation (surrogate)
 
-- Default `UncertaintyScoreSearchOptions` to 100000 candidates, 500 checked rows, and batches of 64, as the Python package does.
+- Default `UncertaintyScoreSearchOptions` to 100000 candidates, 500 checked rows, and batches of 64, as DesignOptPy does.
   The previous defaults (1000, 100, 10) gave a weaker `NoErrorsObserved` statement.
 - Freeze `reject_positive_infinity` in the uncertainty-validation conversion policy instead of overwriting deficit column 0.
   The returned `frozen_conversion_policy` now reproduces every reported score.
@@ -134,9 +134,9 @@
   A fold without diagnostic weight reports no metrics on every route.
 - Reject `output_weights` or `diagnostic_weights` beside a custom selection loss, because the loss owns its weighting.
 - Remove the Rust-only limits `maximum_model_fits`, `maximum_matrix_entries`, and `NeuralNetworkOptions.maximum_parameters`.
-  Python sets no such caps. A quadratic matrix is already allocated by the caller.
-- Default `NeuralNetworkOptions.l2_regularization` to zero, as the Python cascade network does. The objective is then the unpenalized mean squared error.
-- Draw the automatic network penalty from `[1e-5, 1e5] / n`, with `n` the number of training rows.
+  DesignOptPy sets no such caps. A quadratic matrix is already allocated by the caller.
+- Default `NeuralNetworkOptions.l2_regularization` to zero, as DesignOptPy does. The objective is then the unpenalized mean squared error.
+- Draw the automatic network penalty from `[1e-5, 1e5] / n`, with `n` the row count, as DesignOptPy draws `alpha`.
   The previous range was `n` times too strong.
 - Default support-vector regression `gamma` to scikit-learn's `"scale"` rule.
 - Accept a zero-decrease tree split when `minimum_impurity_decrease` is zero, and call a node pure at machine-epsilon error, as scikit-learn does.

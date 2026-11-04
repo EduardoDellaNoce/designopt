@@ -15,13 +15,13 @@ use rand_chacha::ChaCha8Rng;
 use std::{cell::RefCell, collections::BTreeMap, path::PathBuf};
 
 pyo3::create_exception!(
-    designopt_rust,
+    designoptrs,
     CaseLimitsWarning,
     pyo3::exceptions::PyUserWarning
 );
 
 /// Common batch execution limits. Sample counts must be positive; iteration/evaluation caps can be zero.
-#[pyclass(name = "BatchCaseLimits", frozen, module = "designopt_rust")]
+#[pyclass(name = "BatchCaseLimits", frozen, module = "designoptrs")]
 struct PyBatchCaseLimits {
     inner: BatchCaseLimits,
 }
@@ -370,8 +370,8 @@ fn read_component_batch_cases(
 }
 
 /// Write native CSV/XLSX configurations from literal-text option values without executing expressions.
-/// Each case has id, optional reference_id, and an options dictionary mapping canonical dotted names to literal strings.
-/// Empty strings mean inheritance. Native table policies retain bounded parsing and exact ID/ReferenceID headers.
+/// Each case has id, optional reference_id, and an options dictionary mapping batch-table column names to literal strings.
+/// Empty strings mean inheritance. Native table policies retain bounded parsing and exact id and reference_id headers.
 #[pyfunction(name = "write_batch_cases", signature = (path, cases, *, sheet=None))]
 fn py_write_cases(path: PathBuf, cases: &Bound<'_, PyAny>, sheet: Option<String>) -> PyResult<()> {
     let options = BatchTableOptions {

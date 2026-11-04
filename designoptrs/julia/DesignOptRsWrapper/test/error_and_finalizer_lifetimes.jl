@@ -8,9 +8,9 @@ Restore the calling task's error evidence, callback trace, and scheduling state 
 Each regression closes its native handles before returning.
 """
 function with_wrapper_diagnostics_restored(run::F) where {F}
-    return DesignOptRust._on_thread() do
+    return DesignOptRsWrapper._on_thread() do
         storage = task_local_storage()
-        keys = (DesignOptRust._ERROR_DETAILS_KEY, DesignOptRust._BACKTRACE_KEY)
+        keys = (DesignOptRsWrapper._ERROR_DETAILS_KEY, DesignOptRsWrapper._BACKTRACE_KEY)
         saved = map(key -> (present=haskey(storage, key), value=get(storage, key, nothing)), keys)
         try
             run()
@@ -65,10 +65,10 @@ end
 
 with_wrapper_diagnostics_restored() do
     @testset "decoded Boolean-array evidence remains plain error evidence" begin
-        stored = DesignOptRust.Value((schema="designopt.error-details/1", mask=[true, false]))
+        stored = DesignOptRsWrapper.Value((schema="designopt.error-details/1", mask=[true, false]))
         try
             evidence = fetch(stored)
-            error = DesignOptRust.InvalidInputError("rejected", evidence)
+            error = DesignOptRsWrapper.InvalidInputError("rejected", evidence)
             @test error.details.mask == [true, false]
         finally
             close(stored)
@@ -99,11 +99,11 @@ with_wrapper_diagnostics_restored() do
             error
         end
         @test baseline isa UnsupportedError
-        original_accessor = DesignOptRust._symbols[:dopt_error_details]
+        original_accessor = DesignOptRsWrapper._symbols[:dopt_error_details]
         replacement = @cfunction(unavailable_details_accessor, Int32,
             (Ptr{Cvoid}, Ptr{Ptr{Cvoid}}, Ptr{Ptr{Cvoid}}))
         try
-            DesignOptRust._symbols[:dopt_error_details] = replacement
+            DesignOptRsWrapper._symbols[:dopt_error_details] = replacement
             failure = try
                 call("_lifetime_unregistered_operation")
                 nothing
@@ -114,19 +114,19 @@ with_wrapper_diagnostics_restored() do
             @test failure.message == baseline.message
             @test failure.details === nothing
         finally
-            DesignOptRust._symbols[:dopt_error_details] = original_accessor
+            DesignOptRsWrapper._symbols[:dopt_error_details] = original_accessor
         end
     end
 
     @testset "A busy release queue defers finalization until the next attempt" begin
         value = Value(1.0)
         try
-            lock(DesignOptRust._release_lock)
+            lock(DesignOptRsWrapper._release_lock)
             try
                 finalize(value)
                 @test isopen(value)
             finally
-                unlock(DesignOptRust._release_lock)
+                unlock(DesignOptRsWrapper._release_lock)
             end
             finalize(value)
             @test !isopen(value)
@@ -140,12 +140,12 @@ with_wrapper_diagnostics_restored() do
     @testset "A nested operation preserves the inner callback's original trace" begin
         original = ErrorException("nested callback trace identity")
         nested = function ()
-            return DesignOptRust._with_operation() do inner_context
+            return DesignOptRsWrapper._with_operation() do inner_context
                 callback_boundary_result(Callback(() -> throw_inner_callback_exception(original)), ())
             end
         end
         caught = try
-            DesignOptRust._with_operation() do outer_context
+            DesignOptRsWrapper._with_operation() do outer_context
                 callback_boundary_result(Callback(nested), ())
             end
             nothing
@@ -159,7 +159,7 @@ with_wrapper_diagnostics_restored() do
     end
 
     @testset "A failing native value constructor can clear an earlier details snapshot" begin
-        DesignOptRust._publish_error_details!((schema="designopt.error-details/1", case_id="earlier"))
+        DesignOptRsWrapper._publish_error_details!((schema="designopt.error-details/1", case_id="earlier"))
         @test last_error_details().case_id == "earlier"
         @test_throws InvalidInputError Value(String(UInt8[0xff]))
         @test last_error_details() === nothing
@@ -168,7 +168,7 @@ with_wrapper_diagnostics_restored() do
     @testset "Handled fieldless exceptions do not replace a later callback trace" begin
         handled_nested = function ()
             try
-                DesignOptRust._with_operation() do inner_context
+                DesignOptRsWrapper._with_operation() do inner_context
                     callback_boundary_result(Callback(throw_earlier_divide_exception), ())
                 end
             catch error
@@ -178,7 +178,7 @@ with_wrapper_diagnostics_restored() do
         end
         for same_callback in (true, false)
             caught = try
-                DesignOptRust._with_operation() do outer_context
+                DesignOptRsWrapper._with_operation() do outer_context
                     if same_callback
                         callback_boundary_result(Callback(() -> begin
                             handled_nested()

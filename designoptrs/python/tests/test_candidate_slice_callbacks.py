@@ -5,8 +5,8 @@ import unittest
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt_rust import DesignBox, candidate_slice
-from designopt_rust.contracts import FloatArray
+from designoptrs import DesignBox, candidate_slice
+from designoptrs.contracts import FloatArray
 
 
 class CandidateSliceCallbacks(unittest.TestCase):

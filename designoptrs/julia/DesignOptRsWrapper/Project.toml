@@ -1,4 +1,4 @@
-name = "DesignOptRust"
+name = "DesignOptRsWrapper"
 uuid = "be8c961a-1693-4df1-9be4-9f5467c87454"
 authors = ["DesignOpt contributors"]
 version = "0.1.0"

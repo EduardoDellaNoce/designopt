@@ -26,7 +26,7 @@ fn require_callable(py: Python<'_>, callback: Option<&Py<PyAny>>, name: &str) ->
 
 /// Insert prescribed coordinates and transform full-design data through the native fixed-variable adapter.
 /// All-fixed configurations accept sample matrices with zero columns. Optional models return strict MappingResponse records.
-#[pyclass(name = "FixedVariableMapping", unsendable, module = "designopt_rust")]
+#[pyclass(name = "FixedVariableMapping", unsendable, module = "designoptrs")]
 struct PyFixedVariableMapping {
     inner: FixedVariableMapping<()>,
     mapping: Option<Py<PyAny>>,
@@ -184,7 +184,7 @@ type CustomMapping =
     ContinuousVariableMappingWithFactory<(), PythonFactory, FunctionalCurve<'static>>;
 
 /// Own one mutable custom interpolation rule. Numerical query/output shapes and extrapolation follow that caller rule.
-#[pyclass(name = "FunctionalCurve", unsendable, module = "designopt_rust")]
+#[pyclass(name = "FunctionalCurve", unsendable, module = "designoptrs")]
 struct PyFunctionalCurve {
     inner: FunctionalCurve<'static>,
     errors: Rc<RefCell<Option<PyErr>>>,
@@ -249,11 +249,7 @@ enum FunctionalMapping {
 
 /// Reconstruct native functional variables and optionally evaluate a Python system model with owned curve handles.
 /// Free values concatenate in variable order. Fixed support points replace coincident free nodes before reconstruction.
-#[pyclass(
-    name = "ContinuousVariableMapping",
-    unsendable,
-    module = "designopt_rust"
-)]
+#[pyclass(name = "ContinuousVariableMapping", unsendable, module = "designoptrs")]
 struct PyContinuousVariableMapping {
     inner: FunctionalMapping,
     mapping: Option<Py<PyAny>>,

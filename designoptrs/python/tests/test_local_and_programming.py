@@ -8,11 +8,11 @@ import unittest
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt_rust import (
+from designoptrs import (
     DesignBox, LinearProgram, QuadraticProgram, limited_memory_bfgs, optimize_gradient,
     solve_linear_program, solve_quadratic_program, trust_region, ackley, branin,
 )
-from designopt_rust.contracts import (
+from designoptrs.contracts import (
     FloatArray, GradientMethod, GradientOptimizationResult, LocalOptions,
     PointOptimizationResult, TrustRegionResult,
 )

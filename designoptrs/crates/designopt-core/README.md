@@ -1,4 +1,4 @@
-# DesignOpt core
+# DesignOptRs core
 
 This crate supplies Rust-native numerical contracts. It has no Python or sibling-crate dependency.
 All numerical matrices use `ndarray` 0.17 and `f64`. Each sample occupies one row.
@@ -15,7 +15,7 @@ The first RBT comment in each source file expands the prefix.
 Follow the numbered order below; it differs from the file order.
 
 For broader language explanations, read [The Rust Programming Language](https://doc.rust-lang.org/book/).
-Use the source roadmap below to connect those explanations to DesignOpt.
+Use the source roadmap below to connect those explanations to DesignOptRs.
 
 Ordinary `//` comments explain language mechanisms.
 The `//!` comments describe a module. The `///` comments document the following item.
@@ -84,7 +84,7 @@ Cargo features select compiled code. A runtime `if` does not remove a module fro
 - [box_volumes](src/geometry.rs) combines borrowed matrix views with owned results.
 
 After the core path, read the [operation bridge](../designopt-bridge/README.md),
-[C++ guide](../../cpp/README.md), and [Julia guide](../../julia/DesignOptRust/README.md).
+[C++ guide](../../cpp/README.md), and [Julia guide](../../julia/DesignOptRsWrapper/README.md).
 
 ## Design domains and evaluations
 
@@ -275,7 +275,7 @@ External inputs have one row per requested time. Each interval holds its startin
 Returned states use one time point per row, consistent with the native sample-major convention.
 
 Select Euler, Heun, midpoint, third-order Kutta, classical fourth-order, three-eighths, or Dormand-Prince fifth-order.
-Their serialized and host names are `ForwardEuler`, `HeunMethod`, `MidpointRule`, `3rdOrder`, `4thOrder`, `3/8Rule`, and `DormandPrince5Fixed`, as in the Python package.
+Their serialized and host names are `ForwardEuler`, `HeunMethod`, `MidpointRule`, `3rdOrder`, `4thOrder`, `3/8Rule`, and `DormandPrince5Fixed`, as in DesignOptPy.
 The default remains forward Euler. A custom explicit tableau can override the selected built-in method.
 Tableau validation checks dimensions, explicitness, row sums, and first-order consistency.
 It does not prove a claimed higher order. Every method uses fixed steps without adaptive error control.
@@ -526,7 +526,7 @@ Empty sample populations retain NaN ratios. Membership arrays need not form mutu
 
 ## Qualification
 
-Run `cargo test -p designopt-core` from `RustPort` with the toolchain environment in `../../PORTING.md`.
+Run `cargo test -p designopt-core` from `designoptrs` with the toolchain environment in `../../PORTING.md`.
 Behavior tests live in `tests`. Historical result logs live under `.artifacts/2026-10-22_rust-port/core`.
 Continuation checks live under `.artifacts/2026-10-22_rust-parity-continuation/core`.
-This crate does not yet claim full PythonPort feature parity.
+This crate does not yet claim full feature parity with DesignOptPy.

@@ -9,8 +9,8 @@ from typing import Protocol, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt_rust import CallbackSurrogate, Prediction, Surrogate, cross_validate, regression_metrics, select_model
-from designopt_rust.contracts import CrossValidationOptions, CrossValidationResult, SurrogateKind, SurrogateOptions
+from designoptrs import CallbackSurrogate, Prediction, Surrogate, cross_validate, regression_metrics, select_model
+from designoptrs.contracts import CrossValidationOptions, CrossValidationResult, SurrogateKind, SurrogateOptions
 
 FloatArray = NDArray[np.float64]
 
@@ -207,7 +207,7 @@ class CallbackOwnershipWorkflows(unittest.TestCase):
 
     def test_estimator_reentrant_ordinary_and_matrix_providers_reject_underlying_identity_before_second_call(self) -> None:
         """Distinct internal wrappers cannot reuse the same in-flight estimator or replace the source adapter's prior fit."""
-        from designopt_rust import estimator_surrogate
+        from designoptrs import estimator_surrogate
 
         for route in ("ordinary", "quadratic"):
             with self.subTest(route=route):
@@ -263,7 +263,7 @@ class ModelSelectionWorkflows(unittest.TestCase):
 
     def test_arbitrary_estimator_adapters_use_native_validation_and_policy_selection(self) -> None:
         """Explicit adapters support a minimal estimator signature while native folds, weights, losses, and fits remain observable."""
-        from designopt_rust import Prediction, estimator_surrogate
+        from designoptrs import Prediction, estimator_surrogate
 
         created: list[MinimalEstimator] = []
         weights_seen: list[FloatArray | None] = []
@@ -340,7 +340,7 @@ class ModelSelectionWorkflows(unittest.TestCase):
 
     def test_estimator_bridge_errors_and_live_reuse_preserve_accepted_model(self) -> None:
         """Factory/adapter errors keep their identity, and a live accepted estimator cannot be reused for transactional replacement."""
-        from designopt_rust import Prediction, estimator_surrogate
+        from designoptrs import Prediction, estimator_surrogate
 
         mode = ["valid"]
         created: list[FixtureEstimator] = []
@@ -406,7 +406,7 @@ class ModelSelectionWorkflows(unittest.TestCase):
 
     def test_estimator_fitting_weights_change_fold_and_final_native_fits_only_when_enabled(self) -> None:
         """Diagnostic-only weights keep unweighted fits; explicit fitting weights reach a native constant-regression backend."""
-        from designopt_rust import Prediction, estimator_surrogate
+        from designoptrs import Prediction, estimator_surrogate
 
         received: list[FloatArray | None] = []
 
@@ -447,7 +447,7 @@ class ModelSelectionWorkflows(unittest.TestCase):
 
     def test_explicit_validation_plan_keeps_literal_training_sets_and_copied_loss_alignment(self) -> None:
         """A non-complement plan trains literal rows and reconstructs predictions in accepted input order before custom loss."""
-        from designopt_rust import CallbackSurrogate, Prediction, ValidationPlan
+        from designoptrs import CallbackSurrogate, Prediction, ValidationPlan
 
         batches: list[FloatArray] = []
         losses: list[tuple[FloatArray, FloatArray]] = []
@@ -490,8 +490,8 @@ class ModelSelectionWorkflows(unittest.TestCase):
 
     def test_validation_plan_and_custom_loss_reject_invalid_controls_and_keep_errors(self) -> None:
         """Plan controls stay strict and custom loss preflight preserves original Python errors before any model fit."""
-        from designopt_rust import ValidationPlan
-        from designopt_rust.contracts import ValidationSplit
+        from designoptrs import ValidationPlan
+        from designoptrs.contracts import ValidationSplit
 
         folds: list[ValidationSplit] = [{"training_indices": [1], "validation_indices": [0]},
                                         {"training_indices": [0], "validation_indices": [1]}]
@@ -620,7 +620,7 @@ class IndependentValidationWeights(unittest.TestCase):
 
     def test_quadratic_callback_folds_preserve_both_axes_copies_and_raw_mapping(self) -> None:
         """Native filtering and fold selection deliver intact W; a native GLS backend produces the direct quadratic solution."""
-        from designopt_rust import CallbackSurrogate, Prediction
+        from designoptrs import CallbackSurrogate, Prediction
 
         batches: list[tuple[FloatArray, FloatArray]] = []
 
@@ -696,7 +696,7 @@ class IndependentValidationWeights(unittest.TestCase):
 
     def test_estimator_matrix_selection_keeps_literal_order_and_final_full_matrix(self) -> None:
         """A non-complement plan reorders both matrix axes; the selected final native estimator receives the full accepted block."""
-        from designopt_rust import Prediction, ValidationPlan, estimator_surrogate
+        from designoptrs import Prediction, ValidationPlan, estimator_surrogate
 
         observed: list[tuple[FloatArray, FloatArray]] = []
 
@@ -745,7 +745,7 @@ class IndependentValidationWeights(unittest.TestCase):
 
     def test_weight_preflight_and_missing_hook_do_not_call_python_factory(self) -> None:
         """Native resource/diagnostic checks and explicit unsupported matrix capability fail before Python model creation."""
-        from designopt_rust import CallbackSurrogate, Prediction
+        from designoptrs import CallbackSurrogate, Prediction
 
         created = [0]
 

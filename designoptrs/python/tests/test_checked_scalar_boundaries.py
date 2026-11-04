@@ -7,13 +7,13 @@ import warnings
 
 import numpy as np
 
-from designopt_rust import (
+from designoptrs import (
     ConstraintResiduals, DesignBox, DesignEvaluation, Ellipsoid, LinearProgram, Prediction,
     Surrogate, XRayDomain, expand_fixed_variables, limited_memory_bfgs, measure_to_deficit,
     optimize_box, optimize_constrained, optimize_gradient, optimize_population, pattern_search,
     sample_box,
 )
-from designopt_rust.contracts import (
+from designoptrs.contracts import (
     BoxOptimizationResult, ConstrainedOptimizationResult, FloatArray, GradientOptimizationResult,
     Objective, PatternSearchResult, PointOptimizationResult, PopulationResult,
 )

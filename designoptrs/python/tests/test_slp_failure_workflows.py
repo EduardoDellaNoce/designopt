@@ -4,11 +4,11 @@ import unittest
 
 import numpy as np
 
-from designopt_rust import (
+from designoptrs import (
     ConstraintResiduals, LinearProgram, PointBounds, optimize_constrained,
     solve_linear_program,
 )
-from designopt_rust.contracts import FloatArray, ProgramResult, SimplexOptions
+from designoptrs.contracts import FloatArray, ProgramResult, SimplexOptions
 
 
 class NativeSlpFailureBehavior(unittest.TestCase):

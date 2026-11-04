@@ -1,7 +1,7 @@
 #ifndef DESIGNOPT_CPP_DESIGNOPT_HPP
 #define DESIGNOPT_CPP_DESIGNOPT_HPP
 
-// C++17 ownership and conversion over the frozen DesignOpt C ABI.
+// C++17 ownership and conversion over the frozen DesignOptRs C ABI.
 // Numerical algorithms and their result signals belong to the native library.
 #include <designopt.h>
 #include <designopt/plain_value.hpp>

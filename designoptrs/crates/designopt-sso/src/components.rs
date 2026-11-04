@@ -236,7 +236,7 @@ pub struct ComponentTrimmingOptions {
 }
 
 impl Default for ComponentTrimmingOptions {
-    /// Use the reduced anchor search (the Python default), all keep-plane references, and all corner orientations.
+    /// Use the reduced anchor search (the DesignOptPy default), all keep-plane references, and all corner orientations.
     fn default() -> Self {
         Self {
             ranking: ComponentCutRanking::SampleCounts,
@@ -416,7 +416,7 @@ pub fn trim_components_with_ordering(
 /// Independently rejection-sample every component and combine local rows into complete designs.
 /// Rejected local rows supply optional padding. Fresh box rows fill missing padding coordinates.
 /// The proposal cap counts local membership rows and fresh local padding fillers, across all components.
-/// The batch cap counts per component, with default 1000, as in the Python package. A later component does not inherit the batches of an earlier one.
+/// The batch cap counts per component, with default 1000, as in DesignOptPy. A later component does not inherit the batches of an earlier one.
 /// Optional padding uses the largest prefix that fits the remaining proposal cap.
 /// An exhausted sampler reports `BatchLimit` or `ProposalLimit` in `termination`, with the attempted work and no full rows. It never exposes unfilled coordinates.
 /// `optimize_components` then stops with `work-limit` and keeps its last accepted regions.
@@ -1441,7 +1441,7 @@ pub struct ComponentSsoOptions {
     pub target_accepted_fraction: f64,
     /// Adaptive exploration samples below this acceptable fraction roll back. Default 0.15.
     pub minimum_purity_reset: f64,
-    /// Component sampler controls. The default holds 1000 batches per component and no proposal cap, as in the Python package.
+    /// Component sampler controls. The default holds 1000 batches per component and no proposal cap, as in DesignOptPy.
     /// An exhausted sampler stops the run with `work-limit`, charges the attempted work, and keeps the last accepted regions.
     pub sampling: RegionSamplingOptions,
     /// Complete greedy trimming search and geometry/measure work controls.
@@ -1459,7 +1459,7 @@ pub struct ComponentSsoOptions {
 }
 
 impl Default for ComponentSsoOptions {
-    /// Return the default component options.
+    /// Return the component defaults, the same as in DesignOptPy.
     fn default() -> Self {
         Self {
             sample_schedule: None,

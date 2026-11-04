@@ -1,5 +1,5 @@
 //! Independently qualify and repair stored quadrotor product starts with caller-owned component catalogues.
-//! From RustPort, run `cargo run -p designopt-examples --features catalogue-io --bin application_uav_seed_search -- CATALOGUE_FOLDER`.
+//! From designoptrs, run `cargo run -p designopt-examples --features catalogue-io --bin application_uav_seed_search -- CATALOGUE_FOLDER`.
 //! The folder must hold the five component facet files of `designopt-applications`. This example has no bundled catalogue default.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce

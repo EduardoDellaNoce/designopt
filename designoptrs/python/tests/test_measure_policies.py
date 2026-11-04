@@ -4,7 +4,7 @@ import unittest
 
 import numpy as np
 
-from designopt_rust import DesignBox, box_measure_minimum_length, box_measure_volume, finite_solver_residuals
+from designoptrs import DesignBox, box_measure_minimum_length, box_measure_volume, finite_solver_residuals
 
 
 class NativeMeasurePolicyBehavior(unittest.TestCase):

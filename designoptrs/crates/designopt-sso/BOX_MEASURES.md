@@ -1,7 +1,7 @@
 # Native weighted box measures
 
 Box measures rank candidate boxes during solution space optimization.
-Both policies below match the formulas in Python's `designopt.sso.box` module.
+Both policies below match the formulas in the DesignOptPy `designoptpy.sso.box` module.
 The Rust functions return checked `designopt_core::Result<f64>` values.
 Neither measure certifies feasibility at unsampled designs.
 

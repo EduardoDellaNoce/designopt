@@ -2,7 +2,7 @@
 
 ## Retained evidence
 
-Budgets count logical designs, as in the Python package. No option caps model rows.
+Budgets count logical designs, as in DesignOptPy. No option caps model rows.
 Each evaluator reports its row counts as metadata: `MultiFidelityDiagnostics` holds `low_rows` and `high_rows`,
 and `CompensationDiagnostics` holds `number_of_evaluations`.
 
@@ -125,7 +125,7 @@ Negative infinity alone does not trigger fallback.
 Detailed and approximate deficit groups must have equal requirement widths.
 An empty batch evaluates the approximate model but skips the decision and detailed model.
 
-`PhysicalFidelityPolicy::TrustLowFidelity` is the default, as in the Python package.
+`PhysicalFidelityPolicy::TrustLowFidelity` is the default, as in DesignOptPy.
 Unselected rows keep their approximate physical deficits, so the approximate model saves detailed rows.
 The physical labels of those rows depend on the accuracy of the approximate model.
 Detailed evidence describes the configured detailed model, not a certificate about unmodeled physics.
@@ -245,7 +245,7 @@ It does not prove that compensation is impossible.
 `CompensationEvaluator::new` uses `SequentialCompensationOptimizer` by default.
 It calls the native point solver's sequential quadratic programming method.
 The method minimizes the configured performance score with explicit physical inequality constraints.
-The Python package uses SciPy SLSQP, so numerical trajectories differ.
+DesignOptPy uses SciPy SLSQP, so numerical trajectories differ.
 
 `SequentialCompensationOptimizer::new` accepts the point crate's complete `SequentialOptions`.
 Default controls permit 100 iterations, bounded numerical derivatives, quadratic model solves, and physical first-order checks.

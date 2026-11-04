@@ -862,7 +862,7 @@ fn py_analytical_region(
 }
 
 /// Checked immutable metadata that contains no executable provider and makes no portable restoration claim.
-#[pyclass(name = "RegionMetadata", frozen, module = "designopt_rust")]
+#[pyclass(name = "RegionMetadata", frozen, module = "designoptrs")]
 struct PyRegionMetadata {
     inner: DynamicRegionExport,
 }
@@ -896,7 +896,7 @@ impl PyRegionMetadata {
 }
 
 /// Explicit mutable restore registry. Metadata names never trigger automatic imports or arbitrary execution.
-#[pyclass(name = "RegionRegistry", unsendable, module = "designopt_rust")]
+#[pyclass(name = "RegionRegistry", unsendable, module = "designoptrs")]
 struct PyRegionRegistry {
     inner: RegionRegistry,
     errors: ErrorSlot,
@@ -972,12 +972,7 @@ fn dynamic(region: &PyCandidateRegion) -> PyResult<&DynamicRegion> {
 }
 
 /// Immutable detached native cut tied to its exact frozen provider origin.
-#[pyclass(
-    name = "DynamicRegionCut",
-    frozen,
-    unsendable,
-    module = "designopt_rust"
-)]
+#[pyclass(name = "DynamicRegionCut", frozen, unsendable, module = "designoptrs")]
 struct PyDynamicRegionCut {
     inner: DynamicRegionCut,
 }

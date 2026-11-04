@@ -37,7 +37,7 @@ enum SelectorSettings {
 }
 
 /// Own a native selector configuration and optional Python collaborators without thread-transfer requirements.
-#[pyclass(name = "ScheduledSelector", unsendable, module = "designopt_rust")]
+#[pyclass(name = "ScheduledSelector", unsendable, module = "designoptrs")]
 pub(super) struct PyScheduledSelector {
     settings: SelectorSettings,
     sampler: Option<Py<PyAny>>,

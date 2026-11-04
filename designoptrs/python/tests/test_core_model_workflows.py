@@ -9,7 +9,7 @@ from collections.abc import Callable
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from designopt_rust import (
+from designoptrs import (
     ContinuousVariableMapping, DesignBox, FixedVariableMapping, FunctionalCurve,
     FunctionalVariable, GridResponse, InterpolationCurve, MappingResponse,
     classification_evaluation_metrics, classification_membership_metrics,
@@ -24,7 +24,7 @@ class CoreModelWorkflows(unittest.TestCase):
 
     def test_callable_mapping_preserves_none_empty_precedence_and_opaque_metadata(self) -> None:
         """Native source precedence preserves available empty feasibility, direct markers, and separately combined metadata."""
-        from designopt_rust import CallableMapping, MappingResult, MeasureOutput
+        from designoptrs import CallableMapping, MappingResult, MeasureOutput
 
         system_marker = ["system"]
         feasibility_marker = [7]
@@ -79,7 +79,7 @@ class CoreModelWorkflows(unittest.TestCase):
 
     def test_surrogate_mapping_keeps_explicit_prediction_outputs_and_missing_channels(self) -> None:
         """Native predictors/defaults preserve missing channels and retain copied Prediction or opaque custom output evidence."""
-        from designopt_rust import MappingPrediction, Prediction, Surrogate, SurrogateMapping
+        from designoptrs import MappingPrediction, Prediction, Surrogate, SurrogateMapping
 
         marker = ["predictor"]
 
@@ -125,7 +125,7 @@ class CoreModelWorkflows(unittest.TestCase):
 
     def test_mapping_facade_callbacks_keep_original_failure_identity(self) -> None:
         """System, separate feasibility, explicit predictor, and callback-surrogate prediction errors retain their original instance."""
-        from designopt_rust import CallbackSurrogate, CallableMapping, MappingPrediction, MappingResult, MeasureOutput, Prediction, SurrogateMapping
+        from designoptrs import CallbackSurrogate, CallableMapping, MappingPrediction, MappingResult, MeasureOutput, Prediction, SurrogateMapping
 
         failure = LookupError("original typed mapping callback")
 
@@ -236,7 +236,7 @@ class CoreModelWorkflows(unittest.TestCase):
 
     def test_trusted_surrogate_ranges_skip_before_prediction_and_keep_masks(self) -> None:
         """An unsupported design reaches no predictor; an empty range still declares the output width."""
-        from designopt_rust import MappingPrediction, SurrogateMapping
+        from designoptrs import MappingPrediction, SurrogateMapping
 
         queries: list[FloatArray] = []
         marker = ["trusted prediction"]

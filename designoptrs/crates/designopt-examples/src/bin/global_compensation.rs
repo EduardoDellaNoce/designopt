@@ -1,5 +1,5 @@
 //! Find a satisfying adjustment across disconnected physically feasible intervals using an explicit global search policy.
-//! From `RustPort`: `cargo run -p designopt-examples --bin global_compensation -- --diagnostics`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin global_compensation -- --diagnostics`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

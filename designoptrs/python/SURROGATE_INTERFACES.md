@@ -1015,7 +1015,7 @@ Shared release-note addition: expose explicit native held-out validation plans a
 Preserve literal training sets, accepted-row prediction alignment, exact attempted fit counts, and original callback errors.
 
 `Surrogate.kind` accepts the families listed by the current `SurrogateKind` alias below.
-The network base has 10 hidden hyperbolic-tangent units, zero L2, L-BFGS, 1000 iterations, and standardized inputs and outputs, as in the Python package. A comparison on smooth responses favored this base.
+The network base has 10 hidden hyperbolic-tangent units, zero L2, L-BFGS, 1000 iterations, and standardized inputs and outputs, as in DesignOptPy. A comparison on smooth responses favored this base.
 Cascade-forward uses `neural-network` with `connections="cascade-forward"`, omitted L2 defaults to zero, and its iteration limit stays 500.
 All existing `Surrogate` methods remain available. `fit` and `update` return None.
 Finite paired training rows are retained. A failed fit preserves the prior successful native state.
@@ -1511,7 +1511,7 @@ A zero factor ranks boundary proximity alone. A positive factor adds that multip
 `strategy="bayesian-uncertainty"` evaluates the novel refined maximum of each output, in output order, within the evaluation budget.
 It does not rank deviations across outputs, because the outputs can have different units and scales.
 No row cap applies, so it rejects `batch_size`. Its `effective_options["batch_size"]` keeps the unused default of one.
-The Python package `train_bayesian_uncertainty` and `train_bayesian_workflow` use the same rule.
+DesignOptPy `train_bayesian_uncertainty` and `train_bayesian_workflow` use the same rule.
 No callback receives a borrowed native array. Returned arrays are copied before native use.
 
 ```python

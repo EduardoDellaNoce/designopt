@@ -145,6 +145,7 @@ fn native_gui_renders_all_visible_cached_samples_without_a_window() {
 }
 
 /// The shipped crash workbook maps its Other Options names without executing a model or importing Python.
+/// The regression is an option name that the reader no longer maps: the defaults would then replace 2, 4, and 1000.
 #[test]
 fn shipped_crash_workbook_maps_monitor_and_projection_layout() {
     let path =
@@ -159,8 +160,9 @@ fn shipped_crash_workbook_maps_monitor_and_projection_layout() {
     .unwrap();
     assert_eq!(config.variables.len(), 5);
     assert_eq!(config.quantities.len(), 3);
-    assert!(config.monitor > 0);
-    assert!(config.maximum_number_of_plots_per_row > 0);
+    assert_eq!(config.monitor, 2);
+    assert_eq!(config.maximum_number_of_plots_per_row, 4);
+    assert_eq!(config.samples_per_pair, 1000);
     assert_eq!(config.evaluator_id, "examples.constant_force_crash");
     // The sheet holds no color text. Its theme and direct cell fills are the author's colors.
     // This protects against a reader that drops the fills and draws each quantity in the default color.

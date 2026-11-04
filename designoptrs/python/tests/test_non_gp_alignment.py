@@ -6,7 +6,7 @@ import unittest
 
 import numpy as np
 
-from designopt_rust import Surrogate, regression_metrics
+from designoptrs import Surrogate, regression_metrics
 
 
 class NonGaussianAlignment(unittest.TestCase):

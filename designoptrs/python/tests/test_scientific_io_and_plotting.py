@@ -7,7 +7,7 @@ from xml.etree import ElementTree
 
 import numpy as np
 
-from designopt_rust import (
+from designoptrs import (
     PreparedDistanceMetric, RunArchive, Scene3d, Workbook, WorkbookCell,
     contours_2d, diagnostic_svg, ellipsoid_scene, format_spreadsheet_value,
     heatmap_svg, isosurface_scene, isosurfaces_3d, parse_spreadsheet_value,

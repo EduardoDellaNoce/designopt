@@ -27,7 +27,7 @@ pub enum SamplingNonconvergence {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct OptimalSamplingOptions {
     pub trial_count: usize,
-    /// Weight of predictive deviation in limit sampling. `None` selects the default 0.5, as in the Python package.
+    /// Weight of predictive deviation in limit sampling. `None` selects the default 0.5, as in DesignOptPy.
     /// Regional exploration always requests pure uncertainty (positive infinity), so it rejects `Some`.
     pub exploration_factor: Option<f64>,
     pub optimizer: AcquisitionOptimizerOptions,

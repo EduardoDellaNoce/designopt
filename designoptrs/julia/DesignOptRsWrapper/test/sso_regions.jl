@@ -1,11 +1,11 @@
 using Test
-using DesignOptRust
+using DesignOptRsWrapper
 
 @testset "Native regions and evaluators" begin
     domain = new_object(:DesignBox, [0.0], [1.0])
     region = call("CandidateRegion.box_region", domain)
     calls = Ref(0)
-    returned_evaluations = DesignOptRust.Object[]
+    returned_evaluations = DesignOptRsWrapper.Object[]
     leaf = function (samples)
         calls[] += 1
         evaluation = new_object(:DesignEvaluation, fill(-1.0, size(samples, 1), 1))

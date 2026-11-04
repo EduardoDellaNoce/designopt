@@ -210,7 +210,7 @@ fn classification_membership_metrics<'py>(
 
 /// Own checked scalar grid response groups and opaque typed metadata.
 /// Numerical arrays are copied. Opaque metadata retains its Python identity and is never interpreted by native numerics.
-#[pyclass(name = "GridResponse", frozen, module = "designopt_rust")]
+#[pyclass(name = "GridResponse", frozen, module = "designoptrs")]
 struct PyGridResponse {
     primary: ndarray::Array2<f64>,
     secondary: Option<ndarray::Array2<f64>>,

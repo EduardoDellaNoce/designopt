@@ -1,5 +1,5 @@
 //! Minimize mapped cantilever mass using explicit response columns and native constrained point optimization.
-//! From `RustPort`: `cargo run -p designopt-examples --bin application_beam_point -- --diagnostics`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin application_beam_point -- --diagnostics`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

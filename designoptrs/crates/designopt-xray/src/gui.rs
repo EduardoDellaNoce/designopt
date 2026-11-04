@@ -1,6 +1,6 @@
 //! Native egui window of Box X-Ray. This module never calls Python.
-//! The layout has configuration tabs on the left, square projections and one
-//! legend tile on the right, and the command row below. Automated callers can render and tessellate
+//! The layout has configuration tabs on the left, square projections and one legend tile on the right,
+//! and the command row below. Automated callers can render and tessellate
 //! frames without creating an operating-system window.
 //!
 //! One blue color marks the current solution box everywhere: the box fields, the slider range, and

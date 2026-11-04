@@ -1,5 +1,5 @@
 //! Compare box, planar, and corner solution spaces for continuous-area parallel bars.
-//! From RustPort, run `cargo run -p designopt-examples --bin application_continuous_area_stiffness`.
+//! From designoptrs, run `cargo run -p designopt-examples --bin application_continuous_area_stiffness`.
 //! Each result includes independent sampled purity with a 95 percent Wilson interval.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce

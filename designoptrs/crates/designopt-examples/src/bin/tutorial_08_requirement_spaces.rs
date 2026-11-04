@@ -1,5 +1,5 @@
 //! Compare performance acceptance and physical usefulness under the four requirement-space rules.
-//! From `RustPort`: `cargo run -p designopt-examples --bin tutorial_08_requirement_spaces`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin tutorial_08_requirement_spaces`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

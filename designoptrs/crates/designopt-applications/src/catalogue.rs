@@ -2,7 +2,7 @@
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Facet-score conventions derive from PythonPort's DesignOpt geometry interfaces.
+// Facet scores use the same sign convention as the DesignOptPy geometry interfaces.
 
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_regions::{
@@ -71,7 +71,7 @@ impl QuadrotorComponent {
 
     /// Return the facet file name of this component in a catalogue folder.
     ///
-    /// The optional `catalogue-io` loader reads this name. No file is opened implicitly.
+    /// The optional `catalogue-io` loader reads this name. No file is shipped or opened implicitly.
     pub const fn catalogue_filename(self) -> &'static str {
         match self {
             Self::Motor => "motor_facets.csv",
@@ -101,7 +101,7 @@ impl QuadrotorComponent {
 /// Projection allowance for caller-supplied facet inequalities.
 #[derive(Debug, Clone, Copy, Default)]
 pub enum CatalogueTolerance {
-    /// Match the source model: ten floating-point spacings at the local projection scale.
+    /// Subtract ten floating-point spacings at the local projection scale.
     #[default]
     LocalRoundoff,
     /// Subtract one finite nonnegative allowance from every outward facet projection.
@@ -149,7 +149,7 @@ impl CatalogueHull {
     /// Validate and retain equally shaped finite facet arrays with one nonzero inward normal per row.
     ///
     /// Require at least one facet and one coordinate. Do not normalize normals or move their reference planes.
-    /// Nonunit normals intentionally scale scores and explicit tolerances, matching the source model.
+    /// Nonunit normals intentionally scale scores and explicit tolerances, so stored facet files keep their meaning.
     /// The caller owns normal orientation, boundary completeness, and catalogue provenance.
     pub fn from_facets(facet_points: Array2<f64>, inward_normals: Array2<f64>) -> Result<Self> {
         if facet_points.is_empty()

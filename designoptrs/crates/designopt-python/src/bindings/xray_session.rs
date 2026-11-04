@@ -76,7 +76,7 @@ fn validate_json_keys(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<()> {
 /// Inputs are a mapping of JSON-compatible numerical values and metadata. Complete
 /// is the author's explicit coverage claim. Runtime counters and caches belong
 /// outside this declaration. Getter results are independent copied containers.
-#[pyclass(name = "XRayInputSnapshot", frozen, module = "designopt_rust")]
+#[pyclass(name = "XRayInputSnapshot", frozen, module = "designoptrs")]
 pub(super) struct PyXRayInputSnapshot {
     pub(super) inner: InputSnapshot,
 }
@@ -205,7 +205,7 @@ pub(super) fn protocol_declaration(
 /// Samples are finite row-major design rows. Bounds/count validation occurs in
 /// the native projection engine before any evaluator call. Prediction work stays
 /// None when unobservable. Counts are a sampler-author claim about completed work.
-#[pyclass(name = "XRaySamplingOutcome", frozen, module = "designopt_rust")]
+#[pyclass(name = "XRaySamplingOutcome", frozen, module = "designoptrs")]
 pub(super) struct PyXRaySamplingOutcome {
     inner: SamplingOutcome,
 }
@@ -268,7 +268,7 @@ impl PyXRaySamplingOutcome {
 }
 
 /// Share native cooperative cancellation, completed-work progress, and a positive finite elapsed-time allowance.
-#[pyclass(name = "XRayJobControl", frozen, module = "designopt_rust")]
+#[pyclass(name = "XRayJobControl", frozen, module = "designoptrs")]
 pub(super) struct PyXRayJobControl {
     pub(super) inner: JobControl,
     maximum_seconds: f64,
@@ -427,7 +427,7 @@ impl ProjectionSampler for PythonSampler {
 ///
 /// Construction from arbitrary dictionaries is unavailable. Evidence properties
 /// return owned copies. A candidate has no committed-currentness claim.
-#[pyclass(name = "CheckedXRayResult", frozen, module = "designopt_rust")]
+#[pyclass(name = "CheckedXRayResult", frozen, module = "designoptrs")]
 pub(super) struct PyCheckedXRayResult {
     pub(super) inner: JobResult,
     pub(super) progress: Option<JobProgress>,
@@ -684,7 +684,7 @@ fn control_for(
 /// Synchronous model callbacks remain on the submitting Python thread. Compute
 /// methods return complete checked candidates. Commit methods compare against
 /// the original live session and reject stale results before changing evidence.
-#[pyclass(name = "XRaySession", unsendable, module = "designopt_rust")]
+#[pyclass(name = "XRaySession", unsendable, module = "designoptrs")]
 pub(super) struct PyXRaySession {
     pub(super) inner: XRaySession,
     pub(super) errors: XRayErrors,

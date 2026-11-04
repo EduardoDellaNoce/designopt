@@ -210,7 +210,7 @@ The algorithm follows these steps:
 8. Minimize the original linear objective during Phase II.
 9. Check the returned candidate and numerical certificates in original coefficient units.
 
-The Python package `simplex` uses the same formulation.
+DesignOptPy `simplex` uses the same formulation.
 The same pivot rule therefore follows the same pivots on the same problem, unless rounding separates them.
 Scaling gives each bounded coordinate a unit range, so Dantzig compares objective change per full range instead of per caller unit.
 The shift makes the lower bound the tableau origin, so a nonzero finite lower bound needs no row and no Phase I.
@@ -231,15 +231,15 @@ Bland prevents exact-arithmetic cycling at degenerate vertices. Dantzig can use 
 A pivot cap can therefore return a different partial candidate under these two policies.
 Pivots use plain Gauss-Jordan elimination, without a refactorization. This makes each pivot cheaper, and rounding can accumulate over many pivots.
 Split-variable columns stay exact negatives under these row operations, so both parts of one coordinate cannot be basic together.
-Any positive entering coefficient is eligible, as in the Python package. A rounding-level coefficient can then produce a large candidate.
+Any positive entering coefficient is eligible, as in DesignOptPy. A rounding-level coefficient can then produce a large candidate.
 This is a solution-quality tradeoff for path agreement. The endpoint checks return `NumericalError` in that case, not a false optimum.
 Multipliers come from a separate least-squares solve with the unmodified rows of the final basis, so pivot rounding does not enter them.
-The solve drops singular values below `rows * eps` of the largest one, as the Python package does. Below that size, a singular value is indistinguishable from rounding.
+The solve drops singular values below `rows * eps` of the largest one, as DesignOptPy does. Below that size, a singular value is indistinguishable from rounding.
 An exact solve of a basis that a rounding-level pivot made nearly singular gives multipliers near `1 / eps`, and their rounding hides any stationarity residual.
 This solve costs more than one LU factorization, once per solve. It does not change the pivots.
 Pivots and shifts stay in the tableau formulation. The shift of each row uses one compensated sum, so a small product survives when large products cancel.
 
-`Optimal` also requires a finite weak-duality lower bound, as in the Python package.
+`Optimal` also requires a finite weak-duality lower bound, as in DesignOptPy.
 With nonnegative `z`, sign-corrected row weights `y`, and residual costs `r = cost - y' A`, the bound is `y' rhs + sum(r[j] * limit[j])` over the negative `r[j]`.
 `limit[j]` is the bound width of the column, or the smallest limit from a row with only nonnegative coefficients.
 A negative residual on a column without a finite limit gives no finite bound.

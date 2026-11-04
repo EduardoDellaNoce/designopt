@@ -7,11 +7,11 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from designopt_rust import CandidateRegion, DesignBox
-from designopt_rust.contracts import BoolArray, FloatArray
+from designoptrs import CandidateRegion, DesignBox
+from designoptrs.contracts import BoolArray, FloatArray
 
 if TYPE_CHECKING:
-    from designopt_rust.contracts import RegionDistanceOptions, RegionMetricSource
+    from designoptrs.contracts import RegionDistanceOptions, RegionMetricSource
 
 
 class CoreRegionBehavior(unittest.TestCase):
@@ -19,7 +19,7 @@ class CoreRegionBehavior(unittest.TestCase):
 
     def test_boundary_blocks_keep_one_fixed_statistical_geometry(self) -> None:
         """Block limits change stored work blocks while preserving native selected rows."""
-        from designopt_rust import closest_points_with_different_labels, prepare_distance_metric
+        from designoptrs import closest_points_with_different_labels, prepare_distance_metric
 
         points = np.array([[0.0], [0.25], [0.75], [1.0]])
         labels = np.array([False, False, True, True])
@@ -48,7 +48,7 @@ class CoreRegionBehavior(unittest.TestCase):
 
     def test_boundary_statistics_follow_single_class_return_and_control_errors(self) -> None:
         """Unused complex statistics stay unread; finite input and block errors precede required statistic conversion."""
-        from designopt_rust import boundary_samples, closest_points_with_different_labels
+        from designoptrs import boundary_samples, closest_points_with_different_labels
 
         sources: tuple[RegionMetricSource, RegionMetricSource] = (
             {"metric": "mahalanobis", "inverse_covariance": [[1.0 + 1.0j]]},
@@ -93,7 +93,7 @@ class CoreRegionBehavior(unittest.TestCase):
 
     def test_selection_and_signed_path_controls_preserve_native_work(self) -> None:
         """Farthest-first selection and one-start ordering retain deterministic physical indices."""
-        from designopt_rust import select_max_distance, sort_min_distance
+        from designoptrs import select_max_distance, sort_min_distance
 
         selected = select_max_distance([[0.0]], [[0.2], [0.9], [0.4]], 2,
             options={"normalize_dimensions": False})
@@ -115,7 +115,7 @@ class CoreRegionBehavior(unittest.TestCase):
 
     def test_ray_observations_keep_owned_inputs_original_errors_and_optional_states(self) -> None:
         """Ray brackets describe observed states; absent predicates do not fabricate membership work."""
-        from designopt_rust import region_limit_line_search
+        from designoptrs import region_limit_line_search
 
         bounds = DesignBox([0.0], [1.0])
 

@@ -1262,7 +1262,8 @@ fn checked_covariance(
     Ok(result)
 }
 
-/// Evaluate mean functions in fitting coordinates. Quadratic uses pure squares without cross products.
+/// Evaluate mean functions in fitting coordinates. Quadratic uses pure squares without cross products,
+/// so its basis grows linearly with the dimension.
 fn basis(x: ArrayView2<'_, f64>, basis: GaussianBasis) -> Result<Array2<f64>> {
     match basis {
         GaussianBasis::Zero => Ok(Array2::zeros((x.nrows(), 0))),

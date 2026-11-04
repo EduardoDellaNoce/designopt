@@ -1,5 +1,5 @@
 //! Find shared beam-height choices for three product variants using interval intersections and native region search.
-//! From `RustPort`: `cargo run -p designopt-examples --bin application_product_family -- --diagnostics`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin application_product_family -- --diagnostics`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

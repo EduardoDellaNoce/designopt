@@ -397,7 +397,7 @@ pub fn prune_planar_cuts(
 }
 
 /// Solve a finite linear objective over unit-box inequalities. A failed solve returns None, not a proof.
-/// The pivot limit grows with the program size (`linear_program_iteration_limit`).
+/// The pivot limit grows with the program, as `GeometryWorkPolicy::maximum_linear_program_iterations` states.
 pub(super) fn solve_unit_lp(
     linear: Array1<f64>,
     matrix: Array2<f64>,

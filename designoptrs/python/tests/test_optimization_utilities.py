@@ -4,12 +4,12 @@ import unittest
 
 import numpy as np
 
-from designopt_rust import (
+from designoptrs import (
     DesignBox, PointBounds, damped_bfgs_hessian_update, bfgs_inverse_update, finite_difference_gradient,
     finite_difference_hessian, finite_difference_jacobian, finite_difference_gradient_and_hessian,
     fletcher_reeves_coefficient, is_negligible_step, projected_gradient_norm,
 )
-from designopt_rust.contracts import FloatArray
+from designoptrs.contracts import FloatArray
 
 
 class NativeOptimizationUtilityBehavior(unittest.TestCase):

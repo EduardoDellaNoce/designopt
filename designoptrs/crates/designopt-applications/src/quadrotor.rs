@@ -1,8 +1,8 @@
 //! Thirteen-variable quadrotor responses and empirical component/fleet costs.
 //!
-//! The formulas follow the "Physical algorithm" section of the crate README
-//! and PythonPort/examples/application_examples/quadrotor_uav.py (Python).
-//! Source units and the conditional meaning of ideal hover time are retained.
+//! The crate README lists the model equations, units, and assumptions in "Physical algorithm".
+//! Designs use rpm/V, amperes, grams, inches, and milliampere-hours. Ideal hover time is conditional:
+//! it is meaningful only when the available thrust supports the weight.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use crate::{CatalogueBoundarySource, CatalogueTolerance, QuadrotorCatalogues, QuadrotorComponent};
 
-/// Performance column names for the source model's five physical responses.
+/// Performance column names for the model's five physical responses.
 pub const QUADROTOR_PERFORMANCE_NAMES: [&str; 5] = [
     "thrust_to_weight_ratio",
     "conditional_ideal_hover_minutes",
@@ -379,7 +379,7 @@ pub fn quadrotor_uav_model(
 /// This upper bound prevents overstated thrust for low speed constants. It does not model winding resistance.
 /// Momentum theory gives conditional ideal hover power; energy divided by power gives ideal duration.
 /// Thrust below weight leaves this conditional duration positive but forces maximum speed to zero.
-/// The empirical drag-area fit uses frame size in inches, exactly as the source model specifies.
+/// The empirical drag-area fit uses frame size in inches, because the fit coefficients assume inches.
 /// Reject invalid inputs and nonfinite or nonpositive required physical intermediates; never invent catalogue membership.
 pub fn quadrotor_uav_model_with_options(
     designs: ArrayView2<'_, f64>,
@@ -618,7 +618,7 @@ pub fn drone_individual_design_model_with_options(
     })
 }
 
-/// Return the source application's one-row reference design in its documented 13-variable source units.
+/// Return the one-row reference design of the quadrotor example in its documented 13-variable units.
 /// This is a mathematical example, not catalogue or procurement evidence.
 pub fn reference_quadrotor_design() -> Array2<f64> {
     ndarray::array![[

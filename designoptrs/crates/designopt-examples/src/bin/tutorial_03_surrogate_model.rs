@@ -1,5 +1,5 @@
 //! Fit two native response models and validate them at points excluded from training.
-//! From `RustPort`: `cargo run -p designopt-examples --bin tutorial_03_surrogate_model -- --diagnostics`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin tutorial_03_surrogate_model -- --diagnostics`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

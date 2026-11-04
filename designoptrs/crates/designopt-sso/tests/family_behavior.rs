@@ -295,7 +295,7 @@ fn grouping_methods_return_verified_covers_and_explicit_unresolved_variants()
     Ok(())
 }
 
-/// Next-level commonality patterns descend, so a budget stop tests the same patterns as the Python package.
+/// Next-level commonality patterns descend, so a budget stop tests the same patterns as DesignOptPy.
 /// Regression: the patterns ascended, false before true.
 #[test]
 fn next_level_commonality_patterns_descend() -> Result<()> {

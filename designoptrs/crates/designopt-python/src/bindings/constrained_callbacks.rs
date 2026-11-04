@@ -23,7 +23,7 @@ use std::cell::RefCell;
 /// Row zero contains the objective. Remaining rows contain nonpositive inequality
 /// residuals. The model uses p/(upper_pole-x)+q/(x-lower_pole)+constant on free
 /// coordinates. The caller removes fixed coordinates. Equality rows are affine.
-#[pyclass(name = "MmaSubproblem", frozen, module = "designopt_rust")]
+#[pyclass(name = "MmaSubproblem", frozen, module = "designoptrs")]
 struct PyMmaSubproblem {
     inner: MmaSubproblem,
 }
@@ -885,7 +885,7 @@ fn custom_inner_result_from_python(value: &Bound<'_, PyAny>) -> PyResult<CustomI
 }
 
 /// Own the artificial-variable model so Python callables cannot outlive native borrows.
-#[pyclass(name = "MmaSubproblemContext", frozen, module = "designopt_rust")]
+#[pyclass(name = "MmaSubproblemContext", frozen, module = "designoptrs")]
 struct PyMmaCallbackContext {
     inner: MmaSubproblemContext,
 }

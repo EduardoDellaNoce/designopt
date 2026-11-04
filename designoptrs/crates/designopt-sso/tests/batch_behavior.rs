@@ -225,7 +225,7 @@ fn box_batch_retention_changes_evidence_storage_without_changing_search_work()
     Ok(())
 }
 
-/// Box metrics hold the per-iteration series of the Python package, normalized by the configured domain measure.
+/// Box metrics hold the per-iteration series of DesignOptPy, normalized by the configured domain measure.
 /// Regression: only the final volume was normalized, and the series of interval sizes, change ratios, and label counts did not exist.
 #[test]
 fn box_metrics_hold_series_normalized_by_the_configured_domain_measure() -> Result<()> {

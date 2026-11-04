@@ -24,7 +24,7 @@ type ErrorSlot = Rc<RefCell<Option<PyErr>>>;
 
 /// Immutable native prediction trust and retained training schema.
 /// A missing training-data box means no training row satisfied every requirement.
-#[pyclass(name = "PredictionRange", frozen, module = "designopt_rust")]
+#[pyclass(name = "PredictionRange", frozen, module = "designoptrs")]
 struct PyPredictionRange {
     inner: PredictionRange,
 }
@@ -415,7 +415,7 @@ fn compensation_diagnostics(
 /// Own stateful native leaf or composite evaluators without cross-thread callback requirements.
 /// Children share native state. Compensation can retain bounded warm-start caches across calls.
 /// Calling the object returns checked deficits. `diagnostics` holds row counts and optional retained evidence.
-#[pyclass(name = "NativeEvaluator", unsendable, module = "designopt_rust")]
+#[pyclass(name = "NativeEvaluator", unsendable, module = "designoptrs")]
 pub(super) struct PyNativeEvaluator {
     inner: SharedEvaluator,
 }
@@ -488,7 +488,7 @@ impl PyNativeEvaluator {
     }
 
     /// Combine native children with a design-aware Boolean decision and explicit physical-fidelity policy.
-    /// trust-low-fidelity keeps low physical deficits on unselected rows. It is the default, as in the Python package.
+    /// trust-low-fidelity keeps low physical deficits on unselected rows. It is the default, as in DesignOptPy.
     /// verify-all evaluates every physical row with high fidelity. Low-model rejection forces detailed replacement.
     #[staticmethod]
     #[pyo3(signature = (low, high, decision, *, physical_policy="trust-low-fidelity", retain_evaluations=false))]

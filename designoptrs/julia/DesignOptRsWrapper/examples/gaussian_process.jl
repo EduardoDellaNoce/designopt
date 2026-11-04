@@ -1,5 +1,5 @@
 # Fit a native two-output Gaussian process to a small actuator calibration table.
-using DesignOptRust
+using DesignOptRsWrapper
 
 """
     gaussian_process_calibration()

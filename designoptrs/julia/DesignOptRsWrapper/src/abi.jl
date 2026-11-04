@@ -4,7 +4,7 @@ const _ABI_VERSION = UInt32(0x00010000)
 const _library = Ref{Ptr{Cvoid}}(C_NULL)
 const _library_file = Ref("")
 const _symbols = Dict{Symbol,Ptr{Cvoid}}()
-const _ERROR_DETAILS_KEY = :DesignOptRust_last_error_details
+const _ERROR_DETAILS_KEY = :DesignOptRsWrapper_last_error_details
 const _ABI_SYMBOLS = (
     :dopt_abi_version, :dopt_describe, :dopt_error_kind, :dopt_error_message,
     :dopt_error_details, :dopt_error_free, :dopt_value_new_none, :dopt_value_new_bool,
@@ -81,7 +81,7 @@ end
 
 """Resolve one runtime symbol. Return its address; reject calls before initialization."""
 function _symbol(name::Symbol)::Ptr{Cvoid}
-    _library[] == C_NULL && throw(ABIMisuseError("DesignOptRust is not initialized"))
+    _library[] == C_NULL && throw(ABIMisuseError("DesignOptRsWrapper is not initialized"))
     return _symbols[name]
 end
 
@@ -106,7 +106,7 @@ end
 """
     library_path()::String
 
-Return the absolute path of the loaded DesignOpt C library.
+Return the absolute path of the loaded DesignOptRs C library.
 The library remains loaded until process exit, because finalizers can queue native releases.
 """
 function library_path()::String
@@ -132,9 +132,9 @@ end
 
 """Find the shared library from the environment or the package-relative release folder."""
 function _find_library()::String
-    if haskey(ENV, "DESIGNOPT_RUST_LIBRARY")
-        path = abspath(ENV["DESIGNOPT_RUST_LIBRARY"])
-        isfile(path) || throw(ArgumentError("DESIGNOPT_RUST_LIBRARY is not a file: $path"))
+    if haskey(ENV, "DESIGNOPTRS_LIBRARY")
+        path = abspath(ENV["DESIGNOPTRS_LIBRARY"])
+        isfile(path) || throw(ArgumentError("DESIGNOPTRS_LIBRARY is not a file: $path"))
         return path
     end
     release = normpath(joinpath(@__DIR__, "..", "..", "..", "target", "release"))
@@ -142,7 +142,7 @@ function _find_library()::String
         Sys.isapple() ? "libdesignopt_c.dylib" : "libdesignopt_c.so"
     path = joinpath(release, filename)
     isfile(path) || throw(ArgumentError(
-        "DesignOpt C library is missing: $path. Set DESIGNOPT_RUST_LIBRARY to its absolute path.",
+        "DesignOpt C library is missing: $path. Set DESIGNOPTRS_LIBRARY to its absolute path.",
     ))
     return path
 end

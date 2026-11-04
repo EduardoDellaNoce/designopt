@@ -404,8 +404,7 @@ impl CandidateStrategy for TopDownCandidateStrategy {
 /// The runner evaluates every proposal within the evaluation budget, so `batch_size` has no effect.
 /// The proposals are not ranked across outputs. The outputs can have different units and scales,
 /// so a raw deviation of one output is not comparable to a raw deviation of another output.
-/// The the Python package functions `train_bayesian_uncertainty`
-/// and `train_bayesian_workflow` use the same rule.
+/// DesignOptPy `train_bayesian_uncertainty` and `train_bayesian_workflow` use the same rule.
 #[derive(Debug, Clone)]
 pub struct BayesianUncertaintyStrategy {
     pub starts_per_output: usize,
@@ -482,7 +481,7 @@ impl CandidateStrategy for BayesianUncertaintyStrategy {
                 request.evaluation_ledger,
                 request.allow_repeated_evaluations,
             )?;
-            // The first largest value wins a tie, as `np.argmax` does in Python.
+            // The first largest value wins a tie, as `np.argmax` does in DesignOptPy.
             let best = novel.iter().copied().reduce(|best, row| {
                 if search.acquisition[row]
                     .total_cmp(&search.acquisition[best])

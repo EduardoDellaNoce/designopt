@@ -14,7 +14,7 @@ use std::cell::RefCell;
 ///
 /// The integrator checks derivative width and consistent output presence and width.
 /// Array properties return owned copies. Outputs do not change the state equations.
-#[pyclass(name = "OdeEvaluation", frozen, module = "designopt_rust")]
+#[pyclass(name = "OdeEvaluation", frozen, module = "designoptrs")]
 struct PyOdeEvaluation {
     inner: OdeEvaluation,
 }

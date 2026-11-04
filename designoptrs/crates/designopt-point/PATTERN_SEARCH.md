@@ -75,7 +75,7 @@ Two stopping decisions differ from Python `pattern_search`. Both make the result
    An improving poll is therefore never reported as convergence.
    Python can report `CONVERGED` after an improving step when `initial_mesh_size <= mesh_tolerance`.
 
-Python does not follow these rules yet. The maintainer decides whether it changes.
+DesignOptPy does not follow these rules yet. The maintainer decides whether it changes.
 
 ## Physical budgets and failures
 

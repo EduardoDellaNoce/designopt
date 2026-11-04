@@ -219,7 +219,7 @@ impl SurrogateModel for CallbackSurrogateModel {
 /// A transactional factory-backed Python fit/predict adapter for native consumers.
 /// Each fit calls factory(), then model.fit(samples, measures, weights=...). Prediction calls model.predict(samples, latent=...).
 /// Inputs are owned copies. Predict must return native Prediction. Callback side effects outside the model cannot roll back.
-#[pyclass(name = "CallbackSurrogate", unsendable, module = "designopt_rust")]
+#[pyclass(name = "CallbackSurrogate", unsendable, module = "designoptrs")]
 pub(super) struct PyCallbackSurrogate {
     inner: CallbackSurrogateModel,
 }

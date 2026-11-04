@@ -127,7 +127,7 @@ impl ConstraintResiduals {
     }
 }
 
-/// Constraint tolerance that applies when the caller supplies none. Python uses the same value.
+/// Constraint tolerance that applies when the caller supplies none. DesignOptPy uses the same value.
 ///
 /// Feasibility means an inequality residual is at most this value and an equality residual has
 /// absolute value at most this value. `NonlinearConstraints::with_optional_tolerances` applies this one
@@ -644,7 +644,7 @@ pub struct InnerDifferentialEvolution {
 }
 
 impl Default for InnerDifferentialEvolution {
-    /// Use the defaults of the Python package: 40 members, 100 generations, F=0.8, CR=0.5, and range tolerance 1e-5.
+    /// Use the defaults of DesignOptPy: 40 members, 100 generations, F=0.8, CR=0.5, and range tolerance 1e-5.
     /// Inner populations and generation records are not retained.
     fn default() -> Self {
         Self {
@@ -668,8 +668,8 @@ impl Default for InnerDifferentialEvolution {
 
 /// Choose a real native box optimizer for transformed constrained subproblems.
 ///
-/// The Python methods solve penalty and barrier subproblems with differential evolution. They solve
-/// augmented Lagrangian subproblems with quasi-Newton. The default of each Rust method follows them.
+/// Penalty and barrier subproblems default to differential evolution, because their merit can be nonsmooth.
+/// Augmented Lagrangian subproblems default to quasi-Newton, because their merit stays smooth. DesignOptPy uses the same defaults.
 #[derive(Clone, Debug)]
 pub enum ConstrainedInnerSolver {
     /// Population search for finite merit values, including nonsmooth models. It needs finite bounds.
@@ -935,7 +935,7 @@ pub struct ConstrainedOptions {
     /// Nonnegative tolerance for `max(abs(lambda_i * c_i))`.
     pub complementarity_tolerance: f64,
     /// Native inner optimizer of penalty, barrier, and augmented Lagrangian subproblems.
-    /// `None` selects the default of the method, as in the Python package: differential evolution for
+    /// `None` selects the default of the method, as in DesignOptPy: differential evolution for
     /// penalty and barrier, and quasi-Newton for augmented Lagrangian. Other methods ignore it.
     pub inner_solver: Option<ConstrainedInnerSolver>,
     /// Retain outer records. Progress observation does not depend on retention.
@@ -1067,7 +1067,7 @@ pub struct PenaltyOptions {
 impl Default for PenaltyOptions {
     /// Start exterior penalties at one, halve the divisor after each outer solve, and allow 100 solves.
     ///
-    /// The Python package also uses 100 outer iterations.
+    /// The default is 100 outer iterations, as in DesignOptPy.
     fn default() -> Self {
         Self {
             common: ConstrainedOptions {

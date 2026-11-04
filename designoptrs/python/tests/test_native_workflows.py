@@ -5,12 +5,12 @@ from collections.abc import Callable
 
 import numpy as np
 
-from designopt_rust import (
+from designoptrs import (
     BoxIteration, BoxOptimizationResult, DesignBox, DesignEvaluation,
     PointIteration, PointOptimizationResult, box_sso_defaults, limited_memory_bfgs,
     measure_to_deficit, optimize_box, sample_box, score_deficits, trim_box,
 )
-from designopt_rust.contracts import FloatArray
+from designoptrs.contracts import FloatArray
 
 
 class NativeCoreBehavior(unittest.TestCase):

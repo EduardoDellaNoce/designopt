@@ -1,5 +1,5 @@
 //! Map beam dimensions to physical responses, then convert responses to signed requirement deficits.
-//! From `RustPort`: `cargo run -p designopt-examples --bin tutorial_01_system_mapping -- --diagnostics`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin tutorial_01_system_mapping -- --diagnostics`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

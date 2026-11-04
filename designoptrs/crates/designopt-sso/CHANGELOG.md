@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Batch tables use the option names (breaking)
+
+- Batch-table columns are the option names of DesignOptPy, such as `number_samples`, `maximum_function_evaluations`, and
+  `requirement_space`, compared exactly. The identifier headers are `id` and `reference_id`, and `write_batch_cases` writes them.
+  The earlier names, such as `NumberSamplesPerIteration` and `ID`, are unknown columns now. No alias keeps them.
+- `SaveIterationData` is removed. One Boolean `save_*` column requests each array, and there is no `all` shortcut.
+  Several columns can set one Rust field (`save_labels`, `retain_evaluations`, `retain_regions`). The field is true when at least
+  one nonblank column of its group is true, false when every nonblank one is false, and inherited when all are blank.
+  `save_evaluation_metadata`, `save_sampling_box_before_trim`, and `save_sampling_box_after_trim` accept only false or blank,
+  because Rust results do not hold those arrays. Before, the reader dropped such requests silently.
+- `TrimmingOperationOptions`, `TrimmingOrderOptions`, and `CandidateSpaceSamplingOptions` are removed. The direct columns
+  `trimming_passes`, `trimming_slack` (box), `maximum_trimming_passes`, `trimming_order`, and `maximum_sampler_evaluations`
+  (component) replace them. The component cell `candidate_sampler_options` takes only `maximum_batches` and `maximum_refill_batch_size`.
+- The new component column `save_trimming_diagnostics` sets `trimming.retain_diagnostics`.
+- A name-value cell also accepts rows of two entries, `{'a',1;'b',2}`. A later repeated name replaces the earlier one.
+- The reader checks every column name before it reads a value. An unknown column with only blank cells now fails. Before, it passed.
+- `shape_type` overrides `shape_type_exploration` and `shape_type_consolidation` in every column order, and `[]` in `shape_type`
+  means no override. Before, a phase column won because it sorted later. Only cases that set both kinds of column change.
+
 ### Rank-deficient hull trials are rejected
 
 - Trimming and leanness reject a hull proposal trial whose inside rows cannot span a full-dimensional hull, and count it in
@@ -36,7 +55,7 @@
 - Sample counts of a proposal use one pass over the rows, and a proposal counts its rows once instead of twice.
 - With the planar proposal change of `designopt-regions`, the benchmark medians went from 2.21 s to 0.84 s (`component_hull_4d`), 2.26 s to 0.56 s (`component_planar_8d`), and 3.74 s to 0.70 s (`component_box_4d_large`). The seeded regions and evaluated rows are the same.
 
-### Agreement across Python and Rust
+### Agreement with DesignOptPy
 
 - An exhausted region sampler stops the run with `work-limit`, charges the attempted work, keeps the last accepted regions, and runs final leanness. Before, the run ended with an error. `sample_individual_feasible` reports the limit in `termination`.
 - The sampler batch cap counts per component, and it does not apply to fresh padding or shape fillers.
@@ -45,12 +64,12 @@
 - `BoxMeasure` takes `Option<f64>`. A lean box without rows has `None`, the default measure is then unweighted, and a custom measure receives `None`.
 - An invalid consolidation batch records its own measure before the trim, and the accepted measure after the rollback.
 - Genetic assignment search: mutation `1 / variants` by default, `crossover_fraction` 0.8, two children per parent pair, field `generations`, and the stall rule of Python. The stall test runs after each generation, and any improvement updates the best cost. Seeded genetic results change.
-- `increase_binary_cardinality` returns patterns in descending order, so a budget stop tests the same patterns as the Python package.
+- `increase_binary_cardinality` returns patterns in descending order, so a budget stop tests the same patterns as DesignOptPy.
 - Batch case identifiers compare exactly.
-- A batch table has one schema: the public option names (for example `GrowthRate`), compared exactly. One translation maps them to the Rust fields, and an unknown column is an error. Rust field names and dotted paths no longer work as columns.
+- A batch table has one schema, compared exactly, and an unknown column is an error. Rust dotted paths no longer work as columns. The section "Batch tables use the option names" describes the current names.
 - `Inf` on a cap means no limit. The text `none` no longer clears a field; `[]` does.
 - Requirement spaces are exactly `Omega0` to `Omega3` in every serialized and parsed form. The lowercase names no longer parse.
-- Batch metrics hold the per-iteration series of the Python package, normalized by the configured domain measure, and component metrics keep their per-component uncertainty. `BoxOptimizationResult` adds `domain_measure`. Iteration records add `number_good` and `number_physically_feasible`, and box records add the interval sizes.
+- Batch metrics hold the per-iteration series of DesignOptPy, normalized by the configured domain measure, and component metrics keep their per-component uncertainty. `BoxOptimizationResult` adds `domain_measure`. Iteration records add `number_good` and `number_physically_feasible`, and box records add the interval sizes.
 - A non-finite box or domain measure in postprocessing keeps the completed run, and the metric is `None`. `final_box_volume` is now optional.
 - A callback stop stays a stop when final leanness is incomplete.
 
@@ -60,7 +79,7 @@
 - Remove the model-work ledger: `model_work`, `ModelWorkContext`, `ModelWorkPolicy`, `WorkEvaluator`, `LeafEvaluator`, `evaluate_with_work`, and `optimize_box_with_work`.
   Evaluators are plain `DesignEvaluator` values. Budgets of designs are the only caps. Evaluators report row counts as metadata.
 - Remove `ComponentStrategyLimits`, the membership admission records, `ComponentTrimmingOptions::maximum_candidates`, and the classification-row fields of `ComponentTrimResult`.
-- Component trimming defaults to `Reduced`, as the Python package does. This can select other regions than `Full`.
+- Component trimming defaults to `Reduced`, as DesignOptPy does. This can select other regions than `Full`.
 - One search serves `trim_components` and the custom strategies. Planar and corner proposals rank from masks when detachment is zero.
   Accepted cuts of the selected pass apply once with `trial=false`, with a membership check. One trim adds one to the redundancy counter, so detailed proofs now run. Results can change.
 - Refresh regions before the search with an update that keeps evidence. Corner anchors and earlier extrema now reach the next shape rows.
@@ -72,7 +91,7 @@
 - Add `geometry_change` to `ComponentSsoCallbacks`, and `optimize_components_from_box` for a numeric seed. A numeric seed cannot converge in its first accepted batch.
 - Component leanness receives evaluated rows only. `reuse_previous_samples` starts from the last accepted exploration rows.
 - Remove `ComponentPhasePolicy`, `ComponentGrowthPolicy`, `ComponentSsoOptions::native`, and `stop_on_pure_consolidation`.
-- Multi-fidelity defaults to `TrustLowFidelity`, as the Python package does. Fewer rows reach high fidelity, and physical labels of unselected rows can change.
+- Multi-fidelity defaults to `TrustLowFidelity`, as DesignOptPy does. Fewer rows reach high fidelity, and physical labels of unselected rows can change.
 - A compensation incumbent changes only for a start or a verified refinement. A solver trial point can no longer be selected.
   Noisy mode evaluates each refinement again before it competes, and it adds no final evaluation.
 - Remove `CompensationSearchOptions`, `CoordinateCompensationOptimizer`, and the `options` argument of `CompensationOptimizer::optimize`.
@@ -104,7 +123,7 @@
   Admit its construction and classification cost before execution. Every selected helper result receives a complete final update.
 - Rename compensation controls to `do_not_optimize_if_initial_is_valid` and `include_invalid_in_closest`.
   Add optional `retention.base_evaluations` and verified `base_evaluation_records_optimization` without extra model calls.
-- Retain the native explicit model-work API and the `Full` component-search default. PythonPort now omits its ledger and defaults to `Reduced`.
+- Retain the native explicit model-work API and the `Full` component-search default. DesignOptPy now omits its ledger and defaults to `Reduced`.
   These native capabilities remain deliberate differences. No speedup is claimed without runtime measurements.
 
 - Add exact `as_str` and `from_name` workflow names for requirement spaces, trimming passes/order, leanness, and growth adaptation.

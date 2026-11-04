@@ -4,12 +4,12 @@ import unittest
 
 import numpy as np
 
-from designopt_rust import (
+from designoptrs import (
     DesignBox, brute_force_sampling, covariance_matrix_adaptation,
     ConstraintResiduals, nondominated_mask, optimize_population,
     optimize_population_domain, pareto_search, pareto_search_domain,
 )
-from designopt_rust.contracts import FloatArray, PopulationConvergenceState, PopulationIteration, PopulationMethod
+from designoptrs.contracts import FloatArray, PopulationConvergenceState, PopulationIteration, PopulationMethod
 
 
 class NativePopulationBehavior(unittest.TestCase):

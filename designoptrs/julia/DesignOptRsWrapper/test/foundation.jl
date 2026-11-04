@@ -23,23 +23,23 @@ Return its C status and copied output. Release fixture-owned handles and callbac
 The enclosing _with_operation fixture supplies the operation's failure latch.
 """
 function callback_boundary_result(callback::Callback, arguments::Tuple)
-    token = DesignOptRust._root_callback(callback)
+    token = DesignOptRsWrapper._root_callback(callback)
     input = nothing
     output = Ref{Ptr{Cvoid}}(C_NULL)
     try
         input = Value(arguments)
-        pointer = DesignOptRust._owner_pointer(input)
+        pointer = DesignOptRsWrapper._owner_pointer(input)
         GC.@preserve input output begin
-            status = ccall(DesignOptRust._invoke_pointer[], Int32,
+            status = ccall(DesignOptRsWrapper._invoke_pointer[], Int32,
                 (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ref{Ptr{Cvoid}}),
                 Ptr{Cvoid}(token), pointer, C_NULL, output)
         end
-        result = output[] == C_NULL ? nothing : DesignOptRust._decode(output[])
+        result = output[] == C_NULL ? nothing : DesignOptRsWrapper._decode(output[])
         return (status=status, result=result)
     finally
-        DesignOptRust._free_value(output[])
+        DesignOptRsWrapper._free_value(output[])
         input === nothing || close(input)
-        DesignOptRust._release_callback(Ptr{Cvoid}(token))
+        DesignOptRsWrapper._release_callback(Ptr{Cvoid}(token))
     end
 end
 
@@ -101,7 +101,7 @@ end
     @test_throws UnsupportedError call("_not_a_registered_operation")
     @test_throws InvalidInputError call("_bridge_version"; unrecognized=true)
     # Generated names use the stable callable implementation declared before initialization.
-    generated = getproperty(DesignOptRust, :_bridge_identity)
+    generated = getproperty(DesignOptRsWrapper, :_bridge_identity)
     @test generated("native") == "native"
 end
 
@@ -115,7 +115,7 @@ end
         @test opaque isa Value
         echoed = call("_bridge_identity", opaque)
         @test echoed isa Value
-        DesignOptRust._with_operation() do context
+        DesignOptRsWrapper._with_operation() do context
             result = callback_boundary_result(Callback(callback -> begin
                 retained[] = callback
                 @test callback isa NativeCallback
@@ -188,7 +188,7 @@ end
     original = ErrorException("first Julia callback failure")
     later_calls = Ref(0)
     observed = try
-        DesignOptRust._with_operation() do context
+        DesignOptRsWrapper._with_operation() do context
             first = callback_boundary_result(Callback(() -> throw(original)), ())
             later = callback_boundary_result(Callback(() -> (later_calls[] += 1)), ())
             @test first.status == 6
@@ -203,7 +203,7 @@ end
     @test observed === original
     @test !isempty(callback_backtrace())
     retained_scope = Ref{Union{Nothing,Scope}}(nothing)
-    DesignOptRust._with_operation() do context
+    DesignOptRsWrapper._with_operation() do context
         result = callback_boundary_result(Callback(; scoped=true) do scope, point
             retained_scope[] = scope
             GC.gc()

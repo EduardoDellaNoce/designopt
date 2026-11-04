@@ -740,7 +740,7 @@ fn pareto_stall_and_dimension_validation_provide_truthful_signals() {
     ));
 }
 
-/// Protect the uncapped default: differential evolution runs past 100000 callback rows, as in the Python package.
+/// Protect the uncapped default: differential evolution runs past 100000 callback rows, as in DesignOptPy.
 #[test]
 fn differential_evolution_default_has_no_evaluation_cap() {
     let bounds = square_bounds();

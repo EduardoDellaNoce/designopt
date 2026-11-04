@@ -7,12 +7,12 @@ import unittest
 
 import numpy as np
 
-from designopt_rust import (
+from designoptrs import (
     DesignBox, DesignEvaluation, XRayDomain, XRayEvaluation, XRayInputSnapshot,
     XRayJobControl, XRaySamplingOutcome, XRaySession, read_xray_diagnostic_archive,
     read_xray_workbook,
 )
-from designopt_rust.contracts import FloatArray, XRayJsonValue, XRaySamplingPolicy
+from designoptrs.contracts import FloatArray, XRayJsonValue, XRaySamplingPolicy
 
 
 def _domain() -> XRayDomain:

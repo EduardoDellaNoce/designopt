@@ -12,7 +12,8 @@ fn square_domain() -> DesignBox {
 }
 
 /// Protects a regression: a region without evidence grew its envelope but kept its anchor, so it excluded grown space.
-/// Diagonal growth needs no evidence. It moves this anchor to 0.5 + 0.1/sqrt(2) in each coordinate.
+/// Diagonal growth needs no evidence. It moves the anchor a distance 0.1 along the unit diagonal (1, 1)/sqrt(2),
+/// so each coordinate becomes 0.5 + 0.1/sqrt(2).
 #[test]
 fn corner_growth_moves_the_cuts_of_a_region_without_evidence() {
     let domain = square_domain();
@@ -438,6 +439,7 @@ fn hit_and_run_chords_stay_inside_hull_and_planar_regions() {
 
 /// Box scores use the width of the box, and a fixed coordinate uses its physical distance.
 /// Regression: scores used the domain width, so a row 0.25 outside a box of width 0.5 scored 0.25 instead of 0.5.
+/// The fixed coordinate scores its physical distance, so a row 0.25 above the fixed value scores 0.25.
 #[test]
 fn box_scores_use_the_box_width_and_fixed_coordinates_use_physical_distance() {
     let candidate = DesignBox::new(array![0.0, 0.25], array![0.5, 0.25]).unwrap();

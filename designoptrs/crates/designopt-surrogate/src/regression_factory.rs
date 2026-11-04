@@ -481,7 +481,7 @@ fn automatic_candidate(
         }
         RegressionFactoryFamily::Svm(base) => {
             // The search draws the box constraint `c` and a kernel scale `s` log-uniformly on [1e-3, 1e3].
-            // The gamma range [1e-6, 1e6] equals 1 / s^2 over that interval, as in the Python `svm` family.
+            // The gamma range [1e-6, 1e6] equals 1 / s^2 over that interval, as in the DesignOptPy `svm` family.
             let response_scale = response_scale(response)?;
             let mut o = base.clone();
             o.c = log_uniform(rng, 1e-3, 1e3);
@@ -495,8 +495,8 @@ fn automatic_candidate(
             o.hidden_layer_sizes = (0..layers)
                 .map(|_| integer_log_uniform(rng, 1, 300))
                 .collect();
-            // The search draws Lambda log-uniformly on [1e-5, 1e5] / n for the penalty Lambda/2 * ||W||^2.
-            // The native objective uses the same penalty, so the range must scale with the row count.
+            // The search draws Lambda log-uniformly on [1e-5, 1e5] / n, with n the row count,
+            // for the penalty Lambda/2 * ||W||^2 of the native objective.
             o.l2_regularization = log_uniform(rng, 1e-5 / rows as f64, 1e5 / rows as f64);
             o.activation = match rng.random_range(0..4) {
                 0 => NeuralActivation::Relu,

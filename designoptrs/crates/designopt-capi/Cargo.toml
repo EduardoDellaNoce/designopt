@@ -1,6 +1,6 @@
 [package]
 name = "designopt-capi"
-description = "Stable C ABI for the safe DesignOpt operation bridge"
+description = "Stable C ABI for the safe DesignOptRs operation bridge"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

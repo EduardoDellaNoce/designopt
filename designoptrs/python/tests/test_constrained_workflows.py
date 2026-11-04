@@ -6,9 +6,9 @@ import unittest
 
 import numpy as np
 
-from designopt_rust import (ConstraintResiduals, DesignBox, PointBounds, find_feasible_start, nelder_mead,
+from designoptrs import (ConstraintResiduals, DesignBox, PointBounds, find_feasible_start, nelder_mead,
     optimize_constrained, optimize_population_domain, pareto_search_domain, pattern_search_with_constraints)
-from designopt_rust.contracts import ConstrainedMethod, ConstrainedOptions, EvaluationCounts, FloatArray
+from designoptrs.contracts import ConstrainedMethod, ConstrainedOptions, EvaluationCounts, FloatArray
 
 
 class NativeConstrainedBehavior(unittest.TestCase):

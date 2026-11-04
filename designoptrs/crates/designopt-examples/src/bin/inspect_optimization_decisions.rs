@@ -1,5 +1,5 @@
 //! Read the retained decision records of three optimizers on problems with known answers.
-//! From `RustPort`: `cargo run -p designopt-examples --bin inspect_optimization_decisions`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin inspect_optimization_decisions`.
 //!
 //! Each optimizer keeps a history when asked. A history record states what the method decided and why.
 //! The bounded quadratic `(x - 0.25)^2 + (y + 0.5)^2` has its minimum at `[0.25, -0.5]`.

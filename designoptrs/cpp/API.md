@@ -1,6 +1,6 @@
 # C++ API
 
-This interface requires C++17 or later. All paths are relative to `RustPort/cpp`.
+This interface requires C++17 or later. All paths are relative to `designoptrs/cpp`.
 The same headers and generated facades are qualified in C++17 and C++20 modes on Windows with MSVC 14.51.
 Both modes run the same behavior tests and educational examples against the same native library.
 See [the README](README.md) for build instructions and qualification scope.

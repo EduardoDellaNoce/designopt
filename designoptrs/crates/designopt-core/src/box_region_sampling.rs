@@ -31,7 +31,7 @@ pub enum BoxSamplingMethod {
 }
 
 /// Limits and diagnostics for uniform or Latin box sampling.
-/// The defaults are 1000 batches and no proposal cap, as in Python `random_sample`. The batch limit bounds the work of a region with a tiny acceptance rate.
+/// The defaults are 1000 batches and no proposal cap, as in DesignOptPy. The batch limit bounds the work of a region with a tiny acceptance rate.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BoxRegionSamplingOptions {
     /// Positive maximum number of proposal batches. Each batch contains the original target row count.

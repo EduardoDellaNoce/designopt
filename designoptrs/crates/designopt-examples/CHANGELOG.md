@@ -6,7 +6,7 @@
 
 - `repair_seed` now uses damped BFGS curvature and Armijo backtracking with sufficient-decrease fraction 1e-4.
   `SeedRepairOptions` gains `line_search`. SciPy SLSQP uses the same kinds of step.
-  With the catalogue in `designopt-applications/data/quadrotor_catalogues`, all five stored starts now qualify. Before, none qualified.
+  With the quadrotor catalogue data, all five stored starts now qualify. Before, none qualified.
   Shared SQP defaults do not change.
 
 ### Rust audit remediation: examples

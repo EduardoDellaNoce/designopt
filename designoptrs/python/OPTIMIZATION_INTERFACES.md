@@ -484,7 +484,7 @@ The perturbed optimality-system solver defaults to artificial costs 1,000/one, t
 Fixed coordinates are excluded from reciprocal sums. Diagnostics include `free_coordinates: list[int]`.
 Approximation callback counts remain inside `approximation_result`. Physical result counts contain original-model work.
 Optional nested subproblem settings preserve the native tighter approximation defaults when fields are omitted.
-Omitting `common.inner_solver` follows the Python package: penalty and barrier use differential evolution, and augmented Lagrangian uses quasi-Newton.
+Omitting `common.inner_solver` follows DesignOptPy: penalty and barrier use differential evolution, and augmented Lagrangian uses quasi-Newton.
 Differential evolution needs finite bounds and draws from a seeded stream. Its `inner_options` hold `seed`, `population`, `mutation_factor`, `crossover_probability`, and `crossover`.
 Quasi-Newton uses 300 iterations and objective tolerance `1e-12`. Its `inner_options` use the local gradient controls.
 `inner_solver="limited-memory-bfgs"` uses 300 iterations, gradient tolerance `1e-8`, gradient step `1e-6`, and disabled inner history.
@@ -800,7 +800,7 @@ The `invalid_objective` default is `error` in every method, also in the genetic 
 `nonfinite_policy` applies to constraint residuals. Its default `error` stops at a raw nonfinite residual, and `reject` selects explicit rejection.
 Each constrained method selects a feasible design first. A feasible design beats an infeasible one, feasible pairs compare the objective, and infeasible pairs compare the largest tolerance-adjusted excess, then the objective.
 Objective agreement cannot stop a population with infeasible members. Tradeoff: a run can use more evaluations than a scalar search.
-`status` has the names of the Python package, such as `converged` and `evaluations_completed`. `solver_status` keeps the test that stopped the run, such as `population_spread` or `samples_exhausted`.
+`status` has the names of DesignOptPy, such as `converged` and `evaluations_completed`. `solver_status` keeps the test that stopped the run, such as `population_spread` or `samples_exhausted`.
 Sweep permits continuous explicit rows outside the original box and retains `domain_feasible=False` evidence.
 Explicit domain sweeps preserve raw supplied rows, including noninteger rows.
 Off-domain rows cannot establish feasible threshold success. Ordinary population candidates retain integer projection.

@@ -32,7 +32,7 @@ pub(super) fn camera_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<Ca
 }
 
 /// Immutable owned geometry for native orthographic rendering; numerical fields remain inspectable.
-#[pyclass(name = "Scene3d", frozen, module = "designopt_rust")]
+#[pyclass(name = "Scene3d", frozen, module = "designoptrs")]
 struct PyScene3d {
     inner: Scene3d,
 }

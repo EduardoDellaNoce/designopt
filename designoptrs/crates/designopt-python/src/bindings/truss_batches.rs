@@ -20,7 +20,7 @@ use std::cell::RefCell;
 /// Checked shared geometry, supports, loads, and connectivity for parametric native truss evaluations.
 /// Position NaNs identify movable coordinates. Support NaNs identify free displacement coordinates.
 /// Connectivity contains distinct zero-based endpoint pairs. Use consistent engineering units throughout.
-#[pyclass(name = "TrussApplicationDefinition", frozen, module = "designopt_rust")]
+#[pyclass(name = "TrussApplicationDefinition", frozen, module = "designoptrs")]
 struct PyApplicationDefinition {
     inner: TrussApplicationDefinition,
 }

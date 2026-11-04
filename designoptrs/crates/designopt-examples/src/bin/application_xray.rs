@@ -1,5 +1,5 @@
 //! Inspect native two-variable sections of a five-variable constant-force crash model.
-//! From `RustPort`: `cargo run -p designopt-examples --bin application_xray -- --diagnostics --output YOUR_DIRECTORY`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin application_xray -- --diagnostics --output YOUR_DIRECTORY`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

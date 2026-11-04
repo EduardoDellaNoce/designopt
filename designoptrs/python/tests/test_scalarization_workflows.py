@@ -4,11 +4,11 @@ import unittest
 
 import numpy as np
 
-from designopt_rust import (
+from designoptrs import (
     objective_base_terms, scalarize, scalarize_linear, scalarize_quadratic,
     scalarize_worst_case, select_objective_terms,
 )
-from designopt_rust.contracts import ScalarizationOptions
+from designoptrs.contracts import ScalarizationOptions
 
 
 class NativeScalarizationBehavior(unittest.TestCase):

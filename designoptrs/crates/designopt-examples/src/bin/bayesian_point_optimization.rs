@@ -1,5 +1,5 @@
 //! Minimize an expensive quadratic while a forbidden interval excludes its unconstrained optimum.
-//! From `RustPort`: `cargo run -p designopt-examples --bin bayesian_point_optimization -- --diagnostics`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin bayesian_point_optimization -- --diagnostics`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

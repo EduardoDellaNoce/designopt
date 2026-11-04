@@ -1,4 +1,4 @@
-"""Typed boundaries for the optional native DesignOpt extension."""
+"""Typed boundaries for the optional native DesignOptRs extension."""
 from typing import Literal, Sequence, final, Callable, Generator, NotRequired, TypeAlias, Generic, Mapping, Self, overload
 from pathlib import Path
 from os import PathLike

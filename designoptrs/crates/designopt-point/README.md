@@ -251,9 +251,9 @@ Custom MMA probes need finite matching variables, with design coordinates strict
 Move bounds and nonnegative artificial variables constrain returned selections; they do not constrain every probe.
 Rounded pole or move-bound collisions return `NoRepresentableProgress` at the last accepted design.
 
-Penalty and barrier inner solves default to differential evolution, as in the Python package. A population search tolerates the nonsmooth merit of these methods.
+Penalty and barrier inner solves default to differential evolution, as in DesignOptPy. A population search tolerates the nonsmooth merit of these methods.
 It needs finite bounds, and an infinite bound is an input error. Its seeded `ChaCha8` stream repeats a run exactly.
-Augmented-Lagrangian inner solves default to quasi-Newton with 300 iterations and objective tolerance `1e-12`, as in the Python package. The augmented Lagrangian merit stays smooth, so a gradient method suits it.
+Augmented-Lagrangian inner solves default to quasi-Newton with 300 iterations and objective tolerance `1e-12`, as in DesignOptPy. The augmented Lagrangian merit stays smooth, so a gradient method suits it.
 Quasi-Newton accepts infinite bounds. `ConstrainedOptions::inner_solver` is `None` for the default of each method.
 Projected limited-memory BFGS and pattern search are explicit alternatives with their own controls.
 Inner merit limits remain separate from physical limits.
@@ -362,8 +362,8 @@ Their existing individual benchmark functions keep their current contracts.
 ## Local qualification
 
 Use the installed Rust compiler and the environment in `../../PORTING.md`.
-Run `cargo test --manifest-path RustPort/Cargo.toml -p designopt-point` from the repository root.
-Run the native workflow with `cargo run --manifest-path RustPort/Cargo.toml -p designopt-point --example bounded_quadratic`.
+Run `cargo test --manifest-path designoptrs/Cargo.toml -p designopt-point` from the repository root.
+Run the native workflow with `cargo run --manifest-path designoptrs/Cargo.toml -p designopt-point --example bounded_quadratic`.
 Store behavior output separately from static-check and package output under `.artifacts/2026-10-22_rust-port/point`.
 
 Copyright 2026 Eduardo Rodrigues Della Noce. SPDX-License-Identifier: MIT OR Apache-2.0.

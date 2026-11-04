@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-- Follow the agreement across Python and Rust. The native names and options of `RustPort/CHANGELOG.md` reach C++ through the runtime operation metadata. The operation `brute_force_sampling` is now `sampling`.
+- **Breaking.** The CMake project is `DesignOptRs`, and applications link the target `DesignOptRs::DesignOptRs`.
+  No alias keeps the earlier target name. The header `designopt/designopt.hpp`, the namespace `designopt`, and the C library
+  `designopt_c` do not change.
+- Follow the agreement with DesignOptPy. The native names and options of `designoptrs/CHANGELOG.md` reach C++ through the runtime operation metadata. The operation `brute_force_sampling` is now `sampling`.
 - Follow the native audit remediation: hyphenated names, no model-work evidence, and truss analysis through the generic call.
 - Keep C++17 as the public minimum and qualify the same wrapper in C++20 mode.
   Document separate builds with an explicitly required language standard and the same native library.

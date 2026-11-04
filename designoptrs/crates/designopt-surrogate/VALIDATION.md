@@ -140,7 +140,7 @@ Neither score proves model validity or guarantees performance outside the observ
 
 One validated plan is built or borrowed before candidate fitting and reused for every candidate.
 The work is `candidate_count * fold_count + 1` fits. The final `+1` is the selected model's all-data fit.
-Rust sets no cap on fits, as the Python package sets none. Fits are the caller's budget.
+Rust sets no cap on fits, as DesignOptPy sets none. Fits are the caller's budget.
 Custom loss preflight occurs before any model fit.
 
 A numerical model-fit or prediction failure excludes that candidate and retains its failure text.

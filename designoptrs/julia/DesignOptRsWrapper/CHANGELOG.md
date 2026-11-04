@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Follow the agreement across Python and Rust. The native names and options of `RustPort/CHANGELOG.md` reach Julia through the runtime operation metadata. The operation `brute_force_sampling` is now `sampling`.
+- **Breaking.** The package and its module are `DesignOptRsWrapper`, with the same UUID. The environment variable that selects
+  the native library is `DESIGNOPTRS_LIBRARY`. No alias keeps the earlier names.
+- Follow the agreement with DesignOptPy. The native names and options of `designoptrs/CHANGELOG.md` reach Julia through the runtime operation metadata. The operation `brute_force_sampling` is now `sampling`.
 - Follow the native audit remediation: hyphenated names, no model-work evidence, and truss analysis through the generic call.
 - Keep later callback backtraces distinct when fieldless exceptions compare identical.
   Reuse a nested trace only when the current stack identifies the wrapper's propagation function.

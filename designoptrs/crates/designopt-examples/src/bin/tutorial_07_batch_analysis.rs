@@ -1,5 +1,5 @@
 //! Compare sample counts using matched generator states in the native batch runner.
-//! From `RustPort`: `cargo run -p designopt-examples --bin tutorial_07_batch_analysis`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin tutorial_07_batch_analysis`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

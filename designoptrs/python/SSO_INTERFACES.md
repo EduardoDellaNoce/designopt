@@ -439,7 +439,7 @@ Added checked native candidate-region construction, classification, expansion, s
 Added ordered component layouts, native phase planning, component sampling, trimming, and optimization interfaces.
 Results retain native work counts, elapsed times, geometry failures, optional diagnostics, and original callback exceptions.
 Evidence conversion preserves signed infinity, Boolean and integer dtypes, zero axes, and None.
-These additions do not establish complete PythonPort parity.
+These additions do not establish complete parity with DesignOptPy.
 
 ## Stateful composite evaluators
 
@@ -518,7 +518,7 @@ Native growth and sampling can use a temporary sampling-box size without claimin
 MeasureOptions.number_samples defaults to None. The native region resolves its applicable sample-count default.
 refresh defaults to False. confidence_level defaults to 0.95.
 
-The default multi-fidelity physical policy trusts low-fidelity physical deficits on unselected rows, as the Python package does.
+The default multi-fidelity physical policy trusts low-fidelity physical deficits on unselected rows, as DesignOptPy does.
 The `"verify-all"` policy evaluates every physical row with high fidelity. It costs more rows and can change physical labels.
 A low-model positive-infinity rejection forces high-fidelity replacement.
 Selection callbacks return Boolean arrays. Numeric truthiness is invalid.
@@ -1313,9 +1313,10 @@ The `membership-tolerance` tag identifies comparison unavailability caused by a 
 Batch failures preserve original Python callback errors; other native failures identify the case.
 Sample variance uses `n-1`; one observation leaves variance and standard error unavailable.
 CSV/XLSX case tables use the bounded native literal grammar. Blank cells inherit fixed options.
-A table has one schema: the CamelCase public option names, compared exactly, as `crates/designopt-sso/batch.md` lists them. An unknown column is an error.
-`Inf` on a cap means no limit, and `[]` clears a field. Case identifiers compare exactly.
-Batch metrics hold the per-iteration series of the Python package, normalized by the configured domain measure, and component metrics keep their per-component uncertainty.
+The headers `id` and `reference_id` are required. Other columns are the option names of DesignOptPy, compared exactly, as `crates/designopt-sso/batch.md` lists them.
+An unknown column is an error, even when its cells are blank. Several `save_*` columns can set one Rust retention field, which is then true when any of them is true.
+`Inf` means no limit on the documented caps, and `[]` sets an optional field to `None`. Case identifiers compare exactly.
+Batch metrics hold the per-iteration series of DesignOptPy, normalized by the configured domain measure, and component metrics keep their per-component uncertainty.
 A non-finite box or domain measure keeps the completed run, and the matching metric is `None`.
 A custom box `measure` receives `None` as its fraction for a lean box without rows, because that fraction is unavailable.
 Genetic assignment defaults to mutation probability `1 / variants`, `crossover_fraction` 0.8, and two children per parent pair.
@@ -1662,7 +1663,7 @@ Models with mutable arrays or nested models must also detach those values explic
 ```pycon
 >>> import numpy as np
 >>> from numpy.typing import NDArray
->>> from designopt_rust import DesignBox, analytical_region
+>>> from designoptrs import DesignBox, analytical_region
 >>> class ThresholdScore:
 ...     def __init__(self, threshold: float) -> None:
 ...         """Store the finite scalar threshold for one-dimensional real query rows."""
@@ -1925,7 +1926,7 @@ Corner `redundancy_neighbor_count` defaults to 24; zero disables the neighbor pr
 The tightened sampling box limits proposal generation. It does not replace the authoritative membership envelope.
 
 Trimming order names are `"score-ascending"`, `"score-descending"`, `"score-ascending-then-descending"`, and `"random"`.
-Component trimming defaults to `"reduced"` passes, and box trimming defaults to `"full"` passes, as in the Python package.
+Component trimming defaults to `"reduced"` passes, and box trimming defaults to `"full"` passes, as in DesignOptPy.
 `"full"` remains available. It costs more trial work and can select other regions.
 
 `"geometry-incomplete"` reports an unavailable final attempted convergence comparison.

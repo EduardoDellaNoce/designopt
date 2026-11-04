@@ -11,6 +11,24 @@
 
 ## Unreleased
 
+### DesignOptRs product and interface names (breaking)
+
+- The product is DesignOptRs, and its interfaces carry new names. The Python distribution and its import package are
+  `designoptrs`, with the native module `designoptrs._native`. The Julia package is `DesignOptRsWrapper` (same UUID), and its
+  library variable is `DESIGNOPTRS_LIBRARY`. The CMake project is `DesignOptRs`, and its exported target is
+  `DesignOptRs::DesignOptRs`. Crate names, `designopt.h`, `designopt_c`, the C++ include folder `designopt/`, and the C++
+  namespace `designopt` do not change. No alias keeps an earlier name.
+- Documentation, comments, and tests state the reason for each default, rule, and expected value.
+  Each default and rule keeps its value. Where agreement matters, the text names DesignOptPy.
+
+### Batch tables and X-Ray workbooks use option names (breaking)
+
+- Batch tables use the headers `id` and `reference_id` and the option names of DesignOptPy as columns, compared exactly.
+  One Boolean `save_*` column per array replaces `SaveIterationData`. Direct columns replace the nested trimming, order, and
+  sampler cells. Unknown columns fail even when blank. See `crates/designopt-sso/batch.md` and the `designopt-sso` changelog.
+- X-Ray `Other Options` names are exact snake_case names, checked before the value. The writer no longer writes `batch_size`
+  there. See the `designopt-xray` changelog.
+
 ### Rank-deficient hull trials are rejected, not unavailable
 
 - Component trimming and leanness reject a hull proposal trial whose inside rows cannot span a full-dimensional hull.
@@ -35,14 +53,14 @@
 ### Hull trial shortcuts become one option
 
 - `HullRegionOptions::fast_trial_membership` (default false) puts the guarded and the single-fit hull trial shortcuts
-  behind one option, as in the Python package. The exact full update is the default. Trimming results count shortcut
+  behind one option, as in DesignOptPy. The exact full update is the default. Trimming results count shortcut
   trials in `shortcut_trials`. See the `designopt-regions` and `designopt-sso` changelogs.
   The single-fit shortcut needs earlier evidence rows, so an ordinary one-fit trial is not a shortcut.
 - A hull whose physical volume underflows or overflows keeps its fit and membership. Only `exact_measure` is unavailable.
 
 ### Active learning follows one rule
 
-- Basic Bayesian uncertainty learning evaluates the novel maximum of each output in each round, as the Python package and the Rust workflow do.
+- Basic Bayesian uncertainty learning evaluates the novel maximum of each output in each round, as DesignOptPy and the Rust workflow do.
   It ranked raw deviations across outputs and kept one row. The extension and the bridge reject `batch_size` for it.
 - The Bayesian workflow reports the default `batch_size`, not the start count.
 - Exploration line search returns a numerical error for a chord point that is not finite, instead of clipping it to a box face.
@@ -63,15 +81,15 @@
 - Gaussian-process prediction conditions each query alone with one forward substitution, and the guarded blocked predictor is removed.
   Results change by rounding only, and a query gets the same bits alone or in a batch.
 
-### Simplex formulation follows the Python package
+### Simplex formulation follows DesignOptPy
 
-- Give `solve_linear_program` the tableau of the Python package: bound-width coordinate scales, lower-bound shifts, a split only for free coordinates, and row scales that exclude the right-hand side.
+- Give `solve_linear_program` the tableau of DesignOptPy: bound-width coordinate scales, lower-bound shifts, a split only for free coordinates, and row scales that exclude the right-hand side.
   The same pivot rule now follows the same pivots unless rounding separates them. See the `designopt-point` changelog for the behavior changes.
 - `Optimal` now requires a verified finite dual lower bound. `Infeasible` now requires a certificate that holds on the caller rows. Uncertain evidence returns `NumericalError`.
-- `solve_linear_program` reports `Unbounded` with the rule of the Python package: an origin feasible within rounding and an improving recession direction on the caller model, whose row slopes have exact signs.
+- `solve_linear_program` reports `Unbounded` with the rule of DesignOptPy: an origin feasible within rounding and an improving recession direction on the caller model, whose row slopes have exact signs.
 - `InfeasibilityCertificate::inequality_multipliers` now holds only caller inequality rows. The certificate has no bound multipliers.
 
-### Agreement with the Python package: bindings and X-Ray
+### Agreement with DesignOptPy: bindings and X-Ray
 
 The earlier point and SSO changes now reach the bridge, Python, C++, and Julia.
 
@@ -80,11 +98,11 @@ The earlier point and SSO changes now reach the bridge, Python, C++, and Julia.
 - **Nonfinite policy.** Each constrained entry point takes `nonfinite_policy`, with `error` by default and `reject` for explicit rejection.
 - **Derivative steps.** The bindings accept `jacobian_step` and `hessian_step`.
 - **Direct sampling.** `initial_designs` is a brute-force option on the scalar and domain routes, and `direct` no longer takes it.
-- **Barrier.** The method is `barrier`, and a callable `barrier_function` selects another barrier. A named inverse-barrier value does not exist, as in the Python package.
+- **Barrier.** The method is `barrier`, and a callable `barrier_function` selects another barrier. A named inverse-barrier value does not exist, as in DesignOptPy.
 - **SSO results.** Box iterations hold `number_good`, `number_physically_feasible`, and the interval sizes, and box results hold `domain_measure`. A custom box measure receives `None` for an unavailable fraction. An analytical region without a score and a box stays unavailable through a host wrapper.
-- **X-Ray.** The default violation color is red. `read_xray_workbook` reads a blank color cell from its fill. The GUI and the worker run Optimize for stored rows with the stored defaults. A partial workbook `Optimization Options` record keeps the defaults of its source for unset keys. A stored trim with every row valid reports zero passes. The CSV guard also covers leading spaces and line feeds.
+- **X-Ray.** The default violation color is red. `read_xray_workbook` reads a blank color cell from its fill. The GUI and the worker run Optimize for stored rows with the stored defaults. A partial workbook `optimization_options` record keeps the defaults of its source for unset keys. A stored trim with every row valid reports zero passes. The CSV guard also covers leading spaces and line feeds.
 
-### Agreement with the Python package: point solvers and surrogate
+### Agreement with DesignOptPy: point solvers and surrogate
 
 These changes are in `designopt-point` and `designopt-surrogate`. The bindings keep compiling, and their full side follows.
 
@@ -100,9 +118,9 @@ These changes are in `designopt-point` and `designopt-surrogate`. The bindings k
 - **SQP step.** The subproblem step is clipped to the box before the merit search. A rounding-level outward component at an active bound limited the search to step zero and stopped Hock-Schittkowski 71 at an infeasible design.
 - **SQP curvature.** Under the explicit rejection policy, a Hessian difference probe that meets a rejected design keeps the last curvature, initially the identity. The route no longer raises an error, and the merit search and the final check stay independent of this matrix.
 - **Line search.** A parabola is not fitted through a rejected or clipped sample. The search takes the best sample. Golden-section ratio is `2-(1+sqrt(5))/2`. Line-search history retention no longer changes an SQP status.
-- **Network defaults.** The network base is 10 hidden hyperbolic-tangent units, zero L2, L-BFGS, 1000 iterations, and standardized inputs and outputs, in the Python package and the Rust implementation. A comparison on smooth responses favored it. The cascade network keeps its limit of 500 iterations.
+- **Network defaults.** The network base is 10 hidden hyperbolic-tangent units, zero L2, L-BFGS, 1000 iterations, and standardized inputs and outputs, in DesignOptPy and DesignOptRs. A comparison on smooth responses favored it. The cascade network keeps its limit of 500 iterations.
 
-### Agreement with the Python package: SSO and regions
+### Agreement with DesignOptPy: SSO and regions
 
 These changes are in `designopt-regions` and `designopt-sso`. The bindings keep compiling, and their full side follows.
 
@@ -112,8 +130,8 @@ These changes are in `designopt-regions` and `designopt-sso`. The bindings keep 
 - **Rounding-level geometry.** A planar program row is scaled by the larger of its largest coefficient and its threshold. A hull projection starts at the first facet vertex, and the allowance uses the range of the hull points. The hull rank cutoff is `max(rows, columns) * eps * largest`. Comparison rounding sends ties to even. Each can change a result only within rounding.
 - **Box measures.** `BoxMeasure` takes `Option<f64>`, and a lean box without rows has `None`. An invalid consolidation batch records its own measure before the trim.
 - **Genetic assignment.** Mutation `1 / variants`, `crossover_fraction` 0.8, two children per pair, field `generations`, and the stall rule of Python. Next-level commonality patterns descend.
-- **Batch tables.** One schema, compared exactly (see "Batch tables and X-Ray workbooks use option names" above). Requirement spaces are exactly `Omega0` to `Omega3`. `Inf` on a cap means no limit, and the text `none` is gone. Case identifiers compare exactly. A function column has no text form in Rust and is an error, as is `LoggingLevel`.
-- **Batch metrics.** Per-iteration series of the Python package, normalized by the configured domain measure. A non-finite summary measure keeps the completed run, and the metric is `None`.
+- **Batch tables.** One schema, compared exactly (see "Batch tables and X-Ray workbooks use option names" above). Requirement spaces are exactly `Omega0` to `Omega3`. `Inf` on a cap means no limit, and the text `none` is gone. Case identifiers compare exactly. A function column has no text form in Rust and is an error, as is `logging_level`.
+- **Batch metrics.** Per-iteration series of DesignOptPy, normalized by the configured domain measure. A non-finite summary measure keeps the completed run, and the metric is `None`.
 - **Analytical score.** A region without a score function and a box has NaN scores, which mean unavailable. A score-dependent family operation raises an error, and membership is unaffected.
 
 ### Rust audit remediation: qualification
@@ -151,13 +169,13 @@ These changes are in `designopt-regions` and `designopt-sso`. The bindings keep 
 
 ### Rust audit remediation: point method names
 
-- Every point method selector and method-name value uses the hyphenated spelling of the Python package:
+- Every point method selector and method-name value uses the hyphenated spelling of DesignOptPy:
   `steepest-descent`, `conjugate-gradient`, `quasi-newton`, `modified-newton`, `gauss-newton`, `levenberg-marquardt`, `differential-evolution`, `particle-swarm`, `genetic-algorithm`, `covariance-matrix-adaptation`, `pareto-search`, `augmented-lagrangian`, and `golden-section` (line search `kind`).
   This covers `GradientMethod::as_str`, `ConstrainedCallbacks::supports_control`, the `method` argument and `method` result field in Python, C++, and Julia, and the population record `kind`.
-- The constrained methods follow the Python names `slp`, `sqp`, and `mma` instead of `sequential_linear_programming`, `sequential_quadratic_programming`, and `moving_asymptotes`. `penalty` and `augmented-lagrangian` are unchanged.
-  The references select the barrier through `Method='barrier'` plus a barrier function. Rust keeps two selectors for it, `log-barrier` and `inverse-barrier`, and the recovery method is `feasible-start`.
+- The constrained methods follow the DesignOptPy names `slp`, `sqp`, and `mma` instead of `sequential_linear_programming`, `sequential_quadratic_programming`, and `moving_asymptotes`. `penalty` and `augmented-lagrangian` are unchanged.
+  DesignOptPy selects the barrier through the method `barrier` plus a barrier function. Rust keeps two selectors for it, `log-barrier` and `inverse-barrier`, and the recovery method is `feasible-start`.
 - Direct sampling is selected with `sampling`, the Python solver name, instead of `brute_force_sampling`.
-- Function and operation names (`quasi_newton`, `trust_region`, `find_feasible_start`, and others) keep snake case. Status, stop-reason, and phase values (`zero_length`, `outside_contraction`, `max_iterations`) keep the underscores of the Python references.
+- Function and operation names (`quasi_newton`, `trust_region`, `find_feasible_start`, and others) keep snake case. Status, stop-reason, and phase values (`zero_length`, `outside_contraction`, `max_iterations`) keep the underscores of DesignOptPy.
 - The old underscore spellings no longer parse.
 
 ### Rust audit remediation: bindings
@@ -195,7 +213,7 @@ These changes are in `designopt-regions` and `designopt-sso`. The bindings keep 
 - Genetic assignment search defaults to population 10 and tournaments of 2, with elites and a stall stop. Batch streams return limit diagnostics.
   See `crates/designopt-sso/CHANGELOG.md`.
 
-### Point inner solvers follow the Python package
+### Point inner solvers follow DesignOptPy
 
 - Add `ConstrainedInnerSolver::DifferentialEvolution` (seeded `ChaCha8` stream, finite bounds required) and `ConstrainedInnerSolver::QuasiNewton`.
   `ConstrainedOptions::inner_solver` is now `Option<ConstrainedInnerSolver>`. `None` selects differential evolution for penalty and barrier, and quasi-Newton (300 iterations, objective tolerance `1e-12`) for augmented Lagrangian.
@@ -219,7 +237,7 @@ These changes are in `designopt-regions` and `designopt-sso`. The bindings keep 
 - `HitAndRunOptions` holds `maximum_proposals`, `maximum_transitions`, and `retain_history`, and no longer holds unused sampling controls.
 - Box scores divide by the width of the box, and a fixed coordinate uses its physical distance. This changes scores, not labels.
   An analytical region without a score function reports the box score.
-- The automatic planar allowance is `10 * eps`, as in the Python package, and no longer `32 * eps`. This can change a label on a plane by rounding.
+- The automatic planar allowance is `10 * eps`, as in DesignOptPy, and no longer `32 * eps`. This can change a label on a plane by rounding.
 - `PlanarCut::new` rejects normalization entries that are not positive.
 - Planar pruning merges only exactly equal unit normals, and detailed proofs do the rest. A cut that retains the domain stays until growth or a detailed proof removes it, so later anchors can change.
 - Planar growth moves each cut before its deletion test. An axis-aligned sampling box uses exact faces.
@@ -242,19 +260,19 @@ These changes are in `designopt-regions` and `designopt-sso`. The bindings keep 
 - Add `DeficitConversionPolicy::reject_positive_infinity`, as Python `DeficitConversionPolicy.reject_positive_infinity`.
   When set, every measure of positive infinity gives a deficit of positive infinity, whatever the limits.
 - Remove `max_evaluations` from integration and hit-and-run. Remove `IntegrationTermination`, `IntegrationResult::termination`, and `HitAndRunTermination::EvaluationBudgetExhausted`.
-  The grid length and `max_steps` already bound the work, as in the Python package.
+  The grid length and `max_steps` already bound the work, as in DesignOptPy.
 - Remove `ConditionEstimateKind`, `TrussResult::condition_estimate_kind`, and `TrussDiagnostics::refinement_steps`.
-  Accept an infinite unscaled condition number as the estimate, set `conditioning_warning`, and keep the scaled rank test, as the Python package does.
+  Accept an infinite unscaled condition number as the estimate, set `conditioning_warning`, and keep the scaled rank test, as DesignOptPy does.
 - Replace panic paths in region growth ordering, the hit-and-run step limit, and truss rigidity reuse.
 
 ### Rust audit remediation: point
 
 - Set simplex defaults to 100 pivots and tolerance `1e-10`. Set active-set defaults to 100 iterations and tolerances `1e-10`.
-  These are the Python values. The sequential linear programming simplex keeps its tolerance of `1e-6`.
+  These are the DesignOptPy values. The sequential linear programming simplex keeps its tolerance of `1e-6`.
   A linear program that needed more than 100 pivots now ends with `MaxIterations`. Raise `max_iterations` to allow more pivots.
 - Set the penalty and barrier default to 100 outer iterations. The augmented Lagrangian default stays at 50.
 - Make `max_evaluations` an `Option<usize>` with default `None` for differential evolution, particle swarm, genetic algorithm, and Pareto search.
-  The 100000-row cap is gone, as in the Python package. Covariance matrix adaptation (100000) and brute-force sampling (1000) keep their caps, as in the Python package.
+  The 100000-row cap is gone, as in DesignOptPy. Covariance matrix adaptation (100000) and brute-force sampling (1000) keep their caps, as in DesignOptPy.
   Make `PopulationFeasibilityOptions::max_constraint_evaluations` an `Option<usize>` with default `None` too.
 - Compute `DEFAULT_GRADIENT_STEP` as `cbrt(EPSILON)`. The old literal differed in the last digits.
 - Make least-squares `rank_tolerance` an `Option<f64>`. `None` uses `max(rows, columns) * EPSILON`, the NumPy `lstsq` rule.
@@ -451,7 +469,7 @@ Performance evidence distinguishes unchanged work from changed algorithms and un
 - Explicit integer-domain and constraint handling for differential evolution and direct sampling.
 - Sparse truss analysis with rigidity, conditioning, equilibrium, and model rejection evidence.
 - Bounded run archives, exact numerical array exchange, native workbook value tables, CSV, and SVG plotting.
-- Quadrotor physics and fleet costs with caller-supplied catalogues read from CSV facet files.
+- Caller-catalogue quadrotor physics and fleet costs.
 - Native X-Ray engine, session/workbook exchange, command-line workflows, and optional desktop rendering.
 - NumPy interfaces over selected numerical workflows and native learning/application examples.
 - Python support-vector and logistic classifiers with copied predictions and native diagnostic evidence.

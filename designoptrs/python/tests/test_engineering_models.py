@@ -4,7 +4,7 @@ import unittest
 
 import numpy as np
 
-from designopt_rust import (
+from designoptrs import (
     Surrogate, TrussDesignRejected, TrussModel, analyze_truss, prepare_truss_geometry,
 )
 

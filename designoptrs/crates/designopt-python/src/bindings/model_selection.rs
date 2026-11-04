@@ -214,7 +214,7 @@ pub(super) fn cross_validation_result<'py>(
 
 /// A selected native model with prediction and transactional append/refit support.
 /// This class retains the heterogeneous native trait object, including non-Send callback ownership.
-#[pyclass(name = "SelectedSurrogate", unsendable, module = "designopt_rust")]
+#[pyclass(name = "SelectedSurrogate", unsendable, module = "designoptrs")]
 struct PySelectedSurrogate {
     model: Box<dyn SurrogateModel>,
     errors: Rc<RefCell<Option<PyErr>>>,
@@ -293,7 +293,7 @@ impl PySelectedSurrogate {
 }
 
 /// Own an immutable native held-out plan addressing accepted finite observations after paired row filtering.
-#[pyclass(name = "ValidationPlan", frozen, module = "designopt_rust")]
+#[pyclass(name = "ValidationPlan", frozen, module = "designoptrs")]
 pub(super) struct PyValidationPlan {
     pub(super) inner: ValidationPlan,
 }

@@ -1,5 +1,5 @@
 //! Optimize functional nodal heights for frictionless bead descent and compare with a refined cycloid reference.
-//! From `RustPort`: `cargo run -p designopt-examples --bin application_bead_descent -- --diagnostics`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin application_bead_descent -- --diagnostics`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

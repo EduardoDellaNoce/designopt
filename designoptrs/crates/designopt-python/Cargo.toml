@@ -1,6 +1,6 @@
 [package]
 name = "designopt-python"
-description = "Optional NumPy bindings for native DesignOpt workflows"
+description = "Optional NumPy bindings for DesignOptRs workflows"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

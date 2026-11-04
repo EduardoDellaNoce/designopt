@@ -1,5 +1,5 @@
 //! Fit a surrogate to noisy data, search a solution box with it, and check the box on the true system.
-//! From `RustPort`: `cargo run -p designopt-examples --bin data_to_model_to_solution_space`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin data_to_model_to_solution_space`.
 //!
 //! The data come from a two-measure affine system on `[-1, 1]^3` plus Gaussian noise.
 //! A cross-validated linear surrogate predicts both measures. Box search uses only that surrogate.

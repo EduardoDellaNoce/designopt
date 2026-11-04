@@ -97,7 +97,7 @@ pub struct GeometryWorkPolicy {
     /// Maximum planar boundary combinations. None disables this cap. Default one million.
     pub maximum_combinations: Option<usize>,
     /// Maximum live hull facets, including facets created by one insertion. Default 100,000.
-    /// The Python package has no such limit. This cap exists because allocation is the real hazard:
+    /// DesignOptPy has no such limit. This cap exists because allocation is the real hazard:
     /// the facet count of a hull can grow as `rows^(dimension / 2)`, and the cap reports `WorkLimit` before memory ends.
     pub maximum_facets: Option<usize>,
     /// Maximum coordinate cells or half-space intersections in an exact calculation.
@@ -580,7 +580,7 @@ pub(crate) fn checked_volume(bounds: &DesignBox) -> RegionResult<f64> {
 /// The score of one coordinate is its larger face violation divided by the width of `bounds`.
 /// A fixed coordinate has no width, so its score is the absolute physical distance to the fixed value.
 /// The row score is the largest coordinate score: negative in the strict interior, zero on a face, and positive outside.
-/// The Python package scores box membership with the same rule.
+/// DesignOptPy scores box membership with the same rule.
 pub(crate) fn classify_box(
     bounds: &DesignBox,
     points: ArrayView2<'_, f64>,

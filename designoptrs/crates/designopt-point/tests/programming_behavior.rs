@@ -260,7 +260,7 @@ fn simplex_final_feasibility_normalizes_huge_finite_coordinate_allowances() {
 }
 
 /// Protects against a regression to the split-everything simplex, which took 176 pivots on a 100-row, 50-variable
-/// problem where the Python package takes 89, and stopped at the default pivot limit before the optimum.
+/// problem where DesignOptPy takes 89, and stopped at the default pivot limit before the optimum.
 /// Input has a shifted coordinate on [2,3], a wide coordinate on [0,10], a free coordinate below 4, and x0+x1<=8.
 /// The tableau works per full bound width, so Dantzig enters the wide coordinate first.
 /// The nonzero lower bound needs no Phase I, because it is the tableau origin. Multipliers stay in caller units.

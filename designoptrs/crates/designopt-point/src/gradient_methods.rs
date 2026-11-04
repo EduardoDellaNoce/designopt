@@ -141,7 +141,7 @@ pub enum GradientMethod {
 }
 
 impl GradientMethod {
-    /// Return the hyphenated method name that the Python package also uses, such as `quasi-newton`.
+    /// Return the hyphenated method name that DesignOptPy also uses, such as `quasi-newton`.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::SteepestDescent => "steepest-descent",

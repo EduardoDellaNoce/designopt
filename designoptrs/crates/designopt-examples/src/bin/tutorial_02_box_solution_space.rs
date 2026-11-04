@@ -1,5 +1,5 @@
 //! Grow and trim a box inside a dimensionless circular requirement.
-//! From `RustPort`: `cargo run -p designopt-examples --bin tutorial_02_box_solution_space -- --diagnostics`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin tutorial_02_box_solution_space -- --diagnostics`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

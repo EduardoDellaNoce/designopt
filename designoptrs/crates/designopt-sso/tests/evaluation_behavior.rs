@@ -78,7 +78,7 @@ fn rejected_low_rows_force_aligned_high_fidelity_replacement() {
 }
 
 #[test]
-/// Protect the default of the Python package: an unselected row stays low fidelity. `VerifyAll` costs one high-fidelity row per design.
+/// Protect the default of DesignOptPy: an unselected row stays low fidelity. `VerifyAll` costs one high-fidelity row per design.
 fn physical_fidelity_defaults_to_trusting_low_fidelity() {
     let low = |samples: ArrayView2<'_, f64>| constant_evaluation(samples, -1.0, Some(-1.0));
     let high = |samples: ArrayView2<'_, f64>| constant_evaluation(samples, 7.0, Some(2.0));

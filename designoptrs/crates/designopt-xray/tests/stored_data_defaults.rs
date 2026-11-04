@@ -37,8 +37,8 @@ fn unnamed_data(designs: Array2<f64>) -> XRaySampleData {
     .unwrap()
 }
 
-/// Default bounds use 2 percent margins at each end, a half-width for a constant column,
-/// and a clip to the finite float range. Missing names, no limits, and the Okabe-Ito colors complete the domain.
+/// Default bounds extend each observed range by 2 percent at each end, give a constant column a half-width,
+/// and clip each bound to the finite float range. Missing names, no limits, and the Okabe-Ito colors complete the domain.
 /// This protects against a stored-data domain that needs hand-built bounds or fails on a constant column.
 #[test]
 fn stored_data_defaults_extend_each_observed_range_by_two_percent() {

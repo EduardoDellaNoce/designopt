@@ -18,7 +18,7 @@ use pyo3::types::{PyDict, PyType};
 use std::{cell::RefCell, rc::Rc};
 
 /// Own checked optional response groups and opaque metadata without collapsing unavailable and available empty groups.
-#[pyclass(name = "MappingResult", frozen, module = "designopt_rust")]
+#[pyclass(name = "MappingResult", frozen, module = "designoptrs")]
 struct PyMappingResult {
     inner: MappingResult<Py<PyAny>>,
 }
@@ -100,7 +100,7 @@ impl PyMappingResult {
 }
 
 /// Own real feasibility measures and opaque auxiliary output for a separate native callable-mapping source.
-#[pyclass(name = "MeasureOutput", frozen, module = "designopt_rust")]
+#[pyclass(name = "MeasureOutput", frozen, module = "designoptrs")]
 struct PyMeasureOutput {
     values: Array2<f64>,
     metadata: Option<Py<PyAny>>,
@@ -138,7 +138,7 @@ impl PyMeasureOutput {
 }
 
 /// Own explicit predicted means and their typed opaque model output without dynamic attribute reflection.
-#[pyclass(name = "MappingPrediction", frozen, module = "designopt_rust")]
+#[pyclass(name = "MappingPrediction", frozen, module = "designoptrs")]
 struct PyMappingPrediction {
     values: Array2<f64>,
     output: Py<PyAny>,
@@ -235,7 +235,7 @@ enum CallableInner {
 }
 
 /// Compose native callable source precedence, defaults, and metadata while keeping Python callbacks thread-affine.
-#[pyclass(name = "CallableMapping", unsendable, module = "designopt_rust")]
+#[pyclass(name = "CallableMapping", unsendable, module = "designoptrs")]
 struct PyCallableMapping {
     inner: CallableInner,
     errors: Rc<RefCell<Option<PyErr>>>,
@@ -467,7 +467,7 @@ enum SurrogateInner {
 }
 
 /// Compose trusted native prediction/default channels and retain per-model outputs and skipped-design masks.
-#[pyclass(name = "SurrogateMapping", unsendable, module = "designopt_rust")]
+#[pyclass(name = "SurrogateMapping", unsendable, module = "designoptrs")]
 struct PySurrogateMapping {
     inner: SurrogateInner,
     errors: Rc<RefCell<Option<PyErr>>>,

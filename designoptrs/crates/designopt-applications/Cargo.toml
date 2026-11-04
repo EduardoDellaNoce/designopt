@@ -4,7 +4,7 @@ description = "Native quadrotor engineering responses and empirical fleet costs 
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
-license = "MIT OR Apache-2.0"
+license.workspace = true
 
 [features]
 default = []
@@ -16,6 +16,9 @@ designopt-regions = { path = "../designopt-regions", version = "0.1.0" }
 designopt-io = { path = "../designopt-io", version = "0.1.0", optional = true }
 ndarray = { version = "0.17", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3"
 
 [[example]]
 name = "quadrotor_catalogue"

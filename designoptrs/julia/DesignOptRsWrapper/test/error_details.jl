@@ -8,9 +8,9 @@ Restore both task-local error diagnostics and task scheduling state after succes
 The fixture closes all native handles before returning.
 """
 function with_preserved_error_task_state(run::F) where {F}
-    return DesignOptRust._on_thread() do
+    return DesignOptRsWrapper._on_thread() do
         storage = task_local_storage()
-        keys = (DesignOptRust._ERROR_DETAILS_KEY, DesignOptRust._BACKTRACE_KEY)
+        keys = (DesignOptRsWrapper._ERROR_DETAILS_KEY, DesignOptRsWrapper._BACKTRACE_KEY)
         previous = map(key -> (present=haskey(storage, key), value=get(storage, key, nothing)), keys)
         try
             run()

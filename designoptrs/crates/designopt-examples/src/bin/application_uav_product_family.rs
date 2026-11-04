@@ -1,5 +1,5 @@
 //! Find a solution box for each of five quadrotor products, then look for designs that the products can share.
-//! From RustPort, run `cargo run -p designopt-examples --features catalogue-io --bin application_uav_product_family -- CATALOGUE_FOLDER`.
+//! From designoptrs, run `cargo run -p designopt-examples --features catalogue-io --bin application_uav_product_family -- CATALOGUE_FOLDER`.
 //! The folder must hold the five component facet files of `designopt-applications`. This example has no bundled catalogue default.
 //!
 //! The workflow has three steps for each product variant, using that variant's payload and requirements:
