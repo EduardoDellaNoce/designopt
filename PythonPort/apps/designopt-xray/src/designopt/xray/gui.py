@@ -4681,8 +4681,11 @@ def _artist_marker(axes: Axes, key: str) -> tuple[MarkerPath, str, bool] | None:
         projection has no such class. A cross has no visible face, so its edge color is the
         drawn color, and it is not filled.
     """
+    # A requirement key matches only an identifier, so a violation text equal to an identifier
+    # cannot select another class.
+    by_gid = key.startswith(_REQUIREMENT_GID)
     for artist in axes.collections:
-        if key in (artist.get_gid(), artist.get_label()):
+        if key == (artist.get_gid() if by_gid else artist.get_label()):
             marker = _collection_marker(artist)
             if marker is not None:
                 return marker
