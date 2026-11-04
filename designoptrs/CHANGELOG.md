@@ -18,6 +18,8 @@
   library variable is `DESIGNOPTRS_LIBRARY`. The CMake project is `DesignOptRs`, and its exported target is
   `DesignOptRs::DesignOptRs`. Crate names, `designopt.h`, `designopt_c`, the C++ include folder `designopt/`, and the C++
   namespace `designopt` do not change. No alias keeps an earlier name.
+  Earlier names, for migration: Python `designopt-rust` and `import designopt_rust`; Julia `DesignOptRust` with
+  `DESIGNOPT_RUST_LIBRARY`; CMake project `DesignOptCpp` with target `DesignOpt::Cpp`.
 - Documentation, comments, and tests state the reason for each default, rule, and expected value.
   Each default and rule keeps its value. Where agreement matters, the text names DesignOptPy.
 
