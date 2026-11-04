@@ -13,7 +13,7 @@ them and commits a completed result into the live session after validation.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from enum import Enum
@@ -216,6 +216,7 @@ class XRayJobService:
         number_samples: int | None = None,
         requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
         rng: np.random.Generator | None = None,
+        pairs: Sequence[tuple[int, int]] | None = None,
     ) -> XRayJobHandle:
         """Queue projection evaluation of a copy of the session domain.
 
@@ -229,6 +230,9 @@ class XRayJobService:
             Rule that combines the requirement labels.
         rng : numpy.random.Generator | None, default=None
             Generator that the worker owns until the job finishes. ``None`` creates one.
+        pairs : Sequence[tuple[int, int]] | None, default=None
+            Ordered zero-based pairs to evaluate, such as every ordered pair of a matrix view.
+            ``None`` evaluates ``desired_pairs``. The domain stays unchanged.
 
         Returns
         -------
@@ -249,7 +253,7 @@ class XRayJobService:
         The copy isolates the configuration and the result arrays. An evaluator without
         ``clone_configuration`` stays shared, so its hidden state is the caller's concern.
         """
-        work_plan = session.domain.plan_workload(number_samples)
+        work_plan = session.domain.plan_workload(number_samples, pairs)
         domain = session.domain.snapshot()
         worker_rng = np.random.default_rng() if rng is None else rng
 
@@ -282,6 +286,7 @@ class XRayJobService:
                 rng=worker_rng,
                 cancel_requested=stop_requested,
                 progress_callback=progress,
+                pairs=work_plan.pairs,
             )
 
         return self._submit(

@@ -45,9 +45,9 @@ from designopt.sso.xray import (
     XRaySampleData,
     XRaySession,
 )
-from designopt.xray import XRayRenderPolicy, create_xray_gui
+from designopt.xray import XRayController, XRayRenderPolicy, create_xray_gui
 from designopt.xray._widgets import RangeSlider, _contrast_with_white
-from designopt.xray._window import projection_grid
+from designopt.xray._window import layout_choices, projection_grid
 
 
 def test_sliders_show_the_current_solution_box(tmp_path: Path) -> None:
@@ -1313,13 +1313,10 @@ def test_selected_sample_marker_uses_its_own_requirement_with_repeated_violation
         controller.close()
 
 
-def test_layout_box_offers_every_fixed_column_count(tmp_path: Path) -> None:
-    """The layout box offers Auto, All at once, and every fixed count up to the projections.
+def test_layout_box_offers_fixed_counts_up_to_the_configured_maximum() -> None:
+    """The layout box offers fixed counts up to the configured maximum, then the matrix view.
 
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary directory for this test's controlled files.
+    No inputs.
 
     Returns
     -------
@@ -1328,20 +1325,137 @@ def test_layout_box_offers_every_fixed_column_count(tmp_path: Path) -> None:
 
     Notes
     -----
-    A fixed count places exactly that many projections per row, also above the configured
-    ``maximum_number_of_plots_per_row``, which limits only the automatic layouts.
+    The fixed counts stop at ``maximum_number_of_plots_per_row`` and at the projection count,
+    so many projections do not give a long list of narrow layouts. A fixed count places exactly
+    that many projections per row.
 
-    Regression: a layout box that offers only one and two projections per row, so a user
-    cannot choose, for example, three or five per row.
+    Regression: a layout box with one choice per projection, or without the fixed counts.
     """
-    controller = editing_controller(tmp_path)
+    assert [rule for _, rule, _ in layout_choices(10, 4, 2)] == [
+        "auto",
+        "all",
+        1,
+        2,
+        3,
+        4,
+        "matrix",
+    ]
+    assert [rule for _, rule, _ in layout_choices(2, 4)] == ["auto", "all", 1, 2]
+    assert projection_grid(10, 4, 1000.0, 700.0, 3)[:2] == (4, 3)
+
+
+def _three_variable_controller(tmp_path: Path, **options: object) -> XRayController:
+    """Create a hidden controller of three variables that shows the first pair only.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for the save folder.
+    **options : object
+        Further XRayDomain options, such as ``initial_view``.
+
+    Returns
+    -------
+    XRayController
+        Controller after its first evaluation. The caller closes it.
+    """
+    variables = tuple(DesignVariable(name, 0, 1, 0.2, 0.8) for name in ("a", "b", "c"))
+    domain = XRayDomain(
+        RadialDeficits(),
+        variables,
+        (QuantityOfInterest("q", upper=0.0),),
+        desired_pairs=((0, 1),),
+        number_samples_per_plot=12,
+        **options,
+    )
+    runtime = XRaySession(domain, save_directory=tmp_path)
+    return create_xray_gui(domain, runtime, show=False, rng=np.random.default_rng(5))
+
+
+# Every ordered pair of three variables in matrix order: row i has variable i on the y axis.
+_MATRIX_PAIRS = [(1, 0), (2, 0), (0, 1), (2, 1), (0, 2), (1, 2)]
+
+
+def test_matrix_view_evaluates_missing_pairs_and_returns_to_the_earlier_projections(
+    tmp_path: Path,
+) -> None:
+    """The matrix view evaluates its missing pairs once; leaving it restores the earlier plots.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for the save folder.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The normal view shows one pair, so the matrix view of three variables needs new samples.
+    Its transposed pairs reuse the samples of their pairs. A change back to the normal view
+    and then to the matrix view again shows the earlier results without a job.
+
+    Regression: a matrix view without its missing pairs, a normal view that keeps the matrix
+    pairs after the change back, or a view change that evaluates retained pairs again.
+    """
+    controller = _three_variable_controller(tmp_path)
     try:
+        normal = controller.runtime.projection_result
         box = controller.window.plot_size_box
-        rules = [box.itemData(index) for index in range(box.count())]
-        assert rules == ["auto", "all", *range(1, len(controller.axes) + 1)]
-        # Ten projections, an automatic maximum of four, and a fixed choice of five per row.
-        assert projection_grid(10, 4, 1000.0, 700.0, 5)[:2] == (2, 5)
-        assert projection_grid(10, 4, 1000.0, 700.0, "all")[1] <= 4
+        box.setCurrentIndex(box.findData("matrix"))
+        handle = controller.active_job
+        assert handle is not None
+        assert controller.job_service.wait(handle, 5)
+        controller.poll_jobs()
+        matrix = controller.runtime.projection_result
+        assert matrix is not None
+        assert list(controller.axes) == _MATRIX_PAIRS
+        assert [item.dimensions for item in matrix.projections] == _MATRIX_PAIRS
+        assert matrix.work_plan.reused_pair_count == 3
+        assert controller.ready
+        box.setCurrentIndex(box.findData("auto"))
+        assert controller.active_job is None
+        assert controller.runtime.projection_result is normal
+        assert list(controller.axes) == [(0, 1)]
+        assert controller.ready
+        box.setCurrentIndex(box.findData("matrix"))
+        assert controller.active_job is None
+        assert controller.runtime.projection_result is matrix
+        assert box.currentData() == "matrix"
+    finally:
+        controller.close()
+
+
+def test_initial_matrix_view_evaluates_the_matrix_pairs_at_start(tmp_path: Path) -> None:
+    """The initial_view option starts the window in the matrix view with one evaluation.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for the save folder.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A session that starts in the matrix view evaluates the matrix pairs directly, so it does
+    not first evaluate the normal view.
+
+    Regression: an initial view option that the window ignores.
+    """
+    controller = _three_variable_controller(tmp_path, initial_view="matrix")
+    try:
+        result = controller.runtime.projection_result
+        assert result is not None
+        assert [item.dimensions for item in result.projections] == _MATRIX_PAIRS
+        assert list(controller.axes) == _MATRIX_PAIRS
+        assert controller.window.plot_size_box.currentData() == "matrix"
+        assert controller.ready
     finally:
         controller.close()
 

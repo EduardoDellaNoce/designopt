@@ -22,7 +22,7 @@ import html
 import os
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import partial
 from math import ceil, floor
 from typing import cast, override
@@ -53,6 +53,7 @@ from PySide6.QtGui import (
     QPalette,
     QResizeEvent,
     QShortcut,
+    QStandardItemModel,
     QTextDocumentFragment,
     QWheelEvent,
 )
@@ -178,29 +179,41 @@ _TABS_MINIMUM_PLOT_WIDTH = 600
 _STATUS_TEXT = {ERROR_COLOR: "#a30000", WARNING_COLOR: "#8a3b00"}
 
 
-def layout_choices(tiles: int, maximum_columns: int) -> tuple[tuple[str, str | int, str], ...]:
+def layout_choices(
+    tiles: int, maximum_columns: int, matrix_columns: int | None = None
+) -> tuple[tuple[str, str | int, str], ...]:
     """Return the layout choices of the projection grid: label, grid rule, and tooltip.
 
     Parameters
     ----------
     tiles : int
-        Positive number of projections.
+        Positive number of projections of the normal view.
     maximum_columns : int
-        Positive largest column count of the automatic layouts, from the domain setting
+        Positive largest column count, from the domain setting
         ``maximum_number_of_plots_per_row``.
+    matrix_columns : int or None, default=None
+        Projections per row of the matrix view: the number of design variables minus one.
+        None offers no matrix view, for example with fewer than two variables.
 
     Returns
     -------
     tuple of (str, str or int, str)
-        ``Auto (scrolls)`` (rule ``"auto"``), ``All at once`` (rule ``"all"``), then one choice
-        per fixed column count from 1 to ``tiles``, such as ``3 per row`` (rule ``3``).
+        ``Auto (scrolls)`` (rule ``"auto"``), ``All at once`` (rule ``"all"``), one choice per
+        fixed column count from 1 to the smaller of ``maximum_columns`` and ``tiles``, such as
+        ``3 per row`` (rule ``3``), and then ``Matrix view`` (rule ``"matrix"``).
 
     Notes
     -----
     Auto keeps the projections readable and scrolls when needed; All at once shows every
-    projection without scrolling. Both use at most ``maximum_columns`` columns. A fixed count
-    places exactly that many projections per row, also beyond the domain setting, because the
-    user chose it; the grid scrolls when the rows do not fit.
+    projection without scrolling. A fixed count places exactly that many projections per row;
+    the grid scrolls when the rows do not fit. All these layouts use at most
+    ``maximum_columns`` columns, so a session with many projections does not get a long list
+    of narrow layouts. A count above ``tiles`` would only leave empty columns.
+
+    The matrix view is the one exception. It shows every ordered pair of variables: row ``i``
+    holds variable ``i`` on the vertical axis against each other variable on the horizontal
+    axis. Each row therefore holds ``matrix_columns`` projections, whatever the configured
+    maximum.
     """
     limit = f"at most {maximum_columns} per row, the configured maximum"
     choices: list[tuple[str, str | int, str]] = [
@@ -216,13 +229,24 @@ def layout_choices(tiles: int, maximum_columns: int) -> tuple[tuple[str, str | i
             f"Show every projection at once, without scrolling, {limit}, even when they get small.",
         ),
     ]
-    for columns in range(1, max(tiles, 1) + 1):
+    for columns in range(1, max(min(maximum_columns, tiles), 1) + 1):
         tooltip = (
             "Show one projection per row at the full panel width. The grid scrolls."
             if columns == 1
             else f"Show exactly {columns} projections per row. The grid scrolls when needed."
         )
         choices.append((f"{columns} per row", columns, tooltip))
+    if matrix_columns is not None:
+        choices.append(
+            (
+                "Matrix view",
+                "matrix",
+                "Show every ordered pair of variables: row i holds variable i on the vertical "
+                f"axis against the other {matrix_columns} variables. Pairs that the shown "
+                "projections lack are evaluated first. Another layout returns to the earlier "
+                "projections.",
+            )
+        )
     return tuple(choices)
 
 
@@ -1189,9 +1213,9 @@ class _ProjectionArea(QScrollArea):
     canvas : FigureCanvasQTAgg
         Canvas of the projection figure.
     tiles : int
-        Positive number of tiles, one per projection.
+        Positive number of tiles, one per projection. :meth:`set_view` changes it.
     maximum_columns : int
-        Positive largest number of columns.
+        Positive largest number of columns of the automatic rules, from the domain setting.
     report_grid : callable
         Function that receives the rows and the columns before the canvas changes size. The
         controller places the axes with them.
@@ -1218,7 +1242,7 @@ class _ProjectionArea(QScrollArea):
         """
         super().__init__()
         self._canvas = canvas
-        self._tiles, self._maximum_columns = tiles, maximum_columns
+        self._tiles, self._largest_columns = tiles, maximum_columns
         self._report_grid = report_grid
         self._rule: str | int = "auto"
         self._focus: int | None = None
@@ -1253,6 +1277,26 @@ class _ProjectionArea(QScrollArea):
         self._rule = rule
         if self._sized:
             self._fit_canvas()
+
+    def set_view(self, tiles: int, rule: str | int) -> None:
+        """Change the number of tiles and the grid rule together, and fit the canvas once.
+
+        Parameters
+        ----------
+        tiles : int
+            Positive number of tiles of the new view.
+        rule : str or int
+            Grid rule of :func:`projection_grid`.
+
+        Returns
+        -------
+        None
+            No return value. The view starts at the top of the grid.
+        """
+        self._tiles, self._rule, self._focus = tiles, rule, None
+        if self._sized:
+            self._fit_canvas()
+        self.verticalScrollBar().setValue(0)
 
     def set_focus(self, tile: int | None) -> None:
         """Show one projection large, or return to the grid of the chosen rule.
@@ -1367,13 +1411,14 @@ class _ProjectionArea(QScrollArea):
         """
         width, height = self.width(), self.height()
         rule: str | int = 1 if self._focus is not None else self._rule
+        maximum_columns = min(self._largest_columns, self._tiles)
         rows, columns, side, scrolls = projection_grid(
-            self._tiles, self._maximum_columns, width, height, rule
+            self._tiles, maximum_columns, width, height, rule
         )
         if scrolls:
             usable = max(width - self.verticalScrollBar().sizeHint().width(), 1)
             rows, columns, side, _ = projection_grid(
-                self._tiles, self._maximum_columns, usable, height, rule
+                self._tiles, maximum_columns, usable, height, rule
             )
         self.setVerticalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOn
@@ -1401,7 +1446,7 @@ class XRayWindow(QMainWindow):
     canvas : FigureCanvasQTAgg
         Canvas of the projection figure.
     tiles : int
-        Positive number of grid tiles, one per projection.
+        Positive number of grid tiles of the normal view, one per selected pair.
     save_path : str
         Initial text of the save-folder field.
 
@@ -1456,7 +1501,9 @@ class XRayWindow(QMainWindow):
         Legend above the projections: the sample classes in one row group, and the box marks in
         the next.
     plot_size_box, marker_size_box : QComboBox
-        Plot size and marker size choices.
+        Layout and marker size choices. The last layout, Matrix view, shows every ordered pair
+        of variables. A change between it and another layout emits ``matrix_view_requested``;
+        the controller then calls :meth:`show_view`.
     hints_box : QCheckBox
         Show hints: shows or hides the explanations.
     samples_field : QLineEdit or None
@@ -1482,6 +1529,7 @@ class XRayWindow(QMainWindow):
     samples_edited = Signal(str)
     save_path_edited = Signal(str)
     grid_changed = Signal(int, int)
+    matrix_view_requested = Signal(bool)
     marker_scale_changed = Signal(object)
     revert_requested = Signal()
     bound_revert_requested = Signal(int, bool, int)
@@ -1535,7 +1583,10 @@ class XRayWindow(QMainWindow):
         self._notice_texts: list[str] = []
         self._reserved: tuple[object, ...] = ()
         self._invalid_field: QLineEdit | None = None
-        self._layout_before_focus = 0
+        # The view that the plots show, and the layout of the normal view. The Layout box can
+        # name the matrix view before the plots show it, while its projections are evaluated.
+        self._matrix_view = False
+        self._grid_rule: str | int = "auto"
         self._hints_chosen = False
         self._automatic_hints = False
         # True after the user showed or hid the tabs; the window then stops choosing for them.
@@ -2261,14 +2312,24 @@ class XRayWindow(QMainWindow):
         header.addWidget(_label("Layout:"))
         self.plot_size_box = QComboBox()
         maximum = min(domain.maximum_number_of_plots_per_row, tiles)
-        for index, (text, rule, tooltip) in enumerate(layout_choices(tiles, maximum)):
+        variables = len(domain.variables)
+        matrix_columns = variables - 1 if variables >= 2 else None
+        for index, (text, rule, tooltip) in enumerate(
+            layout_choices(tiles, maximum, matrix_columns)
+        ):
             self.plot_size_box.addItem(text, rule)
             self.plot_size_box.setItemData(index, tooltip, Qt.ItemDataRole.ToolTipRole)
         self._layout_tooltip = (
             "Auto: the largest readable projections; the grid scrolls when needed. All at once: "
-            f"every projection without scrolling. Both use at most {maximum} per row. 1 per row "
-            f"to {tiles} per row: exactly that many projections per row."
+            f"every projection without scrolling. 1 per row to {maximum} per row: exactly that "
+            f"many projections per row. All use at most {maximum} per row, the configured "
+            "maximum."
         )
+        if matrix_columns is not None:
+            self._layout_tooltip += (
+                f" Matrix view: every ordered pair, {matrix_columns} per row; row i holds "
+                "variable i on the vertical axis."
+            )
         self.plot_size_box.setToolTip(self._layout_tooltip)
         header.addWidget(self.plot_size_box)
         header.addSpacing(6)
@@ -2363,14 +2424,82 @@ class XRayWindow(QMainWindow):
             self.grid_changed.emit,
         )
         self._projection_area = area
-        self.plot_size_box.currentIndexChanged.connect(
-            lambda index: area.set_rule(self.plot_size_box.itemData(index))
-        )
+        self.plot_size_box.currentIndexChanged.connect(self._on_layout_chosen)
         self.go_to_box.activated.connect(self._go_to_projection)
         area.focus_step.connect(self._step_projection)
         layout.addWidget(area, 1)
         self._show_projection_controls()
         return panel
+
+    def _on_layout_chosen(self, index: int) -> None:
+        """Apply a layout of the current view, or request the change to the other view.
+
+        Parameters
+        ----------
+        index : int
+            Item index of the Layout box.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        A grid layout of the normal view applies at once. A change between the matrix view and
+        the normal view can need an evaluation, so the window only emits
+        ``matrix_view_requested``. The controller answers with :meth:`show_view`, also when it
+        refuses the change; :meth:`show_view` then selects the layout of the shown view again.
+        """
+        rule = self.plot_size_box.itemData(index)
+        if (rule == "matrix") != self._matrix_view:
+            if rule != "matrix":
+                self._grid_rule = rule
+            self.matrix_view_requested.emit(rule == "matrix")
+            return
+        if rule != "matrix":
+            self._grid_rule = rule
+            self._projection_area.set_rule(rule)
+
+    def show_view(self, matrix: bool, pairs: Sequence[tuple[int, int]]) -> None:
+        """Show the grid of the normal or the matrix view, and list its projections.
+
+        Parameters
+        ----------
+        matrix : bool
+            True for the matrix view, False for the normal view.
+        pairs : Sequence[tuple[int, int]]
+            Zero-based pairs that the plots show, in grid order.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        The Layout box selects Matrix view, or the last layout of the normal view, without
+        emitting a new request. The View box lists the shown pairs, and the grid returns from a
+        single-projection view to all projections. The matrix grid has one row per variable, so
+        it uses the number of variables minus one as its fixed column count.
+        """
+        self._matrix_view = matrix
+        target = "matrix" if matrix else self._grid_rule
+        index = max(self.plot_size_box.findData(target), 0)
+        blocked = self.plot_size_box.blockSignals(True)
+        try:
+            self.plot_size_box.setCurrentIndex(index)
+        finally:
+            self.plot_size_box.blockSignals(blocked)
+        names = [unicode_text(variable.display_name or "") for variable in self._domain.variables]
+        self.go_to_box.clear()
+        self.go_to_box.addItem("All projections")
+        for first, second in pairs:
+            self.go_to_box.addItem(f"{names[first]} vs. {names[second]}")
+        columns = max(len(self._domain.variables) - 1, 1)
+        self._projection_area.set_view(max(len(pairs), 1), columns if matrix else self._grid_rule)
+        self._show_projection_controls()
+        self._show_hint()
 
     def set_tabs_visible(self, visible: bool, *, chosen: bool = True) -> None:
         """Show or hide the tabs, so the projections can use the full window width.
@@ -2627,12 +2756,26 @@ class XRayWindow(QMainWindow):
         """
         focused = self.go_to_box.currentIndex() > 0
         count = self.go_to_box.count() - 1
-        self.plot_size_box.setEnabled(not focused)
-        self.plot_size_box.setToolTip(
-            "The single-projection view sets its own size. Show all projections to choose a layout."
-            if focused
-            else self._layout_tooltip
-        )
+        # The Layout box names the requested view while a job evaluates its projections; the box
+        # then waits, so no other layout can contradict the request.
+        pending = (self.plot_size_box.currentData() == "matrix") != self._matrix_view
+        self.plot_size_box.setEnabled(not focused and not pending)
+        if focused:
+            tooltip = (
+                "The single-projection view sets its own size. Show all projections to choose a "
+                "layout."
+            )
+        elif pending:
+            tooltip = "The view changes when the running job has evaluated its projections."
+        else:
+            tooltip = self._layout_tooltip
+        self.plot_size_box.setToolTip(tooltip)
+        # A change between the normal and the matrix view can start an evaluation, so it waits
+        # until a running job ends. Layouts of the shown view stay available.
+        model = cast(QStandardItemModel, self.plot_size_box.model())
+        for row in range(self.plot_size_box.count()):
+            switches = (self.plot_size_box.itemData(row) == "matrix") != self._matrix_view
+            model.item(row).setEnabled(self._controls_enabled or not switches)
         self.buttons["show_all"].setVisible(focused)
         self._fit_notice_buttons()
         if hasattr(self, "hint_label"):

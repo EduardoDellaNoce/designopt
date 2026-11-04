@@ -11,11 +11,16 @@ The `designopt.sso.xray` engine of `designopt-sso` performs the calculations. Im
   Each tab has a fixed header with an explanation and the column headings. A splitter sets the width of the tabs and the projections.
   The projections use square tiles. A legend strip of Qt widgets above them stays visible while the grid scrolls; a saved figure holds the legend as a tile.
   The grid chooses its columns from the panel size, up to `maximum_number_of_plots_per_row`, which was the fixed column count before.
-  **1 per row** to **N per row** (N projections) fix the count. Header choices set the layout, the marker size (with an **Auto** size), and a single-projection view
+  **1 per row** to **N per row** fix the count, where N is the smaller of the projection count and `maximum_number_of_plots_per_row`. Header choices set the layout, the marker size (with an **Auto** size), and a single-projection view
   that fills the panel width. The header wraps on a narrow panel. **« Hide Tabs (T)** and **» Show Tabs (T)** collapse the tabs, and a narrow window starts with them hidden.
   **Show explanations** hides the explanations of the whole window.
   Moving a window no longer redraws the canvas.
   A bound drag redraws only the box lines of the projections that show the moved variable, so it stays fast with many samples.
+- Matrix view: a **Matrix view** layout shows every ordered pair of design variables, with variable i on the vertical axis of row i.
+  It evaluates the missing pairs in a background job, or opens without new samples when the shown projections hold every pair or its transpose.
+  Another layout returns to the earlier projections. A save exports the matrix figure, with the legend in its own first row.
+  The domain option `initial_view` (`InitialView` in the workbook) can start the window in the matrix view.
+  The status counts the projections that show the samples of their transposed pair.
 - Readability: labeled design-space and solution-box rows, rendered subscripts in the controls, descriptions on the pages,
   SI tick prefixes shared by the axes and the sliders, a dashed current box over the wider black box of the last plot update,
   a marker shape per violated requirement, good-design dots with a darker edge, a gray band outside the design space,

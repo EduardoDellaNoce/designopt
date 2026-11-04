@@ -48,6 +48,7 @@ from PySide6.QtCore import Qt, QThread, QTimer
 from PySide6.QtGui import QGuiApplication, QPixmap
 from PySide6.QtWidgets import QLineEdit
 
+from designopt.core.configuration import capture_configuration, configuration_status
 from designopt.sso.models import ProjectionEvaluation
 from designopt.sso.plotting import plot_projection
 from designopt.sso.xray import (
@@ -256,7 +257,8 @@ class XRayController:
         Figure of the projections, shown on the canvas of the window. Reading it before
         construction finishes or after ``close`` raises ``RuntimeError``.
     axes : dict[tuple[int, int], matplotlib.axes.Axes]
-        Projection axes keyed by zero-based design-variable pairs. Empty after ``close``.
+        Projection axes of the shown view, keyed by zero-based design-variable pairs in grid
+        order. Empty after ``close``.
     legend_axes : matplotlib.axes.Axes or None
         Hidden axes that hold the one legend of all projections. A save shows them as an extra
         tile of the exported figure. The window shows the same legend in a fixed strip above the
@@ -303,6 +305,18 @@ class XRayController:
     change only when a redraw draws them, so the canvas keeps one copy of the pixels without
     the bound lines. A bound change restores those pixels, draws the lines on them, and shows
     the result. This method is called blitting.
+
+    The window has two views. The normal view shows ``domain.desired_pairs``. The matrix view
+    shows every ordered pair: row ``i`` holds variable ``i`` on the vertical axis against each
+    other variable. ``domain.initial_view`` selects the first view, so a session that starts in
+    the matrix view evaluates its pairs once. A view change shows, without new samples, the
+    last result of the target view when it is current, or else the shown result rearranged for
+    the target pairs when that result is current. A rearranged result takes each missing pair
+    from its transpose, with the axes swapped (``reuse_transposed_pair_samples``). Without a
+    current candidate, the change shows an earlier candidate, which the notice reports as
+    outdated. Without any candidate, a background job evaluates the target pairs, and the plots
+    change when it completes. Leaving the matrix view therefore returns to the earlier normal
+    projections, not to a selection of matrix projections.
 
     Controllers use identity equality and hashing. Callback registries can therefore retain
     weak references to these mutable owners without hashing their arrays or session fields.
@@ -381,6 +395,18 @@ class XRayController:
     # The generator converted from rng; every model computation draws its child seed here.
     _generator: np.random.Generator = field(init=False, repr=False)
     _stored_source: bool = field(init=False, repr=False)
+    # True while the figure shows the matrix view; see the class notes.
+    _matrix_view: bool = field(init=False, default=False, repr=False)
+    # View that the running projection job will show, or None without a pending view change.
+    _requested_view: bool | None = field(init=False, default=None, repr=False)
+    # Last projection result of each view (False: normal, True: matrix) that the other view
+    # replaced. A change back to that view can show it without new samples.
+    _view_results: dict[bool, XRayProjectionResult] = field(
+        init=False, default_factory=dict, repr=False
+    )
+    # Every projection axes that the figure holds, shown or hidden, keyed by its pair. A view
+    # change hides the axes of the earlier view and reuses them when that view returns.
+    _axes_pool: dict[tuple[int, int], Axes] = field(init=False, default_factory=dict, repr=False)
 
     synchronous_initial: bool = True
 
@@ -421,6 +447,7 @@ class XRayController:
             raise TypeError("render_policy must be XRayRenderPolicy")
         self._generator = np.random.default_rng(self.rng)
         self._stored_source = self.domain.sample_data is not None
+        self._matrix_view = self.domain.initial_view == "matrix" and len(self.domain.variables) >= 2
         self._ui_thread_identifier = get_ident()
         previous_reference = _SESSION_JOB_SERVICES.get(self.runtime)
         previous_service = None if previous_reference is None else previous_reference()
@@ -577,8 +604,9 @@ class XRayController:
         Parameters
         ----------
         evaluate : bool, default=True
-            If true, request new projection samples from the runtime. If false,
-            redraw the runtime's cached projections without model evaluation.
+            If true, request new projection samples from the runtime for the pairs of the
+            shown view: ``domain.desired_pairs``, or every ordered pair in the matrix view. If
+            false, redraw the runtime's cached projections without model evaluation.
 
         Returns
         -------
@@ -624,7 +652,7 @@ class XRayController:
         if evaluate:
             started = time.perf_counter()
             try:
-                self.runtime.evaluate_projections(rng=self._child_rng())
+                self.runtime.evaluate_projections(rng=self._child_rng(), pairs=self._view_pairs())
             except Exception as error:
                 # Retain the error so the window remains available for correction; the
                 # session keeps its earlier projections.
@@ -677,8 +705,8 @@ class XRayController:
             self.window.show_class_marker(self._selected_marker)
         self._place_selection_markers()
         if projection_map and set(projection_map) != set(self.axes):
-            # The axes come from desired_pairs at construction. After a later pair edit, the
-            # figure has no axes for some retained projections, so it cannot show them.
+            # The axes come from the pairs of the shown view. After a later desired_pairs edit,
+            # the figure has no axes for some retained projections, so it cannot show them.
             rendered = False
             if self.last_error is None:
                 self.last_error = ValueError(
@@ -744,8 +772,18 @@ class XRayController:
             it.
         """
         duration = "" if seconds is None else f" in {_duration(seconds)}"
+        result = self.runtime.projection_result
+        reused = 0 if result is None else result.work_plan.reused_pair_count
+        # Transposed pairs show the samples of their pair, so the text states that they needed
+        # no model evaluation.
+        shared = (
+            f" ({reused} show the samples of their transposed pair)"
+            if reused and not self._stored_source
+            else ""
+        )
         message = (
-            f"Plot completed{duration}: {count} projections ready. {self._inside_box_summary()}"
+            f"Plot completed{duration}: {count} projections ready{shared}. "
+            f"{self._inside_box_summary()}"
         )
         outcome = self._pending_optimization_outcome
         if outcome is None or not new_samples:
@@ -771,7 +809,9 @@ class XRayController:
         other coordinates lie inside the box already, because they were sampled there, or, for
         stored data, because the projection shows only such rows. The count adds the samples of
         all projections, so the text names that scope. A stored point can appear in several
-        projections, so with stored data the text says that it counts once per projection. It is
+        projections, so with stored data the text says that it counts once per projection. A
+        transposed pair that reuses the samples of its pair counts those samples again, and the
+        text then says so. It is
         a sampled estimate: it is evidence, not a proof that every design in the box is valid.
         Both modes use the phrase "summed over", so the two texts describe the count alike.
         The class word follows the legend: valid when physical feasibility requirements exist,
@@ -811,6 +851,10 @@ class XRayController:
         scope = f"summed over {count} projection{'' if count == 1 else 's'}"
         if self._stored_source:
             scope += "; a point counts once per projection"
+        elif self.runtime.projection_result is not None and (
+            self.runtime.projection_result.work_plan.reused_pair_count
+        ):
+            scope += "; a transposed pair counts the samples of its pair again"
         # Non-breaking spaces keep "N of M samples" on one line when the status wraps.
         return (
             f"Inside the box ({scope}): {valid:,}\u00a0of\u00a0{total:,}\u00a0{noun} are {word} "
@@ -1693,7 +1737,9 @@ class XRayController:
         -----
         The window shows the legend in a strip outside the figure, but a saved figure must hold
         its own legend. The method adds one tile for the legend, grows the figure by the rows that
-        this tile needs, so every tile keeps its size, and places the axes again. At the end it
+        this tile needs, so every tile keeps its size, and places the axes again. In the matrix
+        view, the legend takes the whole first row, so row ``i + 1`` still holds variable ``i``
+        on every vertical axis. At the end it
         restores the size and the layout of the window and redraws the canvas, so the kept pixels
         of the window match the window again.
         """
@@ -1703,7 +1749,7 @@ class XRayController:
             return
         width, height = figure.get_size_inches()
         rows, columns = self._grid_shape
-        export_rows = ceil((len(self.axes) + 1) / columns)
+        export_rows = ceil((len(self.axes) + self._legend_tiles()) / columns)
         figure.set_size_inches(width, height * export_rows / rows, forward=False)
         legend_axes.set_visible(True)
         try:
@@ -2009,6 +2055,9 @@ class XRayController:
         window, self._window = self._window, None
         self._figure = None
         self.axes.clear()
+        self._axes_pool.clear()
+        self._view_results.clear()
+        self._requested_view = None
         self.legend_axes = None
         self._boundary_lines.clear()
         self._boundary_patches.clear()
@@ -2114,8 +2163,10 @@ class XRayController:
     def _start_job(self, kind: XRayJobKind) -> None:
         """Submit projection evaluation or optimization to the background worker.
 
-        Update, Optimize, shortcuts, and a committed optimization request computation through
-        this method. Ignore the request while a job runs or after closure.
+        Update, Optimize, shortcuts, a committed optimization, and a view change without
+        retained samples request computation through this method. A projection job evaluates
+        the pairs of the requested view, or else of the shown view. Ignore the request while a
+        job runs or after closure.
         Reserve a worker generator, disable the controls that change model inputs, and report
         submission errors in the status. All Matplotlib updates stay on the controller thread.
 
@@ -2138,7 +2189,9 @@ class XRayController:
                 handle = self.job_service.submit_optimization(self.runtime, rng=self._child_rng())
             else:
                 handle = self.job_service.submit_projection_evaluation(
-                    self.runtime, rng=self._child_rng()
+                    self.runtime,
+                    rng=self._child_rng(),
+                    pairs=self._view_pairs(self._requested_view),
                 )
         except Exception as error:
             self.last_error = error
@@ -2226,6 +2279,7 @@ class XRayController:
                     except Exception as error:
                         self.last_error = error
                         self._set_status(str(error), error=True)
+            self._end_view_request()
             self._update_freshness_notice()
 
     def _apply_background_result(
@@ -2263,7 +2317,16 @@ class XRayController:
         reason of the optimization.
         """
         before = self._box_coverage()
+        shown = self.runtime.projection_result
         self.runtime.commit_result(result)
+        requested = self._requested_view
+        if isinstance(result, XRayProjectionResult) and requested is not None:
+            # The job evaluated the pairs of a requested view change: the earlier result stays
+            # available for a change back.
+            if shown is not None:
+                self._view_results[self._matrix_view] = shown
+            self._set_view(requested)
+            self._requested_view = None
         if isinstance(result, XRayProjectionResult):
             self._job_seconds = seconds
             try:
@@ -2324,8 +2387,10 @@ class XRayController:
 
         No explicit inputs.
 
-        The method sizes the grid from ``domain.desired_pairs`` and the maximum plots per row. The
-        window shows the legend in a strip above the grid, so it stays visible while the grid
+        The method sizes the grid from the pairs of the first view: ``domain.desired_pairs`` and
+        the maximum plots per row, or every ordered pair in rows of the variable count minus one
+        for the matrix view. The window shows the legend in a strip above the grid, so it stays
+        visible while the grid
         scrolls. A shown window later chooses its own column count for the panel size; see
         ``_on_grid_changed``. The method validates the render plan before it creates the
         figure. The figure is not registered with ``matplotlib.pyplot``, so no global plotting
@@ -2342,10 +2407,8 @@ class XRayController:
         ValueError
             If the planned canvas size or resolution is not a positive finite number.
         """
-        pairs = self.domain.desired_pairs
-        tiles = max(len(pairs), 1)
-        columns = min(self.domain.maximum_number_of_plots_per_row, tiles)
-        rows = ceil(tiles / columns)
+        pairs = self._view_pairs()
+        rows, columns = self._default_grid(max(len(pairs), 1))
         self._grid_shape = (rows, columns)
         size = self.render_policy.panel_inches
         self.last_render_plan = self.render_policy.plan(
@@ -2355,7 +2418,7 @@ class XRayController:
         figure = Figure(figsize=(size * columns, size * rows), dpi=self.render_policy.render_dpi)
         canvas: Any = cast(Any, FigureCanvasQTAgg)(figure)
         self._figure = figure
-        self.axes = {pair: figure.add_axes((0.1, 0.1, 0.8, 0.8)) for pair in pairs}
+        self.axes = {pair: self._pooled_axes(pair) for pair in pairs}
         if pairs:
             self.legend_axes = figure.add_axes((0.1, 0.1, 0.8, 0.8))
             # Only an export shows these axes; the window shows the legend strip.
@@ -2364,9 +2427,13 @@ class XRayController:
             figure.text(0.5, 0.5, "At least two variables are needed for projections", ha="center")
         self._place_axes()
         save_root = self.runtime.save_directory or Path.cwd() / "RESULTS" / "XRay"
+        tiles = max(len(self.domain.desired_pairs), 1)
         window = XRayWindow(self.domain, canvas, tiles, str(save_root))
         self._window = window
+        if self._matrix_view:
+            window.show_view(True, pairs)
         window.grid_changed.connect(self._on_grid_changed)
+        window.matrix_view_requested.connect(self._on_matrix_view_requested)
         self._job_timer = QTimer(window)
         self._job_timer.setInterval(50)
         self._job_timer.timeout.connect(self.poll_jobs)
@@ -2410,6 +2477,191 @@ class XRayController:
         canvas.mpl_connect("button_press_event", self._on_mouse_press)
         canvas.mpl_connect("motion_notify_event", self._on_mouse_motion)
         canvas.mpl_connect("button_release_event", self._on_mouse_release)
+
+    def _view_pairs(self, matrix: bool | None = None) -> tuple[tuple[int, int], ...]:
+        """Return the pairs of the normal or the matrix view, in grid order.
+
+        Parameters
+        ----------
+        matrix : bool or None, default=None
+            True for the matrix view, False for the normal view, and None for the shown view.
+
+        Returns
+        -------
+        tuple of tuple[int, int]
+            ``domain.desired_pairs`` for the normal view. For the matrix view, every ordered
+            pair ``(j, i)`` with ``j != i``, row by row: row ``i`` puts variable ``i`` on the
+            vertical axis and the other variables, in order, on the horizontal axes.
+        """
+        if not (self._matrix_view if matrix is None else matrix):
+            return self.domain.desired_pairs
+        count = len(self.domain.variables)
+        return tuple(
+            (column, row) for row in range(count) for column in range(count) if column != row
+        )
+
+    def _default_grid(self, tiles: int) -> tuple[int, int]:
+        """Return the rows and the columns of the shown view before the window fits its panel.
+
+        Parameters
+        ----------
+        tiles : int
+            Positive number of projections of the shown view.
+
+        Returns
+        -------
+        tuple[int, int]
+            Rows and columns: the configured maximum per row, at most ``tiles``, or the
+            variable count minus one in the matrix view.
+        """
+        if self._matrix_view:
+            columns = max(len(self.domain.variables) - 1, 1)
+        else:
+            columns = min(self.domain.maximum_number_of_plots_per_row, tiles)
+        return ceil(tiles / columns), columns
+
+    def _pooled_axes(self, pair: tuple[int, int]) -> Axes:
+        """Return the axes of a pair, and create them at the first use.
+
+        Parameters
+        ----------
+        pair : tuple[int, int]
+            Zero-based design-variable pair.
+
+        Returns
+        -------
+        matplotlib.axes.Axes
+            Axes that the figure keeps for this pair, so a view change creates no axes twice.
+        """
+        axes = self._axes_pool.get(pair)
+        if axes is None:
+            axes = self.figure.add_axes((0.1, 0.1, 0.8, 0.8))
+            self._axes_pool[pair] = axes
+        return axes
+
+    def _set_view(self, matrix: bool) -> None:
+        """Show the axes and the grid of the normal or the matrix view.
+
+        Parameters
+        ----------
+        matrix : bool
+            True for the matrix view, False for the normal view.
+
+        Returns
+        -------
+        None
+            No return value. The caller redraws the projections.
+
+        Notes
+        -----
+        The axes of the earlier view are cleared and hidden. A hidden window keeps the figure
+        size of the default grid, so a save of the new view keeps the tile size; a shown window
+        sizes the canvas from its panel.
+        """
+        self._matrix_view = matrix
+        pairs = self._view_pairs()
+        for axes in self.axes.values():
+            axes.clear()
+            axes.set_visible(False)
+        self.axes = {pair: self._pooled_axes(pair) for pair in pairs}
+        for axes in self.axes.values():
+            axes.set_visible(True)
+        rows, columns = self._default_grid(max(len(pairs), 1))
+        self._grid_shape = (rows, columns)
+        if not cast(Any, self.figure.canvas).isVisible():
+            size = self.render_policy.panel_inches
+            self.figure.set_size_inches(size * columns, size * rows, forward=False)
+        self.window.show_view(matrix, pairs)
+        self._place_axes()
+
+    def _is_current(self, result: XRayProjectionResult) -> bool:
+        """Return whether a projection result belongs to the current inputs.
+
+        Parameters
+        ----------
+        result : XRayProjectionResult
+            Retained or cached projection result.
+
+        Returns
+        -------
+        bool
+            True when the domain identity and every declared input value match the producing
+            inputs of ``result``, as :meth:`XRaySession.is_current` decides for the retained
+            result.
+        """
+        if result.domain_identity != self.domain.identity:
+            return False
+        status = configuration_status(
+            capture_configuration(self.domain), result.producing_configuration
+        )
+        return bool(status["inputs_match"])
+
+    def _on_matrix_view_requested(self, matrix: bool) -> None:
+        """Change between the normal and the matrix view, with new samples only when needed.
+
+        Parameters
+        ----------
+        matrix : bool
+            True requests the matrix view, False the normal view.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        The class notes give the order of the candidates. A current candidate is preferred, so
+        a view change never replaces current samples with outdated ones. An outdated candidate
+        is still preferred to an evaluation, because an evaluation would also apply input edits
+        that the user did not yet submit with Update Plot. A running job keeps its view: the
+        window then selects the shown view again.
+        """
+        if self._closed:
+            return
+        if matrix == self._matrix_view or self._active_job is not None:
+            self.window.show_view(self._matrix_view, tuple(self.axes))
+            if self._active_job is not None:
+                self._set_status("Wait until the running job ends to change the view", warning=True)
+            return
+        pairs = self._view_pairs(matrix)
+        shown = self.runtime.projection_result
+        candidates = [self._view_results.get(matrix)]
+        if shown is not None:
+            candidates.append(self.runtime.rearranged_result(shown, pairs))
+        usable = [item for item in candidates if item is not None and item.work_plan.pairs == pairs]
+        chosen = next((item for item in usable if self._is_current(item)), None)
+        if chosen is None and usable:
+            chosen = usable[0]
+        if chosen is None:
+            # No retained samples hold these pairs, so a job evaluates them. The plots change
+            # when the job completes; see _apply_background_result.
+            self._requested_view = matrix
+            self._start_job(XRayJobKind.PROJECTION_EVALUATION)
+            if self._active_job is None:
+                self._end_view_request()
+            return
+        if shown is not None:
+            self._view_results[self._matrix_view] = shown
+        self.runtime.restore_projection_result(chosen)
+        self._set_view(matrix)
+        self.refresh(evaluate=False)
+
+    def _end_view_request(self) -> None:
+        """End a view change whose job ended without a result: the window shows the shown view.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value. Nothing changes without a pending view change.
+        """
+        if self._requested_view is None:
+            return
+        self._requested_view = None
+        if self._window is not None:
+            self._window.show_view(self._matrix_view, tuple(self.axes))
 
     def _admit_canvas(self) -> XRayRenderPlan:
         """Validate the current canvas size and resolution before drawing.
@@ -2467,8 +2719,9 @@ class XRayController:
         more tile; see :meth:`_export_layout`.
         """
         rows, columns = self._grid_shape
+        lead = self._legend_tiles() if legend_tile else 0
         if legend_tile:
-            rows = ceil((len(self.axes) + 1) / columns)
+            rows = ceil((len(self.axes) + lead) / columns)
         width, height = self.figure.get_size_inches()
         top = _MARGIN_TOP_WITH_TITLE if self._stored_source else _MARGIN_TOP
         tile_width, tile_height = width / columns, height / rows
@@ -2480,11 +2733,13 @@ class XRayController:
         wide = not legend_tile and self._wide_projection()
         plot_width = max(horizontal, 0.1) if wide else side
         plot_height = max(vertical, 0.1) if wide else side
-        tiles = list(self.axes.values())
+        tiles: list[Axes | None] = list(self.axes.values())
         if legend_tile and self.legend_axes is not None:
-            tiles.insert(0, self.legend_axes)
+            tiles[:0] = [self.legend_axes] + [None] * (lead - 1)
         for index, axes in enumerate(tiles):
             row, column = divmod(index, columns)
+            if axes is None:
+                continue
             if axes is self.legend_axes:
                 left = column * tile_width + _LEGEND_INSET
                 bottom = height - (row + 1) * tile_height + _LEGEND_INSET
@@ -2505,6 +2760,19 @@ class XRayController:
             axes.set_position(
                 (left / width, bottom / height, plot_width / width, plot_height / height)
             )
+
+    def _legend_tiles(self) -> int:
+        """Return the number of export tiles before the first projection.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        int
+            1 for the legend tile, or the column count in the matrix view, where the legend
+            takes a whole row so the rows keep their variables.
+        """
+        return self._grid_shape[1] if self._matrix_view else 1
 
     def _wide_projection(self) -> bool:
         """Return whether the window shows one wide projection instead of square tiles.
