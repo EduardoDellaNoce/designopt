@@ -1,4 +1,4 @@
-//! Optional Python bindings for native DesignOpt algorithms.
+//! Optional Python bindings for native DesignOptRs algorithms.
 //!
 //! Enable the `python` feature to build the extension. Numerical crates do not
 //! depend on this crate, Python, or NumPy. Inputs are copied before callbacks.

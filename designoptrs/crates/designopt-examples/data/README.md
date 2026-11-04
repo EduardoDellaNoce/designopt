@@ -15,7 +15,7 @@ The native launcher binds those values to `examples.constant_force_crash`, versi
 The evaluator is compiled Rust code in `src/crash_xray.rs`.
 Workbook cells provide configuration values. They do not load executable source.
 
-Run from the repository root, with the porting environment configured:
+Run from the repository root, with the build environment of the examples README configured:
 
 ```powershell
 cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_crash_workbook

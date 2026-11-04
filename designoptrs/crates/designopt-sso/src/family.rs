@@ -375,8 +375,8 @@ pub fn all_commonality_patterns(
 }
 
 /// Add one selected member to each Boolean row, then remove duplicate rows.
-/// Input rows have one common width. Output is in descending lexicographic Boolean order, as in the Python package.
-/// A budget stop then tests the same patterns in the Python package and the Rust implementation.
+/// Input rows have one common width. Output is in descending lexicographic Boolean order, as in DesignOptPy.
+/// A budget stop then tests the same patterns in both implementations.
 pub fn increase_binary_cardinality(patterns: &[Vec<bool>]) -> Result<Vec<Vec<bool>>> {
     let width = patterns.first().map_or(0, Vec::len);
     if patterns.iter().any(|pattern| pattern.len() != width) {

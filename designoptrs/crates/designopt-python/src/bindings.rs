@@ -423,7 +423,7 @@ fn py_score_deficits<'py>(
     Ok((labels.into_pyarray(py), scores.into_pyarray(py)))
 }
 
-/// Native DesignOpt bindings with copied NumPy boundaries and checked records.
+/// Native DesignOptRs bindings with copied NumPy boundaries and checked records.
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyDesignBox>()?;

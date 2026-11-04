@@ -605,7 +605,7 @@ fn regression_tree_fits_exclusive_or_pattern() {
     assert_eq!(tree.predict(x.view()).unwrap().mean, y);
 }
 
-/// Protects against a regression of the network defaults that the Python package and the Rust implementation share.
+/// Protects against a regression of the network defaults that DesignOptPy also uses.
 /// The base uses hyperbolic-tangent units with standardized inputs and outputs, and the cascade
 /// network keeps its own iteration limit.
 #[test]

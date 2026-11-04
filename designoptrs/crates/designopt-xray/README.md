@@ -595,7 +595,7 @@ The engine retains truthful solver termination and completed-work counts.
 It does not interpret every returned candidate as convergence or certification.
 
 Behavior checks live in `tests/`.
-The copied crash workbook in `tests/data` comes from the source application's supplied fixture.
+The crash workbook in `tests/data` is a copy of the DesignOptPy example workbook.
 This copy keeps native component qualification independent of the Python source tree.
 Use `cargo test -p designopt-xray --features gui` to include headless egui qualification.
 Use `cargo test -p designopt-xray --no-default-features` for the engine-only build.

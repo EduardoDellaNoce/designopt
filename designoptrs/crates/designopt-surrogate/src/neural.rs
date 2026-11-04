@@ -95,7 +95,7 @@ impl Default for NeuralNetworkOptions {
 
 impl NeuralNetworkOptions {
     /// Return cascade-forward defaults with unpenalized mean squared error on every accepted training row.
-    /// The L2 default of zero keeps that error unpenalized.
+    /// The L2 default of zero gives the unpenalized mean squared error, as in DesignOptPy.
     /// An explicit positive coefficient remains available.
     /// The cascade network keeps its own limit of 500 iterations.
     pub fn cascade_forward() -> Self {

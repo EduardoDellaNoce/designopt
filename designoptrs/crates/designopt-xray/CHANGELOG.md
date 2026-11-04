@@ -65,7 +65,7 @@
 - The file browser has breadcrumbs, named places, typed-name selection, natural name order, and keyboard keys. A long folder path shows its start and end while its field has no focus.
 - A field with a long exact value states its four-digit form on hover.
 
-### Agreement across Python and Rust
+### Agreement with DesignOptPy
 
 - The default violation color is red. `read_xray_workbook` reads a blank color cell from its fill, including `rgb`, `indexed`, and tinted `theme` colors.
 - The GUI enables Optimize for stored data. A worker `JobKind::Optimization` job on stored rows returns `JobResult::StoredTrim`, and `XRaySession::commit_stored_trim` installs its box.

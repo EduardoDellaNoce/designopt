@@ -11,7 +11,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 
 /// Combine performance satisfaction and physical feasibility into acceptable/useful labels.
-/// The names are exact: `Omega0`, `Omega1`, `Omega2`, and `Omega3`, as in the Python package.
+/// The names are exact: `Omega0`, `Omega1`, `Omega2`, and `Omega3`, as in DesignOptPy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum RequirementSpace {
     /// Accept good performance. Every design is useful.
@@ -339,7 +339,7 @@ impl TerminationFacts {
 pub struct TrimOptions {
     /// Interpolate from a viable coordinate toward the rejected coordinate, in [0, 1].
     pub slack: f64,
-    /// Order/anchor search policy. Box trimming defaults to Full, as in the Python package.
+    /// Order/anchor search policy. Box trimming defaults to Full, as in DesignOptPy.
     pub passes: TrimmingPasses,
     /// Positive pass cap. None examines every configured pass.
     pub maximum_passes: Option<usize>,

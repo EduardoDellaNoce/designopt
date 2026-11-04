@@ -1,4 +1,4 @@
-# DesignOpt core
+# DesignOptRs core
 
 This crate supplies Rust-native numerical contracts. It has no Python or sibling-crate dependency.
 All numerical matrices use `ndarray` 0.17 and `f64`. Each sample occupies one row.
@@ -15,7 +15,7 @@ The first RBT comment in each source file expands the prefix.
 Follow the numbered order below; it differs from the file order.
 
 For broader language explanations, read [The Rust Programming Language](https://doc.rust-lang.org/book/).
-Use the source roadmap below to connect those explanations to DesignOpt.
+Use the source roadmap below to connect those explanations to DesignOptRs.
 
 Ordinary `//` comments explain language mechanisms.
 The `//!` comments describe a module. The `///` comments document the following item.

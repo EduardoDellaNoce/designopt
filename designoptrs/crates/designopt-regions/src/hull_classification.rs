@@ -578,7 +578,7 @@ fn has_mixed_labels(labels: ArrayView1<'_, bool>) -> bool {
 /// support plane, and every removed row lies beyond one support plane by more than a rounding band.
 /// It returns false in every other case, also when the fit of the kept rows fails or is inconsistent.
 ///
-/// This guarded trial membership uses the thresholds below. The Python package uses the same rule.
+/// This guarded trial membership uses the thresholds below. DesignOptPy uses the same rule.
 /// One coordinate uses the extreme rows. Two and three coordinates use the native incremental facets
 /// (`build_facets`) in the box of the kept rows. The closed-boundary check
 /// (`validate_hull`) then rejects an inconsistent boundary. Each normal comes from the facet vertices

@@ -79,7 +79,7 @@ pub struct PopulationOptions {
     /// Maximum completed generations, excluding initialization.
     pub max_iterations: usize,
     /// Maximum total objective and constraint callback rows, including initialization and invalid
-    /// observations. `None` is unlimited, as in the Python package; only generations bound the work.
+    /// observations. `None` is unlimited, as in DesignOptPy; only generations bound the work.
     pub max_evaluations: Option<usize>,
     /// Optional absolute current-population objective-range tolerance. None disables this test.
     pub population_tolerance: Option<f64>,
@@ -147,7 +147,7 @@ pub enum PopulationStop {
 }
 
 impl PopulationStop {
-    /// Return the public status of this stopping reason, with the names of the Python package.
+    /// Return the public status of this stopping reason, with the names of DesignOptPy.
     /// A convergence test reports `Converged`, and a finished sweep reports `EvaluationsCompleted`.
     /// `as_str` keeps the detail of which test stopped the run, for the `solver_status` field.
     pub fn status(self) -> OptimizationStatus {
@@ -2018,7 +2018,7 @@ pub enum InfeasibleSpreadPolicy {
 #[derive(Clone, Debug)]
 pub struct PopulationFeasibilityOptions {
     /// Additional hard residual-callback cap. The solver's total objective-plus-constraint cap also applies.
-    /// `None` is unlimited, as in the Python package. The cap is ignored when no residual callback is declared.
+    /// `None` is unlimited, as in DesignOptPy. The cap is ignored when no residual callback is declared.
     pub max_constraint_evaluations: Option<usize>,
     /// Round integer proposals, then clip them to ceil(lower) through floor(upper).
     pub integer_projection: IntegerProjection,
@@ -2128,7 +2128,7 @@ impl FeasiblePopulationResult {
 }
 
 impl FeasiblePopulationStop {
-    /// Return the public status of this termination reason, with the names of the Python package.
+    /// Return the public status of this termination reason, with the names of DesignOptPy.
     /// `as_str` keeps the detail of which test stopped the run, for the `solver_status` field.
     pub fn status(self) -> OptimizationStatus {
         match self {
@@ -4188,7 +4188,7 @@ pub struct ParetoSearchOptions {
     /// Maximum completed generations. The default is 100.
     pub max_iterations: usize,
     /// Hard total objective and constraint callback-row budget, including initialization.
-    /// `None` is unlimited, as in the Python package.
+    /// `None` is unlimited, as in DesignOptPy.
     pub max_evaluations: Option<usize>,
     /// Per-child probability of convex parental crossover, in `[0, 1]`.
     pub crossover_rate: f64,

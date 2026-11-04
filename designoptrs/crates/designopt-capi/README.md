@@ -1,4 +1,4 @@
-# DesignOpt C application binary interface
+# DesignOptRs C application binary interface
 
 This crate adapts the safe `designopt-bridge` crate to C99.
 It contains no numerical algorithm and has no Python dependency.

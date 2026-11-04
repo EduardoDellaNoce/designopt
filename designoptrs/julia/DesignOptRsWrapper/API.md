@@ -1,6 +1,6 @@
 # Julia API
 
-This document defines the maintained Julia interface to the native DesignOpt numerical library.
+This document defines the maintained Julia interface to the native DesignOptRs numerical library.
 The package uses Base and Libdl. See README.md for loading and isolated local qualification.
 
 ```julia

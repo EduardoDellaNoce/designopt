@@ -1,4 +1,4 @@
-# Native port development contract
+# Native development contract
 
 Complete and qualify the first workflow before expanding feature coverage.
 Do not claim feature parity until the implemented behavior supports that claim.

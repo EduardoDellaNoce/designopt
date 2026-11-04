@@ -1,6 +1,6 @@
 # Optional Python extension
 
-This crate converts Python inputs and outputs for native DesignOpt workflows.
+This crate converts Python inputs and outputs for native DesignOptRs workflows.
 It contains no replacement numerical algorithms.
 Enable its `python` feature to compile PyO3 0.30 and rust-numpy 0.30 bindings.
 Without that feature, the crate has no Python or NumPy dependency.
@@ -45,7 +45,7 @@ Mapping metadata records use `CallableMappingMetadata` and `SurrogateMappingMeta
 Grid results retain opaque callback evidence in `function_metadata`.
 
 Region policies expose shape-evidence selection and cut-adding redundancy cadence.
-Component trimming defaults to `"reduced"` passes, as in the Python package. Budgets of designs are the only caps.
+Component trimming defaults to `"reduced"` passes, as in DesignOptPy. Budgets of designs are the only caps.
 
 `XRaySampleData` supplies immutable stored observations to `XRayDomain.from_samples`.
 Stored projection and box trimming use those rows without evaluator calls.

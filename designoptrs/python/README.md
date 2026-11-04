@@ -575,7 +575,7 @@ Native code validates runtime inputs.
 
 ## Interface scope
 
-The component guides define the supported Python protocols. They do not imply complete toolbox parity.
+The component guides define the supported Python protocols. They do not imply complete parity with DesignOptPy.
 Optional region operations require explicit native capabilities and proof evidence.
 Unavailable capabilities and measurements remain explicit results or typed failures.
 Python callbacks remain subject to the interpreter and their declared model assumptions.
@@ -603,7 +603,7 @@ Mapping metadata records use `CallableMappingMetadata` and `SurrogateMappingMeta
 Grid results retain opaque callback evidence in `function_metadata`.
 
 Region policies expose shape-evidence selection and cut-adding redundancy cadence.
-Component trimming defaults to `"reduced"` passes, as in DesignOptPy. Budgets of designs are the only caps.
+Component trimming defaults to `"reduced"` passes, as DesignOptPy does. Budgets of designs are the only caps.
 
 `XRaySampleData` supplies immutable stored observations to `XRayDomain.from_samples`.
 Stored projection and box trimming use those rows without evaluator calls.

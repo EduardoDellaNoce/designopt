@@ -972,7 +972,9 @@ fn apply_component_batch_option(
 /// A true one keeps the type of that phase: `shape_type`, else `shape_type_<phase>`, else the fixed type,
 /// else the `ComponentSsoOptions` default of the phase (`advanced` in exploration, `simple` in consolidation).
 /// Without a `use_shape_samples_<phase>` value, a given type replaces the fixed type, and otherwise the fixed choice stays.
-/// Type values are exactly `advanced` or `simple`. DesignOptPy applies the same rule.
+/// Type values are exactly `advanced` or `simple`. DesignOptPy applies the same rule when the fixed options keep the
+/// shape rows of the phase. One Rust field holds the type and the on or off choice, so a given type also turns
+/// removed shape rows back on. DesignOptPy keeps its separate fixed choice there.
 fn apply_component_shape_columns(
     options: &mut ComponentSsoOptions,
     shapes: &BTreeMap<&str, &BatchOptionValue>,

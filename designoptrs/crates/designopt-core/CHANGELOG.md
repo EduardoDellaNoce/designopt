@@ -1,8 +1,8 @@
 # Change log
 
-## Agreement across Python and Rust
+## Agreement with DesignOptPy
 
-- `RungeKuttaMethod` serializes with the names of the Python package. `DistanceMetric` and `StatisticalDistance` serialize with the SciPy names `sqeuclidean`, `cityblock`, and `seuclidean`.
+- `RungeKuttaMethod` serializes with the names of DesignOptPy. `DistanceMetric` and `StatisticalDistance` serialize with the SciPy names `sqeuclidean`, `cityblock`, and `seuclidean`.
 
 ## dev-del alignment
 

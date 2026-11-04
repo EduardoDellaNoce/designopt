@@ -254,7 +254,11 @@ A nonblank `shape_type` sets the shape type of both phases. It overrides `shape_
 A false `use_shape_samples_<phase>` removes the shape rows of that phase.
 A true one keeps the type of the phase: `shape_type`, else `shape_type_<phase>`, else the fixed type,
 else the default of the phase (`advanced` in exploration and `simple` in consolidation).
-Without a `use_shape_samples_<phase>` value, a given type replaces the fixed type. DesignOptPy applies the same rule.
+Without a `use_shape_samples_<phase>` value, a given type replaces the fixed type.
+DesignOptPy applies the same rule when the fixed options keep the shape rows of the phase, as the defaults do.
+The two readers differ when the fixed options remove those rows. A Rust record holds the type and the on or off choice
+in one field, so a given type turns the shape rows on here. DesignOptPy keeps the separate fixed choice and leaves them off.
+Write `use_shape_samples_<phase>` together with a type when the fixed options remove shape rows.
 
 ### Save columns
 

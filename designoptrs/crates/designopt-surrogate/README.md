@@ -348,7 +348,7 @@ See [VALIDATION.md](VALIDATION.md) for independent weight roles, matrix semantic
 It reports the largest absolute predicted score among observed classification errors.
 No observed error leaves the threshold `None` with `NoErrorsObserved`.
 `find_uncertainty_score` spends a bounded physical-row budget across predicted-score ranks.
-The defaults match the Python package: 100000 candidates, 500 checked rows, and batches of 64.
+The defaults match DesignOptPy: 100000 candidates, 500 checked rows, and batches of 64.
 Unchecked candidates retain missing observed labels and NaN observed scores.
 Both routes use one frozen normalization scale for observations and predictions.
 Direct validation uses observed validation responses as its normalization reference.
@@ -406,7 +406,7 @@ Basic, Bayesian, and classifier routes stop at an empty requested round.
 Top-down defaults `stop_without_progress=false`, allowing later scheduled proposals.
 Setting it true stops after a scheduled round that yields no novel design; an unscheduled round never triggers the stop.
 It saves later acquisition work but can miss designs that a later round would find.
-Python `stop_without_progress` of the top-down trainers has the same meaning.
+DesignOptPy `stop_without_progress` of the top-down trainers has the same meaning.
 
 Snapshots default to `FullModels`, cadence one, and final retention.
 Each snapshot occurs before physical evaluation and model update.

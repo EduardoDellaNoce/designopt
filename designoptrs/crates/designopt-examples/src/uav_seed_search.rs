@@ -291,13 +291,13 @@ impl Default for SeedRepairOptions {
 /// Cache consecutive identical x values. Objective and slack changes need no repeated physical model call.
 ///
 /// The repair uses damped BFGS curvature and Armijo backtracking on the exact-penalty merit.
-/// SciPy SLSQP, the repair solver of the Python reference, uses the same two kinds of step.
+/// SciPy SLSQP, the repair solver of DesignOptPy, uses the same two kinds of step.
 /// The shared SQP defaults use finite-difference Hessians and golden-section merit minimization.
 /// On the stored UAV starts those defaults take about 400 model rows per iteration and qualify fewer products.
 /// This repair takes about 60 model rows per iteration. The choice belongs to this repair only.
 /// The sufficient-decrease fraction 1e-4 is the value of the native limited-memory BFGS line search.
 /// A larger fraction rejected the steps of the Spot-sprayer start, whose merit decreases slowly along the step.
-/// This local method differs from SLSQP in detail, so equal iteration limits do not imply equal
+/// This local method differs from SciPy SLSQP in detail, so equal iteration limits do not imply equal
 /// evaluation counts or quality. The caller must independently check raw deficits and bounds regardless of solver status.
 pub fn repair_seed(
     evaluator: &mut dyn UavSeedEvaluator,

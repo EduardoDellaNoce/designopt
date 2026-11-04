@@ -55,7 +55,7 @@
 - Sample counts of a proposal use one pass over the rows, and a proposal counts its rows once instead of twice.
 - With the planar proposal change of `designopt-regions`, the benchmark medians went from 2.21 s to 0.84 s (`component_hull_4d`), 2.26 s to 0.56 s (`component_planar_8d`), and 3.74 s to 0.70 s (`component_box_4d_large`). The seeded regions and evaluated rows are the same.
 
-### Agreement across Python and Rust
+### Agreement with DesignOptPy
 
 - An exhausted region sampler stops the run with `work-limit`, charges the attempted work, keeps the last accepted regions, and runs final leanness. Before, the run ended with an error. `sample_individual_feasible` reports the limit in `termination`.
 - The sampler batch cap counts per component, and it does not apply to fresh padding or shape fillers.

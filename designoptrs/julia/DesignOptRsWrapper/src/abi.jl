@@ -106,7 +106,7 @@ end
 """
     library_path()::String
 
-Return the absolute path of the loaded DesignOpt C library.
+Return the absolute path of the loaded DesignOptRs C library.
 The library remains loaded until process exit, because finalizers can queue native releases.
 """
 function library_path()::String

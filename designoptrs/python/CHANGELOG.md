@@ -11,6 +11,8 @@
 
 ## Unreleased
 
+- **Breaking.** The distribution and the import package are `designoptrs`, and the native module is `designoptrs._native`.
+  No alias keeps the earlier names. Install the `designoptrs` wheel and write `import designoptrs`.
 - **Breaking.** `read_box_batch_cases`, `read_component_batch_cases`, and `write_batch_cases` use the batch-table schema of
   `designopt-sso`: the headers `id` and `reference_id` and the option names of DesignOptPy as columns, with one Boolean column per
   `save_*` array. The earlier column names fail as unknown columns. See `crates/designopt-sso/batch.md`.

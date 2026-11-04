@@ -241,7 +241,7 @@ fn validate_sample_input(samples: ArrayView2<'_, f64>, config: &XRayConfig) -> R
 
 /// Convert declared raw-measure columns with fixed limit-based scales and unit weights.
 /// A measure of positive infinity always gives a deficit of positive infinity, also in a column without an active
-/// upper limit. This marks a model-rejected or stored rejected row, as the Python package does.
+/// upper limit. This marks a model-rejected or stored rejected row, as DesignOptPy does.
 pub(crate) fn convert(
     measure: ArrayView2<'_, f64>,
     quantities: &[crate::QuantityOfInterest],

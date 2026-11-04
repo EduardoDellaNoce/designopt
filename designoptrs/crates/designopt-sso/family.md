@@ -184,7 +184,7 @@ Exhaustive traversal is the default. Explicit lists preserve caller order and du
 A component witness miss continues exhaustive cost optimization from admissible midpoint bounds.
 Certified infeasibility skips that solve. Genetic traversal keeps witness misses unresolved and retryable.
 The genetic tournament, crossover, canonical-label mutation, and elite policy remain explicit heuristics.
-Its defaults are population 10, 100 generations, tournaments of 2, 1 elite, crossover fraction 0.8, and mutation `1 / variants`, as Python `AssignmentGeneticOptions`. Each parent pair gives two children.
+Its defaults are population 10, 100 generations, tournaments of 2, 1 elite, crossover fraction 0.8, and mutation `1 / variants`, as DesignOptPy `AssignmentGeneticOptions`. Each parent pair gives two children.
 A mutation rate of `1 / variants` keeps one expected change per assignment at every family size.
 An optional stall stop ends a search after `stall_generations` generations whose best cost improves on the best known cost by no more than `function_tolerance`.
 

@@ -48,7 +48,7 @@ fn validate_evaluation_rows(evaluation: &DesignEvaluation, rows: usize) -> Resul
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PhysicalFidelityPolicy {
-    /// Keep low-fidelity physical deficits for unselected rows, as the Python package does. This is the default.
+    /// Keep low-fidelity physical deficits for unselected rows, as DesignOptPy does. This is the default.
     /// Only selected rows and rejected rows reach high fidelity, so the low model saves detailed-model rows.
     /// The physical labels of unselected rows then depend on the accuracy of the low model.
     #[default]
@@ -1774,7 +1774,7 @@ pub struct CompensationEvaluator<E, O = SequentialCompensationOptimizer> {
 
 impl<E> CompensationEvaluator<E, SequentialCompensationOptimizer> {
     /// Construct compensation with the native sequential quadratic programming solver.
-    /// The Python package uses SciPy SLSQP, so numerical trajectories differ. A custom solver goes through `with_optimizer`.
+    /// DesignOptPy uses SciPy SLSQP, so numerical trajectories differ. A custom solver goes through `with_optimizer`.
     pub fn new(base: E, space: CompensationSpace, options: CompensationOptions) -> Result<Self> {
         Self::with_optimizer(
             base,

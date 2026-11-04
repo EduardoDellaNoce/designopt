@@ -1316,7 +1316,7 @@ CSV/XLSX case tables use the bounded native literal grammar. Blank cells inherit
 The headers `id` and `reference_id` are required. Other columns are the option names of DesignOptPy, compared exactly, as `crates/designopt-sso/batch.md` lists them.
 An unknown column is an error, even when its cells are blank. Several `save_*` columns can set one Rust retention field, which is then true when any of them is true.
 `Inf` means no limit on the documented caps, and `[]` sets an optional field to `None`. Case identifiers compare exactly.
-Batch metrics hold the per-iteration series of the Python package, normalized by the configured domain measure, and component metrics keep their per-component uncertainty.
+Batch metrics hold the per-iteration series of DesignOptPy, normalized by the configured domain measure, and component metrics keep their per-component uncertainty.
 A non-finite box or domain measure keeps the completed run, and the matching metric is `None`.
 A custom box `measure` receives `None` as its fraction for a lean box without rows, because that fraction is unavailable.
 Genetic assignment defaults to mutation probability `1 / variants`, `crossover_fraction` 0.8, and two children per parent pair.
@@ -1926,7 +1926,7 @@ Corner `redundancy_neighbor_count` defaults to 24; zero disables the neighbor pr
 The tightened sampling box limits proposal generation. It does not replace the authoritative membership envelope.
 
 Trimming order names are `"score-ascending"`, `"score-descending"`, `"score-ascending-then-descending"`, and `"random"`.
-Component trimming defaults to `"reduced"` passes, and box trimming defaults to `"full"` passes, as in the Python package.
+Component trimming defaults to `"reduced"` passes, and box trimming defaults to `"full"` passes, as in DesignOptPy.
 `"full"` remains available. It costs more trial work and can select other regions.
 
 `"geometry-incomplete"` reports an unavailable final attempted convergence comparison.

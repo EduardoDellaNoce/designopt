@@ -128,7 +128,7 @@ The default relative tolerance is `max(sqrt(constraint_tolerance),1e-6)`.
 The threshold multiplies it by `max(1,norm(projected_initial_gradient,infinity))`.
 The default activity tolerance is `max(constraint_tolerance,1e-8)`.
 Physical row tolerances supply their strictest common scale.
-For bound-only SQP, empty channels use `DEFAULT_CONSTRAINT_TOLERANCE`, as in the Python package, so the relative threshold is `1e-3`.
+For bound-only SQP, empty channels use `DEFAULT_CONSTRAINT_TOLERANCE`, as in DesignOptPy, so the relative threshold is `1e-3`.
 The absence of rows must not tighten the test by a factor of 1000.
 Bound activity scales by positive finite coordinate width, or one otherwise.
 Barrier multipliers can also activate nearby inequalities when their derivative contribution exceeds the threshold.
@@ -147,7 +147,7 @@ The default elementwise penalty is `P(c)=max(c,0)^2`.
 It must return one nonnegative value per residual. Positive infinity can reject a residual.
 
 Barrier mode minimizes `f + factor*sum(B(c)) + sum(h^2)/factor`.
-`PenaltyMode::Barrier` is the one barrier mode, and `barrier_function` selects `B`, as in the Python package.
+`PenaltyMode::Barrier` is the one barrier mode, and `barrier_function` selects `B`, as in DesignOptPy.
 The default logarithmic barrier is `B(c)=-log(-c)` for `c<0`.
 `PenaltyFunction::inverse_barrier` is the other provided barrier, `B(c)=-1/c` on the same domain.
 Both are positive infinity at `c>=0`. A custom barrier may return negative finite values.

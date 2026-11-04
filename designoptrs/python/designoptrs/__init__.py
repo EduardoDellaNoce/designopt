@@ -1,4 +1,4 @@
-"""Use native DesignOpt algorithms with sample-major NumPy arrays.
+"""Use native DesignOptRs algorithms with sample-major NumPy arrays.
 
 Each design occupies one row. Numerical values use float64. Native records copy
 their inputs. Signed deficits are feasible when they are nonpositive.

@@ -725,8 +725,9 @@ pub fn langermann_with_terms(
 }
 
 /// Evaluate the peaks surface for finite real two-coordinate rows.
-/// Return three polynomial-weighted Gaussian terms. The global minimum is approximately -6.55113
-/// near (0.22828,-1.62553). The usual plotting domain is `[-3,3]^2`.
+/// Return three polynomial-weighted Gaussian terms:
+/// `3(1-x)^2 exp(-x^2-(y+1)^2) - 10(x/5-x^3-y^5) exp(-x^2-y^2) - exp(-(x+1)^2-y^2)/3`.
+/// The global minimum is approximately -6.55113 near (0.22828,-1.62553). The usual plotting domain is `[-3,3]^2`.
 pub fn peaks(points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
     rows(points, Some(2), 2, |x| {
         3.0 * (1.0 - x[0]).powi(2) * (-x[0] * x[0] - (x[1] + 1.0).powi(2)).exp()
@@ -941,7 +942,7 @@ impl BenchmarkRegime {
 /// Shared registry records are immutable. Clone a record to change an independent local copy.
 #[derive(Clone, Debug)]
 pub struct BenchmarkDefinition {
-    /// Exact case-sensitive registry key, the same as in the Python benchmark collection.
+    /// Exact case-sensitive registry key, the same as in the DesignOptPy benchmark collection.
     pub key: String,
     /// Human-readable display label.
     pub display_name: String,
@@ -1029,7 +1030,7 @@ fn registry_power_sum(points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
     power_sum(points, None)
 }
 
-/// Shared immutable benchmark study metadata, preserving the exact collection keys of the Python package.
+/// Shared immutable benchmark study metadata, preserving the exact collection keys of DesignOptPy.
 /// Initialization allocates owned metadata once. Function evaluation remains native and unclipped.
 pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::new(|| {
     vec![

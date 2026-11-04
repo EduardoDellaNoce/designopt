@@ -1,4 +1,4 @@
-# DesignOpt native operation bridge
+# DesignOptRs native operation bridge
 
 This safe Rust crate exposes native workflows through typed values and named operations.
 The C++ and Julia interfaces use this crate through [designopt-capi](../designopt-capi/README.md).

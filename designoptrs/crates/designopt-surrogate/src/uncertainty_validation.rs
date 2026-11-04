@@ -67,7 +67,7 @@ pub fn validate_uncertainty_threshold<M: PredictionModel + ?Sized>(
 
 /// Scientific budgets for score-stratified physical validation.
 ///
-/// The defaults match the Python package.
+/// The defaults match DesignOptPy.
 /// With 500 checked ranks, the error envelope rests on five times the evidence of 100 ranks.
 /// A smaller `evaluation_budget` gives a weaker `NoErrorsObserved` statement.
 #[derive(Debug, Clone)]

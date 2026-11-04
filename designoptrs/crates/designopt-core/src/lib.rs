@@ -1,4 +1,4 @@
-//! Shared sample-major numerical contracts for DesignOpt.
+//! Shared sample-major numerical contracts for DesignOptRs.
 //! Each sample occupies one matrix row. Numerical values use double precision.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
@@ -169,7 +169,7 @@ pub enum DesignOptError {
     Io(String),
 }
 
-/// A successful value of type `T`, or a typed DesignOpt failure.
+/// A successful value of type `T`, or a typed DesignOptRs failure.
 pub type Result<T> = std::result::Result<T, DesignOptError>;
 
 // RBT-03: Construct an owned record.

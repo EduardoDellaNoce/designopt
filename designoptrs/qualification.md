@@ -190,7 +190,7 @@ It must declare that bridge as a normal, nonoptional workspace path dependency.
 The bridge may declare these dependencies:
 `designopt-core`, `designopt-point`, `designopt-sso`, `designopt-regions`, `designopt-surrogate`, `designopt-truss`,
 `ndarray`, `nalgebra`, `rand`, `rand_chacha`, `serde`, and `serde_json`.
-DesignOpt dependencies must reference their current workspace paths.
+DesignOptRs crate dependencies must reference their current workspace paths.
 These are architectural dependency choices. They are not an operation inventory.
 
 Checks inspect aliases, optional dependencies, development dependencies, build dependencies, and target-specific dependencies.

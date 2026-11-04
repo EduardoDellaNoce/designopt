@@ -468,7 +468,8 @@ fn inside_rows_span(
 ///
 /// One coordinate needs distinct extrema. More coordinates use the differences from the first row.
 /// A singular value counts when it exceeds `max(rows, columns) * eps * largest singular value`.
-/// Other common rank cutoffs differ from this one by less than a factor of two, a rounding-level difference.
+/// Another common cutoff uses the floating-point spacing at the largest singular value instead of `eps * largest`.
+/// It differs by less than a factor of two, a rounding-level difference.
 /// The tolerance follows the supplied coordinate scales, so strongly different units can hide an independent direction.
 /// Return unavailable arithmetic when a difference or a singular value is not finite. Finite differences can
 /// still give an infinite singular value, for example ten rows at `(8e307, 0)`, so both are checked.

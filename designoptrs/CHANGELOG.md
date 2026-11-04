@@ -13,11 +13,11 @@
 
 ### DesignOptRs product and interface names (breaking)
 
-- The product is DesignOptRs. The Python distribution `designopt-rust` becomes `designoptrs`, imported as `designoptrs`, with
-  the native module `designoptrs._native`. The Julia package `DesignOptRust` becomes `DesignOptRsWrapper` (same UUID), and its
-  library variable `DESIGNOPT_RUST_LIBRARY` becomes `DESIGNOPTRS_LIBRARY`. The CMake project `DesignOptCpp` becomes `DesignOptRs`,
-  and the target `DesignOpt::Cpp` becomes `DesignOptRs::DesignOptRs`. Crate names, `designopt.h`, `designopt_c`, the C++
-  include folder `designopt/`, and the C++ namespace `designopt` do not change. No alias keeps an old name.
+- The product is DesignOptRs, and its interfaces carry new names. The Python distribution and its import package are
+  `designoptrs`, with the native module `designoptrs._native`. The Julia package is `DesignOptRsWrapper` (same UUID), and its
+  library variable is `DESIGNOPTRS_LIBRARY`. The CMake project is `DesignOptRs`, and its exported target is
+  `DesignOptRs::DesignOptRs`. Crate names, `designopt.h`, `designopt_c`, the C++ include folder `designopt/`, and the C++
+  namespace `designopt` do not change. No alias keeps an earlier name.
 - Documentation, comments, and tests state the reason for each default, rule, and expected value.
   Each default and rule keeps its value. Where agreement matters, the text names DesignOptPy.
 
@@ -100,7 +100,7 @@ The earlier point and SSO changes now reach the bridge, Python, C++, and Julia.
 - **Direct sampling.** `initial_designs` is a brute-force option on the scalar and domain routes, and `direct` no longer takes it.
 - **Barrier.** The method is `barrier`, and a callable `barrier_function` selects another barrier. A named inverse-barrier value does not exist, as in DesignOptPy.
 - **SSO results.** Box iterations hold `number_good`, `number_physically_feasible`, and the interval sizes, and box results hold `domain_measure`. A custom box measure receives `None` for an unavailable fraction. An analytical region without a score and a box stays unavailable through a host wrapper.
-- **X-Ray.** The default violation color is red. `read_xray_workbook` reads a blank color cell from its fill. The GUI and the worker run Optimize for stored rows with the stored defaults. A partial workbook `Optimization Options` record keeps the defaults of its source for unset keys. A stored trim with every row valid reports zero passes. The CSV guard also covers leading spaces and line feeds.
+- **X-Ray.** The default violation color is red. `read_xray_workbook` reads a blank color cell from its fill. The GUI and the worker run Optimize for stored rows with the stored defaults. A partial workbook `optimization_options` record keeps the defaults of its source for unset keys. A stored trim with every row valid reports zero passes. The CSV guard also covers leading spaces and line feeds.
 
 ### Agreement with DesignOptPy: point solvers and surrogate
 
@@ -130,7 +130,7 @@ These changes are in `designopt-regions` and `designopt-sso`. The bindings keep 
 - **Rounding-level geometry.** A planar program row is scaled by the larger of its largest coefficient and its threshold. A hull projection starts at the first facet vertex, and the allowance uses the range of the hull points. The hull rank cutoff is `max(rows, columns) * eps * largest`. Comparison rounding sends ties to even. Each can change a result only within rounding.
 - **Box measures.** `BoxMeasure` takes `Option<f64>`, and a lean box without rows has `None`. An invalid consolidation batch records its own measure before the trim.
 - **Genetic assignment.** Mutation `1 / variants`, `crossover_fraction` 0.8, two children per pair, field `generations`, and the stall rule of Python. Next-level commonality patterns descend.
-- **Batch tables.** One schema, compared exactly (see "Batch tables and X-Ray workbooks use option names" above). Requirement spaces are exactly `Omega0` to `Omega3`. `Inf` on a cap means no limit, and the text `none` is gone. Case identifiers compare exactly. A function column has no text form in Rust and is an error, as is `LoggingLevel`.
+- **Batch tables.** One schema, compared exactly (see "Batch tables and X-Ray workbooks use option names" above). Requirement spaces are exactly `Omega0` to `Omega3`. `Inf` on a cap means no limit, and the text `none` is gone. Case identifiers compare exactly. A function column has no text form in Rust and is an error, as is `logging_level`.
 - **Batch metrics.** Per-iteration series of DesignOptPy, normalized by the configured domain measure. A non-finite summary measure keeps the completed run, and the metric is `None`.
 - **Analytical score.** A region without a score function and a box has NaN scores, which mean unavailable. A score-dependent family operation raises an error, and membership is unaffected.
 
@@ -173,9 +173,9 @@ These changes are in `designopt-regions` and `designopt-sso`. The bindings keep 
   `steepest-descent`, `conjugate-gradient`, `quasi-newton`, `modified-newton`, `gauss-newton`, `levenberg-marquardt`, `differential-evolution`, `particle-swarm`, `genetic-algorithm`, `covariance-matrix-adaptation`, `pareto-search`, `augmented-lagrangian`, and `golden-section` (line search `kind`).
   This covers `GradientMethod::as_str`, `ConstrainedCallbacks::supports_control`, the `method` argument and `method` result field in Python, C++, and Julia, and the population record `kind`.
 - The constrained methods follow the DesignOptPy names `slp`, `sqp`, and `mma` instead of `sequential_linear_programming`, `sequential_quadratic_programming`, and `moving_asymptotes`. `penalty` and `augmented-lagrangian` are unchanged.
-  The references select the barrier through `Method='barrier'` plus a barrier function. Rust keeps two selectors for it, `log-barrier` and `inverse-barrier`, and the recovery method is `feasible-start`.
+  DesignOptPy selects the barrier through the method `barrier` plus a barrier function. Rust keeps two selectors for it, `log-barrier` and `inverse-barrier`, and the recovery method is `feasible-start`.
 - Direct sampling is selected with `sampling`, the Python solver name, instead of `brute_force_sampling`.
-- Function and operation names (`quasi_newton`, `trust_region`, `find_feasible_start`, and others) keep snake case. Status, stop-reason, and phase values (`zero_length`, `outside_contraction`, `max_iterations`) keep the underscores of the Python references.
+- Function and operation names (`quasi_newton`, `trust_region`, `find_feasible_start`, and others) keep snake case. Status, stop-reason, and phase values (`zero_length`, `outside_contraction`, `max_iterations`) keep the underscores of DesignOptPy.
 - The old underscore spellings no longer parse.
 
 ### Rust audit remediation: bindings
@@ -469,7 +469,7 @@ Performance evidence distinguishes unchanged work from changed algorithms and un
 - Explicit integer-domain and constraint handling for differential evolution and direct sampling.
 - Sparse truss analysis with rigidity, conditioning, equilibrium, and model rejection evidence.
 - Bounded run archives, exact numerical array exchange, native workbook value tables, CSV, and SVG plotting.
-- Quadrotor physics and fleet costs with caller-supplied catalogues read from CSV facet files.
+- Caller-catalogue quadrotor physics and fleet costs.
 - Native X-Ray engine, session/workbook exchange, command-line workflows, and optional desktop rendering.
 - NumPy interfaces over selected numerical workflows and native learning/application examples.
 - Python support-vector and logistic classifiers with copied predictions and native diagnostic evidence.

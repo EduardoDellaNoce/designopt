@@ -1,4 +1,4 @@
-//! DesignOpt C ABI version 1.
+//! DesignOptRs C ABI version 1.
 //!
 //! The safe bridge owns all numerical methods. Only `ffi` reads host pointers.
 //! The C header defines pointer validity, ownership, and owner-thread rules.

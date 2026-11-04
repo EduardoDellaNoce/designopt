@@ -1,7 +1,7 @@
 """
     DesignOptRsWrapper
 
-Call the native DesignOpt numerical library through its versioned C interface.
+Call the native DesignOptRs numerical library through its versioned C interface.
 The package uses Base and Libdl only. It does not load Python.
 Records become NamedTuple values. None becomes `nothing`. Nonfinite reals stay nonfinite.
 Algorithm status and diagnostics remain native result fields.

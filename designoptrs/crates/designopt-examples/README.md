@@ -1,7 +1,7 @@
 # Native Rust learning path
 
 Start with a physical model, define requirements, then choose a point or a design region.
-These lessons run with the Rust compiler and native DesignOpt crates.
+These lessons run with the Rust compiler and native DesignOptRs crates.
 The basic lessons require no Python, external catalogue, display server, or network service at runtime.
 The optional UAV seed application requires caller-supplied catalogue data.
 The workbook application uses the data packaged in this crate.
@@ -17,7 +17,7 @@ The point lesson uses steepest descent. It moves along the negative gradient, an
 ## Run the first lesson
 
 Run these PowerShell commands from the repository root.
-Use the existing compiler described in [the porting contract](../../PORTING.md#local-toolchain).
+Use the existing compiler described in [the development contract](../../PORTING.md#local-toolchain).
 
 ```powershell
 $repo = (Get-Location).Path

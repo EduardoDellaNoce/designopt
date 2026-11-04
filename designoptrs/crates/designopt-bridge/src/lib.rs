@@ -1,4 +1,4 @@
-//! Safe, typed calls into native DesignOpt operations.
+//! Safe, typed calls into native DesignOptRs operations.
 //!
 //! Numerical work belongs to the registered family handlers. This crate binds
 //! arguments, preserves result signals, and controls object and callback access.

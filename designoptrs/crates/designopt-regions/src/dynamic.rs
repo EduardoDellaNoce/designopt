@@ -1083,7 +1083,7 @@ impl DynamicRegionProvider for AnalyticalProvider {
     fn classify(&mut self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
         let Some(provider) = &mut self.score else {
             // Without a score function the box alone decides, and its score is the region score.
-            // Without a box every row is inside and the score is unavailable: NaN, as in the Python package.
+            // Without a box every row is inside and the score is unavailable: NaN, as in DesignOptPy.
             return if self.consider_sampling_box {
                 classify_box(self.snapshot.sampling_box(), samples)
             } else {

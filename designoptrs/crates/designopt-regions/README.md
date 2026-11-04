@@ -117,6 +117,7 @@ and one fit of the merged rows gives the membership. With it, the hull tries two
 - The guarded shortcut (`HullGuard`) fits the facets of the rows labeled inside once. It returns the labels when every
   other row lies beyond one facet plane by more than the band `4 * T * D / R`, with `T = 1024 * eps * E`.
   It needs at most three coordinates, an automatic or zero tolerance, and no variant score.
+  A variant score or a positive tolerance changes the fit, so the separation proof would not hold.
 - The single-fit shortcut (`HullSingleFit`) needs every prior inside row among the trial rows.
   It fits the sorted unique rows once and classifies the original rows. Its coordinates equal those of the full update.
   The preliminary fit of the full update sees the kept rows in trial order, and its rank test can fail where the

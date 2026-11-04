@@ -1,7 +1,7 @@
 #ifndef DESIGNOPT_H_INCLUDED
 #define DESIGNOPT_H_INCLUDED
 
-/* DesignOpt C ABI v1.0, unreleased.
+/* DesignOptRs C ABI v1.0, unreleased.
  * This header needs only C99 standard headers.
  *
  * DOPT_OK means that a binding call completed. Algorithm status, success,

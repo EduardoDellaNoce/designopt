@@ -7,7 +7,7 @@ One design occupies one matrix row. Coordinates and deficits use double precisio
 `RequirementSpace`, `TrimmingPasses`, `TrimmingOrderMode`, `LeannessPolicy`, and `GrowthAdaptation`
 own their exact workflow names through `as_str` and `from_name`. Unknown names return `None`.
 Trimming orders use `score-ascending`, `score-descending`, `score-ascending-then-descending`, and `random` only.
-Component trimming defaults to `Reduced`, and box trimming defaults to `Full`, as in the Python package.
+Component trimming defaults to `Reduced`, and box trimming defaults to `Full`, as in DesignOptPy.
 Budgets count logical designs. No option caps model rows, and each evaluator reports its row counts as metadata.
 The [component guide](COMPONENTS.md) explains guarded replay, pooled shape sampling, and incomplete convergence evidence.
 The [evaluation guide](evaluation.md) explains optional verified compensation records and native work counts.

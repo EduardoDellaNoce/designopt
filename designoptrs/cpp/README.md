@@ -1,6 +1,6 @@
-# DesignOpt C++ interface
+# DesignOptRs C++ interface
 
-This interface calls the native DesignOpt library through its frozen C ABI.
+This interface calls the native DesignOptRs library through its frozen C ABI.
 It requires C++17 or later and the standard library. It needs no Python runtime or external C++ package.
 The numerical algorithms remain in Rust. C++ owns input conversion, handle lifetimes, and host callbacks.
 

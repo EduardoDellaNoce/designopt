@@ -1,6 +1,6 @@
 # DesignOptRsWrapper for Julia
 
-This package calls the native DesignOpt numerical library through C interface version 1.0.
+This package calls the native DesignOptRs numerical library through C interface version 1.0.
 It uses Base and Libdl at runtime. Tests add the Test standard library.
 It does not load Python. It has no external Julia package dependency.
 
@@ -13,7 +13,7 @@ The interface is under development. Qualify the exact native library and package
 
 ## Load the package
 
-Build the DesignOpt C library through the maintained designoptrs qualification workflow.
+Build the DesignOptRs C library through the maintained designoptrs qualification workflow.
 Set the library location before starting Julia:
 
 ~~~powershell

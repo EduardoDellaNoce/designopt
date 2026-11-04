@@ -358,7 +358,7 @@ impl SurrogateModel for FlatUncertaintyModel {
     }
 }
 
-/// Equal uncertainty at every start selects the first start, as `argmax` does in the Python package.
+/// Equal uncertainty at every start selects the first start, as `argmax` does in DesignOptPy.
 /// This protects against a last-wins tie rule that would pick a different design.
 #[test]
 fn bayesian_uncertainty_tie_selects_the_first_start() {

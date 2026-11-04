@@ -1459,7 +1459,7 @@ pub struct ComponentSsoOptions {
 }
 
 impl Default for ComponentSsoOptions {
-    /// Return the default component options.
+    /// Return the component defaults, the same as in DesignOptPy.
     fn default() -> Self {
         Self {
             sample_schedule: None,

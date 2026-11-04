@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.15)
 project(DesignOptRs VERSION 0.1.0 LANGUAGES CXX)
 
 # Build the native library separately. This project never builds Rust or starts Python.
-set(DESIGNOPT_LIBRARY "" CACHE FILEPATH "DesignOpt native link library (.lib, .so, or .dylib)")
+set(DESIGNOPT_LIBRARY "" CACHE FILEPATH "DesignOptRs native link library (.lib, .so, or .dylib)")
 set(DESIGNOPT_RUNTIME_LIBRARY "" CACHE FILEPATH "Optional native DLL copied beside generator and executables")
 set(DESIGNOPT_C_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../crates/designopt-capi/include" CACHE PATH "Directory containing frozen designopt.h")
 option(DESIGNOPT_CPP_BUILD_EXAMPLES "Build the two educational examples" ON)
