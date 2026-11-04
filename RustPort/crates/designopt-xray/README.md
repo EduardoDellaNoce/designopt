@@ -381,7 +381,7 @@ The lower row holds these controls:
   The status text of an error starts with `Error:`, and the text of a warning starts with `Warning:`. A rejected input also carries `Invalid Input:`.
   The field shows these prefixes as the caption, in red for an error and in dark orange for a warning.
   An outcome with details has two parts: the outcome line, and smaller gray details below it.
-  For an optimization, the outcome line states the stopping reason and what it implies, for example `Convergence was not established.` in the warning color, and the caption and stripe of the field turn amber with the caption `Not converged`. The Post-processing result then also carries a `Not converged` mark.
+  For an optimization, the outcome line states the stopping reason and what it implies, for example `Convergence was not established.` in the warning color, and the caption and stripe of the field turn amber with the caption `Not converged`. A click on that caption opens the optimization result in Post-processing. The Post-processing result then also carries a `Not converged` mark.
   While a job runs, the field shows its progress: evaluated model rows with their percentage and completed projections for a plot update, with an estimate of the remaining time, and the completed iterations out of the most iterations for an optimization.
   **History** lists the earlier status messages with their age, and its label counts them.
 - A short notice states whether the shown samples match the current inputs. Stored data says `Rows match the current inputs`.
@@ -408,15 +408,16 @@ The projections use a grid of square tiles with a separate legend, so the legend
 When all tiles fit the panel, the grid uses the column count that gives the largest tiles.
 Otherwise the grid scrolls, and it draws every sample without subsampling.
 `maximum_number_of_plots_per_row` sets the maximum column count. Narrow windows reduce the column count.
-The legend uses the free cells of the last grid row. Fit all compares three legend places and takes the one that gives the largest plots: a grid cell, a column beside the grid, or a band below the grid, whose class rows, keys, and explanation stand side by side. The band suits a wide panel with free height, for example with hidden inputs.
+The legend uses the free cells of the last grid row. Fit all compares three legend places and takes the one that gives the largest plots: a grid cell, a column beside the grid, or a band below the grid, whose class rows, keys, and explanation stand side by side, with the explanation in two columns and **Hide** beside the title. The band suits a wide panel with free height, for example with hidden inputs.
 Larger plots keep the legend in a fixed column beside the scrolled grid. Below the legend, **All projections** lists every projection with its count; a click scrolls that projection into view, and gray rows mark the projections in view.
-The title of each projection names its two variables. A second, quieter line counts the good samples, or the valid samples when physical feasibility requirements exist, over the whole projection.
+The title of each projection names its two variables. A second, quieter line counts the good samples, or the valid samples when physical feasibility requirements exist, over the whole projection. Stored rows give each projection its own row count, so the line then also states the share of good or valid rows; when such a line is too wide, all lines drop their "Whole plot" lead.
 Larger tiles draw markers up to a quarter larger, and small tiles draw them slightly smaller.
 
 The hover text of a tile title also counts its plotted classes. The bar icon left of the enlarge icon opens a pinned table of these classes with counts, shares, and bars; its rows emphasize their classes like legend rows.
+The table follows its tile, a frame marks that tile, and the table states when the shown samples come from earlier inputs. **Close**, `Escape`, or a click elsewhere closes it. A table opened from the keyboard takes the focus, and closing it returns the focus to its button.
+A hovered tile names the action of its icons left of them; over a long title, the name shows only while an icon has the pointer or the focus.
 The corner icon of a tile, or a double click on its title, enlarges that projection. An enlarged projection has larger markers and labels and light grid lines.
 **Previous** and **Next**, or the left and right arrow keys, step through the projections. The same icon or **Show all projections** returns to the grid.
-The legend of the enlarged view shows the plotted count of each class of that projection beside its row.
 Below its legend, the enlarged view lists **All projections** with their counts; a click on a row enlarges that projection.
 
 The legend lists only the classes that some projection shows, each with a check box and the marker shape of the class.
@@ -424,7 +425,7 @@ Good or valid designs are filled dots, physically infeasible designs are rings, 
 Each violated requirement has its own color and one of five open shapes: cross, plus, triangle, square, and diamond. An open shape leaves a dot under it visible.
 A bad sample with several violated requirements shows one marker: by default the requirement with the largest normalized deficit, or a random one when `marker_criterion` is `Random`. Each deficit is divided by the scale of its requirement, so quantities with different units compare.
 The legend then shows the box lines, the selection marks, and an explanation in labelled lines: axes, other variables, counts, markers, evidence, and classes.
-When the explanation does not fit, the legend keeps the evidence caution and shows **How to read these plots**, which opens the explanation.
+When the explanation does not fit, the legend keeps a short form: which samples a plot shows, the evidence caution, the marker rule, and the class gestures. **How to read these plots** opens the full explanation.
 **Hide** collapses the legend, and **Show legend** on the hint line shows it again.
 
 - A click on a class in the legend hides or shows its markers. The counts and the labels do not change.
@@ -465,7 +466,7 @@ Selection requires samples that describe the current inputs. After an input edit
 The pointer shape shows when a press would grab a line, and the line under the pointer becomes thicker.
 
 Keyboard shortcuts are `U` for update, `O` for optimization, `S` for export, `I` for the input tabs, and `L` for the plot size, without modifier keys.
-`Escape` requests cancellation. The buttons show their keys.
+`Escape` requests cancellation while a job runs. Without a job, it closes an open class table or a pinned explanation. The buttons show their keys.
 A text field that has the focus receives letter keys first, so typing never starts a command.
 
 Hovering and dragging stay fast with many samples, because the window converts the sample markers to triangles once.
