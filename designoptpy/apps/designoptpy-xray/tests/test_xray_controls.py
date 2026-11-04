@@ -36,8 +36,8 @@ from xray_domains import (
     zero_measure_domain,
 )
 
-from designopt.core import DesignEvaluation
-from designopt.sso.xray import (
+from designoptpy.core import DesignEvaluation
+from designoptpy.sso.xray import (
     DesignParameter,
     DesignVariable,
     QuantityOfInterest,
@@ -45,9 +45,9 @@ from designopt.sso.xray import (
     XRaySampleData,
     XRaySession,
 )
-from designopt.xray import XRayController, XRayRenderPolicy, create_xray_gui
-from designopt.xray._widgets import RangeSlider, _contrast_with_white
-from designopt.xray._window import layout_choices, projection_grid
+from designoptpy.xray import XRayController, XRayRenderPolicy, create_xray_gui
+from designoptpy.xray._widgets import RangeSlider, _contrast_with_white
+from designoptpy.xray._window import layout_choices, projection_grid
 
 
 def test_sliders_show_the_current_solution_box(tmp_path: Path) -> None:

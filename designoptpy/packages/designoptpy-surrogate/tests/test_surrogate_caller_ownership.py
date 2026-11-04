@@ -15,7 +15,7 @@ import pickle
 import numpy as np
 import pytest
 
-from designopt.surrogate import ActiveLearningResult, GaussianProcessSurrogate, LinearSurrogate
+from designoptpy.surrogate import ActiveLearningResult, GaussianProcessSurrogate, LinearSurrogate
 
 
 def test_native_gp_training_and_prediction_exposure_is_read_only() -> None:

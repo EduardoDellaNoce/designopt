@@ -23,9 +23,9 @@ from numpy.typing import ArrayLike
 from scipy.spatial import ConvexHull as ScipyConvexHull
 from scipy.spatial import QhullError
 
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.core.evaluation import DeficitScoringPolicy
-from designopt.core.geometry import (
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.evaluation import DeficitScoringPolicy
+from designoptpy.core.geometry import (
     Box,
     ConvexPolytope,
     HullConsistencyError,
@@ -493,7 +493,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
             facet coefficient is outside the floating-point range.
             Status ``hull-consistency``: Qhull fails, or the facets disagree with the inside
             evidence by more than the rounding allowance of
-            :class:`~designopt.core.geometry.ConvexPolytope`. The check applies in the fit
+            :class:`~designoptpy.core.geometry.ConvexPolytope`. The check applies in the fit
             coordinates and in the stored physical coordinates.
 
         Notes
@@ -505,7 +505,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         projection therefore scales with its stored normal. Only unit normals
         make that projection a signed physical distance.
         Normalized fitting multiplies the unit-domain hull volume by the domain measure with
-        :func:`~designopt.core.geometry.box_measure`. That product has no intermediate
+        :func:`~designoptpy.core.geometry.box_measure`. That product has no intermediate
         overflow: on ``[0, 1e155]**2`` the plain side-length product ``1e310`` overflows, but
         the hull area ``0.5e-10 * 1e310 = 5e299`` is representable and is stored.
         The supported domain is ordinary engineering magnitudes in double precision.
@@ -897,13 +897,13 @@ class ConvexHullRegion(ImmutableArrayRecord):
         projection scale. A unit normal gives signed physical distance before
         the tolerance. Normalized fitting transforms normals without
         renormalizing them, and the final box maximum adds its own score scale.
-        :meth:`~designopt.core.geometry.ConvexPolytope.classify` already
+        :meth:`~designoptpy.core.geometry.ConvexPolytope.classify` already
         includes the tolerance in each deficit, so an accepted row has a
         nonpositive hull score without a further adjustment.
 
         With ``compute_variant_score=True``, the facet deficits of
-        :meth:`~designopt.core.geometry.ConvexPolytope.facet_deficits` go to
-        ``variant_score_policy`` (see :class:`~designopt.core.evaluation.DeficitScoringPolicy`).
+        :meth:`~designoptpy.core.geometry.ConvexPolytope.facet_deficits` go to
+        ``variant_score_policy`` (see :class:`~designoptpy.core.evaluation.DeficitScoringPolicy`).
         The labels still require every facet deficit to be zero or negative, so membership is
         unchanged. The score then combines all facets, so it ranks rows by more than the closest
         facet.
@@ -1048,9 +1048,9 @@ class ConvexHullRegion(ImmutableArrayRecord):
         update, which the restriction fit uses, and then the merged inside evidence. Rows that
         fail the test span a lower-dimensional set with zero measure. That set is well defined,
         but a hull region cannot represent it, so the update raises
-        :class:`~designopt.sso.regions.base.RankDeficientEvidenceError` instead of a hull.
+        :class:`~designoptpy.sso.regions.base.RankDeficientEvidenceError` instead of a hull.
         Component trimming rejects a proposal trial with this error and counts it (see
-        :func:`~designopt.sso.trim_components`). The test runs before Qhull, so a Qhull or
+        :func:`~designoptpy.sso.trim_components`). The test runs before Qhull, so a Qhull or
         consistency failure on rows that pass it stays an unavailable fit.
         """
         points = _points(samples, self.bounds.dimension)
@@ -1102,7 +1102,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         fits. This method runs both, so its membership and its availability are those of the
         full trial. A failed trial returns ``None``, so the caller builds the trial and sees
         its error. Component trimming rejects a rank-deficient trial
-        (:class:`~designopt.sso.regions.base.RankDeficientEvidenceError`) and counts it. For
+        (:class:`~designoptpy.sso.regions.base.RankDeficientEvidenceError`) and counts it. For
         another unavailable fit, it records the reason, and the search reports that it did not
         consider every proposal.
 
@@ -1353,7 +1353,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         nonzero directions and large physical directions from becoming zero.
         The vertex centroid supplies each direction. Each step stops at its first domain face.
         Refitting includes original and moved vertices, so the new hull contains the prior hull.
-        A pending box grows by :func:`~designopt.core.geometry.grow_box`: each face moves outward
+        A pending box grows by :func:`~designoptpy.core.geometry.grow_box`: each face moves outward
         by ``growth_rate`` times the domain width and is clipped to the domain. The corner fit
         waits for the first evidence, so growth enumerates no ``2**dimension`` corners.
         """

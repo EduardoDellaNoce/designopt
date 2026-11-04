@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import FloatArray
+from designoptpy.core.arrays import FloatArray
 from examples.application_examples import xray_stored_data as example
 
 

@@ -24,9 +24,9 @@ from typing import Self
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, IntArray
-from designopt.core.validation import validate_integer
-from designopt.surrogate.model_protocols import (
+from designoptpy.core.arrays import FloatArray, IntArray
+from designoptpy.core.validation import validate_integer
+from designoptpy.surrogate.model_protocols import (
     Prediction,
     _appended_training_matrices,
     _matrix,

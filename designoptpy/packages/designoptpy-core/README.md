@@ -1,16 +1,16 @@
-# designopt-core
+# designoptpy-core
 
-`designopt-core` provides shared DesignOpt algorithms and data interfaces.
+`designoptpy-core` provides shared DesignOptPy algorithms and data interfaces.
 An interface specifies the accepted inputs, callable methods, and returned values.
 A callable is a function or object that accepts a parentheses call.
 Classes can provide the required methods without a shared parent class. This is structural typing.
-This component has its own installation and version. Import it through `designopt.core`.
+This component has its own installation and version. Import it through `designoptpy.core`.
 
 Installation:
 
-- After publication, install it with `python -m pip install designopt-core`.
-- From the source workspace, run `uv sync --package designopt-core`.
-- To install the complete family, install `designopt`.
+- After publication, install it with `python -m pip install designoptpy-core`.
+- From the source workspace, run `uv sync --package designoptpy-core`.
+- To install the complete family, install `designoptpy`.
   That distribution includes X-Ray and optional workbook and color-palette support.
 
 See the [workspace documentation](../../README.md) for development and release procedures.
@@ -19,10 +19,10 @@ See the [workspace documentation](../../README.md) for development and release p
 
 - Core arrays use sample-major shapes. Each row represents one sample, and each column one variable or response.
 - Indices are zero-based: the first index is 0.
-- `designopt.core.arrays` holds the shared array aliases `FloatArray`, `BoolArray`, and `IntArray` and the conversion helpers.
-  `designopt.core.arrays.as_integer_array` checks original values before integer conversion.
+- `designoptpy.core.arrays` holds the shared array aliases `FloatArray`, `BoolArray`, and `IntArray` and the conversion helpers.
+  `designoptpy.core.arrays.as_integer_array` checks original values before integer conversion.
   This prevents fractional truncation and integer overflow from changing indices.
-- `designopt.core.validation.validate_integer` checks one integer control, such as a count, a work limit, or a seed.
+- `designoptpy.core.validation.validate_integer` checks one integer control, such as a count, a work limit, or a seed.
   It accepts a Python or NumPy integer and returns a built-in `int`.
   A value of the wrong type, such as a Boolean, a float, or text, raises `TypeError`.
   An integer below the required minimum raises `ValueError`.
@@ -65,7 +65,7 @@ A heavier requirement therefore looks closer to violation on both sides of its l
 
 ```python
 import numpy as np
-from designopt.core.evaluation import deficit_to_label_score
+from designoptpy.core.evaluation import deficit_to_label_score
 
 label, score = deficit_to_label_score([[-3.0, -12.0, -np.inf]], [2.0, 2.0, 200.0])
 print(label, score)  # [ True] [-6.]
@@ -92,7 +92,7 @@ Edge cases of the built-in scorers:
 - A model can also return `+inf` to reject a design.
   `reject_positive_infinity=True` on `measure_to_deficit` or `DeficitConversionPolicy` serves this case.
   Every raw `+inf` measure then gives a `+inf` deficit, whatever the limits.
-  The `designopt.sso` mapping evaluator and the surrogate uncertainty validators set it.
+  The `designoptpy.sso` mapping evaluator and the surrogate uncertainty validators set it.
 - Mapping results preserve signed infinity but reject NaN.
 - Positive infinity explicitly rejects the affected requirement group.
   The group receives a false label and a positive-infinity score.
@@ -116,7 +116,7 @@ The factor comes from the first available source in this order:
 
 Observed statistics ignore nonfinite response signals.
 Use `normalize_with_measure=True` for a fixed data set only.
-The `designopt.sso` evaluators do not offer it, because batch statistics would make the deficit of a design depend on the other rows of its batch.
+The `designoptpy.sso` evaluators do not offer it, because batch statistics would make the deficit of a design depend on the other rows of its batch.
 Positive scaling changes deficit magnitude without changing its satisfaction sign.
 
 `DeficitConversionPolicy` stores limits, normalization factors, and directional weights for `measure_to_deficit`.
@@ -132,7 +132,7 @@ Then pass those factors explicitly in a `DeficitConversionPolicy` for the later 
 
 An evaluator returns requirement deficits from `evaluate(samples)`.
 A mapping returns raw measures from `response(samples)` or as a plain function.
-`designopt.core` owns one contract for these results.
+`designoptpy.core` owns one contract for these results.
 Every package converts them with the same two functions, `coerce_evaluation` and `coerce_mapping_result`.
 
 `coerce_evaluation(value, n)` accepts three forms:
@@ -156,7 +156,7 @@ The protocol return types name these forms. `BottomUpMapping.response` and `Func
 
 Performance and physical feasibility each have their own matrix in a result.
 Its columns are requirements for deficits and measured quantities for measures.
-Both functions apply one shape rule to each returned group, implemented by `designopt.core.arrays.as_output_group`.
+Both functions apply one shape rule to each returned group, implemented by `designoptpy.core.arrays.as_output_group`.
 For `n` requested designs:
 
 | Returned group | Result |
@@ -242,7 +242,7 @@ Geometry objects are constructed first and then queried.
 For example, `ellipse_2d`, `circle_2d`, `ellipsoid_3d`, and `sphere_3d` return an `Ellipsoid`:
 
 ```python
-from designopt.core.geometry import ellipse_2d
+from designoptpy.core.geometry import ellipse_2d
 
 ellipse = ellipse_2d(center=[0, 0], semi_axes=[2, 1])
 print(ellipse.normalized_radius_squared([[0, 0], [2, 0]]))  # [0. 1.]
@@ -377,7 +377,7 @@ Parameter forwarding:
 - Every distance function forwards the variance `V` only to `"seuclidean"` and the inverse covariance `VI` only to `"mahalanobis"`.
   Other metrics ignore them.
 - `boundary_samples` can therefore accept one shared `distance_options` mapping for its default list of metrics.
-- `designopt.core.regions.prepare_distance_metric` exposes the same pooled parameters to consumers that process one row or block at a time.
+- `designoptpy.core.regions.prepare_distance_metric` exposes the same pooled parameters to consumers that process one row or block at a time.
 
 Distance rankings:
 
@@ -410,7 +410,7 @@ Distance rankings:
 
 ## Numerical differentiation
 
-`designopt.core.numdiff.gradient` and `hessian` estimate derivatives of a sample-major callback by finite differences.
+`designoptpy.core.numdiff.gradient` and `hessian` estimate derivatives of a sample-major callback by finite differences.
 A finite difference combines responses at offset points, called a stencil, with fixed weights.
 Returned tensors put output axes before derivative directions:
 
@@ -464,7 +464,7 @@ Every node with a nonzero weight is evaluated.
 Only exactly zero weights are skipped, because a small weight at a far offset can carry polynomial exactness.
 
 ```python
-from designopt.core.numdiff import gradient, hessian
+from designoptpy.core.numdiff import gradient, hessian
 
 linear = gradient(lambda rows: rows[:, 0] - 1e20, [[1e20]])
 print(linear.values)  # [[[1.]]]
@@ -492,7 +492,7 @@ Alternatively, differentiate a function of a dimensionless coordinate and conver
 - `relative_points` and `step_sizes` of the result describe the requested stencil. `evaluation_points` records the fitted nodes.
 - `gradient_from_function_values` reuses unbounded results, whose sample blocks share one stencil layout.
 The bounded point algorithms use their own relative-step stencils; see the
-[point README](../designopt-point/README.md#finite-difference-derivatives).
+[point README](../designoptpy-point/README.md#finite-difference-derivatives).
 
 `signal_derivative` differentiates a uniformly sampled signal with a centered stencil, shifted near either end.
 Signal values must be finite and real; complex values raise `ValueError`.
@@ -510,7 +510,7 @@ Each random sampler requires the keyword `rng`: a NumPy `Generator`, an integer 
 A Generator is used directly, an integer seed creates a new seeded generator, and `None` draws fresh operating-system entropy.
 Each generator retains state that determines later draws. Reusing its initial state reproduces its draws.
 
-`designopt.core.sampling` provides random, full-factorial, Latin-hypercube, and hit-and-run samplers.
+`designoptpy.core.sampling` provides random, full-factorial, Latin-hypercube, and hit-and-run samplers.
 
 ### Latin-hypercube sampling
 
@@ -574,7 +574,7 @@ The Dormand-Prince method therefore uses fixed steps and has no adaptive step-si
 - Each stage state and the final update scale every tableau coefficient by the step `h` before it weights a stage derivative.
   Partial sums then stay near the size of the state change, so a large derivative over a short interval does not overflow.
 
-`designopt.core.signal` provides a first-order low-pass filter, a low-pass filtered derivative, and Spencer smoothing.
+`designoptpy.core.signal` provides a first-order low-pass filter, a low-pass filtered derivative, and Spencer smoothing.
 
 Time constant:
 
@@ -619,7 +619,7 @@ Closures and external handles are not portable. Archive values and their provena
 
 `InputLimits` limits untrusted file input: file bytes, ZIP archive members and expansion, table extents, text length, and spreadsheet literals.
 
-- Workbook readers, the spreadsheet literal parser, and the `designopt.sso` batch-table reader take one `InputLimits` object.
+- Workbook readers, the spreadsheet literal parser, and the `designoptpy.sso` batch-table reader take one `InputLimits` object.
 - Each reader applies the given limits as they are, including limits raised above the defaults.
 - A reader rejects input that exceeds a limit before it creates the related data.
 - These limits are input-security validation of untrusted files, not resource caps on the work.
@@ -643,7 +643,7 @@ Understand the data and the expected work before you raise one.
 
 ### Staged output files
 
-`designopt.core.io.staged_output_files` writes outputs to temporary sibling files.
+`designoptpy.core.io.staged_output_files` writes outputs to temporary sibling files.
 A normal exit from its `with` block replaces every destination. An exception leaves the prior files untouched.
 A context manager controls setup and cleanup for a Python `with` block.
 
@@ -686,7 +686,7 @@ A context manager controls setup and cleanup for a Python `with` block.
 
 ### Plotting helpers
 
-`designopt.core.plotting.marching_tetrahedra(first, second, third, scores, level)` returns the triangles of a level set of a three-dimensional grid score, and `crosses_level(scores, level)` tests whether the grid scores reach the level.
+`designoptpy.core.plotting.marching_tetrahedra(first, second, third, scores, level)` returns the triangles of a level set of a three-dimensional grid score, and `crosses_level(scores, level)` tests whether the grid scores reach the level.
 Marching tetrahedra splits each grid cube into six tetrahedra and interpolates linearly along the edges that cross the level.
 The triangles therefore lie exactly on the plane of an affine score.
 The surrogate boundary plots and the SSO candidate-region plots share these functions.
@@ -707,7 +707,7 @@ Outside the domain, a local check raises `ValueError` that names the quantity.
 A normal float64 number is finite and at least about 2.2e-308 in magnitude.
 A subnormal number is smaller and has fewer significant bits.
 
-- Finite differences in [`numdiff.py`](src/designopt/core/numdiff.py) divide a weighted response sum by the step once per derivative order.
+- Finite differences in [`numdiff.py`](src/designoptpy/core/numdiff.py) divide a weighted response sum by the step once per derivative order.
   A gradient divides by `h`, a Hessian diagonal by `h` and then `h`, a mixed Hessian entry by the smaller and then the larger step, and a k-th signal derivative k times by `h`.
   No step product such as `h*h` is formed, so a step whose square is subnormal or overflows stays usable.
   Stencil nodes that are not finite and distinct, or whose rounding changes a relative offset by more than `1e-6` of its size, raise before the function is called.
@@ -717,10 +717,10 @@ A subnormal number is smaller and has fewer significant bits.
   A derivative that is not finite raises and names its sample, output, and dimensions.
   Derivative weights sum to zero, so each weighted sum first subtracts one stencil response: the first response of a gradient or Hessian stencil (the base response when the stencil uses offset zero), or the value at the derivative sample of a signal.
   This keeps a large constant response offset out of the sum and reduces cancellation error.
-- `low_pass_filter_first_order` and `derivative_with_low_pass_filter` in [`signal.py`](src/designopt/core/signal.py) use the ratio `(h / tau) / 2`, which never forms the product `2 * tau`.
+- `low_pass_filter_first_order` and `derivative_with_low_pass_filter` in [`signal.py`](src/designoptpy/core/signal.py) use the ratio `(h / tau) / 2`, which never forms the product `2 * tau`.
   `spencer_smoothing` applies the predivided weight vectors to the individual samples.
   A filtered value, filtered derivative, or smoothed value that is not finite raises and names its sample.
-- Ellipsoid membership in [`ellipsoid.py`](src/designopt/core/geometry/ellipsoid.py) uses `sum(((x - center) @ rotation / semi_axes)**2)`.
+- Ellipsoid membership in [`ellipsoid.py`](src/designoptpy/core/geometry/ellipsoid.py) uses `sum(((x - center) @ rotation / semi_axes)**2)`.
   A squared normalized radius that is not finite raises and names its sample.
   `quadratic_form` raises when an inverse squared semi-axis underflows to zero or the matrix is not finite.
 - `measure_to_deficit` uses `(lower_limit - measure) / factor` and `(measure - upper_limit) / factor`.
@@ -731,12 +731,12 @@ A subnormal number is smaller and has fewer significant bits.
 - Classification ratios divide plain count sums. For example, precision is the true-positive count divided by the sum of true-positive and false-positive counts.
   These count ratios return `NaN` when their denominator is zero.
   A count sum that is not finite raises `ValueError` that names the metric.
-- Facet classification in [`convex_hull.py`](src/designopt/core/geometry/convex_hull.py) uses the plain difference `q - p` and its dot product with the facet normal.
+- Facet classification in [`convex_hull.py`](src/designoptpy/core/geometry/convex_hull.py) uses the plain difference `q - p` and its dot product with the facet normal.
   A facet projection that is not finite raises and names its facet and query row.
   With an omitted tolerance, a rounding tolerance that is not finite raises with its own message; an explicit tolerance does not form it.
   Each facet edge is divided by its largest entry before its Euclidean norm, so edge lengths such as 1e200 and 1e-200 give unit directions.
   An edge that is zero or not finite raises as a degenerate facet.
-- `region_limit_line_search` in [`regions.py`](src/designopt/core/regions.py) uses the plain face distances and the quotient by the direction.
+- `region_limit_line_search` in [`regions.py`](src/designoptpy/core/regions.py) uses the plain face distances and the quotient by the direction.
   A face distance on a nonzero direction component, a box-boundary step, or a ray point that is not finite raises.
 
 `Box.interpolate`, `Box.unit_coordinates`, `grow_box`, `box_measure`, and the default violation norm keep the scale-aware forms described above.

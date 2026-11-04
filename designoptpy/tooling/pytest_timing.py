@@ -3,7 +3,7 @@
 
 """Record the duration of each test file and print the slowest files.
 
-``run_all_tests.py`` loads this pytest plugin and passes ``--designopt-timing-file PATH``.
+``run_all_tests.py`` loads this pytest plugin and passes ``--designoptpy-timing-file PATH``.
 The plugin adds the setup, call, and teardown durations of each test to the total of its
 file. At the end of the session it writes the totals to ``PATH`` as JSON (JavaScript Object
 Notation), slowest file first. It also prints the ten slowest files in the terminal summary.
@@ -158,7 +158,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     Parameters
     ----------
     parser : pytest.Parser
-        Pytest command-line parser receiving the --designopt-timing-file option.
+        Pytest command-line parser receiving the --designoptpy-timing-file option.
 
     Returns
     -------
@@ -166,7 +166,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         No return value.
     """
     parser.addoption(
-        "--designopt-timing-file", type=Path, help="Write the duration of each test file as JSON."
+        "--designoptpy-timing-file", type=Path, help="Write the duration of each test file as JSON."
     )
 
 
@@ -176,7 +176,7 @@ def pytest_configure(config: pytest.Config) -> None:
     Parameters
     ----------
     config : pytest.Config
-        Active pytest configuration containing the --designopt-timing-file setting and
+        Active pytest configuration containing the --designoptpy-timing-file setting and
         plugin manager.
 
     Returns
@@ -184,6 +184,6 @@ def pytest_configure(config: pytest.Config) -> None:
     None
         No return value.
     """
-    output = config.getoption("--designopt-timing-file")
+    output = config.getoption("--designoptpy-timing-file")
     if output is not None:
         config.pluginmanager.register(FileTiming(output))

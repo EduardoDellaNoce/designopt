@@ -24,10 +24,10 @@ from xray_domains import (
     parameter_measure,
 )
 
-from designopt.core import DesignEvaluation
-from designopt.core.geometry import Box
-from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain
-from designopt.xray import XRayRenderPolicy, create_xray_gui
+from designoptpy.core import DesignEvaluation
+from designoptpy.core.geometry import Box
+from designoptpy.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain
+from designoptpy.xray import XRayRenderPolicy, create_xray_gui
 
 
 @pytest.mark.parametrize(

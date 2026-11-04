@@ -3,9 +3,9 @@
 
 """Normalize evaluation results, score deficits, and adapt model interfaces.
 
-Solution space optimization (SSO) consumes :class:`~designopt.core.DesignEvaluation` objects.
+Solution space optimization (SSO) consumes :class:`~designoptpy.core.DesignEvaluation` objects.
 Performance and physical feasibility deficit matrices have one sample per row.
-:func:`evaluate` converts evaluator outputs with :func:`designopt.core.coerce_evaluation`.
+:func:`evaluate` converts evaluator outputs with :func:`designoptpy.core.coerce_evaluation`.
 This module also provides mapping, surrogate, multi-fidelity, and compensation adapters.
 A deficit at or below zero satisfies its requirement. A positive deficit indicates a violation.
 An empty matrix with shape ``(n_samples, 0)`` confirms that no requirements of that type exist.
@@ -26,7 +26,7 @@ from numpy.typing import ArrayLike
 from scipy.optimize import Bounds, minimize
 from scipy.spatial.distance import cdist
 
-from designopt.core import (
+from designoptpy.core import (
     BottomUpMapping,
     CallableMapping,
     DeficitConversionPolicy,
@@ -41,7 +41,7 @@ from designopt.core import (
     coerce_mapping_result,
     requirement_space_labels,
 )
-from designopt.core.arrays import (
+from designoptpy.core.arrays import (
     BoolArray,
     FloatArray,
     ImmutableArrayRecord,
@@ -49,11 +49,11 @@ from designopt.core.arrays import (
     as_float_array,
     as_samples,
 )
-from designopt.core.configuration import clone_configuration
-from designopt.core.evaluation import ScoreFunction, ScoreOptions, finite_solver_residuals
-from designopt.core.geometry import Box
-from designopt.core.mapping import Predictor
-from designopt.core.regions import prepare_distance_metric
+from designoptpy.core.configuration import clone_configuration
+from designoptpy.core.evaluation import ScoreFunction, ScoreOptions, finite_solver_residuals
+from designoptpy.core.geometry import Box
+from designoptpy.core.mapping import Predictor
+from designoptpy.core.regions import prepare_distance_metric
 
 from .models import DesignLabels
 
@@ -172,8 +172,8 @@ class MeasureDeficitOptions(ImmutableArrayRecord):
     the batch membership or a chunk size changes. A one-row batch would keep only the sign of each
     margin. An unknown ``normalize_with_measure`` keyword raises ``TypeError``. When limits do not
     define a useful scale, supply explicit ``normalization_factor`` values instead, for example
-    factors computed once by :func:`designopt.core.measure_normalization_factor` on a reference
-    batch. The standalone :func:`designopt.core.measure_to_deficit` keeps observed normalization
+    factors computed once by :func:`designoptpy.core.measure_normalization_factor` on a reference
+    batch. The standalone :func:`designoptpy.core.measure_to_deficit` keeps observed normalization
     for fixed data sets.
 
     Positive scales preserve satisfaction signs and make different response quantities comparable.
@@ -225,7 +225,7 @@ class MappingEvaluator(ImmutableArrayRecord):
     """Evaluate a bottom-up mapping against performance and physical limits.
 
     A mapping object's ``response`` method and an ordinary function or callable object return
-    the forms that :func:`designopt.core.coerce_mapping_result` accepts. These forms are a
+    the forms that :func:`designoptpy.core.coerce_mapping_result` accepts. These forms are a
     ``MappingResult``, a ``(performance[, physical[, metadata]])`` tuple, or a performance
     array. Wrap a function in :class:`CallableMapping` explicitly when it needs parameters, a
     separate feasibility function, or a default feasibility measure.
@@ -262,7 +262,7 @@ class MappingEvaluator(ImmutableArrayRecord):
     -----
     The evaluator is frozen. A changed configuration is a new evaluator, for example from
     :func:`dataclasses.replace`, and its construction checks the settings again. Each response
-    group keeps its checked settings as a :class:`designopt.core.DeficitConversionPolicy`, so
+    group keeps its checked settings as a :class:`designoptpy.core.DeficitConversionPolicy`, so
     an evaluation checks only the returned measures. The automatic normalization factors
     depend on the limits only, so they are computed once too.
     """
@@ -380,7 +380,7 @@ class MappingEvaluator(ImmutableArrayRecord):
         ------
         TypeError
             If a ``response`` method returns a type that
-            :func:`designopt.core.coerce_mapping_result` does not accept.
+            :func:`designoptpy.core.coerce_mapping_result` does not accept.
         ValueError
             If ``samples`` is not two-dimensional or a mapping measure has a
             different number of rows.
@@ -410,8 +410,8 @@ class MappingEvaluator(ImmutableArrayRecord):
         """Call the mapping object, or adapt a plain function through ``CallableMapping``.
 
         The method converts a ``response`` result with
-        :func:`designopt.core.coerce_mapping_result`, the same conversion that
-        :class:`~designopt.core.CallableMapping` applies to a function result. Both mapping
+        :func:`designoptpy.core.coerce_mapping_result`, the same conversion that
+        :class:`~designoptpy.core.CallableMapping` applies to a function result. Both mapping
         forms therefore accept the same result forms.
 
         Parameters
@@ -450,7 +450,7 @@ def _deficit_conversion(
     Returns
     -------
     DeficitConversionPolicy
-        Checked conversion whose :meth:`~designopt.core.DeficitConversionPolicy.convert`
+        Checked conversion whose :meth:`~designoptpy.core.DeficitConversionPolicy.convert`
         returns the deficits and the factors used for each measure column.
 
     Raises
@@ -484,7 +484,7 @@ class FastForwardEvaluationMetadata(MappingEvaluationMetadata):
     performance_prediction_range_valid, physical_prediction_range_valid : BoolArray or None
         One entry per row: true inside the trusted range, where the model predicted the row.
         It is the negated skipped-prediction mask of
-        :class:`designopt.core.SurrogateMappingMetadata`.
+        :class:`designoptpy.core.SurrogateMappingMetadata`.
         ``None`` means that the group has no model or no trusted range, so no range was checked.
     """
 
@@ -499,7 +499,7 @@ class FastForwardEvaluator(ImmutableArrayRecord):
     Unlike :class:`MappingEvaluator`, this adapter accepts default *deficits*
     when a model is absent. It can also restrict each model to a trusted design range.
     A surrogate is a fitted approximation used to predict model quantities.
-    The evaluator composes :class:`designopt.core.SurrogateMapping` with
+    The evaluator composes :class:`designoptpy.core.SurrogateMapping` with
     :class:`MappingEvaluator`.
 
     With a trusted range, the mapping screens each design before prediction. A design outside
@@ -513,7 +513,7 @@ class FastForwardEvaluator(ImmutableArrayRecord):
 
     Performance and physical models have separate ranges. A common range is the bounding box
     of the training designs that satisfy the requirements; the
-    :class:`designopt.core.SurrogateMapping` documentation gives that recipe. The box screens
+    :class:`designoptpy.core.SurrogateMapping` documentation gives that recipe. The box screens
     prediction range; it does not certify accuracy. An axis-aligned box can contain interiors
     unsupported by training evidence and exclude useful extrapolation.
 
@@ -1662,7 +1662,7 @@ def _minimum_distance_path(
         For nonempty ``samples``, if ``maximum_initial_points`` is not a positive integer,
         or ``number_initial_points`` is neither a positive integer nor ``None``. Also if
         the number of start rows exceeds ``maximum_initial_points``, or
-        :func:`designopt.core.regions.prepare_distance_metric` rejects the metric options,
+        :func:`designoptpy.core.regions.prepare_distance_metric` rejects the metric options,
         including singular or ill-conditioned pooled statistics.
     """
 
@@ -1766,9 +1766,9 @@ def _closest_witness_indices(
     Raises
     ------
     ValueError
-        If :func:`designopt.core.regions.prepare_distance_metric` rejects the metric options,
+        If :func:`designoptpy.core.regions.prepare_distance_metric` rejects the metric options,
         including singular or ill-conditioned statistics of two or more witnesses, or if
-        :meth:`designopt.core.geometry.Box.unit_coordinates` rejects a coordinate.
+        :meth:`designoptpy.core.geometry.Box.unit_coordinates` rejects a coordinate.
 
     Notes
     -----

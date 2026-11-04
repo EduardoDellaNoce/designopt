@@ -20,7 +20,7 @@ from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
 from matplotlib.figure import Figure
 
-from designopt.point.results import PopulationIteration, PopulationOptimizationResult
+from designoptpy.point.results import PopulationIteration, PopulationOptimizationResult
 
 from .animation import (
     AnimationController,
@@ -296,7 +296,7 @@ def plot_population_progress(
     markers. Backgrounds prefer the saved
     ``result.merit_function`` and otherwise evaluate the problem objective. A merit value combines
     objectives into one scalar and applies the saved constraint penalty policy. See
-    :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options`` contract.
+    :class:`~designoptpy.point.results.OptimizationResult` for the ``evaluation_options`` contract.
     Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
     Background evaluations can call user callbacks again; they do not alter completed solver counts.
     """

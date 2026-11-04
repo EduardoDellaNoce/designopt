@@ -38,8 +38,8 @@ from point_plot_fixtures import (
     two_step_result,
 )
 
-from designopt.core.arrays import FloatArray
-from designopt.point import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.point import (
     BayesianOptions,
     GeneticAlgorithmOptions,
     LinearProgram,
@@ -57,9 +57,9 @@ from designopt.point import (
     solve_quadratic_program,
     steepest_descent,
 )
-from designopt.point.least_squares import LeastSquaresProblem
-from designopt.point.methods.gauss_newton import gauss_newton
-from designopt.point.plotting import (
+from designoptpy.point.least_squares import LeastSquaresProblem
+from designoptpy.point.methods.gauss_newton import gauss_newton
+from designoptpy.point.plotting import (
     PlotOptions,
     PlotResult,
     ProgressStyleOptions,
@@ -74,13 +74,13 @@ from designopt.point.plotting import (
     plot_population,
     plot_results,
 )
-from designopt.point.problem import (
+from designoptpy.point.problem import (
     Bounds,
     ConstraintValues,
     NonlinearConstraints,
     OptimizationProblem,
 )
-from designopt.point.results import (
+from designoptpy.point.results import (
     EvaluationCounts,
     IterationRecord,
     MultiobjectiveOptimizationResult,

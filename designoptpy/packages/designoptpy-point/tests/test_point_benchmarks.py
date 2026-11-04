@@ -14,8 +14,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-import designopt.point.benchmarks as functions
-from designopt.point.benchmarks import (
+import designoptpy.point.benchmarks as functions
+from designoptpy.point.benchmarks import (
     BENCHMARK_REGISTRY,
     BenchmarkDefinition,
     colville_dixon_price,
@@ -313,7 +313,7 @@ def test_benchmark_boundaries_reject_complex_and_accept_real_object_values() -> 
 
     Regression: Prevent discarded imaginary inputs or rejected valid real object arrays.
     """
-    from designopt.point.benchmarks import sphere
+    from designoptpy.point.benchmarks import sphere
 
     for value in (np.array([[1 + 0j]]), np.array([[1 + 0j]], dtype=object)):
         with pytest.raises(ValueError, match="points"):
@@ -579,7 +579,7 @@ def test_trid_zakharov_stacks_trid_and_zakharov() -> None:
 
     Regression: Prevent the Trid/Zakharov composite from swapping or mixing response columns.
     """
-    from designopt.point.benchmarks import trid, zakharov
+    from designoptpy.point.benchmarks import trid, zakharov
 
     points = np.array([[1.0, 2.0], [-1.0, 3.0]])
     result = trid_zakharov(points)
@@ -604,7 +604,7 @@ def test_goldstein_price_three_hump_camel_stacks_its_two_functions() -> None:
 
     Regression: Prevent swapped or mixed Goldstein-Price/camel composite response columns.
     """
-    from designopt.point.benchmarks import goldstein_price, three_hump_camel
+    from designoptpy.point.benchmarks import goldstein_price, three_hump_camel
 
     points = np.array([[0.0, -1.0], [0.5, 0.5]])
     result = goldstein_price_three_hump_camel(points)
@@ -630,7 +630,7 @@ def test_colville_dixon_price_stacks_its_two_functions() -> None:
 
     Regression: Prevent wrong Colville/Dixon-Price composite row values or column ordering.
     """
-    from designopt.point.benchmarks import colville, dixon_price
+    from designoptpy.point.benchmarks import colville, dixon_price
 
     points = np.array([[0.0, 0.0, 0.0, 0.0], [2.0, 1.0, 1.0, 1.0]])
     result = colville_dixon_price(points)

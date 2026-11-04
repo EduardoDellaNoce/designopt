@@ -21,9 +21,9 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core import CallableMapping, DesignEvaluation, MappingResult
-from designopt.core.arrays import FloatArray
-from designopt.point import (
+from designoptpy.core import CallableMapping, DesignEvaluation, MappingResult
+from designoptpy.core.arrays import FloatArray
+from designoptpy.point import (
     BayesianOptions,
     EvaluationBudget,
     GeneticAlgorithmOptions,
@@ -34,9 +34,9 @@ from designopt.point import (
     optimize_quantities_of_interest,
     optimize_quantities_of_interest_pareto,
 )
-from designopt.point.adapters import ScipyMinimizeOptions
-from designopt.point.problem import OptimizationProblem
-from designopt.point.results import EvaluationCounts, OptimizationResult, OptimizationStatus
+from designoptpy.point.adapters import ScipyMinimizeOptions
+from designoptpy.point.problem import OptimizationProblem
+from designoptpy.point.results import EvaluationCounts, OptimizationResult, OptimizationStatus
 
 
 def _sequence_solver(problem: OptimizationProblem, **options: object) -> OptimizationResult:

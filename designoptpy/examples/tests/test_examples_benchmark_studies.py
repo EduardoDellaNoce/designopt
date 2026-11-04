@@ -17,9 +17,9 @@ from typing import cast
 import numpy as np
 import pytest
 
-from designopt.point.benchmarks import BenchmarkDefinition
-from designopt.surrogate import ActiveLearningResult, GaussianProcessSurrogate
-from designopt.surrogate.active_learning import ActiveLearningIteration
+from designoptpy.point.benchmarks import BenchmarkDefinition
+from designoptpy.surrogate import ActiveLearningResult, GaussianProcessSurrogate
+from designoptpy.surrogate.active_learning import ActiveLearningIteration
 from examples.simple_examples import (
     benchmarking_solution_compensation_spaces as compensation_study,
 )

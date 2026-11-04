@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core.integrate import RungeKuttaMethod, integrate_runge_kutta
+from designoptpy.core.integrate import RungeKuttaMethod, integrate_runge_kutta
 
 
 @pytest.mark.parametrize(

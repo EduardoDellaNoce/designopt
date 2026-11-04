@@ -7,7 +7,7 @@ Masks identify true and false predictions. Count ratios describe classification 
 return NaN for undefined denominators.
 """
 
-from designopt.core.metrics.classification import (
+from designoptpy.core.metrics.classification import (
     ClassificationMetrics,
     ConfusionMatrix,
     classification_evaluation_metrics,

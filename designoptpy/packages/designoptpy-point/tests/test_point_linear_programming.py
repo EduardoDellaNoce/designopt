@@ -14,11 +14,15 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.point.methods.linear_program import LPBackendOptions, solve_linear_program
-from designopt.point.methods.simplex import simplex
-from designopt.point.problem import Bounds
-from designopt.point.program_models import LinearProgram, QuadraticProgram, typed_program_to_problem
-from designopt.point.results import OptimizationStatus
+from designoptpy.point.methods.linear_program import LPBackendOptions, solve_linear_program
+from designoptpy.point.methods.simplex import simplex
+from designoptpy.point.problem import Bounds
+from designoptpy.point.program_models import (
+    LinearProgram,
+    QuadraticProgram,
+    typed_program_to_problem,
+)
+from designoptpy.point.results import OptimizationStatus
 
 
 def test_linear_program_honors_constant_bounds_and_inequality() -> None:

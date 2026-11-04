@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core import (
+from designoptpy.core import (
     CallableMapping,
     DeficitScoringPolicy,
     DesignEvaluation,
@@ -25,8 +25,8 @@ from designopt.core import (
     deficit_to_label_score,
     measure_to_deficit,
 )
-from designopt.core.arrays import FloatArray
-from designopt.sso import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.sso import (
     CompensationScoring,
     FastForwardEvaluationMetadata,
     FastForwardEvaluator,

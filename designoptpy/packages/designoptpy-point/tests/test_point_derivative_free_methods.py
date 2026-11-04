@@ -20,23 +20,23 @@ import pytest
 from numpy.testing import assert_allclose
 from numpy.typing import NDArray
 
-from designopt.core.arrays import FloatArray
-from designopt.point.evaluation import EvaluationOptions
-from designopt.point.methods.covariance_matrix_adaptation import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.point.evaluation import EvaluationOptions
+from designoptpy.point.methods.covariance_matrix_adaptation import (
     CovarianceMatrixAdaptationOptions,
     covariance_matrix_adaptation,
 )
-from designopt.point.methods.nelder_mead import NelderMeadOptions, nelder_mead
-from designopt.point.methods.pattern_search import PatternSearchOptions, pattern_search
-from designopt.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
-from designopt.point.problem import (
+from designoptpy.point.methods.nelder_mead import NelderMeadOptions, nelder_mead
+from designoptpy.point.methods.pattern_search import PatternSearchOptions, pattern_search
+from designoptpy.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
+from designoptpy.point.problem import (
     Bounds,
     EvaluationBudget,
     NonlinearConstraints,
     OptimizationProblem,
 )
-from designopt.point.results import OptimizationResult, OptimizationStatus
-from designopt.point.workflow_dispatch import solve
+from designoptpy.point.results import OptimizationResult, OptimizationStatus
+from designoptpy.point.workflow_dispatch import solve
 
 
 def _active_boundary_problem() -> OptimizationProblem:
@@ -1499,7 +1499,10 @@ def test_sampling_initial_record_belongs_to_the_first_evaluated_row() -> None:
 
     Regression: Prevent the initial sampling record from pairing a design with another cost.
     """
-    from designopt.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
+    from designoptpy.point.methods.sampling_optimization import (
+        SamplingOptions,
+        sampling_optimization,
+    )
 
     problem = OptimizationProblem(lambda points: -points[:, 0], [[0.5]], Bounds([0.0], [1.0]))
     result = sampling_optimization(

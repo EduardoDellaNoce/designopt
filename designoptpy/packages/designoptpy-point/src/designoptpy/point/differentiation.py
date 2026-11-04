@@ -33,8 +33,8 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import FloatArray, as_float_array, expand_row
-from designopt.point.problem import Bounds, _as_real_scalar
+from designoptpy.core.arrays import FloatArray, as_float_array, expand_row
+from designoptpy.point.problem import Bounds, _as_real_scalar
 
 DEFAULT_GRADIENT_STEP = float(np.cbrt(np.finfo(np.float64).eps))
 """Default relative step of first derivatives, ``cbrt(eps)``, about ``6.1e-6``.
@@ -113,7 +113,7 @@ class DerivativePolicy:
     ``h = cbrt(eps)`` the rounding error of a second difference grows to about ``6e-6``.
     These values are also the :class:`LocalOptions` defaults. They do not
     adapt to the noise level of a callback. The batched core functions
-    :func:`designopt.core.numdiff.gradient` and :func:`designopt.core.numdiff.hessian` keep
+    :func:`designoptpy.core.numdiff.gradient` and :func:`designoptpy.core.numdiff.hessian` keep
     their separate step controls. Their steps are relative by default with the scale
     ``max(abs(x), typical_x)``. They also offer an absolute-step option, optional domain bounds,
     and rules for arbitrary evaluation offsets, called stencils.

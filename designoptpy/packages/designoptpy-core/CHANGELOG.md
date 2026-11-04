@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-First-release summary. No version of `designopt-core` has been released yet.
-This distribution is the shared foundation of the DesignOpt family. Import it through `designopt.core`.
+First-release summary. No version of `designoptpy-core` has been released yet.
+This distribution is the shared foundation of the DesignOptPy family. Import it through `designoptpy.core`.
 
 - `ConvexPolytope`, `convex_hull`, `compute_convex_hull`, and `find_convex_hull_facet_normal_inside` report a hull measure above the float64 range as `+inf`, as `box_measure` does. Before, the polytope raised `ValueError` although its facets were valid; for example, the six-dimensional simplex with edges `1e60` has representable facets and the volume `1e360 / 720`. A negative or NaN measure still raises.
 - `box_volumes` returns the plain sequential products when every partial product of every nonzero row is a finite normal number. These equal the binary split results bit for bit; other batches keep the binary split path. No value changes.
@@ -20,16 +20,16 @@ This distribution is the shared foundation of the DesignOpt family. Import it th
   Their fields identify system-function metadata, physical feasibility-function metadata,
   performance-prediction metadata, and physical feasibility-prediction metadata.
   `DesignSpaceGridData.function_metadata` retains auxiliary grid-function metadata.
-- Geometry (`designopt.core.geometry`): boxes, ellipsoids, and convex hulls with stated membership tolerances.
-  Region search (`designopt.core.regions`): distance selection, boundary samples, nearest-neighbor paths, and ray line searches.
+- Geometry (`designoptpy.core.geometry`): boxes, ellipsoids, and convex hulls with stated membership tolerances.
+  Region search (`designoptpy.core.regions`): distance selection, boundary samples, nearest-neighbor paths, and ray line searches.
 - Numerics: finite-difference gradients and Hessians (`numdiff`), fixed-step Runge-Kutta integration (`integrate`),
   low-pass filters and Spencer smoothing (`signal`), and binary classification metrics (`metrics`).
-- Sampling (`designopt.core.sampling`): random, full-factorial, Latin-hypercube, and hit-and-run samplers.
+- Sampling (`designoptpy.core.sampling`): random, full-factorial, Latin-hypercube, and hit-and-run samplers.
   Each sampler takes an explicit `rng` and optional proposal or step budgets. `copy_generator` copies a generator with its seed sequence.
 - Records and files: immutable result records, staged file output that restores prior files after a handled failure,
   `RunArchive` result folders, workbook readers, a spreadsheet literal parser, and `InputLimits` for untrusted files.
   `RunArchive.results_folder` selects a direct results parent without inserting a `RESULTS` directory.
-- Plotting (`designopt.core.plotting`): figure export, color palettes, and marching-tetrahedra level sets.
+- Plotting (`designoptpy.core.plotting`): figure export, color palettes, and marching-tetrahedra level sets.
   The functions format only the supplied figure or axes.
   A failed print export restores changed, readable, settable figure properties, including layout state.
   Tol palette tables keep each qualitative name beside its hexadecimal color value.

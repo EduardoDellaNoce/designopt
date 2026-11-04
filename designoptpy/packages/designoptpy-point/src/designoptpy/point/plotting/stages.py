@@ -24,10 +24,10 @@ from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 
-from designopt.point.methods.differential_evolution import DifferentialEvolutionIteration
-from designopt.point.methods.genetic_algorithm import GeneticIteration
-from designopt.point.methods.particle_swarm import ParticleSwarmIteration
-from designopt.point.results import PopulationIteration, PopulationOptimizationResult
+from designoptpy.point.methods.differential_evolution import DifferentialEvolutionIteration
+from designoptpy.point.methods.genetic_algorithm import GeneticIteration
+from designoptpy.point.methods.particle_swarm import ParticleSwarmIteration
+from designoptpy.point.results import PopulationIteration, PopulationOptimizationResult
 
 from .base import (
     PopulationStage,

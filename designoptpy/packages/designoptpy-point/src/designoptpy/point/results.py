@@ -27,10 +27,10 @@ from typing import TYPE_CHECKING, Any, Protocol
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
-from designopt.core.validation import validate_integer
-from designopt.point.problem import ConstraintValues, OptimizationProblem
-from designopt.point.workflow_logging import ConstraintLog, ObjectiveLog
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
+from designoptpy.core.validation import validate_integer
+from designoptpy.point.problem import ConstraintValues, OptimizationProblem
+from designoptpy.point.workflow_logging import ConstraintLog, ObjectiveLog
 
 if TYPE_CHECKING:
     # These modules import this module, so their types are imported for checkers only.
@@ -38,8 +38,8 @@ if TYPE_CHECKING:
     # import at run time.
     from scipy.optimize import OptimizeResult
 
-    from designopt.point.evaluation import EvaluationOptions
-    from designopt.point.options import FeasibleStartOptions
+    from designoptpy.point.evaluation import EvaluationOptions
+    from designoptpy.point.options import FeasibleStartOptions
 
 
 class _NumberedIteration(Protocol):
@@ -661,7 +661,7 @@ class OptimizationResult(ImmutableArrayRecord):
         state does not record. SciPy quasi-Monte Carlo (QMC) samplers spawn children, for
         example Latin-hypercube sampling or the ``"sobol"`` and ``"halton"`` initial
         populations of SciPy differential evolution. Replay such a run with a full copy of the
-        generator made before the solve, ``designopt.core.sampling.copy_generator(rng)``, or
+        generator made before the solve, ``designoptpy.core.sampling.copy_generator(rng)``, or
         with the same integer seed. None means that the method drew no random values itself,
         or that a custom solver recorded no state. Nested results, such as ``inner_result``,
         ``search_result``, ``refinement_result``, and ``feasibility_result``, record their own
@@ -716,7 +716,7 @@ class OptimizationResult(ImmutableArrayRecord):
 
         A merit value combines the objective columns into one scalar (scalarization) and adds the
         configured constraint terms. This method builds an
-        :class:`~designopt.point.evaluation.ObjectiveEvaluator` from ``problem`` and
+        :class:`~designoptpy.point.evaluation.ObjectiveEvaluator` from ``problem`` and
         ``evaluation_options`` and evaluates the supplied rows. Landscape plots use it for their
         backgrounds.
 
@@ -758,7 +758,7 @@ class OptimizationResult(ImmutableArrayRecord):
                 "this result records no evaluation_options, so its merit policy is unknown."
             )
         # The evaluation module imports this module, so import it when the merit is requested.
-        from designopt.point.evaluation import ObjectiveEvaluator
+        from designoptpy.point.evaluation import ObjectiveEvaluator
 
         return ObjectiveEvaluator(self.problem, self.evaluation_options).values(points)
 

@@ -5,7 +5,7 @@
 
 A non-positive deficit satisfies a requirement. A positive deficit violates it. Normalization
 makes measure scales comparable. Weights control the importance of limits and ranking criteria.
-``coerce_evaluation`` converts every evaluator result with one contract, which all DesignOpt
+``coerce_evaluation`` converts every evaluator result with one contract, which all DesignOptPy
 packages share.
 
 Supported numeric domain: ordinary engineering magnitudes in double precision.
@@ -25,7 +25,7 @@ from typing import Protocol, runtime_checkable
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import (
+from designoptpy.core.arrays import (
     BoolArray,
     FloatArray,
     ImmutableArrayRecord,
@@ -245,7 +245,7 @@ def coerce_evaluation(value: object, n_sample: int) -> DesignEvaluation:
 
     An absent (``None``) deficit group becomes an ``(n_sample, 0)`` matrix: that group has no
     requirements. Every supplied group follows the shape rule of
-    :func:`~designopt.core.arrays.as_output_group`. For example, an empty vector, such as
+    :func:`~designoptpy.core.arrays.as_output_group`. For example, an empty vector, such as
     ``[]``, also becomes ``(n_sample, 0)``.
 
     Parameters
@@ -265,7 +265,7 @@ def coerce_evaluation(value: object, n_sample: int) -> DesignEvaluation:
     ------
     TypeError
         If ``value`` has none of the three forms. This includes a bare array, a measure
-        result such as :class:`~designopt.core.mapping.MappingResult`, and an object that
+        result such as :class:`~designoptpy.core.mapping.MappingResult`, and an object that
         uses other attribute names.
     ValueError
         If a tuple has another length, or a group has the wrong shape or contains NaN.
@@ -833,7 +833,7 @@ class _DeficitSettings:
     vector_name : str or None
         Name of the first setting with one entry per column when ``width`` was inferred. A
         batch with another column count raises the error of that setting, as
-        :func:`~designopt.core.arrays.expand_row` does. ``None`` when the width was given,
+        :func:`~designoptpy.core.arrays.expand_row` does. ``None`` when the width was given,
         because :func:`_deficit_settings` then already checked it.
     normalize_with_measure : bool
         Whether the automatic factors may use observed statistics.

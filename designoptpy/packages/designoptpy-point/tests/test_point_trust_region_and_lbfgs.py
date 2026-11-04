@@ -21,14 +21,14 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core.arrays import FloatArray
-from designopt.point.methods.limited_memory_bfgs import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.point.methods.limited_memory_bfgs import (
     LimitedMemoryBFGSOptions,
     limited_memory_bfgs,
 )
-from designopt.point.methods.trust_region import TrustRegionOptions, trust_region
-from designopt.point.problem import NonlinearConstraints, OptimizationProblem
-from designopt.point.results import GradientOptimizationResult, OptimizationStatus
+from designoptpy.point.methods.trust_region import TrustRegionOptions, trust_region
+from designoptpy.point.problem import NonlinearConstraints, OptimizationProblem
+from designoptpy.point.results import GradientOptimizationResult, OptimizationStatus
 
 
 def _anisotropic_bowl() -> OptimizationProblem:

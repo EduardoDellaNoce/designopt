@@ -4,7 +4,7 @@
 """Evaluate truss designs with variable tube dimensions, materials, or node positions.
 
 The evaluators return displacement, mass, stress, buckling, and physical feasibility measures
-as a :class:`~designopt.core.mapping.MappingResult`, so an evaluator can serve directly as a
+as a :class:`~designoptpy.core.mapping.MappingResult`, so an evaluator can serve directly as a
 mapping. The models take the geometry as data, so no solver script needs duplication. Each
 design uses the direct-stiffness solver with its material or geometry values. The tube
 evaluators prepare the fixed geometry once per call; each design rebuilds material stiffness.
@@ -14,7 +14,7 @@ structural-rejection physical feasibility column. The other designs in the batch
 responses. This is a model rejection signal.
 
 Supported input domain: ordinary engineering magnitudes in double precision, the same domain as
-:mod:`designopt.truss.analysis`. Formulas are written in their plain form. A performance value
+:mod:`designoptpy.truss.analysis`. Formulas are written in their plain form. A performance value
 that is not finite raises ValueError that names the quantity.
 """
 
@@ -26,15 +26,15 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from designopt.core.arrays import (
+from designoptpy.core.arrays import (
     FloatArray,
     ImmutableArrayRecord,
     IntArray,
     as_float_array,
     as_samples,
 )
-from designopt.core.mapping import MappingResult
-from designopt.truss.analysis import (
+from designoptpy.core.mapping import MappingResult
+from designoptpy.truss.analysis import (
     TrussDesignRejectedError,
     TrussModel,
     _element_values,
@@ -56,7 +56,7 @@ class TrussApplicationDefinition(ImmutableArrayRecord):
         Node coordinates. Movable-node models use NaN at optimized coordinates.
     prescribed_displacements : ndarray
         Prescribed values or a Boolean fixed/free mask accepted by
-        :class:`~designopt.truss.analysis.TrussModel`.
+        :class:`~designoptpy.truss.analysis.TrussModel`.
     node_forces : ndarray of shape (n_nodes, n_dimensions)
         Applied nodal forces in units consistent with the geometry and modulus.
     connectivity : ndarray of shape (n_elements, 2)
@@ -159,7 +159,7 @@ def evaluate_truss_bar_properties(
         element is not positive. ``metadata`` is the tuple of performance column names from
         :func:`truss_performance_names` with ``normalized_stress=True``. A design with a
         positive geometry deficit in any element, or whose equilibrium is rejected
-        (:class:`~designopt.truss.analysis.TrussDesignRejectedError`), has ``+inf`` in every
+        (:class:`~designoptpy.truss.analysis.TrussDesignRejectedError`), has ``+inf`` in every
         performance column and in the structural-rejection column. An evaluated design has
         ``-inf`` (satisfied) in the structural-rejection column. A positive material score
         does not skip the solve, so its row keeps its structural predictions. The other
@@ -343,7 +343,7 @@ def evaluate_movable_node_truss(
         tuple of the returned performance column names. ``physical_feasibility`` has one
         structural-rejection column: ``-inf`` (satisfied) when geometry and equilibrium are
         accepted, and ``+inf`` (violated) when they are rejected
-        (:class:`~designopt.truss.analysis.TrussDesignRejectedError`). A rejected row also
+        (:class:`~designoptpy.truss.analysis.TrussDesignRejectedError`). A rejected row also
         has ``+inf`` in every performance column. The other rows keep their responses.
 
     Raises
@@ -648,7 +648,7 @@ def _model(
     """Combine a fixed-coordinate definition with element areas and moduli into a model.
 
     ``area`` and ``modulus`` hold one positive finite value per element. The function returns
-    the validated :class:`~designopt.truss.analysis.TrussModel`. Its construction raises
+    the validated :class:`~designoptpy.truss.analysis.TrussModel`. Its construction raises
     ValueError for invalid values.
 
     Returns

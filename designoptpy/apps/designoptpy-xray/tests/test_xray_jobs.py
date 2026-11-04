@@ -15,9 +15,9 @@ from threading import Event, Thread
 import numpy as np
 import pytest
 
-from designopt.core import DesignEvaluation, DesignEvaluator
-from designopt.sso import BoxSsoOptions, LeannessPolicy
-from designopt.sso.xray import (
+from designoptpy.core import DesignEvaluation, DesignEvaluator
+from designoptpy.sso import BoxSsoOptions, LeannessPolicy
+from designoptpy.sso.xray import (
     DesignVariable,
     QuantityOfInterest,
     XRayDomain,
@@ -26,8 +26,8 @@ from designopt.sso.xray import (
     XRayResourceLimits,
     XRaySession,
 )
-from designopt.xray import create_xray_gui
-from designopt.xray._jobs import (
+from designoptpy.xray import create_xray_gui
+from designoptpy.xray._jobs import (
     XRayJobCancelled,
     XRayJobCompleted,
     XRayJobFailed,

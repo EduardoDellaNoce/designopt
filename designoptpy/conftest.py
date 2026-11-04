@@ -1,7 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Configure every DesignOpt pytest run: headless plotting and complete execution.
+"""Configure every DesignOptPy pytest run: headless plotting and complete execution.
 
 Pytest reads this root configuration file before it imports any test module.
 

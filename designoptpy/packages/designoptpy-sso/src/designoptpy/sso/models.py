@@ -30,9 +30,9 @@ from typing import TYPE_CHECKING, Any, Protocol
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core import DeficitScoringPolicy, DesignEvaluation, RequirementSpace
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
-from designopt.core.geometry import Box
+from designoptpy.core import DeficitScoringPolicy, DesignEvaluation, RequirementSpace
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
+from designoptpy.core.geometry import Box
 
 from .geometry_policy import GeometryEvidence, GeometryWorkPolicy
 
@@ -89,7 +89,7 @@ def _resolve_logging_level(value: int | str | None) -> int | None:
     Notes
     -----
     The names come from :func:`logging.getLevelNamesMapping`, so a name registered with
-    :func:`logging.addLevelName` is also accepted. ``designopt.surrogate`` converts its
+    :func:`logging.addLevelName` is also accepted. ``designoptpy.surrogate`` converts its
     ``logging_level`` with the same value rule, so one value means one severity in both
     packages. An integer is always a standard severity, so ``1`` is a threshold below
     ``logging.DEBUG``, not a position in a list of levels. The names ``all`` and ``trace``
@@ -1078,7 +1078,7 @@ class SsoOptimizationResult(ImmutableArrayRecord):
         draw comes from that bit state. A sampler can spawn a child generator, as a SciPy
         quasi-Monte Carlo sampler does. Such a sampler draws from the seed sequence, which the
         bit state does not record. To replay such a run, pass a full copy of the generator made
-        before the call, ``designopt.core.sampling.copy_generator(rng)``, or pass the same
+        before the call, ``designoptpy.core.sampling.copy_generator(rng)``, or pass the same
         integer seed.
     iterations : tuple[SsoIterationRecord, ...]
         Chronological read-only optimization iteration records.
@@ -1316,12 +1316,12 @@ class CommonSsoOptions:
         factor.
     trimming_orderer : TrimmingOrderStrategy or None
         Custom removal-order function of the trimming search. ``None`` selects
-        :func:`~designopt.sso.trimming_order`.
+        :func:`~designoptpy.sso.trimming_order`.
     leanness_orderer : TrimmingOrderStrategy or None
         Custom removal-order function of the iteration and final leanness passes, independent
         of ``trimming_orderer``. A custom trimming order therefore does not change leanness.
         The function receives ``mode=TrimmingOrderMode.SCORE_ASCENDING``. ``None`` selects
-        :func:`~designopt.sso.trimming_order`, so the default leanness order is ascending.
+        :func:`~designoptpy.sso.trimming_order`, so the default leanness order is ascending.
     maximum_iterations : int or None, default=None
         Optional total of the exploration and consolidation iteration limits. ``None``
         uses a total of 40. The total only allocates the phase limits that are not given:
@@ -1358,7 +1358,7 @@ class CommonSsoOptions:
         after twelve-decimal rounding in normalized coordinates. Differing array shapes
         or face-axis columns return one. Otherwise, corresponding face coordinates
         determine the maximum change. This representation surrogate does not explicitly
-        test face connectivity. See :func:`designopt.sso.regions.geometry.geometry_change`
+        test face connectivity. See :func:`designoptpy.sso.regions.geometry.geometry_change`
         for the full comparison contract.
     exploration_purity : float, default=0.95
         Required sampled acceptability together with successful trimming and
@@ -1450,11 +1450,11 @@ class CommonSsoOptions:
 
     Retention flags deliberately default to false to keep traces compact.
     Each retention flag retains one record field. ``save_evaluation`` retains the
-    complete :class:`~designopt.core.DesignEvaluation`, the only record of the raw deficits,
+    complete :class:`~designoptpy.core.DesignEvaluation`, the only record of the raw deficits,
     and also fills ``evaluation_metadata``.
 
-    A run writes live progress records to the ``designopt.sso.box`` or
-    ``designopt.sso.component`` logger while it works. Each iteration writes its label counts
+    A run writes live progress records to the ``designoptpy.sso.box`` or
+    ``designoptpy.sso.component`` logger while it works. Each iteration writes its label counts
     at DEBUG after it labels its sample, and its purity and measure at INFO after it records
     the iteration. An iteration that a limit stops before it is recorded writes no INFO record.
 
@@ -1469,7 +1469,7 @@ class CommonSsoOptions:
     ``logging_level`` is a severity threshold: the run writes a record only when the record
     severity is at least the threshold. A severity is the importance number of a record in
     :mod:`logging`, so this option uses the standard integers and names, as
-    ``designopt.surrogate`` does. The threshold only selects records. It does not change any
+    ``designoptpy.surrogate`` does. The threshold only selects records. It does not change any
     search decision or result.
 
     The library adds no log handlers, which follows the :mod:`logging` convention for
@@ -1922,17 +1922,17 @@ class ComponentSsoOptions(CommonSsoOptions):
         ``choose_component_trim_result`` with its default criteria.
     cut_cost : CutCostStrategy | None
         Optional function that ranks the cuts proposed within one component; larger rankings
-        are preferred. ``None`` selects :func:`designopt.sso.preserve_viable_cut_cost`.
+        are preferred. ``None`` selects :func:`designoptpy.sso.preserve_viable_cut_cost`.
     component_choice : ComponentChoiceStrategy | None
         Optional function that ranks the best cut proposed for each component; ``None``
-        selects :func:`designopt.sso.balanced_component_choice`.
+        selects :func:`designoptpy.sso.balanced_component_choice`.
     geometry_change : callable or None, default=None
         Optional exploration convergence metric, called as ``geometry_change(previous,
         current)`` with the accepted region tuples before and after one batch. It must return
         a finite nonnegative real scalar; component SSO raises ``ValueError`` otherwise.
         Exploration converges only when this value is at most
         ``exploration_geometry_tolerance``. ``None`` compares each component with
-        :func:`~designopt.sso.regions.geometry_change_evidence`. A custom metric can state
+        :func:`~designoptpy.sso.regions.geometry_change_evidence`. A custom metric can state
         convergence in problem terms and needs no comparison work. The metric runs only when
         the batch can converge or ``save_geometry_change`` is true.
     geometry_work : GeometryWorkPolicy

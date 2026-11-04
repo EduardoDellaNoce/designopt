@@ -16,10 +16,10 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core.functions import evaluate_samples
-from designopt.core.geometry import Box
-from designopt.core.mapping import ContinuousVariableMapping, MappingResult, SurrogateMapping
-from designopt.core.sampling import (
+from designoptpy.core.functions import evaluate_samples
+from designoptpy.core.geometry import Box
+from designoptpy.core.mapping import ContinuousVariableMapping, MappingResult, SurrogateMapping
+from designoptpy.core.sampling import (
     HitAndRunOptions,
     latin_hypercube_sample,
     point_hit_and_run_sample,

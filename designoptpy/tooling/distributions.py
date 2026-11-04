@@ -70,7 +70,7 @@ def discover_distributions(workspace: Path) -> tuple[Distribution, ...]:
             Distribution(
                 project.name,
                 relative,
-                project.name.removeprefix("designopt-"),
+                project.name.removeprefix("designoptpy-"),
                 tests,
                 project.import_roots,
             )

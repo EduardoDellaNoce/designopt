@@ -17,11 +17,11 @@ import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.patches import Circle
 
-from designopt.core.arrays import FloatArray
-from designopt.core.geometry import Box
-from designopt.core.io import RunArchive
-from designopt.sso import BoxOptimizationResult, BoxSsoOptions, MappingEvaluator, optimize_box
-from designopt.sso.plotting import plot_box
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.geometry import Box
+from designoptpy.core.io import RunArchive
+from designoptpy.sso import BoxOptimizationResult, BoxSsoOptions, MappingEvaluator, optimize_box
+from designoptpy.sso.plotting import plot_box
 
 
 def largest_square_half_width(radius: float = 1.0) -> float:

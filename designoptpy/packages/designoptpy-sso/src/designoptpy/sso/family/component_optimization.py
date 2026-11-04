@@ -34,20 +34,20 @@ from typing import Any, cast
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from designopt.core.arrays import FloatArray, as_float_array
-from designopt.sso.family.assignment_genetic import (
+from designoptpy.core.arrays import FloatArray, as_float_array
+from designoptpy.sso.family.assignment_genetic import (
     AssignmentGeneticOptions,
     AssignmentMetaheuristic,
     AssignmentMetaheuristicResult,
     genetic_assignment_metaheuristic,
 )
-from designopt.sso.family.assignments import (
+from designoptpy.sso.family.assignments import (
     AssignmentScheme,
     _validate_evaluation_budget,
     canonicalize_assignment,
     iter_assignment_schemes,
 )
-from designopt.sso.family.common_design import (
+from designoptpy.sso.family.common_design import (
     CommonDesignFinder,
     CommonDesignOptions,
     _memberships_and_scores,
@@ -55,7 +55,7 @@ from designopt.sso.family.common_design import (
     common_bounds,
     component_cumulative_score,
 )
-from designopt.sso.family.search_adapters import (
+from designoptpy.sso.family.search_adapters import (
     DEFAULT_FEASIBILITY_TOLERANCE,
     BoundedOptimizer,
     _family_constraint_values,
@@ -64,7 +64,7 @@ from designopt.sso.family.search_adapters import (
     _validate_feasibility_tolerance,
     scipy_bounded_optimizer,
 )
-from designopt.sso.family.search_state import (
+from designoptpy.sso.family.search_state import (
     ExhaustiveFamilyResult,
     FamilyConstraint,
     FamilyCostFunction,
@@ -75,7 +75,7 @@ from designopt.sso.family.search_state import (
     SubproblemResult,
     VariantConstraint,
 )
-from designopt.sso.regions import RegionQuery
+from designoptpy.sso.regions import RegionQuery
 
 
 def component_product_family_constraints(

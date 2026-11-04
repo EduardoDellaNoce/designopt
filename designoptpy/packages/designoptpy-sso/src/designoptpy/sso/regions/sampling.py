@@ -21,16 +21,16 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from designopt.core.arrays import (
+from designoptpy.core.arrays import (
     BoolArray,
     FloatArray,
     ImmutableArrayRecord,
     IntArray,
     as_float_array,
 )
-from designopt.core.geometry import Box
-from designopt.core.regions import region_limit_line_search, select_max_distance
-from designopt.core.validation import validate_integer
+from designoptpy.core.geometry import Box
+from designoptpy.core.regions import region_limit_line_search, select_max_distance
+from designoptpy.core.validation import validate_integer
 
 from .base import CandidateRegion, SamplingMethod, _strict_logical
 from .layout import ComponentLayout
@@ -1008,7 +1008,7 @@ def sample_set_hit_and_run(
     Notes
     -----
     The default selection uses
-    :func:`designopt.core.regions.select_max_distance`. It first compares every
+    :func:`designoptpy.core.regions.select_max_distance`. It first compares every
     candidate with the seed set, then updates nearest distances after each
     choice. This greedy rule seeks spread without globally optimizing the final
     set. More chains increase these distance comparisons as well as walk work.

@@ -24,7 +24,7 @@ from sklearn.linear_model import LinearRegression
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from designopt.surrogate import (
+from designoptpy.surrogate import (
     CascadeForwardSurrogate,
     FitMetadataPolicy,
     GaussianProcessSurrogate,
@@ -40,8 +40,8 @@ from designopt.surrogate import (
     stepwise_linear_surrogate,
     svm_regression_surrogate,
 )
-from designopt.surrogate.model_protocols import SurrogateModel
-from designopt.surrogate.polynomial_models import polynomial_exponents, polynomial_features
+from designoptpy.surrogate.model_protocols import SurrogateModel
+from designoptpy.surrogate.polynomial_models import polynomial_exponents, polynomial_features
 
 
 def linear_model() -> LinearSurrogate:

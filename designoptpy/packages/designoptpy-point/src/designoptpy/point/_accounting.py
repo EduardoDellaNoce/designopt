@@ -4,7 +4,7 @@
 """Count objective and constraint callback rows and batches for each solver call.
 
 The module includes nested solver work and enforces the optional total callback row limit.
-A rejected batch raises ``EvaluationBudgetExceededError`` from ``designopt.point.results``.
+A rejected batch raises ``EvaluationBudgetExceededError`` from ``designoptpy.point.results``.
 A rejected final feasibility check gives a ``MAX_EVALUATIONS`` result instead.
 The module counts user callback work at its call boundary; coefficient arithmetic does not
 invoke a user model. A callback is a supplied callable that the solver invokes. A callable is a
@@ -23,9 +23,9 @@ from typing import Concatenate, cast
 
 import numpy as np
 
-from designopt.core.arrays import BoolArray, FloatArray, as_float_array
-from designopt.point.evaluation import EvaluationOptions
-from designopt.point.problem import (
+from designoptpy.core.arrays import BoolArray, FloatArray, as_float_array
+from designoptpy.point.evaluation import EvaluationOptions
+from designoptpy.point.problem import (
     ConstraintValues,
     EvaluationBudget,
     NonlinearConstraints,
@@ -33,7 +33,7 @@ from designopt.point.problem import (
     as_points,
     normalize_constraint_matrix,
 )
-from designopt.point.results import (
+from designoptpy.point.results import (
     BayesianOptimizationResult,
     EvaluationBudgetExceededError,
     MultiobjectiveOptimizationResult,

@@ -1,12 +1,12 @@
-# designopt-point
+# designoptpy-point
 
-`designopt-point` searches for one best design: the variable values that minimize an objective.
-This search is point optimization. This component has its own installation and version. Import it through `designopt.point`.
+`designoptpy-point` searches for one best design: the variable values that minimize an objective.
+This search is point optimization. This component has its own installation and version. Import it through `designoptpy.point`.
 
-- After publication, install with `python -m pip install designopt-point`.
-- The optional extra `designopt-point[symbolic]` adds SymPy for exact symbolic coefficient extraction.
-- From the source workspace, run `uv sync --package designopt-point`. Add `--extra symbolic` for SymPy.
-- For the complete package family, including X-Ray, optional workbook and palette support, and the `symbolic` extra, install `designopt`.
+- After publication, install with `python -m pip install designoptpy-point`.
+- The optional extra `designoptpy-point[symbolic]` adds SymPy for exact symbolic coefficient extraction.
+- From the source workspace, run `uv sync --package designoptpy-point`. Add `--extra symbolic` for SymPy.
+- For the complete package family, including X-Ray, optional workbook and palette support, and the `symbolic` extra, install `designoptpy`.
 
 See the [workspace documentation](../../README.md) for development and release procedures.
 
@@ -21,7 +21,7 @@ subject to  c(x) <= 0,   h(x) = 0,   lower <= x <= upper
 
 Here `x` is one design vector, `f` is the objective, `c` holds inequality residuals, and `h` holds equality residuals.
 A residual is a constraint value. An inequality residual at or below zero satisfies its constraint.
-[`OptimizationProblem`](src/designopt/point/problem.py) stores these parts:
+[`OptimizationProblem`](src/designoptpy/point/problem.py) stores these parts:
 
 - an objective with one scalar column or several objective columns;
 - closed variable bounds, which can use outward infinite limits;
@@ -41,7 +41,7 @@ The problem keeps the two sources in two fields, `linear_constraints` and `const
   It returns the linear residual columns first, then the nonlinear columns, each column with the acceptance tolerance of its source.
 - `problem.has_constraints` tells whether either source exists.
 - `problem.constraint_tolerance` is the smallest source tolerance.
-- The default tolerance of both sources is `DEFAULT_CONSTRAINT_TOLERANCE` (`1e-6`) in `designopt.point.problem`.
+- The default tolerance of both sources is `DEFAULT_CONSTRAINT_TOLERANCE` (`1e-6`) in `designoptpy.point.problem`.
 
 Several objective columns become one merit value through scalarization.
 The selected weights or `EvaluationOptions.scalarizer` define how the objectives compete.
@@ -54,7 +54,7 @@ Write the constraint in residual form as `c(x) = -(x0 + x1) <= 0`.
 
 ```python
 import numpy as np
-from designopt.point import Bounds, NonlinearConstraints, OptimizationProblem, solve
+from designoptpy.point import Bounds, NonlinearConstraints, OptimizationProblem, solve
 
 problem = OptimizationProblem(
     objective=lambda x: (x[:, 0] - 1.0) ** 2 + (x[:, 1] + 2.0) ** 2,
@@ -136,8 +136,8 @@ Its reciprocal approximations use the coefficients of Svanberg (2007) with `MmaO
 - For a larger `H * w**2`, raise `raa0` or multiply the objective values by a positive factor below one.
   A linear change of design units leaves `H * w**2` unchanged and does not help.
 
-Every bundled solver takes one options record. The two SciPy adapters use these records from [`adapters.py`](src/designopt/point/adapters.py).
-The package root exports the adapter functions `scipy_minimize` and `scipy_differential_evolution`, but not these two records; import them with `from designopt.point.adapters import ScipyMinimizeOptions, ScipyDifferentialEvolutionOptions`:
+Every bundled solver takes one options record. The two SciPy adapters use these records from [`adapters.py`](src/designoptpy/point/adapters.py).
+The package root exports the adapter functions `scipy_minimize` and `scipy_differential_evolution`, but not these two records; import them with `from designoptpy.point.adapters import ScipyMinimizeOptions, ScipyDifferentialEvolutionOptions`:
 
 - `ScipyMinimizeOptions(method="SLSQP", scipy_options={...}, gradient=..., hessian=..., history_limit=..., retain_backend_result=True)`.
   `method` selects the `scipy.optimize.minimize` method. `scipy_options` is its method-specific `options` mapping, for example `{"maxiter": 50, "ftol": 1e-10}`.
@@ -151,9 +151,9 @@ Use `list_solvers(problem_family="scalar")` to discover bundled methods without 
 Use `describe_solver("genetic-algorithm")` to read the description of one solver.
 Each immutable `SolverSpec` contains the solver name, options import reference, integer support, and problem family.
 `solve` imports the implementation module of a `SolverSpec` only when it selects that spec, so a custom spec can name a module that nothing has imported yet.
-Importing the package root `designopt.point` already imports every bundled solver.
+Importing the package root `designoptpy.point` already imports every bundled solver.
 A caller can pass a `SolverSpec` directly to `solve` for a small extension without changing a shared solver list.
-See [`workflow_dispatch.py`](src/designopt/point/workflow_dispatch.py) for these discovery operations.
+See [`workflow_dispatch.py`](src/designoptpy/point/workflow_dispatch.py) for these discovery operations.
 
 A custom solver callable is also accepted. `solve` calls it as `solver(problem)`, or as `solver(problem, options=options)` when `options` is not `None`.
 The solver must return a normalized result. It receives the problem with counted callbacks, so the result reports the objective and constraint rows that the solver caused.
@@ -162,37 +162,37 @@ Dispatch never inspects the solver's parameter list, so a wrapped solver receive
 
 ## Read the algorithms
 
-Each optimizer belongs to one module in [`src/designopt/point/methods`](src/designopt/point/methods).
+Each optimizer belongs to one module in [`src/designoptpy/point/methods`](src/designoptpy/point/methods).
 Open its module to read its behavior, mathematical mechanism, executable example, options, records, and implementation.
 Explicit iteration loops make the methods easy to compare.
 
 | Method | Implementation |
 | --- | --- |
-| Steepest descent | [steepest_descent.py](src/designopt/point/methods/steepest_descent.py) |
-| Fletcher-Reeves conjugate gradient | [conjugate_gradient.py](src/designopt/point/methods/conjugate_gradient.py) |
-| Inverse BFGS | [quasi_newton.py](src/designopt/point/methods/quasi_newton.py) |
-| Modified Newton with an identity shift | [modified_newton.py](src/designopt/point/methods/modified_newton.py) |
-| Newton trust regions with truncated conjugate gradients | [trust_region.py](src/designopt/point/methods/trust_region.py) |
-| Projected limited-memory BFGS | [limited_memory_bfgs.py](src/designopt/point/methods/limited_memory_bfgs.py) |
-| Nelder-Mead | [nelder_mead.py](src/designopt/point/methods/nelder_mead.py) |
-| Covariance matrix adaptation evolution strategy (CMA-ES) | [covariance_matrix_adaptation.py](src/designopt/point/methods/covariance_matrix_adaptation.py) |
-| Augmented Lagrangian | [augmented_lagrangian.py](src/designopt/point/methods/augmented_lagrangian.py) |
-| Gauss-Newton for residual problems | [gauss_newton.py](src/designopt/point/methods/gauss_newton.py) |
-| Levenberg-Marquardt for residual problems | [levenberg_marquardt.py](src/designopt/point/methods/levenberg_marquardt.py) |
-| Genetic algorithm and its operators | [genetic_algorithm.py](src/designopt/point/methods/genetic_algorithm.py) |
-| Differential evolution | [differential_evolution.py](src/designopt/point/methods/differential_evolution.py) |
-| Particle swarm | [particle_swarm.py](src/designopt/point/methods/particle_swarm.py) |
-| Pattern search | [pattern_search.py](src/designopt/point/methods/pattern_search.py) |
-| Direct sampling | [sampling_optimization.py](src/designopt/point/methods/sampling_optimization.py) |
-| Pareto search | [pareto_search.py](src/designopt/point/methods/pareto_search.py) |
-| Bayesian optimization and its Gaussian process | [bayesian_optimization.py](src/designopt/point/methods/bayesian_optimization.py) |
-| Sequential linear programming | [sequential_linear_programming.py](src/designopt/point/methods/sequential_linear_programming.py) |
-| Sequential quadratic programming | [sequential_quadratic_programming.py](src/designopt/point/methods/sequential_quadratic_programming.py) |
-| Method of moving asymptotes | [method_of_moving_asymptotes.py](src/designopt/point/methods/method_of_moving_asymptotes.py) |
-| Penalty/barrier outer iteration | [penalty_barrier.py](src/designopt/point/methods/penalty_barrier.py) |
-| Python two-phase simplex | [simplex.py](src/designopt/point/methods/simplex.py) |
-| Active-set quadratic programming | [active_set.py](src/designopt/point/methods/active_set.py) |
-| SciPy HiGHS linear-program adapter | [linear_program.py](src/designopt/point/methods/linear_program.py) |
+| Steepest descent | [steepest_descent.py](src/designoptpy/point/methods/steepest_descent.py) |
+| Fletcher-Reeves conjugate gradient | [conjugate_gradient.py](src/designoptpy/point/methods/conjugate_gradient.py) |
+| Inverse BFGS | [quasi_newton.py](src/designoptpy/point/methods/quasi_newton.py) |
+| Modified Newton with an identity shift | [modified_newton.py](src/designoptpy/point/methods/modified_newton.py) |
+| Newton trust regions with truncated conjugate gradients | [trust_region.py](src/designoptpy/point/methods/trust_region.py) |
+| Projected limited-memory BFGS | [limited_memory_bfgs.py](src/designoptpy/point/methods/limited_memory_bfgs.py) |
+| Nelder-Mead | [nelder_mead.py](src/designoptpy/point/methods/nelder_mead.py) |
+| Covariance matrix adaptation evolution strategy (CMA-ES) | [covariance_matrix_adaptation.py](src/designoptpy/point/methods/covariance_matrix_adaptation.py) |
+| Augmented Lagrangian | [augmented_lagrangian.py](src/designoptpy/point/methods/augmented_lagrangian.py) |
+| Gauss-Newton for residual problems | [gauss_newton.py](src/designoptpy/point/methods/gauss_newton.py) |
+| Levenberg-Marquardt for residual problems | [levenberg_marquardt.py](src/designoptpy/point/methods/levenberg_marquardt.py) |
+| Genetic algorithm and its operators | [genetic_algorithm.py](src/designoptpy/point/methods/genetic_algorithm.py) |
+| Differential evolution | [differential_evolution.py](src/designoptpy/point/methods/differential_evolution.py) |
+| Particle swarm | [particle_swarm.py](src/designoptpy/point/methods/particle_swarm.py) |
+| Pattern search | [pattern_search.py](src/designoptpy/point/methods/pattern_search.py) |
+| Direct sampling | [sampling_optimization.py](src/designoptpy/point/methods/sampling_optimization.py) |
+| Pareto search | [pareto_search.py](src/designoptpy/point/methods/pareto_search.py) |
+| Bayesian optimization and its Gaussian process | [bayesian_optimization.py](src/designoptpy/point/methods/bayesian_optimization.py) |
+| Sequential linear programming | [sequential_linear_programming.py](src/designoptpy/point/methods/sequential_linear_programming.py) |
+| Sequential quadratic programming | [sequential_quadratic_programming.py](src/designoptpy/point/methods/sequential_quadratic_programming.py) |
+| Method of moving asymptotes | [method_of_moving_asymptotes.py](src/designoptpy/point/methods/method_of_moving_asymptotes.py) |
+| Penalty/barrier outer iteration | [penalty_barrier.py](src/designoptpy/point/methods/penalty_barrier.py) |
+| Python two-phase simplex | [simplex.py](src/designoptpy/point/methods/simplex.py) |
+| Active-set quadratic programming | [active_set.py](src/designoptpy/point/methods/active_set.py) |
+| SciPy HiGHS linear-program adapter | [linear_program.py](src/designoptpy/point/methods/linear_program.py) |
 
 Start with steepest descent. Compare its direction calculation with conjugate gradient, inverse BFGS, and Newton.
 BFGS means Broyden-Fletcher-Goldfarb-Shanno, a Hessian approximation update based on successive design and gradient changes.
@@ -597,19 +597,19 @@ It prints selected decisions for comparison.
 
 ### Imports and module layout
 
-Use `from designopt.point import conjugate_gradient` in short examples.
-Internal code imports definitions from their owning module, such as `designopt.point.methods.conjugate_gradient`.
+Use `from designoptpy.point import conjugate_gradient` in short examples.
+Internal code imports definitions from their owning module, such as `designoptpy.point.methods.conjugate_gradient`.
 Method-specific options and records stay beside their solver. `options` and `results` contain shared definitions only.
-Importing `designopt.point` imports every listed name directly. This is an eager import, and it does not import Matplotlib.
-Python imports a package before its submodules, so an import of any `designopt.point` submodule also runs this eager import.
-Plot functions and plot options are available only from [`designopt.point.plotting`](src/designopt/point/plotting), so a numerical import never pays for the plotting library.
-`BayesianOptimizationResult` lives in `designopt.point.results`, because the accounting boundary checks every
+Importing `designoptpy.point` imports every listed name directly. This is an eager import, and it does not import Matplotlib.
+Python imports a package before its submodules, so an import of any `designoptpy.point` submodule also runs this eager import.
+Plot functions and plot options are available only from [`designoptpy.point.plotting`](src/designoptpy/point/plotting), so a numerical import never pays for the plotting library.
+`BayesianOptimizationResult` lives in `designoptpy.point.results`, because the accounting boundary checks every
 result against it. The accounting module therefore does not depend on the Bayesian method module, and the two modules form no import cycle.
-`MappedOptimizationResult`, `MappedParetoResult`, and `ResponseRecord` live in `designopt.point.workflow_mapping`.
+`MappedOptimizationResult`, `MappedParetoResult`, and `ResponseRecord` live in `designoptpy.point.workflow_mapping`.
 
 ## Least-squares problems
 
-`gauss_newton` and `levenberg_marquardt` require [`LeastSquaresProblem`](src/designopt/point/least_squares.py).
+`gauss_newton` and `levenberg_marquardt` require [`LeastSquaresProblem`](src/designoptpy/point/least_squares.py).
 They exploit the residual vector instead of differentiating a precomputed scalar sum of squares.
 
 Problem definition:
@@ -696,7 +696,7 @@ The retained `feasibility_result` evaluates the nonlinear violation as its objec
 Its domain and linear feasibility do not certify the original nonlinear residual constraints.
 With recovery or best-feasible selection, the counts include recovery work, selection checks, and one final constraint check.
 `FeasibleStartOptions.evaluation_budget` limits recovery separately from the problem budget.
-See [`workflow_wrappers.py`](src/designopt/point/workflow_wrappers.py) and [`options.py`](src/designopt/point/options.py) for recovery budgets and evidence.
+See [`workflow_wrappers.py`](src/designoptpy/point/workflow_wrappers.py) and [`options.py`](src/designoptpy/point/options.py) for recovery budgets and evidence.
 
 `nonlinear_constraint_violation` computes the positive inequality violation plus the squared equality violation.
 Its `equality_penalty_factor` defaults to 1, applied after the caller normalizes each constraint group.
@@ -706,7 +706,7 @@ Explicit nonnegative factors, including zero, remain supported.
 
 `optimize_quantities_of_interest` optimizes quantities derived from a bottom-up mapping. It shares one cached response between objectives and constraints.
 `optimize_performance_score` minimizes the deficit score of the performance requirements and treats physical deficits as inequalities.
-Mapping responses and evaluator results follow the [core result contract](../designopt-core/README.md#evaluator-and-mapping-results).
+Mapping responses and evaluator results follow the [core result contract](../designoptpy-core/README.md#evaluator-and-mapping-results).
 `optimize_performance_score` requires deficits, so a measure result raises `TypeError`.
 `optimize_quantities_of_interest_pareto` runs `pareto-search` on two or more mapped objective columns.
 It returns a `MappedParetoResult` with the reconstructed full archive designs, their objective rows, a per-row rejection mask (`rejected`), a per-row final verdict (`final_feasible`), the Pareto result, and the response evidence.
@@ -716,7 +716,7 @@ Mapped workflows accept one initial design, as a vector or one-row matrix, or an
 Population solvers generate candidate batches from this design and the supplied bounds.
 An empty start adds no arbitrary member to such a search. It requires full ordered bounds and no fixed variable, because it supplies no fixed value.
 A solver that needs a start raises its own error for an empty start.
-Fixed coordinates retain their initial values. See [`workflow_mapping.py`](src/designopt/point/workflow_mapping.py).
+Fixed coordinates retain their initial values. See [`workflow_mapping.py`](src/designoptpy/point/workflow_mapping.py).
 
 Mapped responses keep inactive `-inf` and rejected `+inf` values as raw evidence.
 The solver receives finite values instead.
@@ -789,7 +789,7 @@ Pareto workflow:
 
 ## Linear and quadratic programs
 
-[`program_models.py`](src/designopt/point/program_models.py) defines coefficient models for LP and QP.
+[`program_models.py`](src/designoptpy/point/program_models.py) defines coefficient models for LP and QP.
 `QuadraticProgram` and `QuadraticCoefficients` use `x.T @ Q @ x + c.T @ x + constant`, so the Hessian is `Q + Q.T`.
 The standard `ProgramCoefficients` objective instead uses `0.5 * x.T @ Q @ x`.
 `QuadraticProgram.from_coefficients(coefficients, bounds)` converts between the two conventions; `LinearProgram.from_coefficients` handles affine records.
@@ -904,7 +904,7 @@ These effective coefficients can differ from the supplied raw matrix; all solver
 
 ### Recover coefficients from callbacks
 
-[`coefficients.py`](src/designopt/point/coefficients.py) recovers affine, quadratic, and standard-form program coefficients from callbacks.
+[`coefficients.py`](src/designoptpy/point/coefficients.py) recovers affine, quadratic, and standard-form program coefficients from callbacks.
 Callbacks receive sample-major designs `(n_samples, n_variables)` and return `(n_samples, n_outputs)`, including one column for a scalar output.
 The returned coefficients are output-major:
 
@@ -968,7 +968,7 @@ Final check of the callback wrappers:
 - It returns the same `ProgramCoefficients` record, with the Hessian as `quadratic`.
 - For example, `x (x - 1) (x + 0.73) (x - 0.4893) (x + 0.7191)` vanishes at every numeric probe and validation point, so the numeric route accepts the zero affine model. The symbolic route rejects it.
 - Only callbacks that use arithmetic or SymPy functions work. NumPy functions such as `np.sin` do not accept symbols.
-- The route needs the optional extra `designopt-point[symbolic]`. Without SymPy it raises `ImportError` that names SymPy and this extra.
+- The route needs the optional extra `designoptpy-point[symbolic]`. Without SymPy it raises `ImportError` that names SymPy and this extra.
 
 Use coefficient-form LP and QP models when the coefficients are already known.
 
@@ -1032,7 +1032,7 @@ A closure retains surrounding variables. `functools.partial` fixes selected argu
 
 ## Finite-difference derivatives
 
-Native derivative-based methods estimate each missing derivative with [`differentiation.py`](src/designopt/point/differentiation.py).
+Native derivative-based methods estimate each missing derivative with [`differentiation.py`](src/designoptpy/point/differentiation.py).
 Each derivative uses three probes per design variable.
 Variable `i` uses the step `h_i = relative_step_i * max(|x_i|, typical_x_i)`; `relative_step` and `typical_x` are one scalar or one value per variable.
 The functions default to `relative_step = cbrt(eps)`, about 6.1e-6, for gradients and Jacobians, and `1e-4` for Hessians, with `typical_x = 1`.
@@ -1074,9 +1074,9 @@ A smaller step reduces the truncation error but increases the rounding error fro
 
 Method options set other steps:
 
-- SLP, SQP, MMA, and penalty options take one `designopt.point.DerivativePolicy` for gradient, Jacobian, and Hessian relative steps.
+- SLP, SQP, MMA, and penalty options take one `designoptpy.point.DerivativePolicy` for gradient, Jacobian, and Hessian relative steps.
   Its defaults are the same balanced steps: `cbrt(eps)` for gradients and Jacobians and `1e-4` for Hessians.
-  The policy is defined in `designopt.point.differentiation`, next to the bounded stencils that use its steps.
+  The policy is defined in `designoptpy.point.differentiation`, next to the bounded stencils that use its steps.
 - `LocalOptions` exposes `gradient_step`, `hessian_step`, and `typical_x` for the four line-search methods.
   `TrustRegionOptions` (`gradient_step`, `hessian_step`, `typical_x`) and `LimitedMemoryBFGSOptions` (`gradient_step`, `typical_x`) use the same names and defaults.
 - The trust-region Hessian stencil reuses the current objective value, as the gradient stencil does.
@@ -1229,7 +1229,7 @@ replay = differential_evolution(
 This replay is exact only when every draw comes from that bit state.
 A step that spawns a child generator draws from the seed sequence of the generator, which the bit state does not record.
 SciPy quasi-Monte Carlo samplers spawn children: Latin-hypercube sampling, and the `"sobol"` and `"halton"` initial populations of SciPy differential evolution (`scipy_options["init"]`).
-Replay such a run with a full copy of the generator made before the solve, `designopt.core.sampling.copy_generator(rng)`, or with the same integer seed.
+Replay such a run with a full copy of the generator made before the solve, `designoptpy.core.sampling.copy_generator(rng)`, or with the same integer seed.
 `copy_generator` copies both the seed sequence and the bit state. `copy.deepcopy(rng)` keeps the seed sequence only with NumPy 2.0 and later.
 A deterministic method records `None`. A nested result, such as `inner_result`, `search_result`, `refinement_result`, or `feasibility_result`, records its own state.
 
@@ -1455,7 +1455,7 @@ Refinement phases and log copies retain linear and integer metadata.
 Combined search and refinement histories use completed search iterations to offset refinement identifiers.
 Each retained phase result keeps its original identifiers. Capped histories therefore preserve the combined time coordinate.
 
-[`plotting`](src/designopt/point/plotting) draws retained evidence. Each function shows one view:
+[`plotting`](src/designoptpy/point/plotting) draws retained evidence. Each function shows one view:
 
 | View | Function | Retained evidence |
 | --- | --- | --- |
@@ -1528,7 +1528,7 @@ Omitted evidence and constraint plots:
 
 - Requesting omitted derivative, line-search, or acquisition evidence raises an explicit error.
 - Bayesian progress views require saved prediction models. Keep `BayesianOptions(retain_surrogates=True)` and suitable history.
-  See [`plotting/bayesian.py`](src/designopt/point/plotting/bayesian.py) for the saved-model learning views.
+  See [`plotting/bayesian.py`](src/designoptpy/point/plotting/bayesian.py) for the saved-model learning views.
 - Constraint plots align each objective and violation with its record's iteration identifier.
 - The violation curve shows the largest positive inequality or absolute equality residual (`ConstraintValues.violation`), without a tolerance allowance.
   Small positive values can therefore coexist with accepted feasibility under source tolerances.
@@ -1538,20 +1538,20 @@ Omitted evidence and constraint plots:
 
 ## Shared definitions
 
-- [`problem.py`](src/designopt/point/problem.py) defines design bounds, objectives, constraints, and evaluation budgets.
-- [`least_squares.py`](src/designopt/point/least_squares.py) defines residual problems, common residual evaluation, and least-squares results.
-- [`evaluation.py`](src/designopt/point/evaluation.py) defines scalarization and constraint merit terms.
+- [`problem.py`](src/designoptpy/point/problem.py) defines design bounds, objectives, constraints, and evaluation budgets.
+- [`least_squares.py`](src/designoptpy/point/least_squares.py) defines residual problems, common residual evaluation, and least-squares results.
+- [`evaluation.py`](src/designoptpy/point/evaluation.py) defines scalarization and constraint merit terms.
   Methods using `ObjectiveEvaluator` differentiate and report its configured scalar, which can differ from the raw objective.
   Scalarizers select limit violation before nominal deviation before raw value, separately for each objective column.
   Paired limit violations are added. Derived divisors use target width, upper magnitude, lower magnitude, then nominal magnitude.
   The first positive finite candidate is used; otherwise the divisor is one. Only limit violations use these divisors.
   NaN omits a target term. Outward infinite limits yield zero violation but still select the limit term.
-- [`differentiation.py`](src/designopt/point/differentiation.py) and [`line_search.py`](src/designopt/point/line_search.py) contain shared numerical routines.
+- [`differentiation.py`](src/designoptpy/point/differentiation.py) and [`line_search.py`](src/designoptpy/point/line_search.py) contain shared numerical routines.
   Optimizers reuse these routines instead of maintaining copies.
-- [`options.py`](src/designopt/point/options.py) and [`results.py`](src/designopt/point/results.py) define common input and result rules.
+- [`options.py`](src/designoptpy/point/options.py) and [`results.py`](src/designoptpy/point/results.py) define common input and result rules.
   These include `LocalOptions`, `PopulationOptions`, `GradientIteration`, and `OptimizationResult`.
-- [`program_models.py`](src/designopt/point/program_models.py) and [`coefficients.py`](src/designopt/point/coefficients.py) define LP and QP models and coefficient recovery.
-- [`methods/population.py`](src/designopt/point/methods/population.py) and [`methods/constrained.py`](src/designopt/point/methods/constrained.py) hold the public records of their method family and the support that the family shares.
+- [`program_models.py`](src/designoptpy/point/program_models.py) and [`coefficients.py`](src/designoptpy/point/coefficients.py) define LP and QP models and coefficient recovery.
+- [`methods/population.py`](src/designoptpy/point/methods/population.py) and [`methods/constrained.py`](src/designoptpy/point/methods/constrained.py) hold the public records of their method family and the support that the family shares.
   `population.py` defines `PopulationState` and the built-in criteria `population_objective_range` and `best_objective_change`; `constrained.py` defines `StationarityOptions`.
   The private `methods/_gradient.py` module contains support shared between the gradient methods.
   Plotting uses its own package.
@@ -1568,8 +1568,8 @@ The A-space holds early-decision variables. The B-space holds late-decision vari
 From `PythonPort`, run the behavioral tests and executable method examples:
 
 ```powershell
-python run_all_tests.py packages/designopt-point/tests --fail-on-skips --junit-file .artifacts/point-tests.xml
-python -m pytest --doctest-modules packages/designopt-point/src/designopt/point/methods -p no:cacheprovider
+python run_all_tests.py packages/designoptpy-point/tests --fail-on-skips --junit-file .artifacts/point-tests.xml
+python -m pytest --doctest-modules packages/designoptpy-point/src/designoptpy/point/methods -p no:cacheprovider
 ```
 
 Run workspace qualification with `run_local_quality_checks.py` and the existing specialized local test groups.

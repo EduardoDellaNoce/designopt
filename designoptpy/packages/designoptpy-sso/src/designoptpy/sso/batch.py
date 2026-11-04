@@ -34,16 +34,16 @@ from typing import Any, Protocol, cast
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core import DesignEvaluator, RequirementSpace
-from designopt.core.arrays import ImmutableArrayRecord
-from designopt.core.geometry import Box
-from designopt.core.input_limits import InputLimits
-from designopt.core.io import (
+from designoptpy.core import DesignEvaluator, RequirementSpace
+from designoptpy.core.arrays import ImmutableArrayRecord
+from designoptpy.core.geometry import Box
+from designoptpy.core.input_limits import InputLimits
+from designoptpy.core.io import (
     iter_bounded_worksheet_rows,
     parse_spreadsheet_value,
     preflight_workbook_worksheets,
 )
-from designopt.core.sampling import copy_generator
+from designoptpy.core.sampling import copy_generator
 
 from ._component_orchestration import optimize_components, postprocess_components
 from ._component_trimming import (
@@ -339,7 +339,7 @@ def _parse_value(value: object, *, limits: InputLimits) -> object:
     -------
     object
         ``None`` for an empty or whitespace-only cell. Otherwise the value converted by
-        :func:`designopt.core.io.parse_spreadsheet_value`.
+        :func:`designoptpy.core.io.parse_spreadsheet_value`.
     """
     if value is None:
         return None
@@ -442,7 +442,7 @@ def _workbook_rows(
         from openpyxl import load_workbook
     except ImportError as error:
         raise ImportError(
-            "Excel batch input requires the optional dependency: pip install 'designopt-core[io]'"
+            "Excel batch input requires the optional dependency: pip install 'designoptpy-core[io]'"
         ) from error
     worksheet_info = preflight_workbook_worksheets(path, limits)
     workbook = load_workbook(path, read_only=True, data_only=True)
@@ -649,7 +649,7 @@ def iter_batch(
     rng : numpy.random.Generator | int | None
         Source of the common starting generator, converted once by
         ``numpy.random.default_rng``. Each case receives a full copy of that generator, made
-        with ``designopt.core.sampling.copy_generator``, so every case starts from the same
+        with ``designoptpy.core.sampling.copy_generator``, so every case starts from the same
         state and a supplied Generator does not advance.
         An integer seed reproduces the starts across invocations. None draws fresh
         operating-system entropy once for the whole batch.
@@ -745,7 +745,7 @@ def batch_sso_stochastic_analysis(
     rng : numpy.random.Generator | int | None
         Source of the common starting generator, converted once by
         ``numpy.random.default_rng``. Each case receives a full copy of that generator, made
-        with ``designopt.core.sampling.copy_generator``, so every case starts from the same
+        with ``designoptpy.core.sampling.copy_generator``, so every case starts from the same
         state and a supplied Generator does not advance.
         An integer seed reproduces the starts across invocations. None draws fresh
         operating-system entropy once for the whole batch.
@@ -777,7 +777,7 @@ def batch_sso_stochastic_analysis(
     -----
     Every case option is validated before model work. Every case starts from a separate
     full copy of one random number generator (RNG) built from ``rng``. A full copy
-    (``designopt.core.sampling.copy_generator``) keeps the seed sequence as well as the bit
+    (``designoptpy.core.sampling.copy_generator``) keeps the seed sequence as well as the bit
     state. Samplers such as Latin-hypercube sampling spawn child generators from the seed
     sequence, so those draws match too. Matched starts control initial sampling variation,
     not later random-draw sequences. Pass an integer ``rng`` to reproduce the starts across
@@ -841,7 +841,7 @@ def run_batch(
     rng : numpy.random.Generator | int | None
         Source of the common starting generator, converted once by
         ``numpy.random.default_rng``. Each case receives a full copy of that generator, made
-        with ``designopt.core.sampling.copy_generator``, so every case starts from the same
+        with ``designoptpy.core.sampling.copy_generator``, so every case starts from the same
         state and a supplied Generator does not advance.
         An integer seed reproduces the starts across invocations. None draws fresh
         operating-system entropy once for the whole batch.
@@ -1881,7 +1881,7 @@ def iter_batch_sso_stochastic_analysis(
     rng : numpy.random.Generator | int | None
         Source of the common starting generator, converted once by
         ``numpy.random.default_rng``. Each case receives a full copy of that generator, made
-        with ``designopt.core.sampling.copy_generator``, so every case starts from the same
+        with ``designoptpy.core.sampling.copy_generator``, so every case starts from the same
         state and a supplied Generator does not advance.
         An integer seed reproduces the starts across invocations. None draws fresh
         operating-system entropy once for the whole batch.
@@ -1924,7 +1924,7 @@ def iter_batch_sso_stochastic_analysis(
     do this, because case options override them. The reduction is cheaper and can give
     lower-quality regions than the declared settings.
     Subsequent advancement runs one case. Completed traces are not accumulated.
-    Every case receives a full copy (``designopt.core.sampling.copy_generator``) of one
+    Every case receives a full copy (``designoptpy.core.sampling.copy_generator``) of one
     starting random number generator (RNG) built from ``rng``, so all cases start from the
     same state. Giving compared cases the same random stream is called common random
     numbers. Matched starts do not guarantee identical later draws when cases consume

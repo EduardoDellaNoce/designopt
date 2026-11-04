@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from designopt.core.validation import (
+from designoptpy.core.validation import (
     is_binary_label_array,
     is_valid_component_index,
     is_valid_design_box,

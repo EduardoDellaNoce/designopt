@@ -25,7 +25,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 
 
 def _weighted_median(values: FloatArray, weights: FloatArray) -> float:

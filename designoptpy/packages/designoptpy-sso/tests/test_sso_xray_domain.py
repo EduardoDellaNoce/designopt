@@ -19,12 +19,12 @@ import pytest
 from numpy.testing import assert_allclose
 from numpy.typing import ArrayLike
 
-import designopt.sso.xray as facade
-from designopt.core import DesignEvaluation, DesignEvaluator
-from designopt.core.arrays import FloatArray
-from designopt.core.geometry import Box
-from designopt.sso.evaluation import MeasureDeficitOptions
-from designopt.sso.xray import (
+import designoptpy.sso.xray as facade
+from designoptpy.core import DesignEvaluation, DesignEvaluator
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.geometry import Box
+from designoptpy.sso.evaluation import MeasureDeficitOptions
+from designoptpy.sso.xray import (
     DesignParameter,
     DesignVariable,
     QuantityOfInterest,

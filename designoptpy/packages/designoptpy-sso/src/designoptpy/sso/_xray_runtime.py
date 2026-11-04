@@ -21,14 +21,14 @@ from typing import Any, Literal, cast
 
 import numpy as np
 
-from designopt.core import RequirementSpace
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, snapshot_value
-from designopt.core.configuration import (
+from designoptpy.core import RequirementSpace
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, snapshot_value
+from designoptpy.core.configuration import (
     ConfigurationCapture,
     capture_configuration,
     configuration_status,
 )
-from designopt.core.geometry import Box
+from designoptpy.core.geometry import Box
 
 from ._projection import (
     _raise_if_cancelled,
@@ -448,7 +448,7 @@ class XRaySession:
         -----
         Each pair samples its two coordinates over the design space and the other
         coordinates inside the solution box, as
-        :func:`designopt.sso.plotting.evaluate_selective_projection` does. The
+        :func:`designoptpy.sso.plotting.evaluate_selective_projection` does. The
         evaluator is :meth:`XRayDomain.limit_evaluator`, which applies the declared limits of
         every quantity. The evaluator runs in bounded row batches. The first batch fixes the
         numeric array layout, which the work plan records with the retained numeric
@@ -799,7 +799,7 @@ class XRaySession:
     ) -> XRayOptimizationResult:
         """Optimize the solution box of a domain copy without changing the session.
 
-        The method records the work plan and runs :func:`designopt.sso.box.optimize_box` on
+        The method records the work plan and runs :func:`designoptpy.sso.box.optimize_box` on
         the active requirements of :meth:`XRayDomain.effective_evaluator`. It then checks that
         the proposed box lies inside the design space. A declared input that changes during the
         optimization rejects the result.
@@ -1055,7 +1055,7 @@ class XRaySession:
         dict[str, bool | str]
             Known input changes, matching flags, verification confidence, and whether a
             producing record exists. See
-            :func:`designopt.core.configuration.configuration_status`.
+            :func:`designoptpy.core.configuration.configuration_status`.
 
         Notes
         -----

@@ -13,7 +13,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from designopt.point.benchmarks import (
+from designoptpy.point.benchmarks import (
     electrostatic_parallel_plate_micro_actuator_model,
     get_benchmark,
     hartman4,

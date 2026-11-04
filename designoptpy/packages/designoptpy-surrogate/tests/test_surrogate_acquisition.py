@@ -16,8 +16,8 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core.geometry import Box
-from designopt.surrogate import (
+from designoptpy.core.geometry import Box
+from designoptpy.surrogate import (
     AcquisitionOptimizationResult,
     DirectionalLineOptimizer,
     Prediction,
@@ -25,7 +25,7 @@ from designopt.surrogate import (
     scipy_internal_acquisition_optimizer,
     scipy_uncertainty_optimizer,
 )
-from designopt.surrogate.acquisition import accepted_optimizer_designs
+from designoptpy.surrogate.acquisition import accepted_optimizer_designs
 
 
 def test_margin_acquisition_ranks_boundary_uncertainty() -> None:

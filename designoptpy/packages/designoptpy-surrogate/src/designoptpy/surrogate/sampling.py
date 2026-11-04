@@ -26,28 +26,28 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy.optimize import minimize
 
-from designopt.core import measure_normalization_factor, measure_to_deficit
-from designopt.core.arrays import FloatArray, IntArray
-from designopt.core.geometry import Box
-from designopt.core.regions import region_limit_line_search, select_max_distance
-from designopt.core.validation import validate_integer
-from designopt.surrogate.acquisition import (
+from designoptpy.core import measure_normalization_factor, measure_to_deficit
+from designoptpy.core.arrays import FloatArray, IntArray
+from designoptpy.core.geometry import Box
+from designoptpy.core.regions import region_limit_line_search, select_max_distance
+from designoptpy.core.validation import validate_integer
+from designoptpy.surrogate.acquisition import (
     AcquisitionOptimizationResult,
     CandidateSelection,
     accepted_optimizer_designs,
 )
-from designopt.surrogate.active_learning import (
+from designoptpy.surrogate.active_learning import (
     gaussian_straddle_acquisition,
     uniform_design_box_sampler,
 )
-from designopt.surrogate.learning_boundaries import (
+from designoptpy.surrogate.learning_boundaries import (
     BoxSamplingFunction,
     _draw_box_sample,
     _existing_rows,
     _model_training_data,
     _validated_evaluation_ledger,
 )
-from designopt.surrogate.model_protocols import (
+from designoptpy.surrogate.model_protocols import (
     Prediction,
     RetainedPredictionModel,
     _acquisition_prediction,

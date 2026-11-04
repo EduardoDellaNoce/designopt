@@ -15,9 +15,9 @@ from typing import cast
 
 import numpy as np
 
-from designopt.core import DesignEvaluator
-from designopt.core.arrays import as_integer_array
-from designopt.core.mapping import SystemFunction
+from designoptpy.core import DesignEvaluator
+from designoptpy.core.arrays import as_integer_array
+from designoptpy.core.mapping import SystemFunction
 
 _INVALID_FILENAME_CHARACTERS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 

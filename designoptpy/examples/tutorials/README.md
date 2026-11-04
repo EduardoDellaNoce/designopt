@@ -3,7 +3,7 @@
 [All examples](../README.md) · [Mathematical examples](../simple_examples/README.md) ·
 [Physical applications](../application_examples/README.md)
 
-These tutorials introduce DesignOpt through small Python examples.
+These tutorials introduce DesignOptPy through small Python examples.
 A design contains variable values.
 A model predicts its outputs, and requirements determine whether those outputs are acceptable.
 The lessons demonstrate this workflow and explain the methods behind it.
@@ -163,7 +163,7 @@ The example minimizes squared distance to a known target.
 Point optimization searches for one best design.
 Steepest descent follows the negative gradient and uses a line search to select accepted steps.
 Solvers use the same `OptimizationResult` interface across algorithm families.
-The retained trace, the saved iteration records, also supports progress plots in `designopt.point.plotting`.
+The retained trace, the saved iteration records, also supports progress plots in `designoptpy.point.plotting`.
 
 - `run(figure_folder=folder)` saves two of these views.
   `dashboard.png` shows the design and objective histories.

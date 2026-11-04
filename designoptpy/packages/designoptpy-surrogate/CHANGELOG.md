@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-First-release summary. No version of `designopt-surrogate` has been released yet.
+First-release summary. No version of `designoptpy-surrogate` has been released yet.
 This distribution provides surrogate models, classifiers, validation metrics, plots, and active learning.
-A surrogate predicts expensive response measures from evaluated designs. Import it through `designopt.surrogate`.
+A surrogate predicts expensive response measures from evaluated designs. Import it through `designoptpy.surrogate`.
 
 - Learning stop reasons are `iterations-completed`, `evaluation-budget`, and `no-novel-designs`.
 - `sample_limit_line_search` and `sample_exploration_line_search` clip their candidates to `design_space`. A ray point at the
@@ -49,9 +49,9 @@ A surrogate predicts expensive response measures from evaluated designs. Import 
   select new designs by their own rules. Iteration and evaluation budgets stop each run, and the result states the stop reason.
 - Validation: `cross_validate`, `regression_metrics`, and observed classification-uncertainty thresholds.
   `FitMetadataPolicy` and `ModelSelectionPolicy` keep observation weights and row metadata with their rows.
-- Plots: `designopt.surrogate.plotting`, `designopt.surrogate.classifier_plotting`, and `designopt.surrogate.boundary_plotting`.
+- Plots: `designoptpy.surrogate.plotting`, `designoptpy.surrogate.classifier_plotting`, and `designoptpy.surrogate.boundary_plotting`.
   The package root does not import Matplotlib.
-- Requirements: Python 3.12 to 3.14, `designopt-core`, NumPy, SciPy 1.12 or later, Matplotlib 3.11 or later, and scikit-learn.
+- Requirements: Python 3.12 to 3.14, `designoptpy-core`, NumPy, SciPy 1.12 or later, Matplotlib 3.11 or later, and scikit-learn.
   scikit-learn loads when a function first needs one of its models. The distribution has no optional extras.
 - Limits: with the default randomized search, a tuned factory costs about 251 estimator fits per output for every fit and update.
   An unavailable uncertainty threshold does not imply trust in a prediction.

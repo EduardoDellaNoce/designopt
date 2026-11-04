@@ -30,12 +30,12 @@ from pathlib import Path
 
 import numpy as np
 
-from designopt.core.arrays import ImmutableArrayRecord
-from designopt.core.geometry import Box
-from designopt.core.io import RunArchive
-from designopt.core.sampling import latin_hypercube_sample
-from designopt.point.benchmarks import BENCHMARK_REGISTRY, BenchmarkDefinition
-from designopt.sso import CompensationEvaluator, MappingEvaluator
+from designoptpy.core.arrays import ImmutableArrayRecord
+from designoptpy.core.geometry import Box
+from designoptpy.core.io import RunArchive
+from designoptpy.core.sampling import latin_hypercube_sample
+from designoptpy.point.benchmarks import BENCHMARK_REGISTRY, BenchmarkDefinition
+from designoptpy.sso import CompensationEvaluator, MappingEvaluator
 
 #: Benchmarks with separate fixed A-space and optimized B-space variables, selected for a
 #: short example study with inexpensive model evaluations.
@@ -201,7 +201,7 @@ def run_compensation_sweep(
         written by this option when omitted. Source files are never copied.
     benchmark_keys : sequence of str, default=DEFAULT_BENCHMARK_KEYS
         Keys in the stored benchmark list to sweep; each must appear in
-        :data:`~designopt.point.benchmarks.BENCHMARK_REGISTRY`.
+        :data:`~designoptpy.point.benchmarks.BENCHMARK_REGISTRY`.
     n_points_per_run : int, default=20
         Number of Latin-hypercube A-space samples drawn per Monte Carlo run.
     n_runs : int, default=2

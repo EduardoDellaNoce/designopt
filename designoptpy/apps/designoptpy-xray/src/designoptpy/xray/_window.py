@@ -89,7 +89,7 @@ from PySide6.QtWidgets import (
 # Matplotlib selects the Qt library that is already imported, so this import follows PySide6.
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 
-from designopt.sso.xray import XRayDomain
+from designoptpy.sso.xray import XRayDomain
 
 from ._widgets import (
     ColorSwatch,
@@ -377,7 +377,7 @@ def qt_application() -> QApplication:
         os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
     ):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    application = QApplication(sys.argv[:1] or ["designopt-xray"])
+    application = QApplication(sys.argv[:1] or ["designoptpy-xray"])
     application.setStyle(_FocusFrameFreeStyle("Fusion"))
     application.styleHints().setColorScheme(Qt.ColorScheme.Light)
     return application

@@ -19,8 +19,8 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import BoolArray, FloatArray, as_float_array
-from designopt.core.validation import validate_integer
+from designoptpy.core.arrays import BoolArray, FloatArray, as_float_array
+from designoptpy.core.validation import validate_integer
 
 from .base import _binary_labels
 
@@ -42,7 +42,7 @@ class PlanarTrimmingOptions:
         ``boundary-center`` use kept coordinate extrema. ``center`` uses only
         their centroid. Every mode appends that centroid, so the two boundary
         spellings currently select the same references.
-        See :func:`~designopt.sso.regions.planar.planar_trimming_candidates`
+        See :func:`~designoptpy.sso.regions.planar.planar_trimming_candidates`
         for candidate-count bounds.
     trimming_slack : float
         Fraction in [0, 1], default 0.5. Zero reaches the nearest allowed
@@ -132,7 +132,7 @@ class CornerTrimmingOptions:
         If False, process one corner at a time with smaller coordinate workspace.
         If True, use sample-by-corner-by-coordinate temporary arrays.
         Both give the same masks and cuts and retain sample-by-corner distances and removal
-        masks. The direct :func:`~designopt.sso.regions.corner.corner_removal_candidates`
+        masks. The direct :func:`~designoptpy.sso.regions.corner.corner_removal_candidates`
         helper has the same default.
     """
 

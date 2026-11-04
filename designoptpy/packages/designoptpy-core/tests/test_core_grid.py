@@ -13,8 +13,8 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core.geometry import Box
-from designopt.core.grid import compute_design_space_grid_value
+from designoptpy.core.geometry import Box
+from designoptpy.core.grid import compute_design_space_grid_value
 
 
 def test_constraint_grid_keeps_fixed_variables_and_both_outputs() -> None:

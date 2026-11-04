@@ -14,7 +14,7 @@ takes part in the feasibility label. Bounded batches limit library-owned tempora
 preserving sample order. With several batches, the metadata keeps the complete evaluator
 metadata of every batch in batch order, so the batch size never removes evidence.
 ``evaluate_projection_pair`` holds the one projection contract that
-:func:`designopt.sso.plotting.evaluate_selective_projection` and the X-Ray session use.
+:func:`designoptpy.sso.plotting.evaluate_selective_projection` and the X-Ray session use.
 ``QoiMaskEvaluator`` applies the mask inside an evaluator, for the X-Ray optimizer.
 """
 
@@ -27,8 +27,13 @@ from typing import Any, Literal, NamedTuple
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core import DeficitScoringPolicy, DesignEvaluation, DesignEvaluator, RequirementSpace
-from designopt.core.arrays import (
+from designoptpy.core import (
+    DeficitScoringPolicy,
+    DesignEvaluation,
+    DesignEvaluator,
+    RequirementSpace,
+)
+from designoptpy.core.arrays import (
     BoolArray,
     FloatArray,
     ImmutableArrayRecord,
@@ -36,7 +41,7 @@ from designopt.core.arrays import (
     as_float_array,
     read_only_array,
 )
-from designopt.core.geometry import Box
+from designoptpy.core.geometry import Box
 
 from ._xray_types import XRayEvaluationCancelledError
 from .evaluation import evaluate, label_evaluation
@@ -68,7 +73,7 @@ class QoiMaskEvaluator(ImmutableArrayRecord):
     because it rejects an invalid model row independently of activation.
     The underlying evaluator remains caller owned. This adapter does not infer or change
     measure limits. The X-Ray optimizer uses it through
-    :meth:`designopt.sso.xray.XRayDomain.effective_evaluator`, because the optimizer sees only
+    :meth:`designoptpy.sso.xray.XRayDomain.effective_evaluator`, because the optimizer sees only
     deficits. Projections do not use it: they keep the raw deficits and apply the activation
     to their labels (:func:`evaluate_projection_pair`).
     """

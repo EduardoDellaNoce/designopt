@@ -18,10 +18,10 @@ import numpy as np
 import pytest
 from numpy.typing import ArrayLike, NDArray
 
-from designopt.core import DeficitScoringPolicy, DesignEvaluation, RequirementSpace
-from designopt.core.arrays import BoolArray, FloatArray, IntArray
-from designopt.core.geometry import Box
-from designopt.sso import (
+from designoptpy.core import DeficitScoringPolicy, DesignEvaluation, RequirementSpace
+from designoptpy.core.arrays import BoolArray, FloatArray, IntArray
+from designoptpy.core.geometry import Box
+from designoptpy.sso import (
     BoxOptimizationResult,
     BoxSsoOptions,
     BoxTrimmingControls,
@@ -44,7 +44,7 @@ from designopt.sso import (
     trim_box,
     trim_components,
 )
-from designopt.sso.models import (
+from designoptpy.sso.models import (
     BoxTrimmingStrategy,
     ComponentTrimmingStrategy,
     SsoIterationRecord,
@@ -1865,7 +1865,7 @@ def test_runs_from_an_infeasible_initial_design_warn_to_check_it(
     )
     domain = Box(np.array([-1.0, -1.0]), np.array([1.0, 1.0]))
     seed = np.array([0.9, 0.9])
-    with caplog.at_level(logging.WARNING, logger="designopt.sso"):
+    with caplog.at_level(logging.WARNING, logger="designoptpy.sso"):
         if component:
             result = optimize_components(
                 evaluator,

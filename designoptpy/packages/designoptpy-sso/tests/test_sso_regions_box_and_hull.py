@@ -16,9 +16,9 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from designopt.core.evaluation import DeficitScoringPolicy
-from designopt.core.geometry import Box
-from designopt.sso import (
+from designoptpy.core.evaluation import DeficitScoringPolicy
+from designoptpy.core.geometry import Box
+from designoptpy.sso import (
     AnalyticalRegion,
     BoundingBoxRegion,
     CandidateRegion,
@@ -28,8 +28,8 @@ from designopt.sso import (
     PlanarRegion,
     RegionDefinition,
 )
-from designopt.sso.regions.base import RankDeficientEvidenceError
-from designopt.sso.regions.geometry import (
+from designoptpy.sso.regions.base import RankDeficientEvidenceError
+from designoptpy.sso.regions.geometry import (
     GeometryUnavailableError,
 )
 

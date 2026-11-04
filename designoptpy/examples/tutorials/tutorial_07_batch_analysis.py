@@ -14,8 +14,8 @@ from pathlib import Path
 
 import numpy as np
 
-from designopt.core.io import RunArchive
-from designopt.sso import BatchCase, BatchResult, run_batch
+from designoptpy.core.io import RunArchive
+from designoptpy.sso import BatchCase, BatchResult, run_batch
 
 
 def run(

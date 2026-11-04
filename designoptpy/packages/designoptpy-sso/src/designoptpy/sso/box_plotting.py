@@ -21,7 +21,7 @@ from matplotlib.colors import to_rgba
 from matplotlib.patches import Rectangle
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
-from designopt.core.plotting.colors import sso_color
+from designoptpy.core.plotting.colors import sso_color
 
 
 def _box_array(box: object) -> np.ndarray:

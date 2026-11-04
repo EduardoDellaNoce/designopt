@@ -23,7 +23,7 @@ from mpl_toolkits.mplot3d.art3d import Line3DCollection, Text3D
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.testing import assert_allclose
 
-from designopt.truss.plotting import plot_truss_deformation, plot_truss_element_response
+from designoptpy.truss.plotting import plot_truss_deformation, plot_truss_element_response
 
 
 @pytest.fixture

@@ -16,8 +16,8 @@ from typing import Self
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray
-from designopt.surrogate.model_protocols import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.surrogate.model_protocols import (
     Prediction,
     _matrix,
     _real_numeric_array,

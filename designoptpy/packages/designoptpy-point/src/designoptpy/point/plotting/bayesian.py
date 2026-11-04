@@ -22,15 +22,15 @@ import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-from designopt.core.arrays import as_float_array
-from designopt.core.io.outputs import staged_output_files
-from designopt.core.plotting import color_palette_tol
-from designopt.point.methods.bayesian_optimization import (
+from designoptpy.core.arrays import as_float_array
+from designoptpy.core.io.outputs import staged_output_files
+from designoptpy.core.plotting import color_palette_tol
+from designoptpy.point.methods.bayesian_optimization import (
     BayesianIteration,
     SurrogateModel,
     expected_improvement,
 )
-from designopt.point.results import BayesianOptimizationResult
+from designoptpy.point.results import BayesianOptimizationResult
 
 from .base import (
     PlotOptions,

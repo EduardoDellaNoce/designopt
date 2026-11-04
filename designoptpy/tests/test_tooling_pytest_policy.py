@@ -48,7 +48,7 @@ def _run_policy(root: Path, source: str, arguments: tuple[str, ...], *, qualific
     config.write_text("[pytest]\n", encoding="utf-8")
     environment = qualification_environment(root)
     if not qualification:
-        environment.pop("DESIGNOPT_QUALIFICATION", None)
+        environment.pop("DESIGNOPTPY_QUALIFICATION", None)
     result = subprocess.run(
         [
             sys.executable,

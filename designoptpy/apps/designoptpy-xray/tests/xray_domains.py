@@ -19,16 +19,16 @@ from matplotlib.backend_bases import MouseEvent
 from PySide6.QtGui import QTextDocumentFragment
 from PySide6.QtWidgets import QLineEdit
 
-from designopt.core import DesignEvaluation
-from designopt.core.geometry import Box
-from designopt.sso.xray import (
+from designoptpy.core import DesignEvaluation
+from designoptpy.core.geometry import Box
+from designoptpy.sso.xray import (
     DesignParameter,
     DesignVariable,
     QuantityOfInterest,
     XRayDomain,
     XRaySession,
 )
-from designopt.xray import XRayController, create_xray_gui
+from designoptpy.xray import XRayController, create_xray_gui
 
 
 class RadialDeficits:

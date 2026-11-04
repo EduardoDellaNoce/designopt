@@ -24,7 +24,7 @@ from matplotlib.figure import Figure
 from numpy.testing import assert_allclose
 from PIL import Image
 
-from designopt.point.plotting import (
+from designoptpy.point.plotting import (
     AnimationOptions,
     PlotOptions,
     SliderOptions,

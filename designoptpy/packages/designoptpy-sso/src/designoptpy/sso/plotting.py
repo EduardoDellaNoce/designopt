@@ -28,19 +28,24 @@ from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from numpy.typing import ArrayLike
 
-from designopt.core import BottomUpMapping, DeficitScoringPolicy, DesignEvaluator, RequirementSpace
-from designopt.core.arrays import (
+from designoptpy.core import (
+    BottomUpMapping,
+    DeficitScoringPolicy,
+    DesignEvaluator,
+    RequirementSpace,
+)
+from designoptpy.core.arrays import (
     BoolArray,
     FloatArray,
     ImmutableArrayRecord,
     IntArray,
     as_float_array,
 )
-from designopt.core.geometry import Box
-from designopt.core.plotting.level_sets import marching_tetrahedra
-from designopt.core.validation import validate_integer
-from designopt.sso.box_plotting import plot_box as plot_box
-from designopt.sso.box_plotting import plot_intervals as plot_intervals
+from designoptpy.core.geometry import Box
+from designoptpy.core.plotting.level_sets import marching_tetrahedra
+from designoptpy.core.validation import validate_integer
+from designoptpy.sso.box_plotting import plot_box as plot_box
+from designoptpy.sso.box_plotting import plot_intervals as plot_intervals
 
 from ._component_orchestration import postprocess_components
 from ._figure_export import _retain_figure
@@ -265,7 +270,7 @@ def _slice_envelope(region: CandidateRegion, free: tuple[int, ...]) -> Box:
     Raises
     ------
     TypeError
-        If ``plot_envelope`` is not a :class:`~designopt.core.geometry.Box`.
+        If ``plot_envelope`` is not a :class:`~designoptpy.core.geometry.Box`.
     ValueError
         If its dimension differs from the region bounds.
     """
@@ -394,7 +399,7 @@ def _closed_surface(
     -----
     1. The function prepares the scores with :func:`_contour_scores`.
     2. It adds an outside layer of value ``border`` one grid step beyond each envelope face.
-    3. It extracts the zero level with :func:`designopt.core.plotting.marching_tetrahedra` on
+    3. It extracts the zero level with :func:`designoptpy.core.plotting.marching_tetrahedra` on
        the unit fraction grid. The fraction grid stays strictly increasing when a physical
        interval has zero width.
     4. It clips the vertices to ``[0, 1]``. The outside layer then closes a region that
@@ -2676,10 +2681,10 @@ def plot_component_evolution(
 
     Examples
     --------
-    Prepare the inputs for :func:`designopt.sso.optimize_components`, then retain plot evidence::
+    Prepare the inputs for :func:`designoptpy.sso.optimize_components`, then retain plot evidence::
 
-        from designopt.sso import ComponentSsoOptions, optimize_components
-        from designopt.sso.plotting import plot_component_evolution
+        from designoptpy.sso import ComponentSsoOptions, optimize_components
+        from designoptpy.sso.plotting import plot_component_evolution
 
         options = ComponentSsoOptions(
             save_candidate_regions_before_trim=True,

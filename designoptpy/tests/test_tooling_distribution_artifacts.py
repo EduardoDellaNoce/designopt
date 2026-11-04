@@ -21,8 +21,8 @@ from tooling.distributions import artifact_identity, discover_distributions, mat
 @pytest.mark.parametrize(
     ("filename", "expected"),
     [
-        ("designopt-1.2-py3-none-any.whl", ("designopt", "wheel", Version("1.2"))),
-        ("designopt_xray-1.2.tar.gz", ("designopt-xray", "sdist", Version("1.2"))),
+        ("designoptpy-1.2-py3-none-any.whl", ("designoptpy", "wheel", Version("1.2"))),
+        ("designoptpy_xray-1.2.tar.gz", ("designoptpy-xray", "sdist", Version("1.2"))),
     ],
 )
 def test_artifact_identity_normalizes_supported_projects(
@@ -54,7 +54,7 @@ def test_artifact_identity_normalizes_supported_projects(
 
 @pytest.mark.parametrize(
     "filename",
-    ["other-1.0-py3-none-any.whl", "designopt-1.0.zip", "designopt-1.0.whl"],
+    ["other-1.0-py3-none-any.whl", "designoptpy-1.0.zip", "designoptpy-1.0.whl"],
 )
 def test_foreign_or_malformed_artifact_is_rejected(filename: str) -> None:
     """Verify that an archive cannot silently inherit the library's release policy.
@@ -76,7 +76,7 @@ def test_foreign_or_malformed_artifact_is_rejected(filename: str) -> None:
     Regression: foreign or malformed archives entering a selected project's release evidence.
     """
     with pytest.raises(ValueError):
-        artifact_identity(filename, projects=("designopt",))
+        artifact_identity(filename, projects=("designoptpy",))
 
 
 @pytest.mark.parametrize(
@@ -184,9 +184,9 @@ def test_discovery_selects_buildable_projects_and_their_tests(tmp_path: Path) ->
     Regression: discovery confusing project names, folders, and buildable distributions.
     """
     fixtures = {
-        ".": ("designopt", True),
+        ".": ("designoptpy", True),
         "packages/strange-folder": ("Other.Component", True),
-        "apps/designopt-view": ("designopt-view", True),
+        "apps/designoptpy-view": ("designoptpy-view", True),
         "examples": ("examples", False),
     }
     for relative, (name, buildable) in fixtures.items():
@@ -198,12 +198,12 @@ def test_discovery_selects_buildable_projects_and_their_tests(tmp_path: Path) ->
         )
     (tmp_path / "packages/strange-folder/src/independent_import").mkdir(parents=True)
     (tmp_path / "packages/strange-folder/src/independent_import/__init__.py").write_text("")
-    (tmp_path / "apps/designopt-view/tests").mkdir()
+    (tmp_path / "apps/designoptpy-view/tests").mkdir()
     discovered = {item.name: item for item in discover_distributions(tmp_path)}
-    assert set(discovered) == {"designopt", "other-component", "designopt-view"}
+    assert set(discovered) == {"designoptpy", "other-component", "designoptpy-view"}
     assert discovered["other-component"].project == "packages/strange-folder"
     assert discovered["other-component"].import_roots == ("independent_import",)
-    assert discovered["designopt-view"].tests == ("apps/designopt-view/tests",)
+    assert discovered["designoptpy-view"].tests == ("apps/designoptpy-view/tests",)
 
 
 def test_candidate_snapshot_uses_current_and_added_source(tmp_path: Path) -> None:

@@ -29,7 +29,7 @@ def growth_rate_adaptation_linear(
 ) -> float:
     """Return the direct purity-to-target growth multiplier.
 
-    The function has the :class:`~designopt.sso.models.GrowthAdaptationStrategy` call, so it
+    The function has the :class:`~designoptpy.sso.models.GrowthAdaptationStrategy` call, so it
     can serve as ``CommonSsoOptions.growth_adaptation``.
 
     Parameters

@@ -17,7 +17,7 @@ from enum import StrEnum
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array, as_vector
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array, as_vector
 
 OdeFunction = Callable[..., object]
 

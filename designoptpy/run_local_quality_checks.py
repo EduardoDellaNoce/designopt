@@ -55,7 +55,7 @@ def _parser() -> argparse.ArgumentParser:
     """
 
     parser = argparse.ArgumentParser(
-        description="Run DesignOpt static checks. Run run_all_tests.py separately."
+        description="Run DesignOptPy static checks. Run run_all_tests.py separately."
     )
     parser.add_argument(
         "artifact_root",

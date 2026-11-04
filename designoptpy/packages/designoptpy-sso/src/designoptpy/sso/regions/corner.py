@@ -23,16 +23,16 @@ from math import fsum, prod
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core import deficit_to_label_score
-from designopt.core.arrays import (
+from designoptpy.core import deficit_to_label_score
+from designoptpy.core.arrays import (
     BoolArray,
     FloatArray,
     ImmutableArrayRecord,
     as_float_array,
     as_vector,
 )
-from designopt.core.geometry import Box, grow_box
-from designopt.core.validation import validate_integer
+from designoptpy.core.geometry import Box, grow_box
+from designoptpy.core.validation import validate_integer
 
 from ._planar_geometry import face_limited_steps, unit_directions
 from .base import (
@@ -1079,7 +1079,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         -----
         A sample with zero or only inside rows has standard error zero, although it does not
         certify an empty or a full proposal box. The Wilson interval keeps a positive width in
-        these cases; see :class:`~designopt.sso.regions.base.MeasureEstimate`. Without cuts the
+        these cases; see :class:`~designoptpy.sso.regions.base.MeasureEstimate`. Without cuts the
         region is exactly its envelope, so sampling would add only work.
         """
         exact = None
@@ -1119,7 +1119,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         With ``compute_variant_score=False``, the score is the largest cut deficit.
         With true, inside rows use the negative geometric mean of deficit
         margins. Outside rows use the Euclidean norm of positive deficits.
-        See :func:`designopt.core.evaluation.deficit_to_label_score`.
+        See :func:`designoptpy.core.evaluation.deficit_to_label_score`.
         Both modes preserve the corner membership rule. The selected box also
         constrains membership and the final score. These aggregate scores need
         not be distances to the retained region, especially with unequal units.
@@ -1483,7 +1483,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
 
         Notes
         -----
-        The envelope grows by :func:`~designopt.core.geometry.grow_box`: each face moves outward
+        The envelope grows by :func:`~designoptpy.core.geometry.grow_box`: each face moves outward
         by ``growth_rate`` times the domain width and is clipped to the domain, as a box region
         grows. A pending region without evidence and cuts grows only its envelope. A region
         with cuts and without evidence moves its cuts, because a grown region must relax its

@@ -1,11 +1,11 @@
-# designopt-truss
+# designoptpy-truss
 
 This package provides truss analysis, plotting, and parametric design models.
-This package has its own installation and version. Import its functions through `designopt.truss`.
+This package has its own installation and version. Import its functions through `designoptpy.truss`.
 
-- After publication, install with `python -m pip install designopt-truss`.
-- In the source workspace, run `uv sync --package designopt-truss`.
-- To install all DesignOpt components, including X-Ray and optional workbook and palette support, install `designopt`.
+- After publication, install with `python -m pip install designoptpy-truss`.
+- In the source workspace, run `uv sync --package designoptpy-truss`.
+- To install all DesignOptPy components, including X-Ray and optional workbook and palette support, install `designoptpy`.
 See the [workspace documentation](../../README.md) for development and release procedures.
 
 ## Analyze one supported bar
@@ -16,7 +16,7 @@ Use a numeric NaN to mark the free coordinate.
 ```python
 import numpy as np
 
-from designopt.truss import TrussModel, analyze_truss
+from designoptpy.truss import TrussModel, analyze_truss
 
 model = TrussModel(
     node_positions=[[0.0], [2.0]],
@@ -107,7 +107,7 @@ Stable systems with verified equilibrium can remain usable despite ill-condition
 
 ## Application models as mappings
 
-Application models return a `designopt.core.mapping.MappingResult`, so an evaluator can serve directly as a mapping.
+Application models return a `designoptpy.core.mapping.MappingResult`, so an evaluator can serve directly as a mapping.
 The result has a `performance` group, a `physical_feasibility` group, and `metadata`.
 The metadata is the tuple of performance column names.
 Use it to align requirements with output columns.
@@ -141,9 +141,9 @@ Each design row holds `radius, thickness, modulus` for each of the two bars.
 ```python
 import numpy as np
 
-from designopt.core.arrays import FloatArray
-from designopt.core.mapping import CallableMapping, MappingResult
-from designopt.truss import evaluate_truss_bar_properties_fixed_material, two_bar_definition
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.mapping import CallableMapping, MappingResult
+from designoptpy.truss import evaluate_truss_bar_properties_fixed_material, two_bar_definition
 
 definition = two_bar_definition()  # 60 kN downward load at the free node
 

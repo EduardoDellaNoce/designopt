@@ -22,8 +22,8 @@ from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
-from designopt.core.plotting.level_sets import marching_tetrahedra
-from designopt.surrogate.model_protocols import RetainedPredictionModel, _real_numeric_array
+from designoptpy.core.plotting.level_sets import marching_tetrahedra
+from designoptpy.surrogate.model_protocols import RetainedPredictionModel, _real_numeric_array
 
 
 def plot_surrogate_boundary(

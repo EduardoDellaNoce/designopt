@@ -16,7 +16,7 @@ from matplotlib.contour import QuadContourSet
 from mpl_toolkits.mplot3d import proj3d
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import FloatArray
+from designoptpy.core.arrays import FloatArray
 
 
 def assert_xy_data(axes: Iterable[Axes], identifier: str, expected: ArrayLike) -> None:

@@ -15,8 +15,8 @@ from pathlib import Path
 
 import numpy as np
 
-from designopt.core.evaluation import RequirementSpace, requirement_space_labels
-from designopt.core.io import RunArchive
+from designoptpy.core.evaluation import RequirementSpace, requirement_space_labels
+from designoptpy.core.io import RunArchive
 
 
 def run(*, results_folder: str | Path | None = None) -> dict[str, tuple[np.ndarray, np.ndarray]]:

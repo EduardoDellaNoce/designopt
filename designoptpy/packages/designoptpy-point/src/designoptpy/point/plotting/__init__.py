@@ -3,7 +3,7 @@
 
 """Draw optimization results and recorded algorithm steps with Matplotlib.
 
-Import public plot functions and option records from ``designopt.point.plotting``.
+Import public plot functions and option records from ``designoptpy.point.plotting``.
 Each submodule holds one kind of view:
 
 - ``results``: result dashboards, a standalone objective contour, and Pareto fronts.

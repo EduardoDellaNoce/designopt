@@ -144,5 +144,5 @@ def pytest_configure(config: pytest.Config) -> None:
     None
         No return value.
     """
-    if config.getoption("--fail-on-skips") or os.environ.get("DESIGNOPT_QUALIFICATION") == "1":
+    if config.getoption("--fail-on-skips") or os.environ.get("DESIGNOPTPY_QUALIFICATION") == "1":
         config.pluginmanager.register(QualificationSkips())

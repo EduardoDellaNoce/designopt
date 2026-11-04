@@ -19,13 +19,13 @@ import numpy as np
 import pytest
 from numpy.typing import ArrayLike
 
-from designopt.core import InputLimits, requirement_space_labels
-from designopt.core.geometry import Box, ConvexPolytope
-from designopt.core.integrate import OdeResult, integrate_runge_kutta
-from designopt.core.io import validate_archive_members
-from designopt.core.mapping import ContinuousVariableMapping
-from designopt.core.regions import region_limit_line_search
-from designopt.core.sampling import HitAndRunOptions
+from designoptpy.core import InputLimits, requirement_space_labels
+from designoptpy.core.geometry import Box, ConvexPolytope
+from designoptpy.core.integrate import OdeResult, integrate_runge_kutta
+from designoptpy.core.io import validate_archive_members
+from designoptpy.core.mapping import ContinuousVariableMapping
+from designoptpy.core.regions import region_limit_line_search
+from designoptpy.core.sampling import HitAndRunOptions
 
 
 @pytest.mark.parametrize("indices", [[0.9], [True], [2**64]])

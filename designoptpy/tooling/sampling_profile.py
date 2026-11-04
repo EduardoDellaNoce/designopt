@@ -8,7 +8,7 @@ thread wakes about every 5 ms, reads the main-thread stack with ``sys._current_f
 charges the wall time since its previous sample to that stack. This method is statistical
 (sampling) profiling. It needs no trace hook, so it keeps working when a library replaces the
 profile hook; its overhead depends on the workload. At the end of the session the plugin
-writes a JSON (JavaScript Object Notation) report to ``PATH`` and prints the DesignOpt
+writes a JSON (JavaScript Object Notation) report to ``PATH`` and prints the DesignOptPy
 functions with the most time. ``python -m tooling.sampling_profile SCRIPT OUT.json`` profiles
 one script, such as an example, in the same way.
 
@@ -17,9 +17,9 @@ The report keeps four totals per function and one per test:
 - inclusive time: the function is anywhere on the stack.
 - self time: the function is the innermost Python frame. Time inside C code that the frame
   called, such as a NumPy kernel, counts for that frame.
-- owned time: the function is the innermost frame whose file lies in a ``src/designopt``
-  source tree. Library time counts for the DesignOpt function that called the library.
-- library-owner pairs: the innermost frame together with the DesignOpt function that owns it.
+- owned time: the function is the innermost frame whose file lies in a ``src/designoptpy``
+  source tree. Library time counts for the DesignOptPy function that called the library.
+- library-owner pairs: the innermost frame together with the DesignOptPy function that owns it.
 - test time: the sampled time while each test runs.
 
 Limits: the sampler needs the global interpreter lock (GIL). The main thread gives the GIL to
@@ -98,7 +98,7 @@ class StackSampler:
         Seconds per function key ``(file, first line, qualified name)`` (see the module
         docstring for the three totals).
     pairs : dict
-        Seconds per ``(innermost function, owning DesignOpt function)`` pair.
+        Seconds per ``(innermost function, owning DesignOptPy function)`` pair.
     by_label : dict
         Seconds per label, for example per running test.
     label : str
@@ -214,7 +214,7 @@ class StackSampler:
         -----
         Use a nonnegative finite weight in seconds. Inclusive totals count a recursive
         function once per sample. Self time belongs to the innermost frame. Owned time belongs
-        to the first frame whose filename names a DesignOpt source tree. These sampled wall
+        to the first frame whose filename names a DesignOptPy source tree. These sampled wall
         times estimate cost; they do not count calls or qualify numerical accuracy.
         """
         self.total += weight
@@ -345,7 +345,7 @@ def _stack_keys(frame: FrameType) -> Iterator[FunctionKey]:
 
 
 def _is_owned(filename: str) -> bool:
-    """Return whether a source file lies in a DesignOpt source tree, not in its tests.
+    """Return whether a source file lies in a DesignOptPy source tree, not in its tests.
 
     Parameters
     ----------
@@ -355,10 +355,10 @@ def _is_owned(filename: str) -> bool:
     Returns
     -------
     bool
-        True when the path contains /src/designopt/. The test is textual and does not
+        True when the path contains /src/designoptpy/. The test is textual and does not
         inspect the filesystem.
     """
-    return "/src/designopt/" in filename.replace("\\", "/")
+    return "/src/designoptpy/" in filename.replace("\\", "/")
 
 
 def _ranked[K](totals: dict[K, float], count: int) -> list[tuple[K, float]]:
@@ -518,7 +518,7 @@ class SessionProfile:
             print(f"Sampling profile was not saved: {error}")
 
     def pytest_terminal_summary(self, terminalreporter: pytest.TerminalReporter) -> None:
-        """Print the DesignOpt functions with the most owned time.
+        """Print the DesignOptPy functions with the most owned time.
 
         Parameters
         ----------
@@ -531,7 +531,7 @@ class SessionProfile:
         None
             No return value.
         """
-        terminalreporter.section("sampled DesignOpt functions with the most time")
+        terminalreporter.section("sampled DesignOptPy functions with the most time")
         for (file, line, name), seconds in _ranked(self.sampler.owned, OWNED_FUNCTIONS_SHOWN):
             terminalreporter.write_line(f"{seconds:9.2f} s  {name}  {Path(file).name}:{line}")
         terminalreporter.write_line(f"Sampling profile: {self.output}")
@@ -543,7 +543,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     Parameters
     ----------
     parser : pytest.Parser
-        Pytest command-line parser receiving the --designopt-sample-profile option.
+        Pytest command-line parser receiving the --designoptpy-sample-profile option.
 
     Returns
     -------
@@ -551,7 +551,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         No return value.
     """
     parser.addoption(
-        "--designopt-sample-profile",
+        "--designoptpy-sample-profile",
         type=Path,
         help="Sample the Python stack and write the profile as JSON to this path.",
     )
@@ -563,7 +563,7 @@ def pytest_configure(config: pytest.Config) -> None:
     Parameters
     ----------
     config : pytest.Config
-        Active pytest configuration containing the --designopt-sample-profile setting and
+        Active pytest configuration containing the --designoptpy-sample-profile setting and
         plugin manager.
 
     Returns
@@ -571,7 +571,7 @@ def pytest_configure(config: pytest.Config) -> None:
     None
         No return value.
     """
-    output = config.getoption("--designopt-sample-profile")
+    output = config.getoption("--designoptpy-sample-profile")
     if output is not None:
         profile = SessionProfile(output)
         config.pluginmanager.register(profile)

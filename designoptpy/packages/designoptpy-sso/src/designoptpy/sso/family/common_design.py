@@ -32,7 +32,7 @@ queries with :func:`find_common_design` or a caller-supplied finder, verifies ev
 witness, and stores conclusive answers in a per-call memo. Nothing is reused across calls.
 
 Every family workflow accepts regions that implement
-:class:`~designopt.sso.regions.base.RegionQuery`: ``bounds``, ``membership_box``, and
+:class:`~designoptpy.sso.regions.base.RegionQuery`: ``bounds``, ``membership_box``, and
 ``classify``. Built-in regions implement it, and a small adapter can too.
 """
 
@@ -45,11 +45,11 @@ from typing import Literal, Protocol
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.core.evaluation import deficit_to_label_score
-from designopt.core.geometry import Box
-from designopt.sso._sample_contracts import _binary_labels
-from designopt.sso.family.search_adapters import (
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.evaluation import deficit_to_label_score
+from designoptpy.core.geometry import Box
+from designoptpy.sso._sample_contracts import _binary_labels
+from designoptpy.sso.family.search_adapters import (
     DEFAULT_FEASIBILITY_TOLERANCE,
     BoundedOptimizer,
     _inequality_values,
@@ -57,13 +57,13 @@ from designopt.sso.family.search_adapters import (
     _validate_feasibility_tolerance,
     scipy_bounded_optimizer,
 )
-from designopt.sso.family.search_state import (
+from designoptpy.sso.family.search_state import (
     CommonDesignResult,
     SearchOutcome,
     SubproblemResult,
     _SearchMemo,
 )
-from designopt.sso.regions import RegionClassification, RegionQuery
+from designoptpy.sso.regions import RegionClassification, RegionQuery
 
 type ScoreFunction = Callable[[FloatArray], FloatArray]
 type MembershipResidualFunction = Callable[..., object]
@@ -76,7 +76,7 @@ type ExistingSampleRanking = Literal["worst-case", "cumulative"]
 def _validate_regions(regions: Sequence[RegionQuery]) -> int:
     """Require the :class:`RegionQuery` members and one shared dimension; return the dimension.
 
-    Each region needs a :class:`~designopt.core.geometry.Box` ``bounds``, a ``membership_box``
+    Each region needs a :class:`~designoptpy.core.geometry.Box` ``bounds``, a ``membership_box``
     that is ``None`` or a box of the same dimension, and a ``classify`` method.
 
     Parameters
@@ -334,7 +334,7 @@ def _aggregate_region_scores(scores: FloatArray, use_variant_score: bool) -> Flo
     scores : FloatArray, shape (n_designs, n_regions)
         Region scores without NaN; positive infinity marks a rejected row.
     use_variant_score : bool
-        True aggregates with :func:`designopt.core.deficit_to_label_score`; False takes the
+        True aggregates with :func:`designoptpy.core.deficit_to_label_score`; False takes the
         largest region score.
 
     Returns
@@ -567,7 +567,7 @@ class CommonDesignOptions(ImmutableArrayRecord):
         Whether the continuous score search runs after the known designs.
     score_optimizer : BoundedOptimizer | Callable[..., SubproblemResult]
         Bounded optimizer of the score search, called with the :class:`BoundedOptimizer`
-        signature. Default :func:`~designopt.sso.family.search_adapters.scipy_bounded_optimizer`
+        signature. Default :func:`~designoptpy.sso.family.search_adapters.scipy_bounded_optimizer`
         (local SLSQP). A global optimizer with the same signature searches nonconvex or
         disconnected intersections more thoroughly at a much higher cost.
     score_optimizer_options : Mapping[str, object] | None
@@ -608,7 +608,7 @@ class CommonDesignOptions(ImmutableArrayRecord):
         Predicate checked before each scoring step: the batch of known and retained rows, and
         every row that the solver or the verification scores. A stopped search keeps its
         verified retained witness or returns a search miss. Its reason is ``"cancelled"``.
-        :func:`~designopt.sso.family.clique_compatible_groups` then ends with a cancelled
+        :func:`~designoptpy.sso.family.clique_compatible_groups` then ends with a cancelled
         result, because the stop is not evidence about the subset.
 
     Raises

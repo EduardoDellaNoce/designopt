@@ -19,8 +19,8 @@ from typing import Any, Literal, Self
 import numpy as np
 from scipy.optimize import least_squares
 
-from designopt.core.arrays import FloatArray
-from designopt.surrogate.model_protocols import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.surrogate.model_protocols import (
     FitFailureKind,
     Prediction,
     _appended_training_matrices,

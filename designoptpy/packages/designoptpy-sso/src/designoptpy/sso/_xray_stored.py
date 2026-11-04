@@ -14,9 +14,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from designopt.core import DesignEvaluation
-from designopt.core.arrays import ImmutableArrayRecord
-from designopt.core.geometry import Box
+from designoptpy.core import DesignEvaluation
+from designoptpy.core.arrays import ImmutableArrayRecord
+from designoptpy.core.geometry import Box
 
 from ._projection import ProjectionPairEvaluation, classify_projection_evaluation
 from ._workflow_policy import _validate_trimming_work

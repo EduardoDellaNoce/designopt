@@ -19,10 +19,10 @@ import numpy as np
 import pytest
 from numpy.typing import ArrayLike, NDArray
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord
-from designopt.core.geometry import Box
-from designopt.sso import DesignLabels
-from designopt.sso.family import (
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
+from designoptpy.core.geometry import Box
+from designoptpy.sso import DesignLabels
+from designoptpy.sso.family import (
     AssignmentScheme,
     BoxCommonality,
     BoxGrouping,
@@ -30,7 +30,7 @@ from designopt.sso.family import (
     IntervalGrouping,
     SubproblemResult,
 )
-from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRaySession
+from designoptpy.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRaySession
 
 
 def _arrays_in(value: object) -> list[NDArray[np.generic]]:

@@ -27,9 +27,9 @@ from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from numpy.testing import assert_allclose
 from scipy.spatial import ConvexHull
 
-from designopt.core.arrays import FloatArray
-from designopt.core.geometry import Box
-from designopt.surrogate import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.geometry import Box
+from designoptpy.surrogate import (
     ActiveLearningSnapshotPolicy,
     CandidateMode,
     CandidateRequest,
@@ -43,20 +43,20 @@ from designopt.surrogate import (
     train_svm_classifier,
     train_top_down,
 )
-from designopt.surrogate.boundary_plotting import plot_surrogate_boundary
-from designopt.surrogate.classifier_plotting import (
+from designoptpy.surrogate.boundary_plotting import plot_surrogate_boundary
+from designoptpy.surrogate.classifier_plotting import (
     plot_classifier_decision_boundary_2d,
     plot_classifier_decision_boundary_3d,
     plot_classifier_training_data_2d,
     plot_classifier_training_data_3d,
 )
-from designopt.surrogate.plotting import (
+from designoptpy.surrogate.plotting import (
     plot_cross_validation_predictions,
     plot_data_scatter_full,
     plot_surrogate_sections,
     plot_top_down_iteration_progress,
 )
-from designopt.surrogate.top_down import TopDownIteration
+from designoptpy.surrogate.top_down import TopDownIteration
 
 
 def assert_surface_projects_to_polygon(

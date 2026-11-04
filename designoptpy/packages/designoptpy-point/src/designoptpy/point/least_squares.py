@@ -20,17 +20,17 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.core.validation import validate_integer
-from designopt.point.differentiation import finite_difference_jacobian
-from designopt.point.problem import (
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.validation import validate_integer
+from designoptpy.point.differentiation import finite_difference_jacobian
+from designoptpy.point.problem import (
     Bounds,
     EvaluationBudget,
     OptimizationProblem,
     _normalize_real_fields,
     as_points,
 )
-from designopt.point.results import (
+from designoptpy.point.results import (
     EvaluationBudgetExceededError,
     EvaluationCounts,
     OptimizationResult,

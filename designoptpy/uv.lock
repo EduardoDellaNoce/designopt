@@ -4,14 +4,14 @@ requires-python = ">=3.12, <3.15"
 
 [manifest]
 members = [
-    "designopt",
-    "designopt-core",
-    "designopt-examples",
-    "designopt-point",
-    "designopt-sso",
-    "designopt-surrogate",
-    "designopt-truss",
-    "designopt-xray",
+    "designoptpy",
+    "designoptpy-core",
+    "designoptpy-examples",
+    "designoptpy-point",
+    "designoptpy-sso",
+    "designoptpy-surrogate",
+    "designoptpy-truss",
+    "designoptpy-xray",
 ]
 
 [[package]]
@@ -411,16 +411,16 @@ wheels = [
 ]
 
 [[package]]
-name = "designopt"
+name = "designoptpy"
 version = "0.1.0.dev0"
 source = { editable = "." }
 dependencies = [
-    { name = "designopt-core", extra = ["all"] },
-    { name = "designopt-point", extra = ["all"] },
-    { name = "designopt-sso" },
-    { name = "designopt-surrogate" },
-    { name = "designopt-truss" },
-    { name = "designopt-xray" },
+    { name = "designoptpy-core", extra = ["all"] },
+    { name = "designoptpy-point", extra = ["all"] },
+    { name = "designoptpy-sso" },
+    { name = "designoptpy-surrogate" },
+    { name = "designoptpy-truss" },
+    { name = "designoptpy-xray" },
 ]
 
 [package.dev-dependencies]
@@ -445,12 +445,12 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "designopt-core", extras = ["all"], editable = "packages/designopt-core" },
-    { name = "designopt-point", extras = ["all"], editable = "packages/designopt-point" },
-    { name = "designopt-sso", editable = "packages/designopt-sso" },
-    { name = "designopt-surrogate", editable = "packages/designopt-surrogate" },
-    { name = "designopt-truss", editable = "packages/designopt-truss" },
-    { name = "designopt-xray", editable = "apps/designopt-xray" },
+    { name = "designoptpy-core", extras = ["all"], editable = "packages/designoptpy-core" },
+    { name = "designoptpy-point", extras = ["all"], editable = "packages/designoptpy-point" },
+    { name = "designoptpy-sso", editable = "packages/designoptpy-sso" },
+    { name = "designoptpy-surrogate", editable = "packages/designoptpy-surrogate" },
+    { name = "designoptpy-truss", editable = "packages/designoptpy-truss" },
+    { name = "designoptpy-xray", editable = "apps/designoptpy-xray" },
 ]
 
 [package.metadata.requires-dev]
@@ -470,9 +470,9 @@ dev = [
 test = [{ name = "pytest", specifier = ">=9.0.3,<10" }]
 
 [[package]]
-name = "designopt-core"
+name = "designoptpy-core"
 version = "0.1.0.dev0"
-source = { editable = "packages/designopt-core" }
+source = { editable = "packages/designoptpy-core" }
 dependencies = [
     { name = "matplotlib" },
     { name = "numpy" },
@@ -510,26 +510,26 @@ requires-dist = [
 provides-extras = ["io", "colors", "all"]
 
 [[package]]
-name = "designopt-examples"
+name = "designoptpy-examples"
 version = "0.1.0.dev0"
 source = { virtual = "examples" }
 dependencies = [
-    { name = "designopt" },
-    { name = "designopt-xray" },
+    { name = "designoptpy" },
+    { name = "designoptpy-xray" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "designopt", editable = "." },
-    { name = "designopt-xray", editable = "apps/designopt-xray" },
+    { name = "designoptpy", editable = "." },
+    { name = "designoptpy-xray", editable = "apps/designoptpy-xray" },
 ]
 
 [[package]]
-name = "designopt-point"
+name = "designoptpy-point"
 version = "0.1.0.dev0"
-source = { editable = "packages/designopt-point" }
+source = { editable = "packages/designoptpy-point" }
 dependencies = [
-    { name = "designopt-core" },
+    { name = "designoptpy-core" },
     { name = "matplotlib" },
     { name = "numpy" },
     { name = "scipy" },
@@ -545,7 +545,7 @@ symbolic = [
 
 [package.metadata]
 requires-dist = [
-    { name = "designopt-core", editable = "packages/designopt-core" },
+    { name = "designoptpy-core", editable = "packages/designoptpy-core" },
     { name = "matplotlib", specifier = ">=3.11,<4" },
     { name = "numpy", specifier = ">=1.26,<3" },
     { name = "scipy", specifier = ">=1.12,<2" },
@@ -555,11 +555,11 @@ requires-dist = [
 provides-extras = ["symbolic", "all"]
 
 [[package]]
-name = "designopt-sso"
+name = "designoptpy-sso"
 version = "0.1.0.dev0"
-source = { editable = "packages/designopt-sso" }
+source = { editable = "packages/designoptpy-sso" }
 dependencies = [
-    { name = "designopt-core" },
+    { name = "designoptpy-core" },
     { name = "matplotlib" },
     { name = "numpy" },
     { name = "scipy" },
@@ -567,17 +567,17 @@ dependencies = [
 
 [package.optional-dependencies]
 all = [
-    { name = "designopt-core", extra = ["io"] },
+    { name = "designoptpy-core", extra = ["io"] },
 ]
 io = [
-    { name = "designopt-core", extra = ["io"] },
+    { name = "designoptpy-core", extra = ["io"] },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "designopt-core", editable = "packages/designopt-core" },
-    { name = "designopt-core", extras = ["io"], marker = "extra == 'all'", editable = "packages/designopt-core" },
-    { name = "designopt-core", extras = ["io"], marker = "extra == 'io'", editable = "packages/designopt-core" },
+    { name = "designoptpy-core", editable = "packages/designoptpy-core" },
+    { name = "designoptpy-core", extras = ["io"], marker = "extra == 'all'", editable = "packages/designoptpy-core" },
+    { name = "designoptpy-core", extras = ["io"], marker = "extra == 'io'", editable = "packages/designoptpy-core" },
     { name = "matplotlib", specifier = ">=3.11,<4" },
     { name = "numpy", specifier = ">=1.26,<3" },
     { name = "scipy", specifier = ">=1.12,<2" },
@@ -585,11 +585,11 @@ requires-dist = [
 provides-extras = ["io", "all"]
 
 [[package]]
-name = "designopt-surrogate"
+name = "designoptpy-surrogate"
 version = "0.1.0.dev0"
-source = { editable = "packages/designopt-surrogate" }
+source = { editable = "packages/designoptpy-surrogate" }
 dependencies = [
-    { name = "designopt-core" },
+    { name = "designoptpy-core" },
     { name = "matplotlib" },
     { name = "numpy" },
     { name = "scikit-learn" },
@@ -598,7 +598,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "designopt-core", editable = "packages/designopt-core" },
+    { name = "designoptpy-core", editable = "packages/designoptpy-core" },
     { name = "matplotlib", specifier = ">=3.11,<4" },
     { name = "numpy", specifier = ">=1.26,<3" },
     { name = "scikit-learn", specifier = ">=1.4,<2" },
@@ -606,11 +606,11 @@ requires-dist = [
 ]
 
 [[package]]
-name = "designopt-truss"
+name = "designoptpy-truss"
 version = "0.1.0.dev0"
-source = { editable = "packages/designopt-truss" }
+source = { editable = "packages/designoptpy-truss" }
 dependencies = [
-    { name = "designopt-core" },
+    { name = "designoptpy-core" },
     { name = "matplotlib" },
     { name = "numpy" },
     { name = "scipy" },
@@ -618,19 +618,19 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "designopt-core", editable = "packages/designopt-core" },
+    { name = "designoptpy-core", editable = "packages/designoptpy-core" },
     { name = "matplotlib", specifier = ">=3.11,<4" },
     { name = "numpy", specifier = ">=1.26,<3" },
     { name = "scipy", specifier = ">=1.12,<2" },
 ]
 
 [[package]]
-name = "designopt-xray"
+name = "designoptpy-xray"
 version = "0.1.0.dev0"
-source = { editable = "apps/designopt-xray" }
+source = { editable = "apps/designoptpy-xray" }
 dependencies = [
-    { name = "designopt-core", extra = ["io"] },
-    { name = "designopt-sso" },
+    { name = "designoptpy-core", extra = ["io"] },
+    { name = "designoptpy-sso" },
     { name = "matplotlib" },
     { name = "numpy" },
     { name = "pyside6-essentials" },
@@ -638,8 +638,8 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "designopt-core", extras = ["io"], editable = "packages/designopt-core" },
-    { name = "designopt-sso", editable = "packages/designopt-sso" },
+    { name = "designoptpy-core", extras = ["io"], editable = "packages/designoptpy-core" },
+    { name = "designoptpy-sso", editable = "packages/designoptpy-sso" },
     { name = "matplotlib", specifier = ">=3.11,<4" },
     { name = "numpy", specifier = ">=1.26,<3" },
     { name = "pyside6-essentials", specifier = ">=6.10,<7" },

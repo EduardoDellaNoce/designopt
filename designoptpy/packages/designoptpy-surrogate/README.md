@@ -1,20 +1,20 @@
-# designopt-surrogate
+# designoptpy-surrogate
 
 This package provides response approximation models, classifiers, validation metrics, plots, and active-learning workflows.
 Regression predicts numeric responses. Classification assigns labels, such as whether a design meets its response limits.
-This package has its own installation and version. Import its functions through `designopt.surrogate`.
+This package has its own installation and version. Import its functions through `designoptpy.surrogate`.
 
-- After publication, install with `python -m pip install designopt-surrogate`.
-- In the source workspace, run `uv sync --package designopt-surrogate`.
-- To install all DesignOpt components, including X-Ray and optional workbook and palette support, install `designopt`.
+- After publication, install with `python -m pip install designoptpy-surrogate`.
+- In the source workspace, run `uv sync --package designoptpy-surrogate`.
+- To install all DesignOptPy components, including X-Ray and optional workbook and palette support, install `designoptpy`.
 
 See the [workspace documentation](../../README.md) for development and release procedures.
 
 Import behavior:
 
-- Importing `designopt.surrogate` imports every listed name directly. This is an eager import, and it does not import Matplotlib.
-- Python imports a package before its submodules, so an import of any `designopt.surrogate` submodule also runs this eager import.
-- Plots are available only from `designopt.surrogate.plotting`, `designopt.surrogate.classifier_plotting`, and `designopt.surrogate.boundary_plotting`.
+- Importing `designoptpy.surrogate` imports every listed name directly. This is an eager import, and it does not import Matplotlib.
+- Python imports a package before its submodules, so an import of any `designoptpy.surrogate` submodule also runs this eager import.
+- Plots are available only from `designoptpy.surrogate.plotting`, `designoptpy.surrogate.classifier_plotting`, and `designoptpy.surrogate.boundary_plotting`.
 - scikit-learn is a required dependency.
   Its modules load when a function first needs one of its models, so a missing installation raises its import error at that call.
 
@@ -26,7 +26,7 @@ This layout is sample-major. Models preserve the pairing between design rows and
 
 ```python
 import numpy as np
-from designopt.surrogate import LinearSurrogate
+from designoptpy.surrogate import LinearSurrogate
 
 x = np.array([[0.0], [1.0], [2.0]])
 model = LinearSurrogate().fit(x, 1.0 + 2.0 * x)
@@ -326,7 +326,7 @@ Two-class fitting tunes the box constraint `C` and the kernel scale `s` by cross
 - Each fold repeats the class weighting and the standardization on its own training rows.
 - The adapter records `box_constraint`, `kernel_scale`, and `search_score`.
 - The search is randomized, because scikit-learn has no Bayesian optimization.
-- `rng=None` uses the fixed seed 0 (`designopt.surrogate.classification.SVM_HYPERPARAMETER_SEED`), so default fits repeat.
+- `rng=None` uses the fixed seed 0 (`designoptpy.surrogate.classification.SVM_HYPERPARAMETER_SEED`), so default fits repeat.
 - The search makes `K * hyperparameter_trials + 1` fits per two-class model, 251 by default from five rows on.
 - `hyperparameter_trials=None` fits the fixed `C=1` and `s = sqrt(d)`, or the `C` and `gamma` of `two_class_options`.
   This is cheaper and can classify worse.
@@ -338,7 +338,7 @@ These classifier controls affect fitted boundaries. They do not certify accuracy
 
 Active learning selects new designs from model predictions before invoking the expensive response evaluator.
 After evaluation, workflows append accepted observations and update or refit the model.
-Bottom-up mappings return the result forms of the [core result contract](../designopt-core/README.md#evaluator-and-mapping-results).
+Bottom-up mappings return the result forms of the [core result contract](../designoptpy-core/README.md#evaluator-and-mapping-results).
 Mapping routes use `measure_choice` to select the measures that the model learns.
 The other group and the mapping metadata remain available in the result.
 
@@ -695,7 +695,7 @@ The final fit on all rows then decides: it keeps `fit_failure_action`, so its fa
 
 Estimator search defaults to random selection of 50 configurations per output with `cv=5` and `random_state=0`.
 Override `n_iter` and `random_state` through `search_options`. Grid search evaluates every configured combination.
-`random_state` is the scikit-learn parameter name, so the scikit-learn wrappers keep it; DesignOpt's own parameters use `rng`.
+`random_state` is the scikit-learn parameter name, so the scikit-learn wrappers keep it; DesignOptPy's own parameters use `rng`.
 Both searches set `error_score="raise"` unless `search_options` supplies another value.
 A candidate setting whose fit fails then stops the search with its error.
 scikit-learn's own default (`error_score=nan`) only warns and returns a fitted model, which hides an invalid setting.
@@ -716,7 +716,7 @@ With the fitted model from [Fit and predict a model](#fit-and-predict-a-model), 
 
 ```python
 import matplotlib.pyplot as plt
-from designopt.surrogate.boundary_plotting import plot_surrogate_boundary
+from designoptpy.surrogate.boundary_plotting import plot_surrogate_boundary
 
 figure, axes = plt.subplots()
 try:
@@ -731,11 +731,11 @@ The marker line is empty when the level is not crossed.
 Two free coordinates return the contour set, or an empty tuple when the level lies outside the predicted range.
 Three free coordinates return a one-element tuple with the isosurface collection.
 The function never closes caller-created figures or axes.
-`plot_classifier_decision_boundary_2d` and `plot_classifier_decision_boundary_3d` (in `designopt.surrogate.classifier_plotting`) query a regular grid over the training extrema.
+`plot_classifier_decision_boundary_2d` and `plot_classifier_decision_boundary_3d` (in `designoptpy.surrogate.classifier_plotting`) query a regular grid over the training extrema.
 Their `resolution` defaults to 201 nodes per axis in two dimensions and 41 in three dimensions.
 The three-dimensional default scores 68,921 designs.
-Three-dimensional surfaces use `designopt.core.plotting.marching_tetrahedra`, which interpolates linearly along grid edges and is exact for an affine score.
-`plot_top_down_iteration_progress` (in `designopt.surrogate.plotting`) draws requirement boundaries for two- and three-dimensional design spaces.
+Three-dimensional surfaces use `designoptpy.core.plotting.marching_tetrahedra`, which interpolates linearly along grid edges and is exact for an affine score.
+`plot_top_down_iteration_progress` (in `designoptpy.surrogate.plotting`) draws requirement boundaries for two- and three-dimensional design spaces.
 It returns one new figure per measure and iteration that has a fitted model.
 Functions that create figures close them if rendering fails. The caller owns and closes returned figures.
 

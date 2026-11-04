@@ -27,7 +27,7 @@ from matplotlib.figure import Figure
 from numpy.testing import assert_allclose
 from PIL import Image, ImageSequence
 
-from designopt.core.plotting import (
+from designoptpy.core.plotting import (
     activate_graphics_object,
     format_figure_text,
     legend_valid,

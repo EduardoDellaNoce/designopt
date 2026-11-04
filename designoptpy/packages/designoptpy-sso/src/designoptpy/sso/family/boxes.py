@@ -21,8 +21,8 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.sso.family.assignments import (
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.sso.family.assignments import (
     AssignmentScheme,
     _pattern_matrix,
     _validate_evaluation_budget,
@@ -30,7 +30,7 @@ from designopt.sso.family.assignments import (
     canonicalize_assignment,
     iter_assignment_schemes,
 )
-from designopt.sso.family.search_adapters import (
+from designoptpy.sso.family.search_adapters import (
     DEFAULT_FEASIBILITY_TOLERANCE,
     BoundedOptimizer,
     _family_constraint_values,
@@ -39,7 +39,7 @@ from designopt.sso.family.search_adapters import (
     _validate_feasibility_tolerance,
     scipy_bounded_optimizer,
 )
-from designopt.sso.family.search_state import (
+from designoptpy.sso.family.search_state import (
     BoxExhaustiveResult,
     ExhaustiveFamilyResult,
     FamilyConstraint,

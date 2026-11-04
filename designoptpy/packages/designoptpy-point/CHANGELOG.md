@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-First-release summary. No version of `designopt-point` has been released yet.
-This distribution provides point optimization: the search for one best design. Import it through `designopt.point`.
+First-release summary. No version of `designoptpy-point` has been released yet.
+This distribution provides point optimization: the search for one best design. Import it through `designoptpy.point`.
 
 - `simplex` reports `INFEASIBLE` only with a separating certificate that holds on the supplied rows. Compensated sums evaluate the certificate, and each sum has a cancellation error bound.
   A positive Phase I objective without this proof gives `NUMERICAL_ERROR`, because it can be cancellation noise on a feasible problem. `solve_quadratic_program` start repair reports the same status.
@@ -60,9 +60,9 @@ This distribution provides point optimization: the search for one best design. I
 - Result signals: `status`, `success`, `converged`, `feasible`, and `budget_exhausted` state why a run stopped.
   Results count the actual callback rows and batches. An evaluation budget is a hard cap on callback rows.
 - Retained history: `history_stride` and `history_limit` limit saved records. They do not reduce the model work.
-  Plots of histories and populations are in `designopt.point.plotting`. Benchmark functions are in `designopt.point.benchmarks`.
+  Plots of histories and populations are in `designoptpy.point.plotting`. Benchmark functions are in `designoptpy.point.benchmarks`.
 - Optional extras: `symbolic` (SymPy, for exact symbolic coefficient extraction) and `all`.
-- Requirements: Python 3.12 to 3.14, `designopt-core`, NumPy, SciPy 1.12 or later, and Matplotlib 3.11 or later.
+- Requirements: Python 3.12 to 3.14, `designoptpy-core`, NumPy, SciPy 1.12 or later, and Matplotlib 3.11 or later.
 - Limits: only the LP and QP solvers certify infeasibility.
 
 The [README](README.md) states the problem, the solver choices, and the result signals.

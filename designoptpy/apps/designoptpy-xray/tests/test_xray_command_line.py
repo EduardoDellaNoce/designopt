@@ -1,7 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the designopt-xray command line: workbook binding, evaluator import, and seeding.
+"""Check the designoptpy-xray command line: workbook binding, evaluator import, and seeding.
 
 The command reads a workbook and opens the window. Model sessions import the evaluator named
 by MODULE:ATTRIBUTE. Stored-data sessions need no evaluator. A seed reproduces projection
@@ -21,8 +21,8 @@ from numpy.testing import assert_allclose
 from openpyxl import Workbook, load_workbook
 from xray_domains import RadialDeficits
 
-from designopt.sso.xray import XRayDomain, XRaySession
-from designopt.xray.gui import main
+from designoptpy.sso.xray import XRayDomain, XRaySession
+from designoptpy.xray.gui import main
 
 
 def _write_workbook(path: Path) -> None:
@@ -224,7 +224,7 @@ def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Pa
 
     with (
         patch.dict(sys.modules, {"xray_command_line_model": model_module}),
-        patch("designopt.xray.gui.create_xray_gui", _record),
+        patch("designoptpy.xray.gui.create_xray_gui", _record),
     ):
         arguments = [str(filename), "--evaluator", "xray_command_line_model:model", "--seed", "7"]
         status = main(arguments)
@@ -262,7 +262,7 @@ def test_command_line_opens_stored_workbook_without_evaluator(tmp_path: Path) ->
         workbook.save(filename)
     finally:
         workbook.close()
-    with patch("designopt.xray.gui.create_xray_gui") as create:
+    with patch("designoptpy.xray.gui.create_xray_gui") as create:
         assert main([str(filename)]) == 0
     domain, session = create.call_args.args
     assert domain.evaluator is None

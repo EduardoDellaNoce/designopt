@@ -26,10 +26,10 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import FloatArray, as_float_array
-from designopt.point.differentiation import finite_difference_gradient
-from designopt.point.problem import Bounds, _as_real_scalar, _normalize_real_fields
-from designopt.point.results import LineSearchIteration, LineSearchResult
+from designoptpy.core.arrays import FloatArray, as_float_array
+from designoptpy.point.differentiation import finite_difference_gradient
+from designoptpy.point.problem import Bounds, _as_real_scalar, _normalize_real_fields
+from designoptpy.point.results import LineSearchIteration, LineSearchResult
 
 
 @dataclass(frozen=True, slots=True)

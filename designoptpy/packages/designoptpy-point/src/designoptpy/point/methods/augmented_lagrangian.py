@@ -49,12 +49,12 @@ completed outer iterate, also when the inner solver caught the denial and return
 interrupted inner solve is not evidence for convergence. A denied initial evaluation returns the
 initial design with a NaN objective and no residuals. A denial in the initial scale gradient
 returns the initial design with its objective and residuals. This is the budget-stop contract of
-:mod:`designopt.point.methods.constrained`.
+:mod:`designoptpy.point.methods.constrained`.
 
 Examples
 --------
 >>> import numpy as np
->>> from designopt.point.problem import OptimizationProblem, NonlinearConstraints
+>>> from designoptpy.point.problem import OptimizationProblem, NonlinearConstraints
 >>> problem = OptimizationProblem.from_bounds(
 ...     objective=lambda points: (points[:, 0] - 2.0)**2,
 ...     initial_design=[0.0], lower=[-3.0], upper=[3.0],
@@ -82,21 +82,21 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.core.validation import validate_integer
-from designopt.point._accounting import account_evaluations
-from designopt.point.differentiation import finite_difference_gradient
-from designopt.point.evaluation import ObjectiveEvaluator
-from designopt.point.methods._gradient import (
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.validation import validate_integer
+from designoptpy.point._accounting import account_evaluations
+from designoptpy.point.differentiation import finite_difference_gradient
+from designoptpy.point.evaluation import ObjectiveEvaluator
+from designoptpy.point.methods._gradient import (
     _budget_message,
     _projected_gradient,
     _single_initial_point,
 )
-from designopt.point.methods.constrained import _BudgetDenialRecorder
-from designopt.point.methods.quasi_newton import quasi_newton
-from designopt.point.options import LocalOptions
-from designopt.point.problem import ConstraintValues, OptimizationProblem, _normalize_real_fields
-from designopt.point.results import (
+from designoptpy.point.methods.constrained import _BudgetDenialRecorder
+from designoptpy.point.methods.quasi_newton import quasi_newton
+from designoptpy.point.options import LocalOptions
+from designoptpy.point.problem import ConstraintValues, OptimizationProblem, _normalize_real_fields
+from designoptpy.point.results import (
     ConstrainedIteration,
     ConstrainedOptimizationResult,
     EvaluationBudgetExceededError,

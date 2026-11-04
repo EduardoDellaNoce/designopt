@@ -18,9 +18,9 @@ import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 from numpy.typing import NDArray
 
-from designopt.core.arrays import FloatArray
-from designopt.core.geometry import Box
-from designopt.surrogate import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.geometry import Box
+from designoptpy.surrogate import (
     AcquisitionOptimizationResult,
     CandidateSelection,
     GaussianProcessSurrogate,
@@ -34,7 +34,7 @@ from designopt.surrogate import (
     sample_limit_optimal_acquisition,
     sample_limit_random,
 )
-from designopt.surrogate.sampling import _novel
+from designoptpy.surrogate.sampling import _novel
 
 UNIT_BOX = Box(np.array([0.0]), np.array([1.0]))
 

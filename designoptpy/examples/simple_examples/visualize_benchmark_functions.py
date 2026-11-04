@@ -23,8 +23,8 @@ import numpy as np
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d import Axes3D  # noqa: F401  (Registers the three-dimensional projection.)
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array, as_samples
-from designopt.point.benchmarks import BENCHMARK_REGISTRY, BenchmarkDefinition
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array, as_samples
+from designoptpy.point.benchmarks import BENCHMARK_REGISTRY, BenchmarkDefinition
 
 #: Four two-variable benchmarks from the stored benchmark list.
 DEFAULT_BENCHMARK_KEYS: tuple[str, ...] = (
@@ -266,7 +266,7 @@ def compute_benchmark_statistics(
     Parameters
     ----------
     key : str
-        Key into :data:`designopt.point.benchmarks.BENCHMARK_REGISTRY`.
+        Key into :data:`designoptpy.point.benchmarks.BENCHMARK_REGISTRY`.
     n_samples_1d : int, default=DEFAULT_N_SAMPLES_1D
         Regular-grid sample count for one-dimensional benchmarks. Two or more samples include
         both bounds. One sample is the domain midpoint.

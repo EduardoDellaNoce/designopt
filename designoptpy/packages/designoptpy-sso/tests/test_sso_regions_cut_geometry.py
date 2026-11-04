@@ -18,9 +18,9 @@ from statistics import NormalDist
 import numpy as np
 import pytest
 
-from designopt.core.evaluation import DeficitScoringPolicy
-from designopt.core.geometry import Box
-from designopt.sso import (
+from designoptpy.core.evaluation import DeficitScoringPolicy
+from designoptpy.core.geometry import Box
+from designoptpy.sso import (
     ConvexHullRegion,
     CornerCut,
     CornerRemovalRegion,
@@ -30,10 +30,10 @@ from designopt.sso import (
     prune_corner_cuts,
     prune_planar_cuts,
 )
-from designopt.sso.regions import GeometryUnavailableError, GeometryWorkPolicy, geometry_is_subset
-from designopt.sso.regions._planar_geometry import unit_directions
-from designopt.sso.regions.corner import _exact_corner_measure
-from designopt.sso.regions.geometry import geometry_change_evidence
+from designoptpy.sso.regions import GeometryUnavailableError, GeometryWorkPolicy, geometry_is_subset
+from designoptpy.sso.regions._planar_geometry import unit_directions
+from designoptpy.sso.regions.corner import _exact_corner_measure
+from designoptpy.sso.regions.geometry import geometry_change_evidence
 
 
 def _defined(box: Box, cuts: tuple[PlanarCut, ...] = ()) -> PlanarRegion:

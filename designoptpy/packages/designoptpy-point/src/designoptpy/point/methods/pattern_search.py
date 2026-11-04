@@ -30,12 +30,12 @@ default evaluation policy.
 Examples
 --------
 >>> import numpy as np
->>> from designopt.point import OptimizationProblem
+>>> from designoptpy.point import OptimizationProblem
 >>> problem = OptimizationProblem.from_bounds(
 ...     objective=lambda points: (points[:, 0] - 1.0)**2,
 ...     initial_design=[0.0], lower=[-2.0], upper=[2.0],
 ... )
->>> from designopt.point import pattern_search
+>>> from designoptpy.point import pattern_search
 >>> result = pattern_search(problem)
 >>> np.allclose(result.point, [1.0], atol=1e-3)
 True
@@ -54,13 +54,13 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.random import Generator
 
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
-from designopt.core.validation import validate_integer
-from designopt.point._accounting import account_evaluations
-from designopt.point.evaluation import ObjectiveEvaluator
-from designopt.point.options import _validate_rng
-from designopt.point.problem import ConstraintValues, OptimizationProblem, _normalize_real_fields
-from designopt.point.results import (
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
+from designoptpy.core.validation import validate_integer
+from designoptpy.point._accounting import account_evaluations
+from designoptpy.point.evaluation import ObjectiveEvaluator
+from designoptpy.point.options import _validate_rng
+from designoptpy.point.problem import ConstraintValues, OptimizationProblem, _normalize_real_fields
+from designoptpy.point.results import (
     EvaluationCounts,
     IterationRecord,
     OptimizationResult,

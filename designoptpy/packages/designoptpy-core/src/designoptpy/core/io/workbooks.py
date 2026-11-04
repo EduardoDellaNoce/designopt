@@ -24,8 +24,8 @@ from zipfile import BadZipFile, ZipFile, ZipInfo
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.core.input_limits import InputLimits
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.input_limits import InputLimits
 
 
 class _Worksheet(Protocol):
@@ -210,7 +210,7 @@ def read_workbook_model_data(
     Trailing wholly blank rows are removed, and short rows are padded with ``NaN``.
 
     Without a supplied loader, the function imports OpenPyXL only when it is called. Install the
-    ``designopt-core[io]`` extra to enable it. A supplied loader controls workbook creation at
+    ``designoptpy-core[io]`` extra to enable it. A supplied loader controls workbook creation at
     the file-reading boundary. Existing files still receive archive and coordinate checks.
 
     The reader closes the workbook after success or failure. Checked worksheet extents prevent
@@ -237,7 +237,7 @@ def read_workbook_model_data(
             openpyxl = import_module("openpyxl")
         except ImportError as error:
             raise ImportError(
-                "Excel workbook support requires the optional 'designopt-core[io]' extra"
+                "Excel workbook support requires the optional 'designoptpy-core[io]' extra"
             ) from error
         load_workbook_object = openpyxl.__dict__.get("load_workbook")
         if not callable(load_workbook_object):
@@ -598,7 +598,7 @@ def preflight_workbook_worksheets(
         limit is exceeded. Also if a numeric formula cell has a nonempty cached value that is
         not a finite number.
     ImportError
-        If the optional safe XML parser from ``designopt-core[io]`` is absent.
+        If the optional safe XML parser from ``designoptpy-core[io]`` is absent.
     OSError
         If the file cannot be read.
 
@@ -620,7 +620,7 @@ def preflight_workbook_worksheets(
         from defusedxml.common import DefusedXmlException
         from defusedxml.ElementTree import ParseError, iterparse, parse
     except ImportError as error:
-        raise ImportError("safe workbook XML parsing requires 'designopt-core[io]'") from error
+        raise ImportError("safe workbook XML parsing requires 'designoptpy-core[io]'") from error
     result: list[WorksheetXMLInfo] = []
     try:
         with ZipFile(path) as archive:

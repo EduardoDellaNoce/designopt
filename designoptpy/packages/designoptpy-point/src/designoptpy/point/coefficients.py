@@ -22,9 +22,14 @@ from typing import TYPE_CHECKING
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array, as_output_group
-from designopt.core.validation import validate_integer
-from designopt.point.problem import Bounds, _as_real_scalar
+from designoptpy.core.arrays import (
+    FloatArray,
+    ImmutableArrayRecord,
+    as_float_array,
+    as_output_group,
+)
+from designoptpy.core.validation import validate_integer
+from designoptpy.point.problem import Bounds, _as_real_scalar
 
 if TYPE_CHECKING:
     from sympy import Expr
@@ -362,7 +367,7 @@ def extract_affine_coefficients(
 
     A callback takes rows with shape ``(n_samples, n_variables)`` and returns one output row per
     sample. Each result follows the output-group shape rule of
-    :func:`designopt.core.arrays.as_output_group`. A vector with one entry per sample is one
+    :func:`designoptpy.core.arrays.as_output_group`. A vector with one entry per sample is one
     output column. The empty vector is a group without columns.
     A sequence of callbacks contributes columns to one output group.
     A tuple returned by one callback instead defines separate output groups and coefficient models.
@@ -448,7 +453,7 @@ def extract_quadratic_coefficients(
 
     A callback takes rows with shape ``(n_samples, n_variables)`` and returns one output row per
     sample. Each result follows the output-group shape rule of
-    :func:`designopt.core.arrays.as_output_group`. A vector with one entry per sample is one
+    :func:`designoptpy.core.arrays.as_output_group`. A vector with one entry per sample is one
     output column. The empty vector is a group without columns.
     A sequence of callbacks contributes columns to one output group.
     A tuple returned by one callback instead defines separate output groups and coefficient models.
@@ -1246,7 +1251,7 @@ def extract_program_coefficients_symbolic(
     functions such as ``np.sin`` and ``np.exp``, value comparisons, branches on values, and float
     conversion do not. Float coefficients become SymPy floats, and their conversion back to
     float64 keeps representable values. SymPy is an optional dependency: install
-    ``designopt-point[symbolic]``.
+    ``designoptpy-point[symbolic]``.
 
     Parameters
     ----------
@@ -1277,7 +1282,7 @@ def extract_program_coefficients_symbolic(
     Raises
     ------
     ImportError
-        SymPy is not installed. The message names sympy and the designopt-point[symbolic] extra.
+        SymPy is not installed. The message names sympy and the designoptpy-point[symbolic] extra.
     TypeError
         A callback uses an operation that does not accept SymPy symbols.
     ValueError
@@ -1339,7 +1344,7 @@ def _import_sympy() -> ModuleType:
     """Import SymPy, the optional symbolic dependency, or raise an error that names it.
 
     The function imports the module only when the symbolic route runs, so the base installation
-    of designopt-point does not need SymPy.
+    of designoptpy-point does not need SymPy.
 
     No inputs.
 
@@ -1351,7 +1356,7 @@ def _import_sympy() -> ModuleType:
     Raises
     ------
     ImportError
-        SymPy is not installed. The message names sympy and the designopt-point[symbolic] extra.
+        SymPy is not installed. The message names sympy and the designoptpy-point[symbolic] extra.
     """
     # import_module returns ModuleType; a plain import of the untyped package would be Any.
     try:
@@ -1359,7 +1364,7 @@ def _import_sympy() -> ModuleType:
     except ImportError as error:
         raise ImportError(
             "extract_program_coefficients_symbolic requires sympy; install the optional extra "
-            "designopt-point[symbolic]."
+            "designoptpy-point[symbolic]."
         ) from error
     return sympy
 
@@ -1822,7 +1827,7 @@ def _normalize_output(value: object, number_points: int) -> FloatArray:
     """Normalize one callback output to an aligned finite matrix with one sample per row.
 
     The function applies the output-group shape rule of
-    :func:`designopt.core.arrays.as_output_group`.
+    :func:`designoptpy.core.arrays.as_output_group`.
     A vector with one entry per point becomes one column. For one point, a vector becomes one
     row and a scalar one value. The empty vector is a group without columns.
 

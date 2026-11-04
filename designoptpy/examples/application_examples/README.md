@@ -79,7 +79,7 @@ The model `two_bar_continuous_area_stiffness` treats a sampled area distribution
 
 Validation in `run()`:
 
-- `run()` checks each returned region with `designopt.sso.estimate_solution_space_purity`.
+- `run()` checks each returned region with `designoptpy.sso.estimate_solution_space_purity`.
 - The keyword `validation_samples` sets the independent draws per region. The default is 64, and `0` skips the check.
 - Each method uses a new validation generator with the seed `(seed + 104729) % 2**32`.
 - The result `validation` reports the empirical purity with a 95 percent Wilson interval.
@@ -106,7 +106,7 @@ result = run()  # Evaluate without writing files or opening a window.
 
 Pass `save_directory="my-results"` to save the exported files.
 Pass `show=True` to open the interactive interface.
-The [X-Ray application README](../../apps/designopt-xray/README.md) explains the controller, readiness, and exports.
+The [X-Ray application README](../../apps/designoptpy-xray/README.md) explains the controller, readiness, and exports.
 
 The stored-data example draws 50,000 designs by default and evaluates the crash model in one batch.
 Its X-Ray session has no model.

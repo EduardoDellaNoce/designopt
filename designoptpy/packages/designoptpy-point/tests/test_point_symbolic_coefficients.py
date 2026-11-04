@@ -20,7 +20,7 @@ import pytest
 from numpy.testing import assert_allclose
 from numpy.typing import NDArray
 
-from designopt.point.coefficients import (
+from designoptpy.point.coefficients import (
     extract_program_coefficients,
     extract_program_coefficients_symbolic,
 )
@@ -46,7 +46,7 @@ def sympy_installed() -> None:
     """
     if importlib.util.find_spec("sympy") is None:
         pytest.fail(
-            "SymPy is not installed; install designopt-point[symbolic] to run this test.",
+            "SymPy is not installed; install designoptpy-point[symbolic] to run this test.",
             pytrace=False,
         )
 
@@ -176,5 +176,5 @@ def test_symbolic_route_names_the_missing_optional_dependency(
     Regression: Prevent missing SymPy from failing without installation guidance.
     """
     monkeypatch.setitem(sys.modules, "sympy", None)
-    with pytest.raises(ImportError, match=r"sympy.*designopt-point\[symbolic\]"):
+    with pytest.raises(ImportError, match=r"sympy.*designoptpy-point\[symbolic\]"):
         extract_program_coefficients_symbolic(lambda x: x[:, 0], None, None, 1)

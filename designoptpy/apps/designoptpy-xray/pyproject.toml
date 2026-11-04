@@ -3,24 +3,24 @@ requires = ["hatchling>=1.27,<2"]
 build-backend = "hatchling.build"
 
 [project]
-name = "designopt-xray"
+name = "designoptpy-xray"
 version = "0.1.0.dev0"
-description = "Interactive Qt and Matplotlib application for DesignOpt X-Ray sessions"
+description = "Interactive Qt and Matplotlib application for DesignOptPy X-Ray sessions"
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
 license = "MIT OR Apache-2.0"
 license-files = ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
 authors = [{ name = "Eduardo Rodrigues Della Noce" }]
 dependencies = [
-    "designopt-core[io]>=0.1.0.dev0,<0.2",
-    "designopt-sso>=0.1.0.dev0,<0.2",
+    "designoptpy-core[io]>=0.1.0.dev0,<0.2",
+    "designoptpy-sso>=0.1.0.dev0,<0.2",
     "matplotlib>=3.11,<4",
     "numpy>=1.26,<3",
     "pyside6-essentials>=6.10,<7",
 ]
 
 [project.scripts]
-designopt-xray = "designopt.xray.gui:main"
+designoptpy-xray = "designoptpy.xray.gui:main"
 
 [tool.hatch.build]
 # The target lists below name every build input. Do not let a .gitignore rule, such as an
@@ -28,11 +28,11 @@ designopt-xray = "designopt.xray.gui:main"
 ignore-vcs = true
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/designopt"]
+packages = ["src/designoptpy"]
 
 [tool.hatch.build.targets.sdist]
 include = [
-    "/src/designopt",
+    "/src/designoptpy",
     "/tests",
     "/README.md",
     "/LICENSE-MIT", "/LICENSE-APACHE",

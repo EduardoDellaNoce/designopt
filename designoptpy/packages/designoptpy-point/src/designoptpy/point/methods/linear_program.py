@@ -21,7 +21,7 @@ inspect Python dense tableau pivots, use methods/simplex.py.
 Examples
 --------
 >>> import numpy as np
->>> from designopt.point import Bounds, LinearProgram, solve_linear_program
+>>> from designoptpy.point import Bounds, LinearProgram, solve_linear_program
 >>> program = LinearProgram(linear=np.array([-1.0]), constant=0.0, bounds=Bounds([0.0], [2.0]))
 >>> result = solve_linear_program(program)
 >>> np.allclose(result.point, [2.0], atol=1e-10)
@@ -39,10 +39,10 @@ from typing import Literal, SupportsFloat, cast
 import numpy as np
 from scipy.optimize import linprog
 
-from designopt.core.arrays import ImmutableArrayRecord
-from designopt.core.validation import validate_integer
-from designopt.point.program_models import LinearProgram, _constraints, typed_program_to_problem
-from designopt.point.results import (
+from designoptpy.core.arrays import ImmutableArrayRecord
+from designoptpy.core.validation import validate_integer
+from designoptpy.point.program_models import LinearProgram, _constraints, typed_program_to_problem
+from designoptpy.point.results import (
     EvaluationCounts,
     LinearProgrammingResult,
     OptimizationStatus,

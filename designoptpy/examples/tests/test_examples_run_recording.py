@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from designopt.sso import BoxSsoOptions
+from designoptpy.sso import BoxSsoOptions
 from examples.tutorials.tutorial_01_system_mapping import run as mapping_lesson
 from examples.tutorials.tutorial_02_box_solution_space import run as box_lesson
 from examples.tutorials.tutorial_03_surrogate_model import run as surrogate_lesson

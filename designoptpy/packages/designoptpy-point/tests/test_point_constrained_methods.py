@@ -20,59 +20,59 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
-from designopt.core.arrays import FloatArray
-from designopt.point import StationarityOptions
-from designopt.point.differentiation import DerivativePolicy
-from designopt.point.evaluation import inverse_barrier, logarithmic_barrier
-from designopt.point.line_search import backtracking_search
-from designopt.point.methods.active_set import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.point import StationarityOptions
+from designoptpy.point.differentiation import DerivativePolicy
+from designoptpy.point.evaluation import inverse_barrier, logarithmic_barrier
+from designoptpy.point.line_search import backtracking_search
+from designoptpy.point.methods.active_set import (
     QuadraticProgrammingResult,
     solve_quadratic_program,
 )
-from designopt.point.methods.augmented_lagrangian import (
+from designoptpy.point.methods.augmented_lagrangian import (
     AugmentedLagrangianIteration,
     AugmentedLagrangianOptions,
     augmented_lagrangian,
 )
-from designopt.point.methods.differential_evolution import (
+from designoptpy.point.methods.differential_evolution import (
     DifferentialEvolutionOptions,
     differential_evolution,
 )
-from designopt.point.methods.method_of_moving_asymptotes import (
+from designoptpy.point.methods.method_of_moving_asymptotes import (
     MmaIteration,
     MmaOptions,
     MmaSubproblemResult,
     method_of_moving_asymptotes,
     mma_subproblem,
 )
-from designopt.point.methods.penalty_barrier import (
+from designoptpy.point.methods.penalty_barrier import (
     PenaltyOptions,
     penalty_barrier,
     penalty_factor_update,
 )
-from designopt.point.methods.quasi_newton import quasi_newton
-from designopt.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
-from designopt.point.methods.sequential_linear_programming import (
+from designoptpy.point.methods.quasi_newton import quasi_newton
+from designoptpy.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
+from designoptpy.point.methods.sequential_linear_programming import (
     SlpOptions,
     absolute_move_limits,
     relative_move_limits,
     sequential_linear_programming,
 )
-from designopt.point.methods.sequential_quadratic_programming import (
+from designoptpy.point.methods.sequential_quadratic_programming import (
     SqpOptions,
     sequential_quadratic_programming,
 )
-from designopt.point.methods.simplex import SimplexOptions
-from designopt.point.methods.steepest_descent import steepest_descent
-from designopt.point.options import LocalOptions
-from designopt.point.problem import (
+from designoptpy.point.methods.simplex import SimplexOptions
+from designoptpy.point.methods.steepest_descent import steepest_descent
+from designoptpy.point.options import LocalOptions
+from designoptpy.point.problem import (
     Bounds,
     LinearConstraints,
     NonlinearConstraints,
     OptimizationProblem,
 )
-from designopt.point.program_models import QuadraticProgram
-from designopt.point.results import (
+from designoptpy.point.program_models import QuadraticProgram
+from designoptpy.point.results import (
     ConstrainedOptimizationResult,
     EvaluationCounts,
     LineSearchResult,

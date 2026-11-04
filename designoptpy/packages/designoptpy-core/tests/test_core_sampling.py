@@ -17,8 +17,8 @@ import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 from scipy.spatial.distance import pdist
 
-from designopt.core.geometry import Box
-from designopt.core.sampling import (
+from designoptpy.core.geometry import Box
+from designoptpy.core.sampling import (
     HitAndRunOptions,
     LatinHypercubeBackendOptions,
     RandomBackendOptions,

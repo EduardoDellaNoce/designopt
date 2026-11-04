@@ -48,7 +48,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from designopt.core.arrays import (
+from designoptpy.core.arrays import (
     FloatArray,
     ImmutableArrayRecord,
     as_float_array,

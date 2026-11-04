@@ -15,8 +15,8 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core import InputLimits
-from designopt.core.io import extract_fields, parse_spreadsheet_value
+from designoptpy.core import InputLimits
+from designoptpy.core.io import extract_fields, parse_spreadsheet_value
 
 
 def test_safe_literal_grammar() -> None:

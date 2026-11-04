@@ -14,15 +14,15 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.point.methods.bayesian_optimization import (
+from designoptpy.point.methods.bayesian_optimization import (
     BayesianIteration,
     GaussianProcessPrediction,
 )
-from designopt.point.methods.differential_evolution import DifferentialEvolutionIteration
-from designopt.point.methods.genetic_algorithm import GeneticIteration
-from designopt.point.methods.particle_swarm import ParticleSwarmIteration
-from designopt.point.problem import ConstraintValues, NonlinearConstraints, OptimizationProblem
-from designopt.point.results import (
+from designoptpy.point.methods.differential_evolution import DifferentialEvolutionIteration
+from designoptpy.point.methods.genetic_algorithm import GeneticIteration
+from designoptpy.point.methods.particle_swarm import ParticleSwarmIteration
+from designoptpy.point.problem import ConstraintValues, NonlinearConstraints, OptimizationProblem
+from designoptpy.point.results import (
     BayesianOptimizationResult,
     ConstrainedIteration,
     EvaluationCounts,

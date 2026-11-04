@@ -48,10 +48,10 @@ from PySide6.QtCore import Qt, QThread, QTimer
 from PySide6.QtGui import QGuiApplication, QPixmap
 from PySide6.QtWidgets import QLineEdit
 
-from designopt.core.configuration import capture_configuration, configuration_status
-from designopt.sso.models import ProjectionEvaluation
-from designopt.sso.plotting import plot_projection
-from designopt.sso.xray import (
+from designoptpy.core.configuration import capture_configuration, configuration_status
+from designoptpy.sso.models import ProjectionEvaluation
+from designoptpy.sso.plotting import plot_projection
+from designoptpy.sso.xray import (
     XRayDomain,
     XRayOptimizationResult,
     XRayProjectionResult,
@@ -59,7 +59,7 @@ from designopt.sso.xray import (
     XRayStoredBoxResult,
     parse_xray_workbook,
 )
-from designopt.xray._services import _filename_component, _import_evaluator, _record_index
+from designoptpy.xray._services import _filename_component, _import_evaluator, _record_index
 
 from ._export import _staged_export
 from ._jobs import (
@@ -2910,7 +2910,7 @@ class XRayController:
 
         Notes
         -----
-        :func:`designopt.sso.plotting.plot_projection` decides which rows are physically
+        :func:`designoptpy.sso.plotting.plot_projection` decides which rows are physically
         infeasible, violate a requirement, are model rejected, or are valid, so the window and
         the library plots apply one rule. The domain plot options style the categories.
         Model-rejected rows use the bad-sample options.
@@ -4738,7 +4738,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Read a workbook, bind an optional evaluator, and open the Box X-Ray window.
 
     The function configures variables and requirements with
-    :func:`~designopt.sso.xray.parse_xray_workbook`. Stored-data workbooks need no evaluator.
+    :func:`~designoptpy.sso.xray.parse_xray_workbook`. Stored-data workbooks need no evaluator.
     Otherwise it imports the evaluator selected by ``--evaluator`` from the running
     environment. A seed sets the initial random-generator state; reusing it reproduces
     sampling for unchanged inputs. Unless ``--seed`` is supplied, the function creates an
@@ -4774,7 +4774,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
 
     parser = argparse.ArgumentParser(
-        prog="designopt-xray",
+        prog="designoptpy-xray",
         description="Open the interactive Box X-Ray window for a workbook-configured problem.",
     )
     parser.add_argument(

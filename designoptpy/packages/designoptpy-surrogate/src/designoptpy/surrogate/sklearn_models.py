@@ -26,17 +26,17 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, cast
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, IntArray
+from designoptpy.core.arrays import FloatArray, IntArray
 
 if TYPE_CHECKING:
     from sklearn.model_selection import GridSearchCV, RandomizedSearchCV
     from sklearn.utils import Tags
-from designopt.surrogate.fitting import (
+from designoptpy.surrogate.fitting import (
     FitMetadataPolicy,
     _weighted_standardization,
     observation_weights,
 )
-from designopt.surrogate.model_protocols import (
+from designoptpy.surrogate.model_protocols import (
     MeasureSelection,
     Prediction,
     _measure_selection_indices,
@@ -683,7 +683,7 @@ class _RandomFeatureKernelRegressor(_DeferredRegressor):
        ``w`` to sum one. ``n`` is the number of remaining rows.
     2. It standardizes each design column with the weighted mean and the weighted
        unbiased standard deviation (see
-       ``designopt.surrogate.fitting._weighted_standardization``).
+       ``designoptpy.surrogate.fitting._weighted_standardization``).
     3. It resolves the defaults ``lambda = 1 / n`` and ``epsilon = iqr(y) / 13.49``.
     4. It maps the standardized designs to ``D`` random Fourier features of the kernel
        ``exp(-||u - u'||**2 / s**2)``.

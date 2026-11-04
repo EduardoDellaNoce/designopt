@@ -14,8 +14,8 @@ import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 from scipy.spatial.distance import cdist
 
-from designopt.core.geometry import Box
-from designopt.core.regions import (
+from designoptpy.core.geometry import Box
+from designoptpy.core.regions import (
     DistanceMetricError,
     boundary_samples,
     closest_points_with_different_labels,

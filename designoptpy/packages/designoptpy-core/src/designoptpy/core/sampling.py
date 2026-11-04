@@ -29,10 +29,10 @@ from numpy.random.bit_generator import ISeedSequence
 from numpy.typing import DTypeLike
 from scipy.spatial.distance import pdist
 
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_vector
-from designopt.core.geometry import Box
-from designopt.core.regions import region_limit_line_search, select_max_distance
-from designopt.core.validation import validate_integer
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_vector
+from designoptpy.core.geometry import Box
+from designoptpy.core.regions import region_limit_line_search, select_max_distance
+from designoptpy.core.validation import validate_integer
 
 RegionCriterion = Callable[[FloatArray], object]
 
@@ -559,7 +559,7 @@ def _best_latin_hypercube(
     """
     # Import SciPy's quasi-Monte Carlo (QMC) module here, at first use, not at module level.
     # Importing it loads all of scipy.stats (about 0.5 s). Only this sampler needs it, and every
-    # import of designopt.sso reaches this module through copy_generator.
+    # import of designoptpy.sso reaches this module through copy_generator.
     from scipy.stats import qmc
 
     best: FloatArray | None = None

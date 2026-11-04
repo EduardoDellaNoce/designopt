@@ -23,7 +23,7 @@ import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import FloatArray, as_float_array, as_vector
+from designoptpy.core.arrays import FloatArray, as_float_array, as_vector
 
 type TimeConstantPolicy = Literal["clamp", "error"]
 

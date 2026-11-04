@@ -14,8 +14,8 @@ from collections.abc import Callable
 import numpy as np
 import pytest
 
-from designopt.core.geometry import Box, bounding_boxes, grow_box
-from designopt.sso import (
+from designoptpy.core.geometry import Box, bounding_boxes, grow_box
+from designoptpy.sso import (
     BoxTrimmingControls,
     TrimmingOrderMode,
     TrimmingPasses,

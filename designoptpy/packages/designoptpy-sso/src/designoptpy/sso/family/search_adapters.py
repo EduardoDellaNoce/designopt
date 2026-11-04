@@ -45,9 +45,9 @@ from typing import Protocol, cast
 import numpy as np
 from scipy.optimize import minimize
 
-from designopt.core.arrays import FloatArray, as_float_array, as_vector
-from designopt.core.evaluation import finite_solver_residuals
-from designopt.sso.family.search_state import (
+from designoptpy.core.arrays import FloatArray, as_float_array, as_vector
+from designoptpy.core.evaluation import finite_solver_residuals
+from designoptpy.sso.family.search_state import (
     CheckSource,
     RejectionReason,
     SubproblemCheck,
@@ -411,7 +411,7 @@ def _finite_solver_inequality(
 ) -> InequalityConstraint | None:
     """Return the inequality residuals with finite placeholders for infinite signals, or ``None``.
 
-    :func:`designopt.core.evaluation.finite_solver_residuals` replaces ``-inf`` (inactive) by
+    :func:`designoptpy.core.evaluation.finite_solver_residuals` replaces ``-inf`` (inactive) by
     ``-1`` and ``+inf`` (rejected) by ``+1``. The weights are one, so ``+1`` is already an
     unweighted rejection signal, and no extra rejection column is necessary. The column layout of
     the raw residuals is kept.

@@ -53,12 +53,12 @@ An incumbent is the best candidate found so far.
 Examples
 --------
 >>> import numpy as np
->>> from designopt.point import OptimizationProblem
+>>> from designoptpy.point import OptimizationProblem
 >>> problem = OptimizationProblem.from_bounds(
 ...     objective=lambda points: (points[:, 0] - 1.0)**2,
 ...     initial_design=[0.0], lower=[-2.0], upper=[2.0],
 ... )
->>> from designopt.point import sampling_optimization, SamplingOptions
+>>> from designoptpy.point import sampling_optimization, SamplingOptions
 >>> result = sampling_optimization(problem, options=SamplingOptions(
 ...     points=np.array([[0.0], [0.5], [1.0], [1.5]]), batch_size=2,
 ... ))
@@ -79,18 +79,18 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.random import Generator
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.core.validation import validate_integer
-from designopt.point._accounting import account_evaluations
-from designopt.point.evaluation import ObjectiveEvaluator
-from designopt.point.options import _validate_rng
-from designopt.point.problem import (
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.validation import validate_integer
+from designoptpy.point._accounting import account_evaluations
+from designoptpy.point.evaluation import ObjectiveEvaluator
+from designoptpy.point.options import _validate_rng
+from designoptpy.point.problem import (
     ConstraintValues,
     OptimizationProblem,
     _normalize_real_fields,
     as_points,
 )
-from designopt.point.results import (
+from designoptpy.point.results import (
     EvaluationBudgetExceededError,
     EvaluationCounts,
     IterationRecord,

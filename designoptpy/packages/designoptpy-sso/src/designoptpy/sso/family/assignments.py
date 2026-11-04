@@ -43,8 +43,8 @@ from typing import Literal, overload
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import BoolArray, ImmutableArrayRecord, IntArray
-from designopt.core.validation import validate_integer
+from designoptpy.core.arrays import BoolArray, ImmutableArrayRecord, IntArray
+from designoptpy.core.validation import validate_integer
 
 type OrderMode = Literal["by_groups", "rgs"]
 type EnumerationStopReason = Literal["completed", "evaluation-budget"]

@@ -22,7 +22,7 @@ limits the inner solves. When the budget denies a batch, the run stops with MAX_
 last accepted outer design, also when the inner optimizer caught the denial and returned early.
 An interrupted inner solve is not evidence for outer progress. A denied initial evaluation returns
 the initial design with a NaN objective and no residuals (the budget-stop contract in
-:mod:`designopt.point.methods.constrained`).
+:mod:`designoptpy.point.methods.constrained`).
 
 For c <= 0 and h = 0, the subproblem objective is built by :class:`ObjectiveEvaluator` with
 ``EvaluationOptions(penalty_constant=factor, ...)``. Penalty mode adds
@@ -86,13 +86,13 @@ large multiplier term then counts as active. In the example above, ``lambda = 0.
 Examples
 --------
 >>> import numpy as np
->>> from designopt.point import OptimizationProblem, NonlinearConstraints
+>>> from designoptpy.point import OptimizationProblem, NonlinearConstraints
 >>> problem = OptimizationProblem.from_bounds(
 ...     objective=lambda points: (points[:, 0] - 1.0)**2,
 ...     initial_design=[0.0], lower=[-2.0], upper=[2.0],
 ...     constraints=NonlinearConstraints(inequality=lambda points: points[:, :1]-0.5),
 ... )
->>> from designopt.point import penalty_barrier, PenaltyOptions, steepest_descent
+>>> from designoptpy.point import penalty_barrier, PenaltyOptions, steepest_descent
 >>> result = penalty_barrier(problem, base_optimizer=steepest_descent,
 ...                          options=PenaltyOptions(max_iterations=5))
 >>> bool(result.objective_value < 1.0)
@@ -112,41 +112,41 @@ from functools import partial
 import numpy as np
 from numpy.random import Generator
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.core.validation import validate_integer
-from designopt.point._accounting import account_evaluations
-from designopt.point.differentiation import DerivativePolicy
-from designopt.point.evaluation import (
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.validation import validate_integer
+from designoptpy.point._accounting import account_evaluations
+from designoptpy.point.differentiation import DerivativePolicy
+from designoptpy.point.evaluation import (
     EvaluationOptions,
     ObjectiveEvaluator,
     PenaltyFunction,
     logarithmic_barrier,
     squared_inequality_penalty,
 )
-from designopt.point.methods._gradient import (
+from designoptpy.point.methods._gradient import (
     GradientFunction,
     _budget_message,
     _single_initial_point,
 )
-from designopt.point.methods.constrained import (
+from designoptpy.point.methods.constrained import (
     JacobianFunction,
     StationarityOptions,
     _BudgetDenialRecorder,
     _constrained_result,
     _required_constraints,
 )
-from designopt.point.methods.differential_evolution import (
+from designoptpy.point.methods.differential_evolution import (
     DifferentialEvolutionOptions,
     differential_evolution,
 )
-from designopt.point.options import _validate_rng
-from designopt.point.problem import (
+from designoptpy.point.options import _validate_rng
+from designoptpy.point.problem import (
     OptimizationProblem,
     PenalizedObjectiveValues,
     _as_real_scalar,
     _normalize_real_fields,
 )
-from designopt.point.results import (
+from designoptpy.point.results import (
     ConstrainedIteration,
     ConstrainedOptimizationResult,
     EvaluationBudgetExceededError,

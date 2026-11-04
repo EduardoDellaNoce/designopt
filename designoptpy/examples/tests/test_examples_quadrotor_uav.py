@@ -23,8 +23,8 @@ import pytest
 from numpy.testing import assert_allclose
 from numpy.typing import ArrayLike
 
-from designopt.core import DesignEvaluation, DesignEvaluator
-from designopt.sso import MappingEvaluationMetadata
+from designoptpy.core import DesignEvaluation, DesignEvaluator
+from designoptpy.sso import MappingEvaluationMetadata
 from examples.application_examples.quadrotor_uav import (
     QuadrotorResult,
     QuadrotorSpeedDiagnostics,

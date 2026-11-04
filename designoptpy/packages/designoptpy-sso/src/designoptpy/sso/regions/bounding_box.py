@@ -16,8 +16,8 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
-from designopt.core.geometry import Box, grow_box
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
+from designoptpy.core.geometry import Box, grow_box
 
 from .base import (
     RegionClassification,
@@ -107,7 +107,7 @@ def _mixed_update(
     """Return the box of a mixed-label evidence update without merging the prior evidence.
 
     The update merges the new rows into the prior evidence and refits the box (see
-    :func:`~designopt.sso.regions.base._merge_labeled_evidence`). This function finds the
+    :func:`~designoptpy.sso.regions.base._merge_labeled_evidence`). This function finds the
     refitted box from the new rows alone, or returns ``None`` when it cannot prove the result.
 
     Parameters

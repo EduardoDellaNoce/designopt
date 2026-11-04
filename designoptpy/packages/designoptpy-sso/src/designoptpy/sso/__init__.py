@@ -10,15 +10,15 @@ Solution Space Optimization (SSO) searches for sets of acceptable designs, rathe
 A deficit at or below zero satisfies a requirement; a positive deficit violates it.
 
 Importing this package imports every listed name directly. This is an eager import.
-It does not import Matplotlib. Import plots from ``designopt.sso.plotting`` and
-``designopt.sso.batch_plotting``, and the Box X-Ray engine from ``designopt.sso.xray``.
+It does not import Matplotlib. Import plots from ``designoptpy.sso.plotting`` and
+``designoptpy.sso.batch_plotting``, and the Box X-Ray engine from ``designoptpy.sso.xray``.
 Import shared core objects, such as ``Box``, ``RequirementSpace``, ``DesignEvaluation``, and
-``DesignEvaluator``, from ``designopt.core`` and its submodules.
+``DesignEvaluator``, from ``designoptpy.core`` and its submodules.
 """
 
-from designopt.sso._component_orchestration import optimize_components, postprocess_components
-from designopt.sso._component_regions import ShapeSamplingControls, sample_component_shapes
-from designopt.sso._component_trimming import (
+from designoptpy.sso._component_orchestration import optimize_components, postprocess_components
+from designoptpy.sso._component_regions import ShapeSamplingControls, sample_component_shapes
+from designoptpy.sso._component_trimming import (
     ComponentChoiceStrategy,
     ComponentTrimmingControls,
     ComponentTrimResult,
@@ -32,7 +32,7 @@ from designopt.sso._component_trimming import (
     preserve_viable_cut_cost,
     trim_components,
 )
-from designopt.sso.batch import (
+from designoptpy.sso.batch import (
     BatchCase,
     BatchCaseLimits,
     BatchResult,
@@ -46,7 +46,7 @@ from designopt.sso.batch import (
     run_batch,
     sso_stochastic_options,
 )
-from designopt.sso.box import (
+from designoptpy.sso.box import (
     BoxTrimmingControls,
     BoxTrimResult,
     box_measure_minimum_length,
@@ -61,7 +61,7 @@ from designopt.sso.box import (
     trim_box,
     trimming_order,
 )
-from designopt.sso.evaluation import (
+from designoptpy.sso.evaluation import (
     CompensationBaseEvaluationRecord,
     CompensationEvaluationMetadata,
     CompensationEvaluator,
@@ -79,8 +79,8 @@ from designopt.sso.evaluation import (
     scipy_compensation_optimizer,
     score_threshold_decision,
 )
-from designopt.sso.geometry_policy import GeometryWorkPolicy
-from designopt.sso.models import (
+from designoptpy.sso.geometry_policy import GeometryWorkPolicy
+from designoptpy.sso.models import (
     BoxIterationRecord,
     BoxOptimizationResult,
     BoxRunMetrics,
@@ -103,8 +103,8 @@ from designopt.sso.models import (
     TrimmingPasses,
     TrimmingTimings,
 )
-from designopt.sso.purity import SolutionSpacePurityEstimate, estimate_solution_space_purity
-from designopt.sso.regions import (
+from designoptpy.sso.purity import SolutionSpacePurityEstimate, estimate_solution_space_purity
+from designoptpy.sso.regions import (
     AnalyticalRegion,
     BoundingBoxRegion,
     CandidateRegion,
@@ -130,8 +130,8 @@ from designopt.sso.regions import (
     sample_individual_feasible,
     sample_set_hit_and_run,
 )
-from designopt.sso.regions.corner import corner_removal_candidates
-from designopt.sso.regions.planar import planar_cut_candidates, planar_trimming_candidates
+from designoptpy.sso.regions.corner import corner_removal_candidates
+from designoptpy.sso.regions.planar import planar_cut_candidates, planar_trimming_candidates
 
 __all__ = [
     "AnalyticalRegion",

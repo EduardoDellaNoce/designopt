@@ -1,6 +1,6 @@
 cff-version: 1.2.0
 message: "If you use this software, cite the archived release used in your work and this software record."
-title: "DesignOpt Python package family"
+title: "DesignOptPy package family"
 type: software
 authors:
   - family-names: "Rodrigues Della Noce"

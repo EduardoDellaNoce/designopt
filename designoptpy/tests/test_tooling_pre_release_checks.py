@@ -121,7 +121,7 @@ def _executor(return_codes: dict[str, int] | None = None, *, archives: bool = Tr
         log_file.parent.mkdir(parents=True, exist_ok=True)
         log_file.write_text(f"{stage_id} output\n", encoding="utf-8")
         if stage_id == "artifacts" and archives:
-            folder = Path(environment["DESIGNOPT_ARTIFACT_DIR"])
+            folder = Path(environment["DESIGNOPTPY_ARTIFACT_DIR"])
             folder.mkdir(parents=True, exist_ok=True)
             versions = {
                 project.name: project.version for project in discover_workspace(checks.PYTHON_ROOT)
@@ -716,7 +716,7 @@ def test_command_that_cannot_start_returns_127(tmp_path: Path) -> None:
     """
     result = checks.run_stage(
         "Missing command",
-        ("designopt-command-that-does-not-exist",),
+        ("designoptpy-command-that-does-not-exist",),
         dict(os.environ),
         timeout_seconds=60,
         log_file=tmp_path / "logs" / "missing.log",
@@ -818,7 +818,7 @@ def test_stages_run_with_private_storage_outside_the_artifact_folder(tmp_path: P
     """
     artifacts = tmp_path / "reports" / "deep" / "candidate"
     scratch = Path(
-        os.environ.get("DESIGNOPT_QUALIFICATION_STORAGE_PARENT", tempfile.gettempdir())
+        os.environ.get("DESIGNOPTPY_QUALIFICATION_STORAGE_PARENT", tempfile.gettempdir())
     ).resolve()
     observed: dict[str, Path] = {}
     execute_controlled = _executor()
@@ -1041,7 +1041,7 @@ def test_nested_execution_storage_uses_the_bound_short_parent(tmp_path: Path) ->
     with checks.qualification_storage(tmp_path, windows=False) as outer:
         environment = checks.qualification_environment(
             tmp_path / "evidence",
-            {"DESIGNOPT_QUALIFICATION_STORAGE_PARENT": str(tmp_path / "ambient")},
+            {"DESIGNOPTPY_QUALIFICATION_STORAGE_PARENT": str(tmp_path / "ambient")},
             environment_root=outer,
         )
         with checks.qualification_storage(source=environment, windows=False) as root:
@@ -1072,11 +1072,11 @@ def test_standalone_child_environment_discards_ambient_storage_binding(tmp_path:
     environment = checks.qualification_environment(
         tmp_path / "evidence",
         {
-            "DESIGNOPT_QUALIFICATION": "1",
-            "DESIGNOPT_QUALIFICATION_STORAGE_PARENT": str(tmp_path / "ambient"),
+            "DESIGNOPTPY_QUALIFICATION": "1",
+            "DESIGNOPTPY_QUALIFICATION_STORAGE_PARENT": str(tmp_path / "ambient"),
         },
     )
-    assert "DESIGNOPT_QUALIFICATION_STORAGE_PARENT" not in environment
+    assert "DESIGNOPTPY_QUALIFICATION_STORAGE_PARENT" not in environment
 
 
 def test_explicit_execution_parent_overrides_an_enclosing_binding(tmp_path: Path) -> None:
@@ -1100,8 +1100,8 @@ def test_explicit_execution_parent_overrides_an_enclosing_binding(tmp_path: Path
     """
     requested = tmp_path / "requested"
     environment = {
-        "DESIGNOPT_QUALIFICATION": "1",
-        "DESIGNOPT_QUALIFICATION_STORAGE_PARENT": str(tmp_path / "enclosing"),
+        "DESIGNOPTPY_QUALIFICATION": "1",
+        "DESIGNOPTPY_QUALIFICATION_STORAGE_PARENT": str(tmp_path / "enclosing"),
     }
     with checks.qualification_storage(requested, source=environment, windows=False) as root:
         assert root.parent == requested
@@ -1128,7 +1128,7 @@ def test_unbound_storage_redirector_does_not_control_default_parent(tmp_path: Pa
     Regression: unqualified environment variables choosing private execution storage.
     """
     ambient_parent = tmp_path / "ambient"
-    environment = {"DESIGNOPT_QUALIFICATION_STORAGE_PARENT": str(ambient_parent)}
+    environment = {"DESIGNOPTPY_QUALIFICATION_STORAGE_PARENT": str(ambient_parent)}
     with checks.qualification_storage(source=environment, windows=False) as root:
         assert not root.is_relative_to(ambient_parent)
     assert not root.exists()
@@ -1182,7 +1182,7 @@ def _metadata_workspace(root: Path) -> Path:
     """
     root.mkdir(parents=True, exist_ok=True)
     (root / "pyproject.toml").write_text(
-        '[project]\nname = "designopt"\nversion = "3.0.0"\n', encoding="utf-8"
+        '[project]\nname = "designoptpy"\nversion = "3.0.0"\n', encoding="utf-8"
     )
     for name in checks.REQUIRED_METADATA_FILES:
         text = "# Changelog\n\n## Unreleased\n" if name == "CHANGELOG.md" else f"{name}\n"
@@ -1210,10 +1210,10 @@ def test_metadata_check_accepts_independent_distribution_versions(tmp_path: Path
     Regression: release metadata requiring unrelated projects to share one version.
     """
     root = _metadata_workspace(tmp_path)
-    application = root / "apps" / "designopt-xray"
+    application = root / "apps" / "designoptpy-xray"
     application.mkdir(parents=True)
     (application / "pyproject.toml").write_text(
-        '[project]\nname = "designopt-xray"\nversion = "8.1.0rc1"\n', encoding="utf-8"
+        '[project]\nname = "designoptpy-xray"\nversion = "8.1.0rc1"\n', encoding="utf-8"
     )
     (application / "CHANGELOG.md").write_text("# Changelog\n\n## Unreleased\n", encoding="utf-8")
     assert checks.release_metadata_errors(root) == []
@@ -1293,6 +1293,6 @@ def test_metadata_check_requires_canonical_versions(
     """
     root = _metadata_workspace(tmp_path)
     (root / "pyproject.toml").write_text(
-        f'[project]\nname = "designopt"\nversion = "{version}"\n', encoding="utf-8"
+        f'[project]\nname = "designoptpy"\nversion = "{version}"\n', encoding="utf-8"
     )
     assert (checks.release_metadata_errors(root) == []) is valid

@@ -17,13 +17,13 @@ from typing import Literal
 import numpy as np
 from numpy.random import Generator
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.core.validation import validate_integer
-from designopt.point.differentiation import DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP
-from designopt.point.evaluation import EvaluationOptions
-from designopt.point.line_search import GoldenSectionOptions
-from designopt.point.problem import EvaluationBudget, _normalize_real_fields
-from designopt.point.results import StopCallback
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.validation import validate_integer
+from designoptpy.point.differentiation import DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP
+from designoptpy.point.evaluation import EvaluationOptions
+from designoptpy.point.line_search import GoldenSectionOptions
+from designoptpy.point.problem import EvaluationBudget, _normalize_real_fields
+from designoptpy.point.results import StopCallback
 
 type ConstraintSelection = Literal["feasible-first", "scalar-merit"]
 

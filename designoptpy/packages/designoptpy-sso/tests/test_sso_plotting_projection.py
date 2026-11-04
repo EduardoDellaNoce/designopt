@@ -20,16 +20,16 @@ import pytest
 from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure
 
-from designopt.core import DeficitScoringPolicy, DesignEvaluation, MappingResult
-from designopt.core.geometry import Box
-from designopt.sso.models import ProjectionEvaluation
-from designopt.sso.plotting import (
+from designoptpy.core import DeficitScoringPolicy, DesignEvaluation, MappingResult
+from designoptpy.core.geometry import Box
+from designoptpy.sso.models import ProjectionEvaluation
+from designoptpy.sso.plotting import (
     SelectiveProjectionPlotResult,
     evaluate_selective_projection,
     plot_projection,
     plot_selective_projection,
 )
-from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRaySession
+from designoptpy.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRaySession
 
 
 @pytest.mark.parametrize("physical_required", [False, True])

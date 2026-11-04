@@ -15,10 +15,10 @@ from typing import Never
 import numpy as np
 import pytest
 
-from designopt.core import DesignEvaluation
-from designopt.core.arrays import FloatArray
-from designopt.core.geometry import Box
-from designopt.sso import (
+from designoptpy.core import DesignEvaluation
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.geometry import Box
+from designoptpy.sso import (
     BoundingBoxRegion,
     ComponentLayout,
     estimate_solution_space_purity,

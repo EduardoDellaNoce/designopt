@@ -84,12 +84,12 @@ batch leaves no observation: the result holds the first planned design with a Na
 Examples
 --------
 >>> import numpy as np
->>> from designopt.point import OptimizationProblem
+>>> from designoptpy.point import OptimizationProblem
 >>> problem = OptimizationProblem.from_bounds(
 ...     objective=lambda points: (points[:, 0] - 1.0)**2,
 ...     initial_design=[0.0], lower=[-2.0], upper=[2.0],
 ... )
->>> from designopt.point import bayesian_optimization, BayesianOptions
+>>> from designoptpy.point import bayesian_optimization, BayesianOptions
 >>> result = bayesian_optimization(problem, options=BayesianOptions(
 ...     initial_evaluations=3, max_iterations=1, trial_batch_size=4,
 ...     rng=7,
@@ -118,18 +118,18 @@ from scipy.linalg import cho_factor, cho_solve
 from scipy.optimize import minimize
 from scipy.special import ndtr
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.core.validation import validate_integer
-from designopt.point._accounting import account_evaluations
-from designopt.point.options import _validate_rng
-from designopt.point.problem import (
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.validation import validate_integer
+from designoptpy.point._accounting import account_evaluations
+from designoptpy.point.options import _validate_rng
+from designoptpy.point.problem import (
     Bounds,
     ConstraintValues,
     OptimizationProblem,
     _as_real_scalar,
     _normalize_real_fields,
 )
-from designopt.point.results import (
+from designoptpy.point.results import (
     BayesianOptimizationResult,
     EvaluationBudgetExceededError,
     EvaluationCounts,
@@ -1567,8 +1567,8 @@ def _input_standardization(points: FloatArray) -> tuple[FloatArray, FloatArray]:
     squared-exponential kernel depends only on coordinate differences. Limits: the threshold
     is in design units, so a coordinate whose genuine spread is below about 1.5e-8 is not
     rescaled; rescale such a coordinate before fitting. The plain formulas apply (no rescue
-    arithmetic). The ``GaussianProcessSurrogate`` of designopt-surrogate applies the same rule;
-    designopt-point does not depend on that package, so this module states the rule itself.
+    arithmetic). The ``GaussianProcessSurrogate`` of designoptpy-surrogate applies the same rule;
+    designoptpy-point does not depend on that package, so this module states the rule itself.
 
     Parameters
     ----------
@@ -1660,8 +1660,8 @@ def _hyperparameter_start_values(
     the start correlation of neighboring designs neither vanishes nor stays near 1. The signal
     and noise values split the response variance equally, a neutral start between a smooth
     noisy model and an interpolating one. The noise offset ``1e-3`` keeps a fitted noise from
-    starting on its lower bound. ``designopt-surrogate`` uses the same rule
-    (resolution SR04); designopt-point does not depend on that package, so this module states
+    starting on its lower bound. ``designoptpy-surrogate`` uses the same rule
+    (resolution SR04); designoptpy-point does not depend on that package, so this module states
     the rule itself.
 
     Parameters

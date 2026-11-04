@@ -58,7 +58,7 @@ this solver loop.
 Examples
 --------
 >>> import numpy as np
->>> from designopt.point.least_squares import LeastSquaresProblem
+>>> from designoptpy.point.least_squares import LeastSquaresProblem
 >>> problem = LeastSquaresProblem(
 ...     residual=lambda points: points - np.array([2.0, -1.0]),
 ...     initial_design=np.array([0.0, 0.0]),
@@ -77,25 +77,25 @@ from time import perf_counter
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray
-from designopt.core.validation import validate_integer
-from designopt.point.least_squares import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.validation import validate_integer
+from designoptpy.point.least_squares import (
     LeastSquaresOptions,
     LeastSquaresProblem,
     LeastSquaresResult,
     _LeastSquaresEvaluator,
     _residual_cost,
 )
-from designopt.point.line_search import BacktrackingOptions, backtracking_search
-from designopt.point.methods._gradient import (
+from designoptpy.point.line_search import BacktrackingOptions, backtracking_search
+from designoptpy.point.methods._gradient import (
     _bounded_step_point,
     _budget_message,
     _project_direction,
     _projected_gradient,
     _rejection_message,
 )
-from designopt.point.problem import _normalize_real_fields
-from designopt.point.results import (
+from designoptpy.point.problem import _normalize_real_fields
+from designoptpy.point.results import (
     EvaluationBudgetExceededError,
     GradientIteration,
     OptimizationStatus,

@@ -22,9 +22,9 @@ from typing import Literal
 
 import numpy as np
 
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
-from designopt.core.geometry import Box
-from designopt.surrogate.model_protocols import _real_numeric_array
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
+from designoptpy.core.geometry import Box
+from designoptpy.surrogate.model_protocols import _real_numeric_array
 
 
 @dataclass(frozen=True, slots=True, eq=False)

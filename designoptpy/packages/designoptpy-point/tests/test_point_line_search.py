@@ -19,8 +19,8 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core.arrays import FloatArray
-from designopt.point import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.point import (
     BacktrackingOptions,
     Bounds,
     GoldenSectionOptions,

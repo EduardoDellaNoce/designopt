@@ -21,8 +21,8 @@ from numpy.testing import assert_allclose
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Color, PatternFill
 
-from designopt.core import DesignEvaluation, InputLimits
-from designopt.sso.xray import (
+from designoptpy.core import DesignEvaluation, InputLimits
+from designoptpy.sso.xray import (
     DesignVariable,
     XRayDomain,
     XRayResourceLimits,

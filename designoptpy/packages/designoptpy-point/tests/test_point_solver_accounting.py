@@ -31,50 +31,50 @@ from numpy.random import default_rng
 from numpy.testing import assert_allclose
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import FloatArray
-from designopt.point import EvaluationBudgetExceededError, solve
-from designopt.point.adapters import ScipyMinimizeOptions, scipy_minimize
-from designopt.point.methods.augmented_lagrangian import augmented_lagrangian
-from designopt.point.methods.bayesian_optimization import BayesianOptions, bayesian_optimization
-from designopt.point.methods.conjugate_gradient import conjugate_gradient
-from designopt.point.methods.covariance_matrix_adaptation import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.point import EvaluationBudgetExceededError, solve
+from designoptpy.point.adapters import ScipyMinimizeOptions, scipy_minimize
+from designoptpy.point.methods.augmented_lagrangian import augmented_lagrangian
+from designoptpy.point.methods.bayesian_optimization import BayesianOptions, bayesian_optimization
+from designoptpy.point.methods.conjugate_gradient import conjugate_gradient
+from designoptpy.point.methods.covariance_matrix_adaptation import (
     CovarianceMatrixAdaptationOptions,
     covariance_matrix_adaptation,
 )
-from designopt.point.methods.differential_evolution import (
+from designoptpy.point.methods.differential_evolution import (
     DifferentialEvolutionOptions,
     differential_evolution,
 )
-from designopt.point.methods.genetic_algorithm import GeneticAlgorithmOptions, genetic_algorithm
-from designopt.point.methods.limited_memory_bfgs import (
+from designoptpy.point.methods.genetic_algorithm import GeneticAlgorithmOptions, genetic_algorithm
+from designoptpy.point.methods.limited_memory_bfgs import (
     LimitedMemoryBFGSOptions,
     limited_memory_bfgs,
 )
-from designopt.point.methods.method_of_moving_asymptotes import method_of_moving_asymptotes
-from designopt.point.methods.modified_newton import modified_newton
-from designopt.point.methods.nelder_mead import NelderMeadOptions, nelder_mead
-from designopt.point.methods.pareto_search import ParetoSearchOptions, pareto_search
-from designopt.point.methods.particle_swarm import ParticleSwarmOptions, particle_swarm
-from designopt.point.methods.penalty_barrier import penalty_barrier
-from designopt.point.methods.quasi_newton import quasi_newton
-from designopt.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
-from designopt.point.methods.sequential_linear_programming import (
+from designoptpy.point.methods.method_of_moving_asymptotes import method_of_moving_asymptotes
+from designoptpy.point.methods.modified_newton import modified_newton
+from designoptpy.point.methods.nelder_mead import NelderMeadOptions, nelder_mead
+from designoptpy.point.methods.pareto_search import ParetoSearchOptions, pareto_search
+from designoptpy.point.methods.particle_swarm import ParticleSwarmOptions, particle_swarm
+from designoptpy.point.methods.penalty_barrier import penalty_barrier
+from designoptpy.point.methods.quasi_newton import quasi_newton
+from designoptpy.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
+from designoptpy.point.methods.sequential_linear_programming import (
     SlpOptions,
     sequential_linear_programming,
 )
-from designopt.point.methods.sequential_quadratic_programming import (
+from designoptpy.point.methods.sequential_quadratic_programming import (
     sequential_quadratic_programming,
 )
-from designopt.point.methods.steepest_descent import steepest_descent
-from designopt.point.methods.trust_region import TrustRegionOptions, trust_region
-from designopt.point.options import LocalOptions, PopulationOptions
-from designopt.point.problem import (
+from designoptpy.point.methods.steepest_descent import steepest_descent
+from designoptpy.point.methods.trust_region import TrustRegionOptions, trust_region
+from designoptpy.point.options import LocalOptions, PopulationOptions
+from designoptpy.point.problem import (
     Bounds,
     EvaluationBudget,
     NonlinearConstraints,
     OptimizationProblem,
 )
-from designopt.point.results import (
+from designoptpy.point.results import (
     ConstrainedOptimizationResult,
     EvaluationCounts,
     IterationRecord,

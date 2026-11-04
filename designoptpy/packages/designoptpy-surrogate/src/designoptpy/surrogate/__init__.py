@@ -8,12 +8,12 @@ Active learning selects new designs from model uncertainty or requirement bounda
 
 Importing this package imports every listed name directly. This is an eager import.
 It does not import Matplotlib. scikit-learn loads when a function first needs one of its models.
-Import plots from ``designopt.surrogate.plotting``, ``designopt.surrogate.classifier_plotting``,
-and ``designopt.surrogate.boundary_plotting``.
+Import plots from ``designoptpy.surrogate.plotting``, ``designoptpy.surrogate.classifier_plotting``,
+and ``designoptpy.surrogate.boundary_plotting``.
 """
 
-from designopt.surrogate.acquisition import AcquisitionOptimizationResult, CandidateSelection
-from designopt.surrogate.active_learning import (
+from designoptpy.surrogate.acquisition import AcquisitionOptimizationResult, CandidateSelection
+from designoptpy.surrogate.active_learning import (
     ActiveLearningResult,
     BayesianMeasureSelection,
     BayesianUncertaintyOptions,
@@ -25,8 +25,8 @@ from designopt.surrogate.active_learning import (
     uniform_box_sampler,
     uniform_design_box_sampler,
 )
-from designopt.surrogate.cascade_models import CascadeForwardSurrogate
-from designopt.surrogate.classification import (
+from designoptpy.surrogate.cascade_models import CascadeForwardSurrogate
+from designoptpy.surrogate.classification import (
     ClassificationPredicate,
     ClassificationPrediction,
     SklearnSvmClassifier,
@@ -36,31 +36,31 @@ from designopt.surrogate.classification import (
     train_svm_active,
     train_svm_classifier,
 )
-from designopt.surrogate.fitting import FitMetadataPolicy
-from designopt.surrogate.gaussian_process import GaussianProcessSurrogate
-from designopt.surrogate.learning_boundaries import (
+from designoptpy.surrogate.fitting import FitMetadataPolicy
+from designoptpy.surrogate.gaussian_process import GaussianProcessSurrogate
+from designoptpy.surrogate.learning_boundaries import (
     BottomUpEvaluation,
     LearningRunOptions,
     LearningStopReason,
 )
-from designopt.surrogate.learning_snapshots import (
+from designoptpy.surrogate.learning_snapshots import (
     ActiveLearningSnapshotPolicy,
     ModelParameterSnapshotter,
     SnapshotMode,
 )
-from designopt.surrogate.linear_models import LinearSurrogate
-from designopt.surrogate.metrics import RegressionMetrics, regression_metrics
-from designopt.surrogate.model_protocols import (
+from designoptpy.surrogate.linear_models import LinearSurrogate
+from designoptpy.surrogate.metrics import RegressionMetrics, regression_metrics
+from designoptpy.surrogate.model_protocols import (
     Prediction,
     SurrogateModel,
     predict_measures,
     select_prediction,
     validate_prediction_batch,
 )
-from designopt.surrogate.model_selection import ModelSelectionPolicy
-from designopt.surrogate.nonlinear_models import NonlinearSurrogate, quadratic_response
-from designopt.surrogate.polynomial_models import PolynomialSurrogate
-from designopt.surrogate.sampling import (
+from designoptpy.surrogate.model_selection import ModelSelectionPolicy
+from designoptpy.surrogate.nonlinear_models import NonlinearSurrogate, quadratic_response
+from designoptpy.surrogate.polynomial_models import PolynomialSurrogate
+from designoptpy.surrogate.sampling import (
     default_candidate_count,
     random_initial_point_selector,
     sample_exploration_line_search,
@@ -72,7 +72,7 @@ from designopt.surrogate.sampling import (
     scipy_internal_acquisition_optimizer,
     uniform_direction_sampler,
 )
-from designopt.surrogate.sklearn_models import (
+from designoptpy.surrogate.sklearn_models import (
     SklearnRegressorSurrogate,
     ensemble_tree_surrogate,
     hyperparameter_search_surrogate,
@@ -82,7 +82,7 @@ from designopt.surrogate.sklearn_models import (
     stepwise_linear_surrogate,
     svm_regression_surrogate,
 )
-from designopt.surrogate.top_down import (
+from designoptpy.surrogate.top_down import (
     CandidateMode,
     CandidateRequest,
     DirectionalLineOptimizer,
@@ -94,7 +94,7 @@ from designopt.surrogate.top_down import (
     train_top_down,
     train_top_down_mapping,
 )
-from designopt.surrogate.validation import (
+from designoptpy.surrogate.validation import (
     CrossValidationFold,
     CrossValidationResult,
     UncertaintyScoreSearchResult,

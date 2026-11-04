@@ -16,7 +16,7 @@ from itertools import islice
 import numpy as np
 import pytest
 
-from designopt.sso.family import (
+from designoptpy.sso.family import (
     AssignmentScheme,
     BellNumberResult,
     ComponentAssignmentSchemes,

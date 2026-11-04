@@ -29,9 +29,9 @@ from matplotlib.artist import Artist
 from matplotlib.figure import Figure
 from matplotlib.widgets import Slider
 
-from designopt.core.arrays import ImmutableArrayRecord
-from designopt.core.io.outputs import staged_output_files
-from designopt.point.problem import _as_real_scalar
+from designoptpy.core.arrays import ImmutableArrayRecord
+from designoptpy.core.io.outputs import staged_output_files
+from designoptpy.point.problem import _as_real_scalar
 
 from .base import _close_new_figures_on_error, _savefig_keywords
 

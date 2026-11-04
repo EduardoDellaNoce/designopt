@@ -20,8 +20,8 @@ import pytest
 from numpy.random import default_rng
 from numpy.testing import assert_allclose
 
-from designopt.core.arrays import FloatArray
-from designopt.point import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.point import (
     ActiveSetOptions,
     AugmentedLagrangianOptions,
     BayesianOptions,
@@ -53,13 +53,13 @@ from designopt.point import (
     sampling_optimization,
     solve,
 )
-from designopt.point.adapters import ScipyDifferentialEvolutionOptions, ScipyMinimizeOptions
-from designopt.point.evaluation import EvaluationOptions
-from designopt.point.methods.pattern_search import PatternSearchResult
-from designopt.point.problem import Bounds, EvaluationBudget
-from designopt.point.results import EvaluationCounts, OptimizationResult, OptimizationStatus
-from designopt.point.workflow_dispatch import SolverSpec
-from designopt.point.workflow_logging import ObjectiveLog
+from designoptpy.point.adapters import ScipyDifferentialEvolutionOptions, ScipyMinimizeOptions
+from designoptpy.point.evaluation import EvaluationOptions
+from designoptpy.point.methods.pattern_search import PatternSearchResult
+from designoptpy.point.problem import Bounds, EvaluationBudget
+from designoptpy.point.results import EvaluationCounts, OptimizationResult, OptimizationStatus
+from designoptpy.point.workflow_dispatch import SolverSpec
+from designoptpy.point.workflow_logging import ObjectiveLog
 
 
 def _distance_to_point_two(points: FloatArray) -> FloatArray:
@@ -428,8 +428,8 @@ def test_solver_spec_loads_a_small_existing_adapter_with_capability_validation()
     """
     spec = SolverSpec(
         "analytic-local",
-        "designopt.point.adapters.scipy_minimize",
-        "designopt.point.adapters.ScipyMinimizeOptions",
+        "designoptpy.point.adapters.scipy_minimize",
+        "designoptpy.point.adapters.ScipyMinimizeOptions",
     )
     problem = OptimizationProblem(lambda points: points[:, 0] ** 2, [[0.5]], Bounds([-1.0], [1.0]))
     result = solve(problem, spec, options=ScipyMinimizeOptions(scipy_options={"maxiter": 5}))
@@ -1387,7 +1387,7 @@ def test_nested_workflow_phases_use_caller_callbacks() -> None:
     spec = SolverSpec(
         "quasi-newton-pair",
         f"{__name__}._quasi_newton_pair",
-        "designopt.point.options.LocalOptions",
+        "designoptpy.point.options.LocalOptions",
     )
     problem = OptimizationProblem(_distance_to_point_two, [[0.9]], Bounds([0.0], [1.0]))
     settings = LocalOptions(max_iterations=2)

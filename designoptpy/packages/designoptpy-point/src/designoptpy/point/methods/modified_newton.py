@@ -48,12 +48,12 @@ Cholesky factorization tests this by forming a triangular factor and its transpo
 Examples
 --------
 >>> import numpy as np
->>> from designopt.point import OptimizationProblem
+>>> from designoptpy.point import OptimizationProblem
 >>> problem = OptimizationProblem.from_bounds(
 ...     objective=lambda points: (points[:, 0] - 1.0)**2,
 ...     initial_design=[0.0], lower=[-2.0], upper=[2.0],
 ... )
->>> from designopt.point import modified_newton
+>>> from designoptpy.point import modified_newton
 >>> result = modified_newton(problem)
 >>> np.allclose(result.point, [1.0], atol=1e-3)
 True
@@ -74,15 +74,15 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.linalg import solve_triangular
 
-from designopt.core.arrays import FloatArray, as_float_array, expand_row
-from designopt.point._accounting import account_evaluations
-from designopt.point.differentiation import (
+from designoptpy.core.arrays import FloatArray, as_float_array, expand_row
+from designoptpy.point._accounting import account_evaluations
+from designoptpy.point.differentiation import (
     finite_difference_gradient_and_hessian,
     finite_difference_hessian,
 )
-from designopt.point.evaluation import ObjectiveEvaluator
-from designopt.point.line_search import golden_section_search
-from designopt.point.methods._gradient import (
+from designoptpy.point.evaluation import ObjectiveEvaluator
+from designoptpy.point.line_search import golden_section_search
+from designoptpy.point.methods._gradient import (
     ConvergenceFunction,
     GradientFunction,
     LineSearch,
@@ -99,9 +99,9 @@ from designopt.point.methods._gradient import (
     _TrialRecorder,
     _validated_line_search,
 )
-from designopt.point.options import LocalOptions
-from designopt.point.problem import OptimizationProblem
-from designopt.point.results import (
+from designoptpy.point.options import LocalOptions
+from designoptpy.point.problem import OptimizationProblem
+from designoptpy.point.results import (
     EvaluationBudgetExceededError,
     EvaluationCounts,
     GradientIteration,

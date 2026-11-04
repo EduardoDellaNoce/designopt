@@ -16,9 +16,9 @@ from dataclasses import FrozenInstanceError
 import numpy as np
 import pytest
 
-from designopt.core.arrays import BoolArray
-from designopt.core.geometry import Box
-from designopt.sso import (
+from designoptpy.core.arrays import BoolArray
+from designoptpy.core.geometry import Box
+from designoptpy.sso import (
     BoundingBoxRegion,
     ConvexHullRegion,
     CornerCut,
@@ -30,9 +30,9 @@ from designopt.sso import (
     corner_removal_candidates,
     planar_trimming_candidates,
 )
-from designopt.sso.regions.base import TrimmingGeometryUnavailableError
-from designopt.sso.regions.corner import corner_cut_candidates
-from designopt.sso.regions.planar import planar_cut_candidates
+from designoptpy.sso.regions.base import TrimmingGeometryUnavailableError
+from designoptpy.sso.regions.corner import corner_cut_candidates
+from designoptpy.sso.regions.planar import planar_cut_candidates
 
 
 @pytest.mark.parametrize(

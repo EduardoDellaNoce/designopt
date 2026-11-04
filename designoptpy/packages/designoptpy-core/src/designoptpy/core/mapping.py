@@ -7,7 +7,7 @@ Mappings can call functions, use predictive models, restore fixed variables, or 
 design variables. Each result keeps one response row per design. Combining mappings applies
 design transformations before system evaluation. Each transformation preserves the
 design/response row pairing. ``coerce_mapping_result`` converts every mapping result with one
-contract, which all DesignOpt packages share.
+contract, which all DesignOptPy packages share.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 from scipy.interpolate import PchipInterpolator
 
-from designopt.core.arrays import (
+from designoptpy.core.arrays import (
     BoolArray,
     FloatArray,
     ImmutableArrayRecord,
@@ -32,8 +32,8 @@ from designopt.core.arrays import (
     as_vector,
     read_only_array,
 )
-from designopt.core.configuration import clone_configuration
-from designopt.core.geometry.box import Box
+from designoptpy.core.configuration import clone_configuration
+from designoptpy.core.geometry.box import Box
 
 type MappingMetadata = object
 type SystemFunction = Callable[..., object]
@@ -474,9 +474,9 @@ def coerce_mapping_result(value: object, n_sample: int, *, finite: bool = False)
     - a bare array, which is the performance group alone.
 
     ``None`` marks an absent output and stays ``None``. Every supplied group follows the
-    shape rule of :func:`~designopt.core.arrays.as_output_group`. For example, an empty vector,
+    shape rule of :func:`~designoptpy.core.arrays.as_output_group`. For example, an empty vector,
     such as ``[]``, becomes an ``(n_sample, 0)`` matrix: the group has no columns.
-    :func:`~designopt.core.evaluation.coerce_evaluation` applies the same rule to deficits.
+    :func:`~designoptpy.core.evaluation.coerce_evaluation` applies the same rule to deficits.
 
     Parameters
     ----------
@@ -497,7 +497,7 @@ def coerce_mapping_result(value: object, n_sample: int, *, finite: bool = False)
     ------
     TypeError
         If ``value`` is an object that is not array data, such as a
-        :class:`~designopt.core.evaluation.DesignEvaluation`.
+        :class:`~designoptpy.core.evaluation.DesignEvaluation`.
     ValueError
         If a tuple has another length, or a group has the wrong shape, contains NaN, or,
         with ``finite=True``, contains infinity.
@@ -573,7 +573,7 @@ def _coerce_feasibility_result(
 
     Notes
     -----
-    The measure follows the shape rule of :func:`~designopt.core.arrays.as_output_group`.
+    The measure follows the shape rule of :func:`~designoptpy.core.arrays.as_output_group`.
     """
     if isinstance(value, tuple):
         if len(value) != 2:
@@ -802,8 +802,8 @@ class SurrogateMapping:
         strict_box, _ = bounding_boxes(model.design_samples, np.all(deficit <= 0.0, axis=1))
         trusted_range = np.vstack((strict_box.lower, strict_box.upper))
 
-    ``measure_to_deficit`` comes from :mod:`designopt.core` and ``bounding_boxes`` from
-    :mod:`designopt.core.geometry`. ``bounding_boxes`` raises ``ValueError`` when no row
+    ``measure_to_deficit`` comes from :mod:`designoptpy.core` and ``bounding_boxes`` from
+    :mod:`designoptpy.core.geometry`. ``bounding_boxes`` raises ``ValueError`` when no row
     qualifies. Use ``np.vstack((np.full(n, np.inf), np.full(n, -np.inf)))`` to reject every
     design in that case instead. The box is a range heuristic. Good rows at ``x = -1`` and
     ``x = 1`` enclose ``x = 0``, which can still violate a nonlinear requirement, so the box
@@ -878,8 +878,8 @@ class SurrogateMapping:
         Deciding applicability before prediction means that a design outside the range never
         reaches the model. Its prediction can fail to exist; for example, a quadratic feature
         of ``1e200`` overflows float64. A model error for a design inside the range is not
-        caught. ``+inf`` is the mapping rejection signal: :class:`designopt.sso.MappingEvaluator`
-        turns it into ``+inf`` deficits, and :class:`designopt.sso.MultiFidelityEvaluator` then
+        caught. ``+inf`` is the mapping rejection signal: :class:`designoptpy.sso.MappingEvaluator`
+        turns it into ``+inf`` deficits, and :class:`designoptpy.sso.MultiFidelityEvaluator` then
         evaluates the design with high fidelity.
         """
         samples = as_samples(design_sample)

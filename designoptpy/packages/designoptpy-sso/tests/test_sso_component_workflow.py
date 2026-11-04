@@ -21,10 +21,10 @@ import numpy as np
 import pytest
 from numpy.typing import ArrayLike
 
-from designopt.core import DesignEvaluation
-from designopt.core.arrays import BoolArray, FloatArray, IntArray
-from designopt.core.geometry import Box
-from designopt.sso import (
+from designoptpy.core import DesignEvaluation
+from designoptpy.core.arrays import BoolArray, FloatArray, IntArray
+from designoptpy.core.geometry import Box
+from designoptpy.sso import (
     BoundingBoxRegion,
     CandidateRegion,
     ComponentLayout,
@@ -51,10 +51,10 @@ from designopt.sso import (
     sample_individual_feasible,
     trimming_order,
 )
-from designopt.sso.batch import _build_options
-from designopt.sso.models import ComponentSamplingStrategy, SsoTerminationReason
-from designopt.sso.regions import GeometryUnavailableError
-from designopt.sso.regions.base import TrimmingGeometryUnavailableError
+from designoptpy.sso.batch import _build_options
+from designoptpy.sso.models import ComponentSamplingStrategy, SsoTerminationReason
+from designoptpy.sso.regions import GeometryUnavailableError
+from designoptpy.sso.regions.base import TrimmingGeometryUnavailableError
 
 
 def accepted(samples: FloatArray) -> DesignEvaluation:
@@ -2136,7 +2136,7 @@ def test_component_consolidation_warns_and_preserves_regions(
         number_samples=8,
         logging_level="warn",
     )
-    with caplog.at_level(logging.WARNING, logger="designopt.sso.component"):
+    with caplog.at_level(logging.WARNING, logger="designoptpy.sso.component"):
         result = optimize_components(
             AllBadEvaluator(),
             Box([0.2], [0.8]),
@@ -3066,7 +3066,7 @@ def test_component_progress_measure_matches_the_accepted_iteration_state(
             (BoundingBoxRegion(domain, Box([0.0], [0.4])),), np.array([0.4]), (None,)
         )
 
-    with caplog.at_level(logging.INFO, logger="designopt.sso.component"):
+    with caplog.at_level(logging.INFO, logger="designoptpy.sso.component"):
         result = optimize_components(
             evaluate,
             domain,
@@ -3091,7 +3091,7 @@ def test_component_progress_measure_matches_the_accepted_iteration_state(
     measures = [
         float(match.group(1))
         for record in caplog.records
-        if record.name == "designopt.sso.component" and record.levelno == logging.INFO
+        if record.name == "designoptpy.sso.component" and record.levelno == logging.INFO
         if (match := re.search(r"\bmeasure=([-+0-9.eE]+)", record.getMessage()))
     ]
     assert measures, "component progress must include its semantic numeric measure"
@@ -3227,9 +3227,9 @@ def test_a_dropped_proposal_blocks_convergence_and_keeps_iteration_leanness() ->
         Parameters
         ----------
         is_exclude, score : array-like
-            Inputs of :func:`~designopt.sso.trimming_order`.
+            Inputs of :func:`~designoptpy.sso.trimming_order`.
         **keywords : object
-            Keywords of :func:`~designopt.sso.trimming_order`.
+            Keywords of :func:`~designoptpy.sso.trimming_order`.
 
         Returns
         -------

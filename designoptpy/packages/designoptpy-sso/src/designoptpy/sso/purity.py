@@ -16,9 +16,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from designopt.core import DesignEvaluator
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
-from designopt.core.geometry import Box
+from designoptpy.core import DesignEvaluator
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
+from designoptpy.core.geometry import Box
 
 from .box import sample_box
 from .evaluation import evaluate
@@ -123,7 +123,7 @@ def estimate_solution_space_purity(
     ----------
     evaluator : DesignEvaluator or callable
         Evaluates a design matrix with one design per row and returns performance and
-        physical feasibility deficits, as :func:`designopt.sso.optimize_box` requires.
+        physical feasibility deficits, as :func:`designoptpy.sso.optimize_box` requires.
     region : Box or sequence of CandidateRegion
         Region to check: a full-design box, or one candidate region per component, for
         example ``ComponentOptimizationResult.candidate_regions``.
@@ -161,7 +161,7 @@ def estimate_solution_space_purity(
     A design meets its requirements when every performance and physical deficit is
     nonpositive. A deficit of positive infinity marks an unavailable response and rejects the
     design. A deficit of negative infinity is an inactive limit and accepts. The
-    :class:`designopt.core.DesignEvaluation` contract treats NaN as malformed data, so an
+    :class:`designoptpy.core.DesignEvaluation` contract treats NaN as malformed data, so an
     evaluator result with a NaN deficit raises ``ValueError``, as in the SSO optimizers.
     Counting NaN as a rejection would hide an evaluator defect inside the purity estimate.
 

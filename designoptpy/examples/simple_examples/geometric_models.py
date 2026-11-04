@@ -12,11 +12,11 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import (
+from designoptpy.core.arrays import (
     FloatArray,
     as_samples,
 )
-from designopt.core.geometry import ellipse_2d
+from designoptpy.core.geometry import ellipse_2d
 
 
 def two_ellipses_requirement_space(

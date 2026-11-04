@@ -20,10 +20,10 @@ from pathlib import Path
 import numpy as np
 from matplotlib.figure import Figure
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord
-from designopt.core.geometry import Box
-from designopt.core.io import RunArchive
-from designopt.point import (
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
+from designoptpy.core.geometry import Box
+from designoptpy.core.io import RunArchive
+from designoptpy.point import (
     Bounds,
     EvaluationBudget,
     NonlinearConstraints,
@@ -31,9 +31,9 @@ from designopt.point import (
     PatternSearchOptions,
     solve,
 )
-from designopt.point.adapters import ScipyMinimizeOptions
-from designopt.point.results import OptimizationResult
-from designopt.sso import BoxOptimizationResult, BoxSsoOptions, MappingEvaluator, optimize_box
+from designoptpy.point.adapters import ScipyMinimizeOptions
+from designoptpy.point.results import OptimizationResult
+from designoptpy.sso import BoxOptimizationResult, BoxSsoOptions, MappingEvaluator, optimize_box
 
 
 @dataclass(frozen=True, slots=True, eq=False)

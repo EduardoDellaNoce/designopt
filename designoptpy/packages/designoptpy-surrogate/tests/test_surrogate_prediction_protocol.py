@@ -16,10 +16,10 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-import designopt.surrogate as surrogate
-from designopt.core.arrays import FloatArray
-from designopt.core.geometry import Box
-from designopt.surrogate import (
+import designoptpy.surrogate as surrogate
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.geometry import Box
+from designoptpy.surrogate import (
     CandidateMode,
     CandidateRequest,
     GaussianProcessSurrogate,
@@ -31,7 +31,7 @@ from designopt.surrogate import (
     svm_regression_surrogate,
     validate_prediction_batch,
 )
-from designopt.surrogate.model_protocols import MeasureSelection
+from designoptpy.surrogate.model_protocols import MeasureSelection
 
 
 class AffinePredictor:

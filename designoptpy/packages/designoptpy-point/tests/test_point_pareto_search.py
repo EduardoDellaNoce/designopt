@@ -19,8 +19,8 @@ import pytest
 from numpy.random import default_rng
 from numpy.testing import assert_allclose
 
-from designopt.core.arrays import FloatArray
-from designopt.point import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.point import (
     FeasibleStartOptions,
     LinearConstraints,
     MultiobjectiveOptimizationResult,
@@ -29,13 +29,13 @@ from designopt.point import (
     ParetoSearchOptions,
     solve,
 )
-from designopt.point.methods.pareto_search import (
+from designoptpy.point.methods.pareto_search import (
     _nondominated_ranks,
     nondominated_mask,
     pareto_search,
 )
-from designopt.point.problem import Bounds, EvaluationBudget
-from designopt.point.results import OptimizationStatus
+from designoptpy.point.problem import Bounds, EvaluationBudget
+from designoptpy.point.results import OptimizationStatus
 
 
 def _bounded_problem(

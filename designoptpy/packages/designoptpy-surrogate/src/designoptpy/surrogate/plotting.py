@@ -23,10 +23,10 @@ from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from numpy.typing import ArrayLike
 
-from designopt.core.plotting.level_sets import marching_tetrahedra
-from designopt.surrogate.model_protocols import SurrogateModel, _real_numeric_array
-from designopt.surrogate.top_down import TopDownActiveLearningResult
-from designopt.surrogate.validation import CrossValidationResult
+from designoptpy.core.plotting.level_sets import marching_tetrahedra
+from designoptpy.surrogate.model_protocols import SurrogateModel, _real_numeric_array
+from designoptpy.surrogate.top_down import TopDownActiveLearningResult
+from designoptpy.surrogate.validation import CrossValidationResult
 
 
 def _matrix(value: ArrayLike, name: str) -> np.ndarray:

@@ -16,9 +16,9 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core.arrays import FloatArray
-from designopt.point.adapters import scipy_minimize
-from designopt.point.evaluation import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.point.adapters import scipy_minimize
+from designoptpy.point.evaluation import (
     EvaluationOptions,
     ObjectiveEvaluator,
     ScalarizationOptions,
@@ -27,13 +27,13 @@ from designopt.point.evaluation import (
     objective_base_terms,
     scalarize_linear,
 )
-from designopt.point.problem import (
+from designoptpy.point.problem import (
     Bounds,
     NonlinearConstraints,
     OptimizationProblem,
     PenalizedObjectiveValues,
 )
-from designopt.point.workflow_wrappers import nonlinear_constraint_violation
+from designoptpy.point.workflow_wrappers import nonlinear_constraint_violation
 
 
 def test_multiobjective_scalarization_and_penalty_record() -> None:

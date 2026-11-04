@@ -15,7 +15,7 @@ of this example. That study uses one area value per bar, 32 samples per
 iteration, two iterations per phase, 50 integration points, and a stiffness within 10 percent of the
 initial design. The function searches a box solution space and two component solution spaces, one
 with planar trimming and one with corner removal. Then it checks each returned region with 64
-independent validation draws (:func:`designopt.sso.estimate_solution_space_purity`). Running the
+independent validation draws (:func:`designoptpy.sso.estimate_solution_space_purity`). Running the
 module prints the normalized measure of each returned region and its validation purity with a 95
 percent Wilson interval. Importing the module runs no search.
 
@@ -36,10 +36,10 @@ from numpy.typing import ArrayLike, NDArray
 from scipy.integrate import trapezoid
 from scipy.interpolate import PchipInterpolator
 
-from designopt.core.arrays import ImmutableArrayRecord, as_samples, as_vector
-from designopt.core.geometry import Box
-from designopt.core.io import RunArchive
-from designopt.sso import (
+from designoptpy.core.arrays import ImmutableArrayRecord, as_samples, as_vector
+from designoptpy.core.geometry import Box
+from designoptpy.core.io import RunArchive
+from designoptpy.sso import (
     BoxOptimizationResult,
     BoxSsoOptions,
     CandidateRegion,
@@ -197,7 +197,7 @@ def run(
     ``[0.001, 1]`` square metres, and the initial design is the center of this design space.
     A design is acceptable when its stiffness lies within 10 percent of the initial stiffness.
     The component searches treat the area samples of each bar as one component. After each
-    search, :func:`designopt.sso.estimate_solution_space_purity` checks the returned region
+    search, :func:`designoptpy.sso.estimate_solution_space_purity` checks the returned region
     with ``validation_samples`` independent uniform draws. The three checks evaluate at most
     ``3 * validation_samples`` additional model rows.
 

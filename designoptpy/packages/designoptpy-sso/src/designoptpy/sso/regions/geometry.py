@@ -18,9 +18,9 @@ import numpy as np
 from scipy.optimize import linprog
 from scipy.spatial import ConvexHull, QhullError
 
-from designopt.core.arrays import FloatArray
-from designopt.core.geometry import Box
-from designopt.core.validation import validate_integer
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.geometry import Box
+from designoptpy.core.validation import validate_integer
 
 from ..geometry_policy import GeometryEvidence as GeometryEvidence
 from ..geometry_policy import GeometryUnavailableError as GeometryUnavailableError

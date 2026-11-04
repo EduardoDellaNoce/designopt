@@ -59,27 +59,27 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.point.differentiation import (
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.point.differentiation import (
     DerivativePolicy,
     finite_difference_jacobian,
 )
-from designopt.point.evaluation import ObjectiveEvaluator
-from designopt.point.methods._gradient import (
+from designoptpy.point.evaluation import ObjectiveEvaluator
+from designoptpy.point.methods._gradient import (
     GradientFunction,
     _gradient,
     _projected_gradient,
     _single_initial_point,
 )
-from designopt.point.methods.simplex import SimplexOptions, simplex
-from designopt.point.problem import (
+from designoptpy.point.methods.simplex import SimplexOptions, simplex
+from designoptpy.point.problem import (
     ConstraintValues,
     ObjectiveFunction,
     OptimizationProblem,
     PenalizedObjectiveValues,
     _as_real_scalar,
 )
-from designopt.point.results import (
+from designoptpy.point.results import (
     ConstrainedIteration,
     ConstrainedOptimizationResult,
     EvaluationBudgetExceededError,

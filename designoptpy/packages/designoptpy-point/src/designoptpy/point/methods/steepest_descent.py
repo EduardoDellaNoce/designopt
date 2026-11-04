@@ -35,12 +35,12 @@ LocalOptions and GradientIteration define the shared controls and record fields.
 Examples
 --------
 >>> import numpy as np
->>> from designopt.point import OptimizationProblem
+>>> from designoptpy.point import OptimizationProblem
 >>> problem = OptimizationProblem.from_bounds(
 ...     objective=lambda points: (points[:, 0] - 1.0)**2,
 ...     initial_design=[0.0], lower=[-2.0], upper=[2.0],
 ... )
->>> from designopt.point import steepest_descent
+>>> from designoptpy.point import steepest_descent
 >>> result = steepest_descent(problem)
 >>> np.allclose(result.point, [1.0], atol=1e-3)
 True
@@ -57,10 +57,10 @@ from __future__ import annotations
 
 import numpy as np
 
-from designopt.point._accounting import account_evaluations
-from designopt.point.evaluation import ObjectiveEvaluator
-from designopt.point.line_search import golden_section_search
-from designopt.point.methods._gradient import (
+from designoptpy.point._accounting import account_evaluations
+from designoptpy.point.evaluation import ObjectiveEvaluator
+from designoptpy.point.line_search import golden_section_search
+from designoptpy.point.methods._gradient import (
     ConvergenceFunction,
     GradientFunction,
     LineSearch,
@@ -77,9 +77,9 @@ from designopt.point.methods._gradient import (
     _TrialRecorder,
     _validated_line_search,
 )
-from designopt.point.options import LocalOptions
-from designopt.point.problem import OptimizationProblem
-from designopt.point.results import (
+from designoptpy.point.options import LocalOptions
+from designoptpy.point.problem import OptimizationProblem
+from designoptpy.point.results import (
     EvaluationBudgetExceededError,
     EvaluationCounts,
     GradientIteration,

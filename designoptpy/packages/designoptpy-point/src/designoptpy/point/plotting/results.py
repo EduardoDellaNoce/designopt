@@ -20,9 +20,9 @@ import numpy as np
 from matplotlib.axes import Axes
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
-from designopt.core.arrays import as_float_array
-from designopt.point.differentiation import finite_difference_gradient
-from designopt.point.results import MultiobjectiveOptimizationResult, OptimizationResult
+from designoptpy.core.arrays import as_float_array
+from designoptpy.point.differentiation import finite_difference_gradient
+from designoptpy.point.results import MultiobjectiveOptimizationResult, OptimizationResult
 
 from .base import (
     HistoryRenderer,
@@ -83,7 +83,7 @@ def plot_results(
     overlays the recorded path, and draws each constraint's zero contour. Backgrounds prefer the
     saved ``result.merit_function`` and otherwise evaluate the problem objective. A merit value
     combines objectives into one scalar and applies the saved constraint penalty policy. See
-    :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options`` contract.
+    :class:`~designoptpy.point.results.OptimizationResult` for the ``evaluation_options`` contract.
     Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
     Background evaluations can call user callbacks again; they do not alter completed solver counts.
     """
@@ -217,7 +217,7 @@ def plot_point_optimization_results(
     bounds even when display limits include padding. Backgrounds prefer the saved
     ``result.merit_function`` and otherwise evaluate the problem objective. A merit value combines
     objectives into one scalar and applies the saved constraint penalty policy. See
-    :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options`` contract.
+    :class:`~designoptpy.point.results.OptimizationResult` for the ``evaluation_options`` contract.
     Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
     Background evaluations can call user callbacks again; they do not alter completed solver counts.
     The arrow starts at the lower grid corner plus ten percent of each clipped coordinate span. Let
@@ -523,7 +523,7 @@ def plot_point_optimization_contour_2d(
     ``close_after_saving=True``, it closes the figure after saving.
     """
 
-    from designopt.point.problem import Bounds
+    from designoptpy.point.problem import Bounds
 
     if not isinstance(bounds, Bounds) or bounds.dimension != 2:
         raise ValueError("bounds must be a two-dimensional Bounds instance.")

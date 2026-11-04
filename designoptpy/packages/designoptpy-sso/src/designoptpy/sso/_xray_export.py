@@ -63,7 +63,7 @@ def _session_record(session: XRaySession) -> dict[str, object]:
     Returns
     -------
     dict[str, object]
-        Strict-JSON record with schema ``"designopt.xray.session.v2"``. Status fields are
+        Strict-JSON record with schema ``"designoptpy.xray.session.v2"``. Status fields are
         ``"current"``, ``"stale"``, or ``"unavailable"``.
 
     Notes
@@ -79,7 +79,7 @@ def _session_record(session: XRaySession) -> dict[str, object]:
     projection_freshness = session.result_configuration_status("projection")
     optimization_freshness = session.result_configuration_status("optimization")
     return {
-        "schema": "designopt.xray.session.v2",
+        "schema": "designoptpy.xray.session.v2",
         "domain_identity": domain.identity,
         "domain_revision": domain.revision,
         "source_mode": "stored" if domain.sample_data is not None else "model",

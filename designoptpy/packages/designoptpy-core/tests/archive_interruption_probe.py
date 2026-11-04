@@ -13,7 +13,7 @@ import os
 import sys
 from pathlib import Path
 
-from designopt.core.io import archive_files
+from designoptpy.core.io import archive_files
 
 
 class InterruptingPath(type(Path())):

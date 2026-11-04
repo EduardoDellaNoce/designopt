@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from designopt.core.io import staged_output_files
+from designoptpy.core.io import staged_output_files
 
 
 def test_success_commits_existing_and_new_output_bytes(tmp_path: Path) -> None:

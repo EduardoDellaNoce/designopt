@@ -3,7 +3,7 @@
 
 """Check that the X-Ray workbook reader's archive limits reject unsafe archive metadata.
 
-The X-Ray workbook reader passes its ``InputLimits`` to the shared designopt.core archive
+The X-Ray workbook reader passes its ``InputLimits`` to the shared designoptpy.core archive
 validator. Controlled ZIP entries exercise duplicate names, encryption, expanded size, and
 compression ratio. These checks reject unsafe archives before a reader expands workbook data.
 """
@@ -14,8 +14,8 @@ from zipfile import ZipInfo
 
 import pytest
 
-from designopt.core import InputLimits
-from designopt.core.io import validate_archive_members
+from designoptpy.core import InputLimits
+from designoptpy.core.io import validate_archive_members
 
 
 @pytest.mark.parametrize("problem", ["duplicate", "encrypted", "expanded", "compression"])

@@ -19,9 +19,9 @@ import numpy as np
 import pytest
 from numpy.typing import ArrayLike
 
-from designopt.core import DesignEvaluation
-from designopt.core.geometry import Box
-from designopt.sso import (
+from designoptpy.core import DesignEvaluation
+from designoptpy.core.geometry import Box
+from designoptpy.sso import (
     BoxSsoOptions,
     BoxTrimmingControls,
     GrowthRateUpdate,
@@ -1717,7 +1717,7 @@ def test_debug_logging_reports_label_evaluation_counts(caplog: pytest.LogCapture
         adaptive_growth=False,
         logging_level="debug",
     )
-    with caplog.at_level(logging.DEBUG, logger="designopt.sso.box"):
+    with caplog.at_level(logging.DEBUG, logger="designoptpy.sso.box"):
         optimize_box(
             CircleEvaluator(),
             Box(np.array([-0.1]), np.array([0.1])),
@@ -1762,7 +1762,7 @@ def test_box_run_at_standard_info_severity_reports_progress_for_each_iteration(
         adaptive_growth=False,
         logging_level=logging.INFO,
     )
-    with caplog.at_level(logging.DEBUG, logger="designopt.sso.box"):
+    with caplog.at_level(logging.DEBUG, logger="designoptpy.sso.box"):
         result = optimize_box(
             CircleEvaluator(),
             Box(np.array([-0.1]), np.array([0.1])),
@@ -1770,7 +1770,7 @@ def test_box_run_at_standard_info_severity_reports_progress_for_each_iteration(
             options=options,
             rng=np.random.default_rng(8),
         )
-    records = [record for record in caplog.records if record.name == "designopt.sso.box"]
+    records = [record for record in caplog.records if record.name == "designoptpy.sso.box"]
     progress = [record for record in records if "purity=" in record.getMessage()]
     assert len(progress) == len(result.iterations) == 2
     assert [record.levelno for record in records] == [logging.INFO, logging.INFO]
@@ -1804,7 +1804,7 @@ def test_box_consolidation_warns_and_preserves_candidate_box(
         number_samples=8,
         logging_level="warn",
     )
-    with caplog.at_level(logging.WARNING, logger="designopt.sso.box"):
+    with caplog.at_level(logging.WARNING, logger="designoptpy.sso.box"):
         result = optimize_box(
             AllBadEvaluator(),
             initial,
@@ -1847,7 +1847,7 @@ def test_box_warning_is_silenced_by_the_logging_level(caplog: pytest.LogCaptureF
         number_samples=8,
         logging_level="off",
     )
-    with caplog.at_level(logging.WARNING, logger="designopt.sso.box"):
+    with caplog.at_level(logging.WARNING, logger="designoptpy.sso.box"):
         optimize_box(
             AllBadEvaluator(),
             Box(np.zeros(1), np.ones(1)),
@@ -1855,7 +1855,7 @@ def test_box_warning_is_silenced_by_the_logging_level(caplog: pytest.LogCaptureF
             options=options,
             rng=np.random.default_rng(0),
         )
-    assert not [record for record in caplog.records if record.name == "designopt.sso.box"]
+    assert not [record for record in caplog.records if record.name == "designoptpy.sso.box"]
 
 
 def test_box_batch_without_a_rejected_row_makes_no_trimmer_call() -> None:
@@ -1950,9 +1950,9 @@ def test_leanness_order_is_independent_of_the_trimming_order() -> None:
             Parameters
             ----------
             is_exclude, score : array-like
-                Inputs of :func:`~designopt.sso.trimming_order`.
+                Inputs of :func:`~designoptpy.sso.trimming_order`.
             **keywords : object
-                Keywords of :func:`~designopt.sso.trimming_order`.
+                Keywords of :func:`~designoptpy.sso.trimming_order`.
 
             Returns
             -------

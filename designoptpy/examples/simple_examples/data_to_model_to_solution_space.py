@@ -20,11 +20,11 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt.core.arrays import ImmutableArrayRecord, as_samples
-from designopt.core.geometry import Box
-from designopt.core.io import RunArchive
-from designopt.point import MappedOptimizationResult, optimize_performance_score
-from designopt.sso import (
+from designoptpy.core.arrays import ImmutableArrayRecord, as_samples
+from designoptpy.core.geometry import Box
+from designoptpy.core.io import RunArchive
+from designoptpy.point import MappedOptimizationResult, optimize_performance_score
+from designoptpy.sso import (
     BoxOptimizationResult,
     BoxSsoOptions,
     FastForwardEvaluator,
@@ -33,7 +33,7 @@ from designopt.sso import (
     estimate_solution_space_purity,
     optimize_box,
 )
-from designopt.surrogate import CrossValidationResult, LinearSurrogate, cross_validate
+from designoptpy.surrogate import CrossValidationResult, LinearSurrogate, cross_validate
 
 FloatArray = NDArray[np.float64]
 
@@ -214,7 +214,7 @@ def run(
     Notes
     -----
     The purity is a Monte Carlo estimate, not a proof of robust feasibility.
-    :func:`designopt.sso.estimate_solution_space_purity` reports it with a 95 percent Wilson
+    :func:`designoptpy.sso.estimate_solution_space_purity` reports it with a 95 percent Wilson
     score interval, which states the finite-sample uncertainty of the estimate.
 
     Cross-validation assesses predictions on observation groups withheld from their

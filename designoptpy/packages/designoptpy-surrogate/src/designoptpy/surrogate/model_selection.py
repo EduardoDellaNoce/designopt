@@ -22,8 +22,8 @@ from dataclasses import dataclass, field
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord
-from designopt.surrogate.model_protocols import _real_numeric_array
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
+from designoptpy.surrogate.model_protocols import _real_numeric_array
 
 type SelectionScorer = Callable[..., float]
 type SelectionSplitter = Callable[[FloatArray, FloatArray], Sequence[tuple[np.ndarray, np.ndarray]]]

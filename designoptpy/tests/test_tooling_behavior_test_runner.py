@@ -197,7 +197,7 @@ def test_strict_run_ignores_ambient_test_selection(
 
     Regression: strict qualification deselecting all tests through PYTEST_ADDOPTS.
     """
-    monkeypatch.delenv("DESIGNOPT_QUALIFICATION", raising=False)
+    monkeypatch.delenv("DESIGNOPTPY_QUALIFICATION", raising=False)
     monkeypatch.setenv("PYTEST_ADDOPTS", "-k absent")
     suite = _suite(tmp_path / "suite", {"test_case.py": "def test_case():\n    pass\n"})
     arguments = [str(suite), *_outputs(tmp_path)]
@@ -387,7 +387,7 @@ def test_coverage_data_is_written_beside_the_xml_report(tmp_path: Path) -> None:
     """
     suite = _suite(
         tmp_path / "suite",
-        {"test_import.py": "def test_import():\n    import designopt.core\n"},
+        {"test_import.py": "def test_import():\n    import designoptpy.core\n"},
     )
     reports = tmp_path / "reports"
     arguments = [str(suite), "--coverage-xml", str(reports / "coverage.xml")]

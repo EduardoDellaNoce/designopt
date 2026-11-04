@@ -22,8 +22,8 @@ from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.testing import assert_allclose
 from numpy.typing import ArrayLike
 
-from designopt.core.geometry import compute_convex_hull
-from designopt.core.plotting import (
+from designoptpy.core.geometry import compute_convex_hull
+from designoptpy.core.plotting import (
     plot_circle_2d,
     plot_convex_hull_1d,
     plot_convex_hull_2d,

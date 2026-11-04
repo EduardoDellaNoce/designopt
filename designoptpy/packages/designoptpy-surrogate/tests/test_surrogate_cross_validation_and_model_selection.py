@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.surrogate import (
+from designoptpy.surrogate import (
     FitMetadataPolicy,
     GaussianProcessSurrogate,
     LinearSurrogate,
@@ -156,12 +156,12 @@ def test_cross_validation_logging_level_controls_fold_progress_records(
     Regression: Prevent disabled logging from emitting fold progress or enabled logging from
     suppressing it.
     """
-    caplog.set_level(logging.DEBUG, logger="designopt.surrogate.validation")
+    caplog.set_level(logging.DEBUG, logger="designoptpy.surrogate.validation")
     x = np.arange(4.0)[:, None]
     cross_validate(
         LinearSurrogate, x, 2.0 * x + 1.0, data_validation_partition=2, logging_level=level
     )
-    records = [r for r in caplog.records if r.name == "designopt.surrogate.validation"]
+    records = [r for r in caplog.records if r.name == "designoptpy.surrogate.validation"]
     assert bool(records) is emits
 
 

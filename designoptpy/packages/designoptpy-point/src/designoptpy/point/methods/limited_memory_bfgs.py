@@ -41,8 +41,8 @@ steps.
 Examples
 --------
 >>> import numpy as np
->>> from designopt.point.problem import OptimizationProblem
->>> from designopt.point.methods.limited_memory_bfgs import limited_memory_bfgs
+>>> from designoptpy.point.problem import OptimizationProblem
+>>> from designoptpy.point.methods.limited_memory_bfgs import limited_memory_bfgs
 >>> problem = OptimizationProblem.from_bounds(
 ...     objective=lambda points: (points[:, 0] - 1.0)**2,
 ...     initial_design=[0.0], lower=[-2.0], upper=[2.0])
@@ -61,13 +61,13 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord
-from designopt.core.validation import validate_integer
-from designopt.point._accounting import account_evaluations
-from designopt.point.differentiation import DEFAULT_GRADIENT_STEP
-from designopt.point.evaluation import EvaluationOptions, ObjectiveEvaluator
-from designopt.point.line_search import BacktrackingOptions, backtracking_search
-from designopt.point.methods._gradient import (
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
+from designoptpy.core.validation import validate_integer
+from designoptpy.point._accounting import account_evaluations
+from designoptpy.point.differentiation import DEFAULT_GRADIENT_STEP
+from designoptpy.point.evaluation import EvaluationOptions, ObjectiveEvaluator
+from designoptpy.point.line_search import BacktrackingOptions, backtracking_search
+from designoptpy.point.methods._gradient import (
     GradientFunction,
     _bounded_step_point,
     _budget_message,
@@ -79,9 +79,9 @@ from designopt.point.methods._gradient import (
     _single_initial_point,
     _TrialRecorder,
 )
-from designopt.point.options import _positive_coordinate_control
-from designopt.point.problem import OptimizationProblem, _normalize_real_fields
-from designopt.point.results import (
+from designoptpy.point.options import _positive_coordinate_control
+from designoptpy.point.problem import OptimizationProblem, _normalize_real_fields
+from designoptpy.point.results import (
     EvaluationBudgetExceededError,
     EvaluationCounts,
     GradientIteration,

@@ -29,8 +29,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from designopt.core.io import RunArchive
-from designopt.sso.xray import XRayDomain, XRaySession, parse_xray_workbook
+from designoptpy.core.io import RunArchive
+from designoptpy.sso.xray import XRayDomain, XRaySession, parse_xray_workbook
 
 if TYPE_CHECKING or __package__:
     from .engineering_applications import car_crash_5d
@@ -128,7 +128,7 @@ def run(
     save_directory : str | Path | None
         When given, writes a timestamped export folder below this directory.
     show : bool, default=False
-        Also build the interactive ``designopt.xray`` Matplotlib graphical user interface (GUI).
+        Also build the interactive ``designoptpy.xray`` Matplotlib graphical user interface (GUI).
         With a display available and ``__main__`` execution this opens a blocking
         window; tests and runs without a display should leave this ``False``.
     rng : numpy.random.Generator | int | None, default=7
@@ -180,7 +180,7 @@ def run(
             session.evaluate_projections(rng=generator)
             return XRaySessionResult(domain, session)
 
-        from designopt.xray import create_xray_gui
+        from designoptpy.xray import create_xray_gui
 
         controller = create_xray_gui(domain, session, show=False, rng=generator)
         try:

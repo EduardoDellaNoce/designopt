@@ -30,9 +30,9 @@ from typing import Literal
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from designopt.core.arrays import ImmutableArrayRecord, as_float_array, as_samples
-from designopt.core.geometry import is_in_convex_hull_with_facet_normal
-from designopt.core.io import RunArchive
+from designoptpy.core.arrays import ImmutableArrayRecord, as_float_array, as_samples
+from designoptpy.core.geometry import is_in_convex_hull_with_facet_normal
+from designoptpy.core.io import RunArchive
 
 type FloatArray = NDArray[np.float64]
 type ComponentName = Literal["motor", "frame", "esc", "battery", "propeller"]

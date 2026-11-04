@@ -30,11 +30,11 @@ from typing import Any, Literal, cast
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core import CallableMapping
-from designopt.core.arrays import FloatArray, as_float_array, snapshot_value
-from designopt.core.configuration import clone_configuration
-from designopt.core.geometry import Box
-from designopt.core.validation import validate_integer
+from designoptpy.core import CallableMapping
+from designoptpy.core.arrays import FloatArray, as_float_array, snapshot_value
+from designoptpy.core.configuration import clone_configuration
+from designoptpy.core.geometry import Box
+from designoptpy.core.validation import validate_integer
 
 from ._xray_data import XRaySampleData
 from ._xray_types import (
@@ -175,7 +175,7 @@ class XRayDomain:
         model evaluations.
     sampling_method : Sampler | None
         Projection sampler, called as ``sampling_method(box, count, rng, **options)`` as
-        in :func:`designopt.sso.plotting.evaluate_selective_projection`. ``None`` samples
+        in :func:`designoptpy.sso.plotting.evaluate_selective_projection`. ``None`` samples
         uniformly.
     sampling_options : Mapping[str, object]
         Keyword arguments of the sampler.
@@ -430,7 +430,7 @@ class XRayDomain:
             as_float_array(quantity_upper, name="quantity_upper"), (len(quantities),)
         )
         if quantity_colors is None:
-            from designopt.core.plotting.colors import color_palette_okabe_ito
+            from designoptpy.core.plotting.colors import color_palette_okabe_ito
 
             palette = color_palette_okabe_ito()
             colors = tuple(palette[i % len(palette)] for i in range(len(quantities)))
@@ -507,7 +507,7 @@ class XRayDomain:
 
         Notes
         -----
-        :func:`designopt.core.configuration.capture_configuration` copies this
+        :func:`designoptpy.core.configuration.capture_configuration` copies this
         declaration. Display settings are excluded, so a color edit keeps results current.
         Nested collaborator declarations detect coefficient edits that bypass the domain.
         Every assignment that increments the revision also changes a value of this
@@ -1581,7 +1581,7 @@ def _positive_integer(value: object, name: str) -> int:
 
     Workbook cells store every number as a float, so ``5000.0`` is a
     valid count here. A whole-number real becomes the equal ``int``; every other value goes
-    to :func:`designopt.core.validation.validate_integer` with a minimum of one.
+    to :func:`designoptpy.core.validation.validate_integer` with a minimum of one.
 
     Parameters
     ----------

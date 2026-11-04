@@ -17,10 +17,10 @@ from xray_domains import (
     zero_measure_domain,
 )
 
-from designopt.core import DesignEvaluation
-from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain
-from designopt.xray import XRayRenderPolicy, create_xray_gui
-from designopt.xray.gui import _axis_label, wrap_text_to_limit
+from designoptpy.core import DesignEvaluation
+from designoptpy.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain
+from designoptpy.xray import XRayRenderPolicy, create_xray_gui
+from designoptpy.xray.gui import _axis_label, wrap_text_to_limit
 
 
 def test_wrap_text_to_limit_preserves_word_boundaries() -> None:

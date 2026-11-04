@@ -20,14 +20,14 @@ from typing import TYPE_CHECKING, Any, Protocol, Self, runtime_checkable
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import (
+from designoptpy.core.arrays import (
     BoolArray,
     FloatArray,
     ImmutableArrayRecord,
     as_samples,
 )
-from designopt.core.geometry import Box, bounding_boxes
-from designopt.core.validation import validate_integer
+from designoptpy.core.geometry import Box, bounding_boxes
+from designoptpy.core.validation import validate_integer
 
 from .._sample_contracts import _binary_labels as _binary_labels
 from .._sample_contracts import _points as _points
@@ -59,7 +59,7 @@ class TrimmingGeometryUnavailableError(ValueError):
 class RankDeficientEvidenceError(TrimmingGeometryUnavailableError):
     """Report hull evidence that cannot span a full-dimensional hull.
 
-    :meth:`~designopt.sso.regions.ConvexHullRegion.apply_trimming` raises this error when
+    :meth:`~designoptpy.sso.regions.ConvexHullRegion.apply_trimming` raises this error when
     the rows that its hull fit needs have at most ``d`` rows, or their differences have a
     numerical rank below ``d``, in ``d`` coordinates. Those rows are the new inside rows of a
     mixed-label update and the merged inside evidence.
@@ -69,7 +69,7 @@ class RankDeficientEvidenceError(TrimmingGeometryUnavailableError):
     represent it. The error therefore marks a rank-deficient region, not a failure of the
     floating-point arithmetic. Component trimming rejects a proposal trial that raises it and
     counts the trial in ``rank_deficient_trials`` (see
-    :class:`~designopt.sso.ComponentTrimResult`). Every other caller sees
+    :class:`~designoptpy.sso.ComponentTrimResult`). Every other caller sees
     the parent class, so evidence refresh and the update of a selected proposal keep the
     unavailable-geometry path.
     """
@@ -162,7 +162,7 @@ def _validate_contained_box(bounds: Box, box: object, name: str) -> None:
     """Require a candidate or proposal box that lies inside the region domain.
 
     ``name`` is the checked argument or field, such as ``initial_box`` or ``sampling_bounds``.
-    A value that is not a :class:`~designopt.core.geometry.Box` raises the dimension error.
+    A value that is not a :class:`~designoptpy.core.geometry.Box` raises the dimension error.
 
     Parameters
     ----------
@@ -943,7 +943,7 @@ class CandidateRegion(RegionQuery, Protocol):
 
         No call-time inputs.
 
-        :func:`designopt.sso.plotting.plot_candidate_space_1d`, ``_2d``, and ``_3d`` classify
+        :func:`designoptpy.sso.plotting.plot_candidate_space_1d`, ``_2d``, and ``_3d`` classify
         a regular grid over this box at the displayed coordinates. They can draw only the
         membership inside it.
 

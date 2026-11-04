@@ -25,7 +25,7 @@ from numpy.typing import ArrayLike
 from scipy.optimize import linprog
 from scipy.spatial import ConvexHull, QhullError
 
-from designopt.core.arrays import (
+from designoptpy.core.arrays import (
     BoolArray,
     FloatArray,
     ImmutableArrayRecord,
@@ -34,9 +34,9 @@ from designopt.core.arrays import (
     as_vector,
     read_only_array,
 )
-from designopt.core.evaluation import DeficitScoringPolicy
-from designopt.core.geometry import Box, grow_box
-from designopt.core.validation import validate_integer
+from designoptpy.core.evaluation import DeficitScoringPolicy
+from designoptpy.core.geometry import Box, grow_box
+from designoptpy.core.validation import validate_integer
 
 from ..geometry_policy import GeometryUnavailableError
 from ._planar_geometry import (
@@ -966,7 +966,7 @@ class PlanarRegion(ImmutableArrayRecord):
         -----
         A sample with zero or only inside rows has standard error zero, although it does not
         certify an empty or a full proposal box. The Wilson interval keeps a positive width in
-        these cases; see :class:`~designopt.sso.regions.base.MeasureEstimate`. Without cuts the
+        these cases; see :class:`~designoptpy.sso.regions.base.MeasureEstimate`. Without cuts the
         region is exactly its envelope, so sampling would add only work.
         """
         return _estimate_measure(self, number_samples, seed, confidence_level, refresh)
@@ -1017,7 +1017,7 @@ class PlanarRegion(ImmutableArrayRecord):
         With true, ``variant_score_policy`` scores the deficit row. By default, an inside row
         scores the negative geometric mean of the margins ``-d_j``. An outside row scores the
         Euclidean norm of the positive ``d_j`` values. See
-        :class:`designopt.core.evaluation.DeficitScoringPolicy`.
+        :class:`designoptpy.core.evaluation.DeficitScoringPolicy`.
         Both modes require every cut deficit to be nonpositive. The selected
         box also constrains membership and the final score. Cut scaling and
         the box maximum mean scores need not be physical distances.
@@ -1417,7 +1417,7 @@ class PlanarRegion(ImmutableArrayRecord):
         -----
         Every face of the region moves outward by ``growth_rate`` in unit-domain coordinates:
 
-        - The envelope grows by :func:`~designopt.core.geometry.grow_box` from the tightened
+        - The envelope grows by :func:`~designoptpy.core.geometry.grow_box` from the tightened
           :attr:`sampling_box`: each face moves by ``growth_rate`` times the domain width and
           is clipped to the domain, as a box region grows.
         - With ``plane-direction``, each anchor moves along the outward unit normal of its

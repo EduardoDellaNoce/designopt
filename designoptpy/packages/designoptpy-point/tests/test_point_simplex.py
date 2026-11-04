@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.point.methods.simplex import (
+from designoptpy.point.methods.simplex import (
     SimplexIteration,
     SimplexOptions,
     _CallerModel,
@@ -27,8 +27,8 @@ from designopt.point.methods.simplex import (
     _verified_contradiction,
     simplex,
 )
-from designopt.point.problem import Bounds
-from designopt.point.results import OptimizationStatus
+from designoptpy.point.problem import Bounds
+from designoptpy.point.results import OptimizationStatus
 
 
 @pytest.mark.parametrize(

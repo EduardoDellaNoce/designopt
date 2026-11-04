@@ -24,10 +24,10 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from designopt.core.io import RunArchive
-from designopt.core.sampling import random_sample
-from designopt.core.validation import validate_integer
-from designopt.sso.xray import XRayDomain, XRaySampleData, XRaySession, parse_xray_workbook
+from designoptpy.core.io import RunArchive
+from designoptpy.core.sampling import random_sample
+from designoptpy.core.validation import validate_integer
+from designoptpy.sso.xray import XRayDomain, XRaySampleData, XRaySession, parse_xray_workbook
 
 if TYPE_CHECKING or __package__:
     from .engineering_applications import car_crash_5d
@@ -168,7 +168,7 @@ def run(
             session.evaluate_projections(rng=generator)
             return XRayStoredDataResult(domain, session, sample_data)
 
-        from designopt.xray import create_xray_gui
+        from designoptpy.xray import create_xray_gui
 
         controller = create_xray_gui(domain, session, show=False, rng=generator)
         try:

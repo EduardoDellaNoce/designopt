@@ -19,7 +19,7 @@ from typing import Any, Literal, Protocol, cast
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import (
+from designoptpy.core.arrays import (
     BoolArray,
     FloatArray,
     ImmutableArrayRecord,
@@ -1196,7 +1196,7 @@ def _normalize_constraint_output(
 
     The function returns a finite real residual matrix with one row per requested sample.
     ``None`` denotes an absent output group. Other values follow the output-group shape rule
-    of :func:`designopt.core.arrays.as_output_group`. The empty vector is also an absent group.
+    of :func:`designoptpy.core.arrays.as_output_group`. The empty vector is also an absent group.
     A vector with one entry per sample is one column. For one sample, a vector is one row.
     Supplied matrices keep their declared width, also for an empty batch.
 

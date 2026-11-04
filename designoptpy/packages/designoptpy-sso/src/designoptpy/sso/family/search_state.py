@@ -21,8 +21,8 @@ from typing import Literal
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array, as_vector
-from designopt.sso.family.assignments import AssignmentScheme
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array, as_vector
+from designoptpy.sso.family.assignments import AssignmentScheme
 
 type FamilyCostFunction = Callable[[FloatArray, AssignmentScheme], float]
 type VariantConstraint = Callable[..., object]
@@ -201,7 +201,7 @@ class CommonDesignResult(ImmutableArrayRecord):
 
     A witness is one design verified inside every requested region. The bounds are the
     intersection of the declared design bounds and the membership boxes of the regions (see
-    :func:`~designopt.sso.family.common_design.common_bounds`). They form an outer envelope
+    :func:`~designoptpy.sso.family.common_design.common_bounds`). They form an outer envelope
     that contains every admissible shared design. They are not a proof of membership.
 
     Attributes
@@ -339,7 +339,7 @@ class SubproblemResult(ImmutableArrayRecord):
     record with the verified design, its recomputed cost, and the evidence. An unavailable
     design carries infinite cost, so it cannot outrank a finite feasible candidate. Solver
     output stays the caller's object and is not inspected. This record differs from the
-    point-optimization ``OptimizationResult`` of ``designopt.point``.
+    point-optimization ``OptimizationResult`` of ``designoptpy.point``.
 
     Attributes
     ----------

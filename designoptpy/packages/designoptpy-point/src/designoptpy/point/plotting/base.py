@@ -32,10 +32,10 @@ from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import ImmutableArrayRecord, as_float_array
-from designopt.core.io.outputs import staged_output_files
-from designopt.point.problem import _as_real_scalar, normalize_constraint_matrix
-from designopt.point.results import (
+from designoptpy.core.arrays import ImmutableArrayRecord, as_float_array
+from designoptpy.core.io.outputs import staged_output_files
+from designoptpy.point.problem import _as_real_scalar, normalize_constraint_matrix
+from designoptpy.point.results import (
     OptimizationResult,
     PopulationIteration,
     PopulationOptimizationResult,
@@ -324,7 +324,7 @@ class PlotOptions(ImmutableArrayRecord):
     Options apply to the returned figure and its axes.
     A save path without a suffix receives the plot function's default filename.
     The export renders into a temporary file beside the destination and then replaces the
-    destination (:func:`designopt.core.io.outputs.staged_output_files`). This staged replacement
+    destination (:func:`designoptpy.core.io.outputs.staged_output_files`). This staged replacement
     keeps the previous bytes when rendering or replacement fails.
     """
 

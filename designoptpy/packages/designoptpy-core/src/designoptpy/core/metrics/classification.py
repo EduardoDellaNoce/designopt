@@ -22,8 +22,8 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
-from designopt.core.validation import is_binary_label_array as _is_binary_array
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
+from designoptpy.core.validation import is_binary_label_array as _is_binary_array
 
 
 def _labels(value: ArrayLike, name: str) -> BoolArray:

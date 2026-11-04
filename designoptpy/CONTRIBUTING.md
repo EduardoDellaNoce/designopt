@@ -5,9 +5,9 @@ Commands use single-line syntax for PowerShell and common Unix shells.
 
 ## Components and ownership
 
-The root project is the `designopt` umbrella and the shared development workspace.
-Library projects live under `packages/designopt-*/`, and the X-Ray application lives under `apps/designopt-xray/`.
-Each component has its own `pyproject.toml`, `src/designopt/<component>/`, `tests/`, licenses, README, and changelog.
+The root project is the `designoptpy` umbrella and the shared development workspace.
+Library projects live under `packages/designoptpy-*/`, and the X-Ray application lives under `apps/designoptpy-xray/`.
+Each component has its own `pyproject.toml`, `src/designoptpy/<component>/`, `tests/`, licenses, README, and changelog.
 Each component wheel owns exactly one import subtree.
 Its source archive also includes its own tests and release metadata.
 Workspace tooling, examples, and generated artifacts stay outside the component archives.
@@ -18,7 +18,7 @@ Workspace tooling, examples, and generated artifacts stay outside the component 
 core ------------+-- sso -- xray app
                  +-- truss
 
-designopt umbrella installs every component above
+designoptpy umbrella installs every component above
 ```
 
 The diagram has this reading: a dependency sits left of its consumer.
@@ -29,26 +29,26 @@ These rules allow no dependency cycle between distributions.
 Rules for imports and layout:
 
 - Keep each change inside the owning component distribution or application.
-- Use the public `designopt.*` namespace for cross-module imports.
-- Do not add `designopt/__init__.py`.
+- Use the public `designoptpy.*` namespace for cross-module imports.
+- Do not add `designoptpy/__init__.py`.
 
 A namespace is the shared prefix of import names.
 Separate distributions contribute modules below this prefix.
-The `designopt` namespace follows Python Enhancement Proposal (PEP) 420.
+The `designoptpy` namespace follows Python Enhancement Proposal (PEP) 420.
 Library and application wheels share it.
 
 Place new code by responsibility:
 
-- Shared evaluation and mapping contracts belong in `designopt.core`.
-- Benchmark objective functions belong in `designopt.point.benchmarks`; benchmark studies belong in `examples/`.
-- Product-family design belongs in `designopt.sso.family`.
-- Parametric truss models belong in `designopt.truss.models`.
-- X-Ray state, parsing, and computation belong in `designopt.sso.xray`; interactive controls belong in `designopt.xray`.
+- Shared evaluation and mapping contracts belong in `designoptpy.core`.
+- Benchmark objective functions belong in `designoptpy.point.benchmarks`; benchmark studies belong in `examples/`.
+- Product-family design belongs in `designoptpy.sso.family`.
+- Parametric truss models belong in `designoptpy.truss.models`.
+- X-Ray state, parsing, and computation belong in `designoptpy.sso.xray`; interactive controls belong in `designoptpy.xray`.
 - No library module imports examples, development tooling, or an app.
 
 X-Ray is an application because its frontend owns a console entry point, application dependencies, and its own release schedule.
 An entry point connects an installed command name to its Python function.
-The engine in `designopt.sso.xray` performs the calculations.
+The engine in `designoptpy.sso.xray` performs the calculations.
 Another frontend can therefore reuse them without copying.
 
 ## Code conventions
@@ -86,8 +86,8 @@ Apply these engineering rules to new work:
 - Distinguish a certified result from a search miss.
   A bounded search that finds nothing proves nothing.
   Never cache it as infeasibility, and never use it to prune.
-  The [SSO README](packages/designopt-sso/README.md) states the shared-design outcomes.
-- Keep public records immutable, as the [core README](packages/designopt-core/README.md#records-files-and-plots) states.
+  The [SSO README](packages/designoptpy-sso/README.md) states the shared-design outcomes.
+- Keep public records immutable, as the [core README](packages/designoptpy-core/README.md#records-files-and-plots) states.
   Keep other mutable working state in an explicitly mutable service or session object.
 - Resolve archive requests as relative paths inside an explicit root.
   Do not follow links out of that root.
@@ -184,7 +184,7 @@ GitLab builds the identifier in these steps:
 
 For example, `Inputs & outputs` becomes `#inputs-outputs`.
 
-Each component owns `packages/<distribution>/CHANGELOG.md`, and the app owns `apps/designopt-xray/CHANGELOG.md`.
+Each component owns `packages/<distribution>/CHANGELOG.md`, and the app owns `apps/designoptpy-xray/CHANGELOG.md`.
 The root `CHANGELOG.md` covers the umbrella, the examples, and the workspace tooling.
 
 Before the first release of a distribution, its changelog holds one release summary under `## Unreleased`.
@@ -205,7 +205,7 @@ Prepare the locked environment and run focused behavior tests while editing:
 
 ```shell
 uv sync --locked --all-packages --group dev
-uv run python run_all_tests.py packages/designopt-core/tests
+uv run python run_all_tests.py packages/designoptpy-core/tests
 ```
 
 The lock records exact dependency versions, and `uv` installs and runs that environment.
@@ -290,8 +290,8 @@ Profiling:
 
 - Add `--sample-profile <path>` to find where the time goes inside the tests.
 - A background thread samples the Python stack of the test process about every 5 ms.
-  It writes a JSON profile with the DesignOpt functions with the most time, the library calls that they make, and the time of each test.
-  The run prints the ten DesignOpt functions with the most time.
+  It writes a JSON profile with the DesignOptPy functions with the most time, the library calls that they make, and the time of each test.
+  The run prints the ten DesignOptPy functions with the most time.
 - While it samples, the interpreter switches threads every 0.1 ms instead of 5 ms (the requested switch interval).
   A waiting sample is therefore usually taken much sooner.
   This applies to every thread of the test process. The overhead depends on the workload.
@@ -471,7 +471,7 @@ Upload only archives from a passing `--release-support` run.
 Publish new dependencies before their consumers.
 
 Package-index names are global.
-Publishing `designopt` controls only that name, not every name that begins with `designopt-`.
+Publishing `designoptpy` controls only that name, not every name that begins with `designoptpy-`.
 Verify ownership of every component distribution name before publishing the family.
 Project metadata and the citation file do not yet name a public repository, support address, or security-reporting address.
 The owner must select these destinations before publication.

@@ -20,8 +20,8 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core.arrays import FloatArray
-from designopt.point.coefficients import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.point.coefficients import (
     AffineCoefficients,
     CoefficientProbeOptions,
     FunctionEvaluation,
@@ -30,14 +30,14 @@ from designopt.point.coefficients import (
     extract_program_coefficients,
     extract_quadratic_coefficients,
 )
-from designopt.point.methods.active_set import ActiveSetOptions, QuadraticProgrammingResult
-from designopt.point.methods.simplex import SimplexOptions
-from designopt.point.problem import Bounds
-from designopt.point.programming import (
+from designoptpy.point.methods.active_set import ActiveSetOptions, QuadraticProgrammingResult
+from designoptpy.point.methods.simplex import SimplexOptions
+from designoptpy.point.problem import Bounds
+from designoptpy.point.programming import (
     optimization_linear_programming,
     optimization_quadratic_programming,
 )
-from designopt.point.results import LinearProgrammingResult, OptimizationStatus
+from designoptpy.point.results import LinearProgrammingResult, OptimizationStatus
 
 
 def test_affine_recovery_returns_every_output_column() -> None:

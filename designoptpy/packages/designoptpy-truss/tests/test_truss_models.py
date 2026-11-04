@@ -16,13 +16,13 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core import (
+from designoptpy.core import (
     CallableMapping,
     MappingResult,
     deficit_to_label_score,
     measure_to_deficit,
 )
-from designopt.truss import (
+from designoptpy.truss import (
     TrussApplicationDefinition,
     TrussDesignRejectedError,
     evaluate_movable_node_truss,

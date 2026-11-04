@@ -14,7 +14,7 @@ import re
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt.core.input_limits import InputLimits
+from designoptpy.core.input_limits import InputLimits
 
 type SpreadsheetScalar = float | bool | str
 type SpreadsheetValue = SpreadsheetScalar | NDArray[np.float64] | list[list[object]]

@@ -15,9 +15,9 @@ from collections.abc import Callable, Mapping
 import numpy as np
 import pytest
 
-from designopt.core.arrays import FloatArray, IntArray
-from designopt.core.geometry import Box
-from designopt.sso import (
+from designoptpy.core.arrays import FloatArray, IntArray
+from designoptpy.core.geometry import Box
+from designoptpy.sso import (
     AnalyticalRegion,
     BoundingBoxRegion,
     CandidateRegion,
@@ -29,7 +29,7 @@ from designopt.sso import (
     sample_individual_feasible,
     sample_set_hit_and_run,
 )
-from designopt.sso.regions import SamplingLimitError
+from designoptpy.sso.regions import SamplingLimitError
 
 
 def test_component_sampling() -> None:

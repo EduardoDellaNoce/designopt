@@ -28,8 +28,8 @@ from point_plot_fixtures import (
     sparse_gradient_result,
 )
 
-from designopt.core.arrays import FloatArray
-from designopt.point.plotting import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.point.plotting import (
     AnimationController,
     PlotOptions,
     PlotResult,
@@ -38,8 +38,8 @@ from designopt.point.plotting import (
     plot_population,
     plot_population_progress,
 )
-from designopt.point.problem import Bounds, OptimizationProblem
-from designopt.point.results import (
+from designoptpy.point.problem import Bounds, OptimizationProblem
+from designoptpy.point.results import (
     EvaluationCounts,
     OptimizationStatus,
     PopulationIteration,
@@ -266,8 +266,11 @@ def test_population_observed_limits_enclose_shifted_samples() -> None:
     -----
     Finite plotted offsets must lie within the observed horizontal and vertical limits.
     """
-    from designopt.point.methods.genetic_algorithm import GeneticAlgorithmOptions, genetic_algorithm
-    from designopt.point.plotting import plot_population_progress
+    from designoptpy.point.methods.genetic_algorithm import (
+        GeneticAlgorithmOptions,
+        genetic_algorithm,
+    )
+    from designoptpy.point.plotting import plot_population_progress
 
     initial = np.array([[11.0, 12.0], [13.0, 14.0], [15.0, 16.0], [17.0, 18.0]])
     problem = OptimizationProblem(

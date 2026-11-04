@@ -25,10 +25,10 @@ from typing import Any, Protocol
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core import BottomUpMapping, coerce_mapping_result
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, IntArray
-from designopt.core.geometry import Box
-from designopt.surrogate.model_protocols import RetainedPredictionModel, _real_numeric_array
+from designoptpy.core import BottomUpMapping, coerce_mapping_result
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, IntArray
+from designoptpy.core.geometry import Box
+from designoptpy.surrogate.model_protocols import RetainedPredictionModel, _real_numeric_array
 
 
 class LearningStopReason(StrEnum):
@@ -46,7 +46,7 @@ class LearningStopReason(StrEnum):
     EVALUATION_BUDGET
         ``max_evaluations`` left no new expensive evaluation for another round.
     NO_NOVEL_DESIGNS
-        :func:`~designopt.surrogate.top_down.train_top_down` received an empty initial
+        :func:`~designoptpy.surrogate.top_down.train_top_down` received an empty initial
         design matrix. In the Bayesian, support-vector machine (SVM), and basic
         ``train_active`` trainers, also a round that found no novel design to evaluate.
         In the top-down trainers, also such a round when ``stop_without_progress`` is
@@ -220,7 +220,7 @@ def _evaluate_bottom_up(
     ----------
     mapping : BottomUpMapping or callable
         A response-capable mapping, or a callable. Either returns a result that
-        :func:`designopt.core.coerce_mapping_result` accepts.
+        :func:`designoptpy.core.coerce_mapping_result` accepts.
     designs : ndarray of shape (n_samples, n_dimensions)
         Finite designs already validated by the workflow.
     allow_infinite : bool, default=False

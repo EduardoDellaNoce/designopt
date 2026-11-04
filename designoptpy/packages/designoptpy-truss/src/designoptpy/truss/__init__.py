@@ -7,7 +7,7 @@ The analysis solver computes linear axial equilibrium. Application models conver
 into solver inputs and return performance and physical feasibility measures as a mapping result.
 """
 
-from designopt.truss.analysis import (
+from designoptpy.truss.analysis import (
     TrussDesignRejectedError,
     TrussGeometry,
     TrussModel,
@@ -17,7 +17,7 @@ from designopt.truss.analysis import (
     truss_strain,
     truss_stress,
 )
-from designopt.truss.models import (
+from designoptpy.truss.models import (
     TrussApplicationDefinition,
     evaluate_movable_node_truss,
     evaluate_truss_bar_properties,

@@ -17,11 +17,11 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.point.coefficients import (
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.point.coefficients import (
     ProgramCoefficients,
 )
-from designopt.point.problem import (
+from designoptpy.point.problem import (
     DEFAULT_CONSTRAINT_TOLERANCE,
     Bounds,
     LinearConstraints,

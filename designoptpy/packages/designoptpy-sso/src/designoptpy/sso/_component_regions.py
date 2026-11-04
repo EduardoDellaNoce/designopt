@@ -17,8 +17,8 @@ from typing import cast
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import FloatArray
-from designopt.core.geometry import Box
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.geometry import Box
 
 from ._sample_contracts import _points
 from .geometry_policy import GeometryUnavailableError

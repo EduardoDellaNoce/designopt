@@ -16,11 +16,11 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core.arrays import FloatArray
-from designopt.point import LocalOptions, solve
-from designopt.point.adapters import ScipyMinimizeOptions, scipy_minimize
-from designopt.point.evaluation import EvaluationOptions, ObjectiveEvaluator
-from designopt.point.problem import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.point import LocalOptions, solve
+from designoptpy.point.adapters import ScipyMinimizeOptions, scipy_minimize
+from designoptpy.point.evaluation import EvaluationOptions, ObjectiveEvaluator
+from designoptpy.point.problem import (
     Bounds,
     ConstraintValues,
     LinearConstraints,
@@ -28,7 +28,7 @@ from designopt.point.problem import (
     OptimizationProblem,
     normalize_constraint_matrix,
 )
-from designopt.point.results import IterationRecord, LineSearchIteration, OptimizationResult
+from designoptpy.point.results import IterationRecord, LineSearchIteration, OptimizationResult
 
 
 def _two_objectives(points: FloatArray) -> FloatArray:

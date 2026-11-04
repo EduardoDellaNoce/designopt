@@ -23,18 +23,18 @@ from typing import Literal
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from designopt.core import (
+from designoptpy.core import (
     BottomUpMapping,
     DeficitConversionPolicy,
     DeficitScoringPolicy,
 )
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord
-from designopt.core.geometry import Box, bounding_boxes
-from designopt.surrogate.active_learning import (
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
+from designoptpy.core.geometry import Box, bounding_boxes
+from designoptpy.surrogate.active_learning import (
     uniform_design_box_sampler,
 )
-from designopt.surrogate.fitting import FitMetadataPolicy, observation_weights
-from designopt.surrogate.learning_boundaries import (
+from designoptpy.surrogate.fitting import FitMetadataPolicy, observation_weights
+from designoptpy.surrogate.learning_boundaries import (
     BoxSamplingFunction,
     _chosen_measure,
     _draw_box_sample,
@@ -42,10 +42,10 @@ from designopt.surrogate.learning_boundaries import (
     _model_training_data,
     _use_performance,
 )
-from designopt.surrogate.logging_options import ProgressLog
-from designopt.surrogate.logging_options import logging_level as _logging_level
-from designopt.surrogate.metrics import RegressionMetrics, regression_metrics
-from designopt.surrogate.model_protocols import (
+from designoptpy.surrogate.logging_options import ProgressLog
+from designoptpy.surrogate.logging_options import logging_level as _logging_level
+from designoptpy.surrogate.metrics import RegressionMetrics, regression_metrics
+from designoptpy.surrogate.model_protocols import (
     PredictionModel,
     RetainedPredictionModel,
     TrainableModel,

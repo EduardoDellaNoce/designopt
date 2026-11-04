@@ -15,10 +15,10 @@ from pathlib import Path
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray
-from designopt.core.geometry import Box
-from designopt.core.io import RunArchive
-from designopt.sso import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.geometry import Box
+from designoptpy.core.io import RunArchive
+from designoptpy.sso import (
     BoxSsoOptions,
     MappingEvaluator,
     SolutionSpacePurityEstimate,

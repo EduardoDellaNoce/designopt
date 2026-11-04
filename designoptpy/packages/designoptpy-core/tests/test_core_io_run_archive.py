@@ -26,8 +26,8 @@ import numpy as np
 import pytest
 from numpy.testing import assert_array_equal
 
-from designopt.core import InputLimits
-from designopt.core.io import (
+from designoptpy.core import InputLimits
+from designoptpy.core.io import (
     ConsoleLogging,
     ConsoleLoggingError,
     RunArchive,
@@ -749,7 +749,7 @@ def test_archive_files_preserves_concurrent_process_additions(tmp_path: Path) ->
     script = (
         "import sys\n"
         "from pathlib import Path\n"
-        "from designopt.core.io import archive_files\n"
+        "from designoptpy.core.io import archive_files\n"
         "archive_files(Path(sys.argv[1]), (sys.argv[2],), (Path(sys.argv[3]),))\n"
     )
     processes = []

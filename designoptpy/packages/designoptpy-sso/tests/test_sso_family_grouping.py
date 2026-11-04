@@ -18,10 +18,10 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from designopt.core.arrays import BoolArray, FloatArray
-from designopt.core.geometry import Box
-from designopt.sso import AnalyticalRegion, RegionDefinition
-from designopt.sso.family import (
+from designoptpy.core.arrays import BoolArray, FloatArray
+from designoptpy.core.geometry import Box
+from designoptpy.sso import AnalyticalRegion, RegionDefinition
+from designoptpy.sso.family import (
     AssignmentScheme,
     BoxCommonality,
     CliqueGroupingResult,
@@ -45,7 +45,7 @@ from designopt.sso.family import (
     random_compatible_groups,
     validate_component_commonality,
 )
-from designopt.sso.regions import (
+from designoptpy.sso.regions import (
     BoundingBoxRegion,
     CandidateRegion,
     ConvexHullRegion,

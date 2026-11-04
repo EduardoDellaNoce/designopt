@@ -14,7 +14,7 @@ from dataclasses import replace
 import numpy as np
 from numpy.testing import assert_allclose
 
-from designopt.truss import TrussModel, TrussResult, analyze_truss, prepare_truss_geometry
+from designoptpy.truss import TrussModel, TrussResult, analyze_truss, prepare_truss_geometry
 
 
 def _inclined_bar() -> TrussModel:

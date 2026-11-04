@@ -21,19 +21,19 @@ convert, such as a deficit tuple or a bare performance array.
 
 import numpy as np
 
-from designopt.core import (
+from designoptpy.core import (
     BottomUpMapping as DesignMappingProtocol,
 )
-from designopt.core import (
+from designoptpy.core import (
     DesignEvaluation,
     FunctionalDesignBatch,
     FunctionalDesignMapping,
     MappingResult,
 )
-from designopt.core import (
+from designoptpy.core import (
     DesignEvaluator as EvaluatorProtocol,
 )
-from designopt.core.arrays import FloatArray
+from designoptpy.core.arrays import FloatArray
 
 
 class EvaluatorAdapter:

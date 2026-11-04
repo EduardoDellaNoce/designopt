@@ -32,17 +32,17 @@ from zipfile import BadZipFile, ZipFile
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray
-from designopt.core.geometry import Box
-from designopt.core.input_limits import InputLimits
-from designopt.core.io import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.geometry import Box
+from designoptpy.core.input_limits import InputLimits
+from designoptpy.core.io import (
     WorksheetXMLInfo,
     iter_bounded_worksheet_rows,
     parse_spreadsheet_value,
     preflight_workbook_worksheets,
     validate_archive_members,
 )
-from designopt.core.plotting.colors import (
+from designoptpy.core.plotting.colors import (
     convert_base10hexcode_to_rgb,
     convert_color_name_or_hexcode_to_rgb,
 )
@@ -163,9 +163,9 @@ def parse_xray_workbook(
         Optional stored-data override. It replaces the optional ``Stored Samples`` sheet
         and ignores its ``Physical Feasibility Columns`` option, even when malformed.
         A model and stored data together raise ``ValueError``.
-    input_limits : designopt.core.InputLimits | None
+    input_limits : designoptpy.core.InputLimits | None
         File, ZIP archive, worksheet, text, and literal limits of the reader. ``None`` uses
-        the ``InputLimits()`` defaults, which every DesignOpt reader shares: a 50 MiB file,
+        the ``InputLimits()`` defaults, which every DesignOptPy reader shares: a 50 MiB file,
         200,000 rows, 1,024 columns, and 5,000,000 cells per worksheet, among others.
 
     Returns
@@ -482,7 +482,7 @@ def _validate_workbook_sheet_count(archive: ZipFile, maximum_sheets: int) -> Non
         from defusedxml.common import DefusedXmlException
     except ImportError as error:
         raise ImportError(
-            "Box X-Ray workbook parsing requires: pip install 'designopt-core[io]'"
+            "Box X-Ray workbook parsing requires: pip install 'designoptpy-core[io]'"
         ) from error
 
     class _SheetLimitError(ValueError):
@@ -639,7 +639,7 @@ def _read_workbook(
         from openpyxl import load_workbook
     except ImportError as error:
         raise ImportError(
-            "Box X-Ray workbook parsing requires: pip install 'designopt-core[io]'"
+            "Box X-Ray workbook parsing requires: pip install 'designoptpy-core[io]'"
         ) from error
     # A replaced Stored Samples sheet stays unread, so its size cannot block the replacement.
     skipped = () if read_stored_samples else ("Stored Samples",)
@@ -1455,7 +1455,7 @@ def _theme_colors(
         from defusedxml.common import DefusedXmlException
     except ImportError as error:
         raise ImportError(
-            "Box X-Ray workbook theme parsing requires: pip install 'designopt-core[io]'"
+            "Box X-Ray workbook theme parsing requires: pip install 'designoptpy-core[io]'"
         ) from error
     try:
         root = ElementTree.fromstring(source)

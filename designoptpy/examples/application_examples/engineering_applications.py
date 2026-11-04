@@ -32,8 +32,8 @@ from numpy.typing import ArrayLike, NDArray
 from scipy.interpolate import PchipInterpolator
 from scipy.optimize import brentq
 
-from designopt.core.arrays import ImmutableArrayRecord, as_float_array, as_samples, as_vector
-from designopt.core.io import RunArchive
+from designoptpy.core.arrays import ImmutableArrayRecord, as_float_array, as_samples, as_vector
+from designoptpy.core.io import RunArchive
 
 type FloatArray = NDArray[np.float64]
 type Curve = Callable[[FloatArray], FloatArray]

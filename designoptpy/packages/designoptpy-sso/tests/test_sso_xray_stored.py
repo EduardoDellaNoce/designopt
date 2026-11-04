@@ -13,14 +13,14 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
-from designopt.core import DeficitScoringPolicy, DesignEvaluation
-from designopt.core.arrays import FloatArray, IntArray
-from designopt.core.geometry import Box
-from designopt.sso import BoxSsoOptions, TrimmingOrderMode, TrimmingPasses
-from designopt.sso._xray_stored import XRayStoredBoxResult
-from designopt.sso.box import trimming_order
-from designopt.sso.plotting import evaluate_selective_projection
-from designopt.sso.xray import (
+from designoptpy.core import DeficitScoringPolicy, DesignEvaluation
+from designoptpy.core.arrays import FloatArray, IntArray
+from designoptpy.core.geometry import Box
+from designoptpy.sso import BoxSsoOptions, TrimmingOrderMode, TrimmingPasses
+from designoptpy.sso._xray_stored import XRayStoredBoxResult
+from designoptpy.sso.box import trimming_order
+from designoptpy.sso.plotting import evaluate_selective_projection
+from designoptpy.sso.xray import (
     DesignVariable,
     QuantityOfInterest,
     XRayDomain,

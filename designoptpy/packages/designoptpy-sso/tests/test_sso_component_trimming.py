@@ -19,9 +19,9 @@ import numpy as np
 import pytest
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import BoolArray, FloatArray
-from designopt.core.geometry import Box
-from designopt.sso import (
+from designoptpy.core.arrays import BoolArray, FloatArray
+from designoptpy.core.geometry import Box
+from designoptpy.sso import (
     BoundingBoxRegion,
     BoxTrimmingControls,
     BoxTrimResult,
@@ -50,8 +50,8 @@ from designopt.sso import (
     trim_box,
     trim_components,
 )
-from designopt.sso.regions import GeometryUnavailableError
-from designopt.sso.regions.base import TrimmingGeometryUnavailableError
+from designoptpy.sso.regions import GeometryUnavailableError
+from designoptpy.sso.regions.base import TrimmingGeometryUnavailableError
 
 _UNIT_REGION = PlanarRegion(Box(np.zeros(1), np.ones(1)))
 _UNIT_LAYOUT = ComponentLayout((np.array([0]),), 1)

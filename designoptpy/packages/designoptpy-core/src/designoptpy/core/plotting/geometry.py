@@ -22,9 +22,9 @@ from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import FloatArray, IntArray, as_integer_array, as_samples, as_vector
-from designopt.core.geometry.ellipsoid import ellipsoid_3d
-from designopt.core.validation import validate_integer
+from designoptpy.core.arrays import FloatArray, IntArray, as_integer_array, as_samples, as_vector
+from designoptpy.core.geometry.ellipsoid import ellipsoid_3d
+from designoptpy.core.validation import validate_integer
 
 
 def _indices(value: ArrayLike, dimension: int) -> IntArray:

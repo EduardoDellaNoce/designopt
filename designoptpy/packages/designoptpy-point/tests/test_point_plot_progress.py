@@ -38,8 +38,8 @@ from point_plot_fixtures import (
     two_step_result,
 )
 
-from designopt.core.arrays import FloatArray
-from designopt.point import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.point import (
     DifferentialEvolutionOptions,
     EvaluationOptions,
     GeneticAlgorithmOptions,
@@ -52,7 +52,7 @@ from designopt.point import (
     sequential_linear_programming,
     steepest_descent,
 )
-from designopt.point.plotting import (
+from designoptpy.point.plotting import (
     AnimationController,
     AnimationOptions,
     PlotOptions,
@@ -69,13 +69,13 @@ from designopt.point.plotting import (
     plot_point_optimization_results,
     plot_population_progress,
 )
-from designopt.point.problem import (
+from designoptpy.point.problem import (
     Bounds,
     ConstraintValues,
     NonlinearConstraints,
     OptimizationProblem,
 )
-from designopt.point.results import (
+from designoptpy.point.results import (
     ConstrainedIteration,
     EvaluationCounts,
     GradientIteration,
@@ -701,7 +701,7 @@ def test_selected_pairs_and_panel_budget_bound_objective_work() -> None:
     -----
     One selected contour with resolution four evaluates exactly 4**2 design rows.
     """
-    from designopt.point.plotting import plot_objective_value_progress_nd
+    from designoptpy.point.plotting import plot_objective_value_progress_nd
 
     rows = 0
 
@@ -1498,9 +1498,9 @@ def test_animated_line_search_reveals_populated_markers() -> None:
     The selected last frame exposes the recorded accepted endpoint and every nonempty
     category artist.
     """
-    from designopt.point.methods.steepest_descent import steepest_descent
-    from designopt.point.options import LocalOptions
-    from designopt.point.plotting import plot_point_line_search_progress
+    from designoptpy.point.methods.steepest_descent import steepest_descent
+    from designoptpy.point.options import LocalOptions
+    from designoptpy.point.plotting import plot_point_line_search_progress
 
     problem = OptimizationProblem(
         lambda points: np.sum((points - 0.5) ** 2, axis=1),

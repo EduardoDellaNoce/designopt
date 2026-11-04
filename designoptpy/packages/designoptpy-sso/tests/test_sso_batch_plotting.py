@@ -20,9 +20,9 @@ import pytest
 from matplotlib.figure import Figure
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import FloatArray, IntArray
-from designopt.sso import BatchCase, BoxRunMetrics, ComponentRunMetrics, OptimizationPhase
-from designopt.sso.batch_plotting import (
+from designoptpy.core.arrays import FloatArray, IntArray
+from designoptpy.sso import BatchCase, BoxRunMetrics, ComponentRunMetrics, OptimizationPhase
+from designoptpy.sso.batch_plotting import (
     plot_batch_box_metrics,
     plot_batch_component_metrics,
     plot_sso_comparison_box_component_metrics,

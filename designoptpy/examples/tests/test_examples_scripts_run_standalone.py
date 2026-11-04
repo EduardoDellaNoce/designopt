@@ -58,7 +58,7 @@ def _run_script(path: Path) -> subprocess.CompletedProcess[str]:
 
     env = dict(os.environ)
     env["MPLBACKEND"] = "Agg"
-    with TemporaryDirectory(prefix="designopt-example-") as working_directory:
+    with TemporaryDirectory(prefix="designoptpy-example-") as working_directory:
         return subprocess.run(
             [sys.executable, str(path)],
             cwd=working_directory,

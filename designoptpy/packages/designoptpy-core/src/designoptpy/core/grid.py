@@ -16,14 +16,14 @@ from typing import Literal
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import (
+from designoptpy.core.arrays import (
     FloatArray,
     ImmutableArrayRecord,
     as_float_array,
     as_integer_array,
     as_samples,
 )
-from designopt.core.geometry.box import Box
+from designoptpy.core.geometry.box import Box
 
 
 @dataclass(frozen=True, slots=True, eq=False)

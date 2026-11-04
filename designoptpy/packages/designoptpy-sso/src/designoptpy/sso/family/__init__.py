@@ -8,9 +8,9 @@ the variants of one group share one component design. A shared design must lie i
 space (region) of every member, so each accepted group needs a witness: one design verified
 inside every member region. For three variants::
 
-    from designopt.core.geometry import Box
-    from designopt.sso.regions import BoundingBoxRegion
-    from designopt.sso.family import clique_compatible_groups
+    from designoptpy.core.geometry import Box
+    from designoptpy.sso.regions import BoundingBoxRegion
+    from designoptpy.sso.family import clique_compatible_groups
 
     regions = [BoundingBoxRegion(Box([0.0], [1.0]), Box([0.0], [0.2])),
                BoundingBoxRegion(Box([0.0], [1.0]), Box([0.6], [1.0])),
@@ -31,7 +31,7 @@ Modules, by concept:
 - :mod:`.search_adapters`: continuous solvers and verification of their proposals.
 - :mod:`.search_state`: result records, verification evidence, and search outcomes.
 
-Every workflow accepts regions that implement :class:`~designopt.sso.regions.base.RegionQuery`:
+Every workflow accepts regions that implement :class:`~designoptpy.sso.regions.base.RegionQuery`:
 ``bounds``, ``membership_box``, and ``classify``. A shared design must lie in every member's
 declared ``bounds``, and a membership box contains every design that its region accepts. An empty
 intersection of these boxes therefore proves that a group is infeasible.
@@ -43,14 +43,14 @@ the shared intersection. None of the grouping or optimization methods guarantees
 or a global optimum.
 """
 
-from designopt.sso.family.assignment_genetic import (
+from designoptpy.sso.family.assignment_genetic import (
     AssignmentGeneticOptions,
     AssignmentGeneticOutput,
     AssignmentMetaheuristic,
     AssignmentMetaheuristicResult,
     genetic_assignment_metaheuristic,
 )
-from designopt.sso.family.assignments import (
+from designoptpy.sso.family.assignments import (
     AssignmentScheme,
     AssignmentVectorization,
     BellNumberResult,
@@ -73,7 +73,7 @@ from designopt.sso.family.assignments import (
     vectors_for_assignment_scheme,
     vectors_for_assignment_schemes,
 )
-from designopt.sso.family.boxes import (
+from designoptpy.sso.family.boxes import (
     BoxCommonality,
     BoxGrouping,
     IntervalGrouping,
@@ -83,7 +83,7 @@ from designopt.sso.family.boxes import (
     interval_commonality,
     optimize_box_product_family_exhaustive,
 )
-from designopt.sso.family.common_design import (
+from designoptpy.sso.family.common_design import (
     CommonDesignFinder,
     CommonDesignOptions,
     all_inclusive_bounds,
@@ -91,12 +91,12 @@ from designopt.sso.family.common_design import (
     component_cumulative_score,
     find_common_design,
 )
-from designopt.sso.family.component_optimization import (
+from designoptpy.sso.family.component_optimization import (
     component_product_family_constraints,
     optimize_component_product_family_exhaustive,
     optimize_component_product_family_metaheuristic,
 )
-from designopt.sso.family.grouping import (
+from designoptpy.sso.family.grouping import (
     CliqueSearchOptions,
     CliqueSelectionMethod,
     GroupingSampler,
@@ -106,8 +106,8 @@ from designopt.sso.family.grouping import (
     uniform_grouping_sampler,
     validate_component_commonality,
 )
-from designopt.sso.family.search_adapters import BoundedOptimizer, scipy_bounded_optimizer
-from designopt.sso.family.search_state import (
+from designoptpy.sso.family.search_adapters import BoundedOptimizer, scipy_bounded_optimizer
+from designoptpy.sso.family.search_state import (
     AssignmentResult,
     BoxExhaustiveResult,
     CliqueGroupingResult,

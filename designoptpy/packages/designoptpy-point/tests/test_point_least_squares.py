@@ -15,19 +15,19 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core.arrays import FloatArray
-from designopt.point.least_squares import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.point.least_squares import (
     LeastSquaresOptions,
     LeastSquaresProblem,
     LeastSquaresResult,
 )
-from designopt.point.methods.gauss_newton import GaussNewtonOptions, gauss_newton
-from designopt.point.methods.levenberg_marquardt import (
+from designoptpy.point.methods.gauss_newton import GaussNewtonOptions, gauss_newton
+from designoptpy.point.methods.levenberg_marquardt import (
     LevenbergMarquardtOptions,
     levenberg_marquardt,
 )
-from designopt.point.problem import Bounds, EvaluationBudget, OptimizationProblem
-from designopt.point.results import IterationRecord, OptimizationStatus
+from designoptpy.point.problem import Bounds, EvaluationBudget, OptimizationProblem
+from designoptpy.point.results import IterationRecord, OptimizationStatus
 
 type LeastSquaresSolver = Callable[..., LeastSquaresResult]
 

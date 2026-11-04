@@ -3,8 +3,8 @@
 
 """Check that fitted surrogate models compose with the core mapping and the SSO evaluators.
 
-A surrogate model from designopt.surrogate predicts measures. designopt.core wraps it as a
-mapping, and designopt.sso converts the predictions into normalized deficits. The fitted
+A surrogate model from designoptpy.surrogate predicts measures. designoptpy.core wraps it as a
+mapping, and designoptpy.sso converts the predictions into normalized deficits. The fitted
 response is y = 2x, so its normalized deficits have independent analytic values. The fast-forward
 evaluator rejects extrapolated designs outside a trusted range built from the model's training
 rows.
@@ -17,16 +17,16 @@ from typing import cast
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
-from designopt.core import SurrogateMapping, SurrogateMappingMetadata, measure_to_deficit
-from designopt.core.arrays import FloatArray
-from designopt.core.geometry import bounding_boxes
-from designopt.sso import (
+from designoptpy.core import SurrogateMapping, SurrogateMappingMetadata, measure_to_deficit
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.geometry import bounding_boxes
+from designoptpy.sso import (
     FastForwardEvaluationMetadata,
     FastForwardEvaluator,
     MappingEvaluationMetadata,
     MappingEvaluator,
 )
-from designopt.surrogate import LinearSurrogate, Prediction
+from designoptpy.surrogate import LinearSurrogate, Prediction
 
 
 def _doubling_model() -> LinearSurrogate:

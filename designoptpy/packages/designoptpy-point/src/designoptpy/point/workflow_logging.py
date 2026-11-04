@@ -16,9 +16,9 @@ from typing import Literal
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.core.validation import validate_integer
-from designopt.point.problem import NonlinearConstraints, ObjectiveFunction, as_points
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.validation import validate_integer
+from designoptpy.point.problem import NonlinearConstraints, ObjectiveFunction, as_points
 
 # Residuals that one constraint-callback call returned: (inequality, equality). None marks a
 # group that the call did not evaluate, for example the equality group of a separate

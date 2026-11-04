@@ -4,14 +4,14 @@
 """Parse configuration values, read bounded workbooks, and archive run files.
 
 Literal parsing treats input text as data and never executes it. Readers of untrusted input
-take one explicit ``designopt.core.InputLimits`` object. File operations own the creation and
+take one explicit ``designoptpy.core.InputLimits`` object. File operations own the creation and
 closing of each file to control allocation, output replacement, and cleanup.
 """
 
-from designopt.core.io.fields import extract_fields
-from designopt.core.io.literals import SpreadsheetValue, parse_spreadsheet_value
-from designopt.core.io.outputs import staged_output_files
-from designopt.core.io.run_archive import (
+from designoptpy.core.io.fields import extract_fields
+from designoptpy.core.io.literals import SpreadsheetValue, parse_spreadsheet_value
+from designoptpy.core.io.outputs import staged_output_files
+from designoptpy.core.io.run_archive import (
     ConsoleLogging,
     ConsoleLoggingError,
     RunArchive,
@@ -21,7 +21,7 @@ from designopt.core.io.run_archive import (
     get_number_digits_integer,
     save_diary_files,
 )
-from designopt.core.io.workbooks import (
+from designoptpy.core.io.workbooks import (
     WorkbookModelData,
     WorksheetXMLInfo,
     iter_bounded_worksheet_rows,

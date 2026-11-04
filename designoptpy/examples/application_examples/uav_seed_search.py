@@ -31,10 +31,10 @@ from typing import TYPE_CHECKING
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from designopt.core import DesignEvaluation, DesignEvaluator, coerce_evaluation
-from designopt.core.arrays import ImmutableArrayRecord, as_float_array, as_samples
-from designopt.core.io import RunArchive
-from designopt.point import (
+from designoptpy.core import DesignEvaluation, DesignEvaluator, coerce_evaluation
+from designoptpy.core.arrays import ImmutableArrayRecord, as_float_array, as_samples
+from designoptpy.core.io import RunArchive
+from designoptpy.point import (
     Bounds,
     NonlinearConstraints,
     OptimizationProblem,
@@ -43,9 +43,9 @@ from designopt.point import (
 )
 
 # The package root exports the SciPy adapter functions; their options records stay in the
-# adapters module, as the designopt-point README states.
-from designopt.point.adapters import ScipyMinimizeOptions
-from designopt.sso import MappingEvaluationMetadata, MappingEvaluator
+# adapters module, as the designoptpy-point README states.
+from designoptpy.point.adapters import ScipyMinimizeOptions
+from designoptpy.sso import MappingEvaluationMetadata, MappingEvaluator
 
 if TYPE_CHECKING or __package__:
     from .quadrotor_uav import quadrotor_uav_model
@@ -436,7 +436,7 @@ def repair_seed(
 
     The repair scales the coordinates to ``[0, 1]`` by the bounds, because the unscaled
     coordinates span four orders of magnitude. It uses SciPy SLSQP through
-    :func:`designopt.point.scipy_minimize`. SLSQP is a sequential
+    :func:`designoptpy.point.scipy_minimize`. SLSQP is a sequential
     quadratic programming (SQP) algorithm. SQP can start on the constraint boundary and
     follows the active constraints.
 

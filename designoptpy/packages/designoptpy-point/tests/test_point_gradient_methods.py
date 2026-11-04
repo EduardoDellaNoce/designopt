@@ -22,17 +22,17 @@ import pytest
 from numpy.testing import assert_allclose
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import FloatArray
-from designopt.point import LocalOptions, OptimizationProblem
-from designopt.point.methods.conjugate_gradient import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.point import LocalOptions, OptimizationProblem
+from designoptpy.point.methods.conjugate_gradient import (
     conjugate_gradient,
     fletcher_reeves_coefficient,
 )
-from designopt.point.methods.modified_newton import modified_newton
-from designopt.point.methods.quasi_newton import quasi_newton
-from designopt.point.methods.steepest_descent import steepest_descent
-from designopt.point.problem import Bounds, NonlinearConstraints
-from designopt.point.results import (
+from designoptpy.point.methods.modified_newton import modified_newton
+from designoptpy.point.methods.quasi_newton import quasi_newton
+from designoptpy.point.methods.steepest_descent import steepest_descent
+from designoptpy.point.problem import Bounds, NonlinearConstraints
+from designoptpy.point.results import (
     GradientOptimizationResult,
     IterationRecord,
     LineSearchResult,
@@ -1463,7 +1463,7 @@ def test_history_decimation_keeps_results_and_callback_observations() -> None:
     Retention stride limits saved records, while callbacks still observe every completed
     iteration.
     """
-    from designopt.point.options import LocalOptions
+    from designoptpy.point.options import LocalOptions
 
     problem = OptimizationProblem(
         lambda points: np.sum((points - [0.3, 0.4]) ** 2, axis=1),
@@ -1490,7 +1490,7 @@ def test_history_decimation_keeps_results_and_callback_observations() -> None:
         Return false so optimization continues. The local iteration log counts callback delivery
         independently of history retention.
         """
-        from designopt.point.results import IterationRecord
+        from designoptpy.point.results import IterationRecord
 
         assert isinstance(record, IterationRecord)
         observed.append(record.iteration)

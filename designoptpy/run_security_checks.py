@@ -147,7 +147,7 @@ def _dependency_audit() -> int:
     if uv is None:
         print("FAIL uv is required to export the locked requirements.", file=sys.stderr)
         return 1
-    with tempfile.TemporaryDirectory(prefix="designopt-audit-") as folder:
+    with tempfile.TemporaryDirectory(prefix="designoptpy-audit-") as folder:
         requirements = Path(folder) / "requirements.txt"
         export = (uv, "export", "--locked", "--all-extras", "--all-groups", "--no-emit-workspace")
         exported = subprocess.run(
@@ -176,7 +176,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     int
         Zero when every check passes, otherwise one.
     """
-    parser = argparse.ArgumentParser(description="Run the DesignOpt Python security checks.")
+    parser = argparse.ArgumentParser(description="Run the DesignOptPy security checks.")
     parser.add_argument("paths", nargs="*", type=Path, help="Files or folders to scan.")
     options = parser.parse_args(argv)
     paths = tuple(options.paths) or workspace_scope()

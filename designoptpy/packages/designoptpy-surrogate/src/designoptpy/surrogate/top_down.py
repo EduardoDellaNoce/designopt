@@ -29,21 +29,21 @@ from numpy.typing import ArrayLike
 from scipy.optimize import minimize_scalar
 from scipy.spatial.distance import cdist
 
-from designopt.core import BottomUpMapping
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
-from designopt.core.geometry import Box
-from designopt.surrogate.acquisition import (
+from designoptpy.core import BottomUpMapping
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
+from designoptpy.core.geometry import Box
+from designoptpy.surrogate.acquisition import (
     AcquisitionOptimizationResult,
     CandidateSelection,
     accepted_optimizer_designs,
 )
-from designopt.surrogate.active_learning import (
+from designoptpy.surrogate.active_learning import (
     gaussian_straddle_acquisition,
     uniform_design_box_sampler,
 )
-from designopt.surrogate.cascade_models import CascadeForwardSurrogate
-from designopt.surrogate.gaussian_process import GaussianProcessSurrogate
-from designopt.surrogate.learning_boundaries import (
+from designoptpy.surrogate.cascade_models import CascadeForwardSurrogate
+from designoptpy.surrogate.gaussian_process import GaussianProcessSurrogate
+from designoptpy.surrogate.learning_boundaries import (
     BottomUpEvaluation,
     BoxSamplingFunction,
     LearningRunOptions,
@@ -68,14 +68,14 @@ from designopt.surrogate.learning_boundaries import (
     _validate_box_sample,
     _validated_evaluation_ledger,
 )
-from designopt.surrogate.learning_snapshots import (
+from designoptpy.surrogate.learning_snapshots import (
     ActiveLearningSnapshotPolicy,
     _resolve_snapshot_policy,
     _RoundHistory,
 )
-from designopt.surrogate.logging_options import ProgressLog
-from designopt.surrogate.logging_options import logging_level as _logging_level
-from designopt.surrogate.model_protocols import (
+from designoptpy.surrogate.logging_options import ProgressLog
+from designoptpy.surrogate.logging_options import logging_level as _logging_level
+from designoptpy.surrogate.model_protocols import (
     Prediction,
     RetainedPredictionModel,
     SurrogateModel,
@@ -84,7 +84,7 @@ from designopt.surrogate.model_protocols import (
     select_prediction,
     validate_prediction_batch,
 )
-from designopt.surrogate.sampling import (
+from designoptpy.surrogate.sampling import (
     _candidate_count,
     _region_membership_and_margin,
     default_candidate_count,
@@ -2184,7 +2184,7 @@ def train_top_down_mapping(
     point_candidate_count : int or None, default=None
         Candidate count per route of the random samplers ``sample_limit_random`` and
         ``sample_exploration_random``, the point-prediction defaults. None uses
-        :func:`~designopt.surrogate.sampling.default_candidate_count`, which gives
+        :func:`~designoptpy.surrogate.sampling.default_candidate_count`, which gives
         ``min(1_000_000, floor(53_687_091 / (3 * n_dimensions + 8)))``. That default is a
         thorough search. It resolves the predicted boundary finely. Each route predicts
         up to one million candidates and stores about
@@ -2335,7 +2335,7 @@ def train_top_down_mapping(
     If no exploration candidate belongs, it chooses the nearest predicted region
     instead.
     Their pool size is ``point_candidate_count``, or the default count of
-    :func:`~designopt.surrogate.sampling.default_candidate_count` when it is None.
+    :func:`~designoptpy.surrogate.sampling.default_candidate_count` when it is None.
 
     Each regional sampler returns its selection evidence, and each round record keeps it
     in ``candidate_selections``. Exploration records region membership and fallback. The

@@ -19,8 +19,8 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord
-from designopt.point import (
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
+from designoptpy.point import (
     Bounds,
     ConstraintValues,
     GaussianProcess,

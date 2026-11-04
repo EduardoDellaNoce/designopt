@@ -1,7 +1,7 @@
-# DesignOpt Python workspace
+# DesignOptPy workspace
 
-This directory contains DesignOpt, a Python library for solution space optimization (SSO).
-DesignOpt selects design variables that meet requirements.
+This directory contains DesignOptPy, the Python implementation of solution space optimization (SSO).
+DesignOptPy selects design variables that meet requirements.
 **Point optimization** searches for one best design.
 **Solution space optimization** searches for a region of acceptable designs.
 Start with the [example navigation guide](examples/README.md) for guided tutorials,
@@ -16,7 +16,7 @@ It returns one scalar objective value per row.
 
 ```python
 import numpy as np
-from designopt.point import Bounds, OptimizationProblem, solve
+from designoptpy.point import Bounds, OptimizationProblem, solve
 
 problem = OptimizationProblem(
     objective=lambda x: np.sum((x - [1.0, -2.0]) ** 2, axis=1),
@@ -40,7 +40,7 @@ A stochastic search depends on random sampling.
 An integer seed passed as `rng` makes the search reproducible:
 
 ```python
-from designopt.point import DifferentialEvolutionOptions
+from designoptpy.point import DifferentialEvolutionOptions
 
 result = solve(
     problem,
@@ -54,13 +54,13 @@ Choose a component guide for the task:
 
 | Task | Read |
 | --- | --- |
-| One smooth design with bounds and `c(x) <= 0` constraints | [Point optimization](packages/designopt-point/README.md), then the `scipy-minimize` adapter. |
-| One design with a nonsmooth or multimodal objective | [Point optimization](packages/designopt-point/README.md): pattern search or seeded differential evolution. |
-| A region of designs meeting inclusive response limits | [Solution space optimization](packages/designopt-sso/README.md) and the [bounded starting recipes](examples/tutorials/README.md#choose-a-bounded-workflow). |
-| An expensive evaluator | [Surrogate models and active learning](packages/designopt-surrogate/README.md). |
-| Interactive inspection of a design box | [Box X-Ray application](apps/designopt-xray/README.md). |
-| Truss responses for requirements | [Truss analysis](packages/designopt-truss/README.md). |
-| Shared evaluation, geometry, and numerics | [Core](packages/designopt-core/README.md). |
+| One smooth design with bounds and `c(x) <= 0` constraints | [Point optimization](packages/designoptpy-point/README.md), then the `scipy-minimize` adapter. |
+| One design with a nonsmooth or multimodal objective | [Point optimization](packages/designoptpy-point/README.md): pattern search or seeded differential evolution. |
+| A region of designs meeting inclusive response limits | [Solution space optimization](packages/designoptpy-sso/README.md) and the [bounded starting recipes](examples/tutorials/README.md#choose-a-bounded-workflow). |
+| An expensive evaluator | [Surrogate models and active learning](packages/designoptpy-surrogate/README.md). |
+| Interactive inspection of a design box | [Box X-Ray application](apps/designoptpy-xray/README.md). |
+| Truss responses for requirements | [Truss analysis](packages/designoptpy-truss/README.md). |
+| Shared evaluation, geometry, and numerics | [Core](packages/designoptpy-core/README.md). |
 
 ## Distributions
 
@@ -69,18 +69,18 @@ A workspace manages related Python projects together.
 `uv` installs and runs the selected dependency environment.
 A distribution is an installable project.
 Its import namespace is the prefix that loads its Python modules.
-The umbrella `designopt` installs the whole family.
+The umbrella `designoptpy` installs the whole family.
 An extra is an optional dependency group that a user selects at install time.
 
 | Distribution | Import namespace | Responsibility |
 | --- | --- | --- |
-| `designopt` | No code of its own | Umbrella installing the complete family and all extras |
-| `designopt-core` | `designopt.core` | Shared input/result rules, numerics, geometry, plotting, and input and output (I/O) |
-| `designopt-point` | `designopt.point` | Point optimization |
-| `designopt-surrogate` | `designopt.surrogate` | Surrogate models and active learning |
-| `designopt-sso` | `designopt.sso` | Solution spaces, product families, and reusable X-Ray engine |
-| `designopt-truss` | `designopt.truss` | Truss analysis and models |
-| `designopt-xray` | `designopt.xray` | Interactive X-Ray application and console command |
+| `designoptpy` | No code of its own | Umbrella installing the complete family and all extras |
+| `designoptpy-core` | `designoptpy.core` | Shared input/result rules, numerics, geometry, plotting, and input and output (I/O) |
+| `designoptpy-point` | `designoptpy.point` | Point optimization |
+| `designoptpy-surrogate` | `designoptpy.surrogate` | Surrogate models and active learning |
+| `designoptpy-sso` | `designoptpy.sso` | Solution spaces, product families, and reusable X-Ray engine |
+| `designoptpy-truss` | `designoptpy.truss` | Truss analysis and models |
+| `designoptpy-xray` | `designoptpy.xray` | Interactive X-Ray application and console command |
 
 X-Ray is an interactive view of a box of designs.
 Each panel projects sampled requirement results onto two design variables.
@@ -104,8 +104,8 @@ A package index stores distributions for installation.
 After the packages are published to your index, run:
 
 ```shell
-python -m pip install designopt        # all components, X-Ray, workbook, color, and symbolic extras
-python -m pip install designopt-point  # point optimization and its dependencies only
+python -m pip install designoptpy        # all components, X-Ray, workbook, color, and symbolic extras
+python -m pip install designoptpy-point  # point optimization and its dependencies only
 ```
 
 For source development, run from `PythonPort`:
@@ -113,17 +113,17 @@ For source development, run from `PythonPort`:
 ```shell
 uv sync --locked --all-packages --group dev
 # Or select one component and its runtime dependencies:
-uv sync --locked --package designopt-point --no-dev
+uv sync --locked --package designoptpy-point --no-dev
 ```
 
 To install the complete source family with pip before publication, pass all local projects together.
 Pip does not resolve `uv` workspace sources.
 
 ```shell
-python -m pip install . ./packages/designopt-core ./packages/designopt-point ./packages/designopt-surrogate ./packages/designopt-sso ./packages/designopt-truss ./apps/designopt-xray
+python -m pip install . ./packages/designoptpy-core ./packages/designoptpy-point ./packages/designoptpy-surrogate ./packages/designoptpy-sso ./packages/designoptpy-truss ./apps/designoptpy-xray
 ```
 
-For point optimization alone, pass `./packages/designopt-core` and `./packages/designopt-point` together.
+For point optimization alone, pass `./packages/designoptpy-core` and `./packages/designoptpy-point` together.
 
 Extras and requirements:
 
@@ -136,9 +136,9 @@ Extras and requirements:
 - Every component and the X-Ray application require `matplotlib>=3.11,<4`.
   Older Matplotlib cannot draw a three-dimensional polygon collection, such as a surface, with `facecolor="none"`.
 
-Read a version with `importlib.metadata.version("designopt-point")` or `version("designopt")`.
-The namespace follows Python Enhancement Proposal (PEP) 420 and has no `designopt/__init__.py`.
-Separate wheels can therefore contribute `designopt.*` packages without sharing source files.
+Read a version with `importlib.metadata.version("designoptpy-point")` or `version("designoptpy")`.
+The namespace follows Python Enhancement Proposal (PEP) 420 and has no `designoptpy/__init__.py`.
+Separate wheels can therefore contribute `designoptpy.*` packages without sharing source files.
 
 ## Python API conventions
 
@@ -155,21 +155,21 @@ Separate wheels can therefore contribute `designopt.*` packages without sharing 
   Examples are genetic-algorithm operators and candidate samplers.
   They also name it `rng`, but they require a Generator.
 - Four defaults use a fixed seed instead of fresh entropy, so default fits and reported metrics are reproducible:
-    - `designopt.surrogate.validation.cross_validate` has `rng=None`, and its fold partition then uses `CROSS_VALIDATION_PARTITION_SEED`.
-    - `designopt.surrogate.classification.train_svm_classifier` has `rng=None`, and its hyperparameter search then uses
+    - `designoptpy.surrogate.validation.cross_validate` has `rng=None`, and its fold partition then uses `CROSS_VALIDATION_PARTITION_SEED`.
+    - `designoptpy.surrogate.classification.train_svm_classifier` has `rng=None`, and its hyperparameter search then uses
       `SVM_HYPERPARAMETER_SEED`.
     - `CascadeForwardSurrogate.rng` and `GaussianProcessSurrogate.rng` default to the seed 0.
 - The Monte Carlo `estimate_measure` of planar and corner SSO regions takes an integer `seed` instead.
   The sample count and the seed also identify its cached estimate.
 - Shared array aliases (`FloatArray`, `BoolArray`, `IntArray`) and coercion
-  helpers live in `designopt.core.arrays`; integer arrays use `numpy.int64`.
+  helpers live in `designoptpy.core.arrays`; integer arrays use `numpy.int64`.
   An alias gives an array type a reusable name. Coercion converts accepted inputs to the required array type.
 - Public APIs use typed dataclasses and protocols.
   A dataclass stores named settings or result fields.
   A protocol specifies required methods and attributes without requiring inheritance from one class.
   This interface-based compatibility is structural typing.
 - Missing or unprocessed data remains `None`; it is not converted to zero.
-- Names follow Python conventions, including the solver names of `designopt.point.solve`.
+- Names follow Python conventions, including the solver names of `designoptpy.point.solve`.
 - Plotting functions return Matplotlib figures, axes, or artists and do not change global figure defaults.
 
 Terms of the result contract:
@@ -191,12 +191,12 @@ These include compensation evaluation counts and multifidelity uncertainty flags
 Pass `save_evaluation_metadata=True` when later inspection needs these per-design records.
 
 Each component README states its method, options, result signals, and supported numeric domain.
-The [core README](packages/designopt-core/README.md#evaluator-and-mapping-results) states the shared evaluator and mapping result contract.
+The [core README](packages/designoptpy-core/README.md#evaluator-and-mapping-results) states the shared evaluator and mapping result contract.
 
 ```python
-from designopt.core.geometry import Box
-from designopt.point import Bounds, OptimizationProblem, solve
-from designopt.sso import BoxSsoOptions, optimize_box
+from designoptpy.core.geometry import Box
+from designoptpy.point import Bounds, OptimizationProblem, solve
+from designoptpy.sso import BoxSsoOptions, optimize_box
 ```
 
 ## Module map
@@ -207,20 +207,20 @@ Stochastic functions take an explicit `numpy.random.Generator` instead of global
 
 | Responsibility | Module |
 | --- | --- |
-| Bottom-up mappings and design evaluation | `designopt.core.mapping`, `designopt.core.evaluation`, `designopt.sso.evaluation` |
-| Sampling, region distances, and validation | `designopt.core.sampling`, `designopt.core.regions`, `designopt.core.validation` |
-| Convex hulls and ellipses | `designopt.core.geometry` |
-| Numerical differentiation, numerical integration, and signal filtering | `designopt.core.numdiff`, `designopt.core.integrate`, `designopt.core.signal` |
-| Classification metrics | `designopt.core.metrics` |
-| Colors and figure handling | `designopt.core.plotting` |
-| Logging and spreadsheet parsing | `designopt.core.io` |
-| Point-based optimization and linear-quadratic coefficient extraction | `designopt.point` |
-| Surrogate modeling and support vector machine (SVM) visualization | `designopt.surrogate` |
-| Solution spaces, including batch analysis | `designopt.sso` |
-| Product family design | `designopt.sso.family` |
-| Box X-Ray engine and workbook parser | `designopt.sso.xray` |
-| Box X-Ray interactive window | `designopt.xray` |
-| Trusses | `designopt.truss` |
+| Bottom-up mappings and design evaluation | `designoptpy.core.mapping`, `designoptpy.core.evaluation`, `designoptpy.sso.evaluation` |
+| Sampling, region distances, and validation | `designoptpy.core.sampling`, `designoptpy.core.regions`, `designoptpy.core.validation` |
+| Convex hulls and ellipses | `designoptpy.core.geometry` |
+| Numerical differentiation, numerical integration, and signal filtering | `designoptpy.core.numdiff`, `designoptpy.core.integrate`, `designoptpy.core.signal` |
+| Classification metrics | `designoptpy.core.metrics` |
+| Colors and figure handling | `designoptpy.core.plotting` |
+| Logging and spreadsheet parsing | `designoptpy.core.io` |
+| Point-based optimization and linear-quadratic coefficient extraction | `designoptpy.point` |
+| Surrogate modeling and support vector machine (SVM) visualization | `designoptpy.surrogate` |
+| Solution spaces, including batch analysis | `designoptpy.sso` |
+| Product family design | `designoptpy.sso.family` |
+| Box X-Ray engine and workbook parser | `designoptpy.sso.xray` |
+| Box X-Ray interactive window | `designoptpy.xray` |
+| Trusses | `designoptpy.truss` |
 
 Matplotlib supplies the plotting primitives, including arrows.
 Results keep the normalized solver data in typed records.
@@ -229,9 +229,9 @@ Results keep the normalized solver data in typed records.
 
 The distributions follow domain boundaries:
 
-- `designopt.core` owns shared protocols and foundations.
-- `designopt.point`, `designopt.surrogate`, `designopt.sso`, and
-  `designopt.truss` may depend on core but not on one another.
+- `designoptpy.core` owns shared protocols and foundations.
+- `designoptpy.point`, `designoptpy.surrogate`, `designoptpy.sso`, and
+  `designoptpy.truss` may depend on core but not on one another.
 - No library module imports the X-Ray application.
 - The application may use SSO and core, but not the unrelated point,
   surrogate, or truss modules.
@@ -252,7 +252,7 @@ The safe input contract covers data that the readers parse without running suppl
 This data is workbooks, comma-separated values (CSV) tables, and spreadsheet literals.
 Pickle and joblib files can run code while they load.
 Loading them, arbitrary Python modules, or untrusted model files is outside this contract.
-The [core README](packages/designopt-core/README.md#records-files-and-plots) states the limits that the readers apply to untrusted files.
+The [core README](packages/designoptpy-core/README.md#records-files-and-plots) states the limits that the readers apply to untrusted files.
 These limits do not sandbox code.
 A sandbox restricts the access of code to the computer.
 

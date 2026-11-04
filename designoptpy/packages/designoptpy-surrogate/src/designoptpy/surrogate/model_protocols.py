@@ -22,7 +22,7 @@ from typing import Literal, Protocol, Self, runtime_checkable
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
 
 type FitFailureKind = Literal["convergence", "numerical"]
 type MeasureSelection = int | Sequence[int] | Sequence[bool] | IntArray | BoolArray | None

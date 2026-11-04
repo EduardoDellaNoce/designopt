@@ -10,7 +10,7 @@ partitions, and design boxes. They report malformed input without raising conver
 checks enforce numeric domains and shape relationships before callers use the data.
 
 ``validate_integer`` checks one integer control value, such as a count, a work limit, or a
-seed. The DesignOpt packages call it instead of keeping private copies of this rule. A value
+seed. The DesignOptPy packages call it instead of keeping private copies of this rule. A value
 of the wrong type raises ``TypeError``, and an integer below its minimum raises
 ``ValueError``.
 """
@@ -21,7 +21,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from designopt.core.arrays import as_integer_array
+from designoptpy.core.arrays import as_integer_array
 
 
 def _real_array(value: object) -> np.ndarray:

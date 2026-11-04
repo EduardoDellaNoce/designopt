@@ -333,7 +333,7 @@ def _sensitivity_figures(
     save_folder : Path | None
         Export root, or ``None``.
     save_options : PlotOptions
-        Save options, as in :func:`designopt.sso._figure_export._retain_figure`.
+        Save options, as in :func:`designoptpy.sso._figure_export._retain_figure`.
     all_options, individual_options : PlotOptions
         Line properties of the ``All`` and ``Individual`` figures.
 
@@ -473,7 +473,7 @@ def _comparison_figures(
     save_folder : Path | None
         Export root, or ``None``.
     save_options : PlotOptions
-        Save options, as in :func:`designopt.sso._figure_export._retain_figure`.
+        Save options, as in :func:`designoptpy.sso._figure_export._retain_figure`.
 
     Returns
     -------

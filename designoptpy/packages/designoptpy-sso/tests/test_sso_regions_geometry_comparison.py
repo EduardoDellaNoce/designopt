@@ -14,8 +14,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from designopt.core.geometry import Box
-from designopt.sso import (
+from designoptpy.core.geometry import Box
+from designoptpy.sso import (
     BoundingBoxRegion,
     ConvexHullRegion,
     CornerCut,
@@ -24,13 +24,13 @@ from designopt.sso import (
     PlanarRegion,
     RegionDefinition,
 )
-from designopt.sso.regions import (
+from designoptpy.sso.regions import (
     AnalyticalRegion,
     GeometryWorkPolicy,
     geometry_change,
     geometry_is_subset,
 )
-from designopt.sso.regions.geometry import (
+from designoptpy.sso.regions.geometry import (
     GeometryUnavailableError,
     _corner_faces,
     geometry_change_evidence,

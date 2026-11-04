@@ -7,8 +7,8 @@ The public interfaces use sample-major arrays: each row represents one design. D
 requirement satisfaction. Mapping objects convert designs into measures before evaluation.
 """
 
-from designopt.core.arrays import snapshot_value
-from designopt.core.evaluation import (
+from designoptpy.core.arrays import snapshot_value
+from designoptpy.core.evaluation import (
     DeficitConversionPolicy,
     DeficitScoringPolicy,
     DesignEvaluation,
@@ -22,9 +22,9 @@ from designopt.core.evaluation import (
     measure_to_deficit,
     requirement_space_labels,
 )
-from designopt.core.functions import evaluate_samples
-from designopt.core.input_limits import InputLimits
-from designopt.core.mapping import (
+from designoptpy.core.functions import evaluate_samples
+from designoptpy.core.input_limits import InputLimits
+from designoptpy.core.mapping import (
     BottomUpMapping,
     CallableMapping,
     CallableMappingMetadata,

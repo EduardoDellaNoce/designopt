@@ -42,9 +42,9 @@ from scipy.linalg import cho_solve, cholesky, solve_triangular
 from scipy.optimize import minimize
 from scipy.spatial.distance import cdist
 
-from designopt.core.arrays import FloatArray, read_only_array
-from designopt.core.validation import validate_integer
-from designopt.surrogate.model_protocols import (
+from designoptpy.core.arrays import FloatArray, read_only_array
+from designoptpy.core.validation import validate_integer
+from designoptpy.surrogate.model_protocols import (
     FitFailureKind,
     MeasureSelection,
     Prediction,
@@ -54,7 +54,7 @@ from designopt.surrogate.model_protocols import (
     _real_numeric_array,
     _training_matrices,
 )
-from designopt.surrogate.model_selection import ModelSelectionPolicy
+from designoptpy.surrogate.model_selection import ModelSelectionPolicy
 
 GaussianKernelFunction = Callable[[FloatArray, FloatArray, FloatArray], FloatArray]
 GaussianBasisFunction = Callable[[FloatArray], FloatArray]

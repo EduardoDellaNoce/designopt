@@ -37,13 +37,13 @@ from dataclasses import replace
 
 import numpy as np
 
-from designopt.core.arrays import BoolArray, FloatArray, as_float_array
-from designopt.point.differentiation import (
+from designoptpy.core.arrays import BoolArray, FloatArray, as_float_array
+from designoptpy.point.differentiation import (
     finite_difference_gradient,
 )
-from designopt.point.evaluation import ObjectiveEvaluator
-from designopt.point.problem import Bounds, OptimizationProblem, _as_real_scalar
-from designopt.point.results import (
+from designoptpy.point.evaluation import ObjectiveEvaluator
+from designoptpy.point.problem import Bounds, OptimizationProblem, _as_real_scalar
+from designoptpy.point.results import (
     EvaluationBudgetExceededError,
     LineSearchResult,
     ObjectiveEvaluation,

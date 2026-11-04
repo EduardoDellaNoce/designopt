@@ -19,9 +19,9 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core import DeficitConversionPolicy, DeficitScoringPolicy, MappingResult
-from designopt.core.geometry import Box
-from designopt.surrogate import (
+from designoptpy.core import DeficitConversionPolicy, DeficitScoringPolicy, MappingResult
+from designoptpy.core.geometry import Box
+from designoptpy.surrogate import (
     LinearSurrogate,
     Prediction,
     find_uncertainty_score,

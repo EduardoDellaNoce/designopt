@@ -22,46 +22,46 @@ from typing import cast
 import matplotlib.pyplot as plt
 import numpy as np
 
-from designopt.core.arrays import FloatArray
-from designopt.core.io import RunArchive
-from designopt.point.least_squares import LeastSquaresProblem
-from designopt.point.methods.augmented_lagrangian import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.io import RunArchive
+from designoptpy.point.least_squares import LeastSquaresProblem
+from designoptpy.point.methods.augmented_lagrangian import (
     AugmentedLagrangianIteration,
     augmented_lagrangian,
 )
-from designopt.point.methods.bayesian_optimization import (
+from designoptpy.point.methods.bayesian_optimization import (
     BayesianIteration,
     BayesianOptions,
     bayesian_optimization,
 )
-from designopt.point.methods.covariance_matrix_adaptation import (
+from designoptpy.point.methods.covariance_matrix_adaptation import (
     CovarianceMatrixAdaptationIteration,
     CovarianceMatrixAdaptationOptions,
     covariance_matrix_adaptation,
 )
-from designopt.point.methods.differential_evolution import (
+from designoptpy.point.methods.differential_evolution import (
     DifferentialEvolutionIteration,
     DifferentialEvolutionOptions,
     differential_evolution,
 )
-from designopt.point.methods.gauss_newton import GaussNewtonIteration, gauss_newton
-from designopt.point.methods.levenberg_marquardt import (
+from designoptpy.point.methods.gauss_newton import GaussNewtonIteration, gauss_newton
+from designoptpy.point.methods.levenberg_marquardt import (
     LevenbergMarquardtIteration,
     levenberg_marquardt,
 )
-from designopt.point.methods.limited_memory_bfgs import (
+from designoptpy.point.methods.limited_memory_bfgs import (
     LimitedMemoryBFGSIteration,
     limited_memory_bfgs,
 )
-from designopt.point.methods.nelder_mead import NelderMeadIteration, nelder_mead
-from designopt.point.methods.trust_region import TrustRegionIteration, trust_region
-from designopt.point.plotting import (
+from designoptpy.point.methods.nelder_mead import NelderMeadIteration, nelder_mead
+from designoptpy.point.methods.trust_region import TrustRegionIteration, trust_region
+from designoptpy.point.plotting import (
     PlotResult,
     plot_bayesian_progress_1d,
     plot_population_progress,
 )
-from designopt.point.problem import NonlinearConstraints, OptimizationProblem
-from designopt.point.results import OptimizationResult
+from designoptpy.point.problem import NonlinearConstraints, OptimizationProblem
+from designoptpy.point.results import OptimizationResult
 
 
 def run(

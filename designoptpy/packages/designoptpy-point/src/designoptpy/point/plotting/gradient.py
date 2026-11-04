@@ -26,8 +26,8 @@ from matplotlib.collections import PathCollection
 from matplotlib.lines import Line2D
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
-from designopt.core.arrays import as_float_array
-from designopt.point.results import GradientIteration, OptimizationResult
+from designoptpy.core.arrays import as_float_array
+from designoptpy.point.results import GradientIteration, OptimizationResult
 
 from .animation import AnimationController, AnimationOptions, plot_create_gif_video_slider
 from .base import (
@@ -361,7 +361,7 @@ def plot_point_gradient_progress(
     only to two-variable problems. Backgrounds prefer the saved ``result.merit_function`` and
     otherwise evaluate the problem objective. A merit value combines objectives into one scalar and
     applies the saved constraint penalty policy. See
-    :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options`` contract.
+    :class:`~designoptpy.point.results.OptimizationResult` for the ``evaluation_options`` contract.
     Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
     Background evaluations can call user callbacks again; they do not alter completed solver counts.
     The method name labels the figure; it does not start a solver.
@@ -642,7 +642,7 @@ def plot_point_line_search_progress(
     optional background evaluates the saved scalar policy along the recorded search direction.
     Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
     objective. A merit value combines objectives into one scalar and applies the saved constraint
-    penalty policy. See :class:`~designopt.point.results.OptimizationResult` for the
+    penalty policy. See :class:`~designoptpy.point.results.OptimizationResult` for the
     ``evaluation_options`` contract. Recorded scalar histories follow the method's evaluation policy
     at the full recorded designs. Background evaluations can call user callbacks again; they do not
     alter completed solver counts. Animation reveals successive evaluations and shows the

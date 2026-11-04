@@ -23,9 +23,9 @@ from time import perf_counter
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core import DesignEvaluation, DesignEvaluator
-from designopt.core.arrays import BoolArray, FloatArray
-from designopt.core.geometry import Box
+from designoptpy.core import DesignEvaluation, DesignEvaluator
+from designoptpy.core.arrays import BoolArray, FloatArray
+from designoptpy.core.geometry import Box
 
 from ._component_regions import (
     ShapeSamplingControls,
@@ -86,7 +86,7 @@ from .regions import (
 )
 from .regions.geometry import geometry_change_evidence, geometry_is_subset
 
-_LOGGER = logging.getLogger("designopt.sso.component")
+_LOGGER = logging.getLogger("designoptpy.sso.component")
 
 
 def _adjust_padding(
@@ -903,7 +903,7 @@ def optimize_components(
     purity below ``minimum_purity_reset`` also triggers this rollback.
     Each exploration batch then updates the growth rate once. A rollback reduces it. An
     accepted batch adapts it from purity and the products of the component measures of the
-    grown and accepted regions (see :class:`~designopt.sso.GrowthRateUpdate`).
+    grown and accepted regions (see :class:`~designoptpy.sso.GrowthRateUpdate`).
     After final leanness, the run checks that every returned region still contains an
     acceptable and useful evaluated row of the latest accepted evidence. A run that evaluated
     a batch and keeps no such witness reports ``no-valid-sample``.
@@ -913,13 +913,13 @@ def optimize_components(
     A work budget ends the run with ``work-limit``. The run keeps the last accepted regions
     and the records of the completed iterations. Two events end the run this way. One is the
     candidate-sampler proposal cap before a sampler call. The other is a rejection sampler
-    that raises :class:`~designopt.sso.regions.SamplingLimitError` while it draws candidate
+    that raises :class:`~designoptpy.sso.regions.SamplingLimitError` while it draws candidate
     rows or completes shape rows. An iteration that such a stop interrupts has no record.
     Its sampler proposals still count in ``sampler_proposals``. The configured final
     leanness applies after every stop reason.
 
     The result keeps every triggered stopping reason in ``termination_reasons``, in the
-    :class:`~designopt.sso.SsoTerminationReason` priority, and ``termination_reason`` is the
+    :class:`~designoptpy.sso.SsoTerminationReason` priority, and ``termination_reason`` is the
     first one. ``geometry-incomplete`` is appended, and it replaces only a bare
     ``iteration-limit`` as the status. A run that a cap or a work limit stops before its first
     evaluation reports ``not-run`` with the stopping cause second.

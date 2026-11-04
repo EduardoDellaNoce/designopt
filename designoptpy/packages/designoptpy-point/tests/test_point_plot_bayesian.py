@@ -20,9 +20,9 @@ import pytest
 from PIL import Image
 from point_plot_fixtures import bayesian_stage_result
 
-from designopt.point.methods.bayesian_optimization import BayesianOptions, bayesian_optimization
-from designopt.point.plotting import PlotOptions, plot_bayesian, plot_bayesian_progress_1d
-from designopt.point.problem import OptimizationProblem
+from designoptpy.point.methods.bayesian_optimization import BayesianOptions, bayesian_optimization
+from designoptpy.point.plotting import PlotOptions, plot_bayesian, plot_bayesian_progress_1d
+from designoptpy.point.problem import OptimizationProblem
 
 
 def test_acquisition_uses_an_independent_nonnegative_scale() -> None:

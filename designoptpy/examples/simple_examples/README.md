@@ -45,7 +45,7 @@ The [bounded starting recipes](../tutorials/README.md#choose-a-bounded-workflow)
 | [benchmarking_solution_compensation_spaces.py](benchmarking_solution_compensation_spaces.py) | Compare two evaluator configurations that adjust some variables to compensate for fixed choices in others. | Found-satisfying and returned-violating compensation counts across a benchmark selection. Read tutorial 05 first. |
 | [benchmarking_surrogate.py](benchmarking_surrogate.py) | Compare random sampling and active learning when training Gaussian-process approximations. | Classification-error curves printed as tables across training-set sizes. Read tutorial 03 first. |
 
-The library registry `designopt.point.benchmarks.BENCHMARK_REGISTRY` defines objectives, bounds, output limits, and variable partitions.
+The library registry `designoptpy.point.benchmarks.BENCHMARK_REGISTRY` defines objectives, bounds, output limits, and variable partitions.
 The study scripts run selected benchmark configurations with modest work limits.
 They may take longer than the small examples.
 Direct script execution reports current work before it prints the final tables.

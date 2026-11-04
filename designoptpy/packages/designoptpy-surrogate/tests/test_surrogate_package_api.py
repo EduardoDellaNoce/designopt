@@ -1,12 +1,12 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check that the designopt.surrogate package root imports first in a fresh Python process.
+"""Check that the designoptpy.surrogate package root imports first in a fresh Python process.
 
 A fresh process starts without earlier package imports. It exposes import cycles and missing
 dependencies that the import order of one test session can hide.
 The root imports every listed name directly, which is an eager import. Plots live in the
-designopt.surrogate plotting modules.
+designoptpy.surrogate plotting modules.
 Importing the root therefore must not load Matplotlib.
 """
 
@@ -36,10 +36,11 @@ def test_surrogate_root_imports_every_listed_name_without_loading_matplotlib() -
     eagerly.
     """
     code = (
-        "import sys; import designopt.surrogate as package; "
+        "import sys; import designoptpy.surrogate as package; "
         "missing = [name for name in package.__all__ if not hasattr(package, name)]; "
         "assert not missing, missing; "
-        "assert 'matplotlib' not in sys.modules, 'importing designopt.surrogate loaded matplotlib'"
+        "assert 'matplotlib' not in sys.modules, "
+        "'importing designoptpy.surrogate loaded matplotlib'"
     )
     completed = subprocess.run(
         [sys.executable, "-c", code], check=False, capture_output=True, text=True, timeout=120

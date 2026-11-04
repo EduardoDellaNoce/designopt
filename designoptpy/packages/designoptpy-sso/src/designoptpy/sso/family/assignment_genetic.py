@@ -20,7 +20,7 @@ from typing import Protocol
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, IntArray, as_integer_array
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, IntArray, as_integer_array
 
 
 @dataclass(frozen=True, slots=True, eq=False)

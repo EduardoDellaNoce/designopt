@@ -22,8 +22,8 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core import CallableMapping, MappingResult
-from designopt.core.configuration import (
+from designoptpy.core import CallableMapping, MappingResult
+from designoptpy.core.configuration import (
     capture_configuration,
     clone_configuration,
     configuration_status,

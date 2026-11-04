@@ -18,8 +18,8 @@ import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 from numpy.typing import ArrayLike
 
-from designopt.core.evaluation import DeficitScoringPolicy
-from designopt.core.geometry import (
+from designoptpy.core.evaluation import DeficitScoringPolicy
+from designoptpy.core.geometry import (
     Box,
     ConvexPolytope,
     Ellipsoid,

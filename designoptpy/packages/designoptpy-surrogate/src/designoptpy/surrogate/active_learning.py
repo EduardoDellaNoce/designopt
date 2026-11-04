@@ -29,15 +29,15 @@ from typing import Any, Literal, Protocol, cast
 import numpy as np
 from scipy.optimize import minimize
 
-from designopt.core import BottomUpMapping
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord
-from designopt.core.geometry import Box
-from designopt.surrogate.acquisition import (
+from designoptpy.core import BottomUpMapping
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
+from designoptpy.core.geometry import Box
+from designoptpy.surrogate.acquisition import (
     AcquisitionOptimizationResult,
     accepted_optimizer_designs,
 )
-from designopt.surrogate.gaussian_process import GaussianProcessSurrogate
-from designopt.surrogate.learning_boundaries import (
+from designoptpy.surrogate.gaussian_process import GaussianProcessSurrogate
+from designoptpy.surrogate.learning_boundaries import (
     BottomUpEvaluation,
     BoxSamplingFunction,
     LearningRunOptions,
@@ -60,14 +60,14 @@ from designopt.surrogate.learning_boundaries import (
     _use_performance,
     _validate_box_sample,
 )
-from designopt.surrogate.learning_snapshots import (
+from designoptpy.surrogate.learning_snapshots import (
     ActiveLearningSnapshotPolicy,
     _resolve_snapshot_policy,
     _RoundHistory,
 )
-from designopt.surrogate.logging_options import ProgressLog
-from designopt.surrogate.logging_options import logging_level as _logging_level
-from designopt.surrogate.model_protocols import (
+from designoptpy.surrogate.logging_options import ProgressLog
+from designoptpy.surrogate.logging_options import logging_level as _logging_level
+from designoptpy.surrogate.model_protocols import (
     Prediction,
     SurrogateModel,
     _acquisition_prediction,

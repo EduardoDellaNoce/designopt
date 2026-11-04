@@ -22,16 +22,16 @@ import pytest
 from numpy.testing import assert_allclose
 from numpy.typing import ArrayLike, NDArray
 
-from designopt.core import (
+from designoptpy.core import (
     CallableMapping,
     DesignEvaluation,
     DesignEvaluator,
     MappingResult,
     RequirementSpace,
 )
-from designopt.core.arrays import FloatArray
-from designopt.core.geometry import Box
-from designopt.sso import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.geometry import Box
+from designoptpy.sso import (
     BoxSsoOptions,
     FastForwardEvaluator,
     LeannessPolicy,
@@ -39,8 +39,8 @@ from designopt.sso import (
     MultiFidelityEvaluator,
     SsoTerminationReason,
 )
-from designopt.sso.plotting import evaluate_selective_projection
-from designopt.sso.xray import (
+from designoptpy.sso.plotting import evaluate_selective_projection
+from designoptpy.sso.xray import (
     DesignVariable,
     QuantityOfInterest,
     XRayDomain,

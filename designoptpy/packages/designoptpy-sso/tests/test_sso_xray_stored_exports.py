@@ -11,8 +11,8 @@ from pathlib import Path
 import numpy as np
 from numpy.testing import assert_array_equal
 
-from designopt.core.geometry import Box
-from designopt.sso.xray import XRayDomain, XRaySampleData, XRaySession
+from designoptpy.core.geometry import Box
+from designoptpy.sso.xray import XRayDomain, XRaySampleData, XRaySession
 
 
 def test_stored_archive_preserves_unplotted_rows_and_trim_evidence(tmp_path: Path) -> None:

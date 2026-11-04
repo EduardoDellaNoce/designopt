@@ -13,8 +13,8 @@ import numpy as np
 import pytest
 from xray_domains import displayed_text
 
-from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRaySampleData
-from designopt.xray import XRayRenderPolicy, create_xray_gui
+from designoptpy.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRaySampleData
+from designoptpy.xray import XRayRenderPolicy, create_xray_gui
 
 
 def _stored_domain() -> XRayDomain:

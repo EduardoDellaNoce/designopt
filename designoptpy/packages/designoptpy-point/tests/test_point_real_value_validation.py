@@ -17,20 +17,20 @@ import numpy as np
 import pytest
 from numpy.typing import ArrayLike, NDArray
 
-from designopt.core.arrays import FloatArray
-from designopt.point.adapters import ScipyMinimizeOptions, scipy_minimize
-from designopt.point.coefficients import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.point.adapters import ScipyMinimizeOptions, scipy_minimize
+from designoptpy.point.coefficients import (
     AffineCoefficients,
     QuadraticCoefficients,
     extract_affine_coefficients,
 )
-from designopt.point.differentiation import (
+from designoptpy.point.differentiation import (
     damped_bfgs_hessian_update,
     finite_difference_gradient,
     finite_difference_hessian,
     finite_difference_jacobian,
 )
-from designopt.point.evaluation import (
+from designoptpy.point.evaluation import (
     EvaluationOptions,
     ObjectiveEvaluator,
     ScalarizationOptions,
@@ -38,38 +38,38 @@ from designopt.point.evaluation import (
     logarithmic_barrier,
     scalarize_linear,
 )
-from designopt.point.least_squares import LeastSquaresOptions, LeastSquaresProblem
-from designopt.point.line_search import (
+from designoptpy.point.least_squares import LeastSquaresOptions, LeastSquaresProblem
+from designoptpy.point.line_search import (
     BacktrackingOptions,
     GoldenSectionOptions,
     backtracking_search,
 )
-from designopt.point.methods.bayesian_optimization import BayesianOptions
-from designopt.point.methods.differential_evolution import (
+from designoptpy.point.methods.bayesian_optimization import BayesianOptions
+from designoptpy.point.methods.differential_evolution import (
     DifferentialEvolutionOptions,
     differential_evolution,
 )
-from designopt.point.methods.gauss_newton import gauss_newton
-from designopt.point.methods.genetic_algorithm import GeneticAlgorithmOptions, genetic_algorithm
-from designopt.point.methods.modified_newton import modified_newton
-from designopt.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
-from designopt.point.methods.sequential_linear_programming import absolute_move_limits
-from designopt.point.methods.sequential_quadratic_programming import (
+from designoptpy.point.methods.gauss_newton import gauss_newton
+from designoptpy.point.methods.genetic_algorithm import GeneticAlgorithmOptions, genetic_algorithm
+from designoptpy.point.methods.modified_newton import modified_newton
+from designoptpy.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
+from designoptpy.point.methods.sequential_linear_programming import absolute_move_limits
+from designoptpy.point.methods.sequential_quadratic_programming import (
     SqpOptions,
     sequential_quadratic_programming,
 )
-from designopt.point.options import FeasibleStartOptions, LocalOptions, PopulationOptions
-from designopt.point.problem import (
+from designoptpy.point.options import FeasibleStartOptions, LocalOptions, PopulationOptions
+from designoptpy.point.problem import (
     Bounds,
     ConstraintValues,
     LinearConstraints,
     NonlinearConstraints,
     OptimizationProblem,
 )
-from designopt.point.program_models import LinearProgram, QuadraticProgram
-from designopt.point.results import ObjectiveEvaluation, OptimizationStatus
-from designopt.point.workflow_dispatch import solve
-from designopt.point.workflow_mapping import optimize_performance_score
+from designoptpy.point.program_models import LinearProgram, QuadraticProgram
+from designoptpy.point.results import ObjectiveEvaluation, OptimizationStatus
+from designoptpy.point.workflow_dispatch import solve
+from designoptpy.point.workflow_mapping import optimize_performance_score
 
 
 @pytest.fixture

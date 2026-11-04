@@ -62,7 +62,7 @@ When the evaluation budget denies a callback batch, the run stops with MAX_EVALU
 accepted design. A denied initial objective batch returns the initial design with a NaN objective
 and no residuals. A denied initial constraint batch keeps the observed start objective with no
 residuals and ``feasible=None`` (the budget-stop contract in
-:mod:`designopt.point.methods.constrained`).
+:mod:`designoptpy.point.methods.constrained`).
 
 Infinite bounds. The elastic LP needs a finite step domain, so every move box must be finite. The
 default relative move limits are finite for every design, so outward infinite bounds are allowed.
@@ -97,13 +97,13 @@ smoothness and derivative accuracy (Fletcher and Sainz de la Maza, 1989).
 Examples
 --------
 >>> import numpy as np
->>> from designopt.point import OptimizationProblem, NonlinearConstraints
+>>> from designoptpy.point import OptimizationProblem, NonlinearConstraints
 >>> problem = OptimizationProblem.from_bounds(
 ...     objective=lambda points: (points[:, 0] - 1.0)**2,
 ...     initial_design=[0.0], lower=[-2.0], upper=[2.0],
 ...     constraints=NonlinearConstraints(inequality=lambda points: points[:, :1]-0.5),
 ... )
->>> from designopt.point import sequential_linear_programming, SlpOptions
+>>> from designoptpy.point import sequential_linear_programming, SlpOptions
 >>> result = sequential_linear_programming(problem, options=SlpOptions(max_iterations=20))
 >>> bool(result.objective_value < 1.0)
 True
@@ -122,20 +122,20 @@ from dataclasses import dataclass, field, fields
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.core.validation import validate_integer
-from designopt.point._accounting import account_evaluations
-from designopt.point.differentiation import (
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.validation import validate_integer
+from designoptpy.point._accounting import account_evaluations
+from designoptpy.point.differentiation import (
     DerivativePolicy,
     is_negligible_step,
 )
-from designopt.point.methods._gradient import (
+from designoptpy.point.methods._gradient import (
     GradientFunction,
     _budget_message,
     _gradient,
     _single_initial_point,
 )
-from designopt.point.methods.constrained import (
+from designoptpy.point.methods.constrained import (
     ConstraintConvergence,
     JacobianFunction,
     StationarityOptions,
@@ -145,14 +145,14 @@ from designopt.point.methods.constrained import (
     _objective_evaluator,
     _required_constraints,
 )
-from designopt.point.methods.simplex import SimplexOptions, simplex
-from designopt.point.problem import (
+from designoptpy.point.methods.simplex import SimplexOptions, simplex
+from designoptpy.point.problem import (
     Bounds,
     OptimizationProblem,
     _normalize_real_fields,
 )
-from designopt.point.program_models import LinearProgram
-from designopt.point.results import (
+from designoptpy.point.program_models import LinearProgram
+from designoptpy.point.results import (
     ConstrainedIteration,
     ConstrainedOptimizationResult,
     EvaluationBudgetExceededError,

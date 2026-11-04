@@ -22,7 +22,7 @@ from typing import Protocol, cast
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
 
 from ._component_regions import _numeric_region_measure, _require_trimming_capabilities
 from ._sample_contracts import _binary_labels, _trim_inputs
@@ -98,12 +98,12 @@ class ComponentTrimResult(ImmutableArrayRecord):
         ``shortcut_trial_membership``, without the full trial update. A repeated trial that
         reuses such a membership counts again. The count is zero when no region offers a
         shortcut, as with the default ``fast_trial_membership=False`` of
-        :class:`~designopt.sso.regions.ConvexHullRegion`. A complete search with a positive
+        :class:`~designoptpy.sso.regions.ConvexHullRegion`. A complete search with a positive
         count relied on the shortcuts: a fit that they skipped records no failure.
     rank_deficient_trials : int
         Ranked proposal trials that the search rejected because their inside evidence cannot
         span a full-dimensional hull
-        (:class:`~designopt.sso.regions.base.RankDeficientEvidenceError`). Such a trial region
+        (:class:`~designoptpy.sso.regions.base.RankDeficientEvidenceError`). Such a trial region
         is lower-dimensional, with zero measure, so a hull region cannot represent it. The
         search skips the proposal and records no unavailable geometry, so the count does not
         make the search incomplete. A repeated trial counts again, as in ``shortcut_trials``.
@@ -862,7 +862,7 @@ def _apply_region_trimming(
     can preserve geometry without omitting an individual proposal from ranking.
 
     **Rejected trials.** An individual trial with ``work`` that raises
-    :class:`~designopt.sso.regions.base.RankDeficientEvidenceError` adds one to
+    :class:`~designoptpy.sso.regions.base.RankDeficientEvidenceError` adds one to
     ``work.rank_deficient_trials`` and records no unavailable geometry. The inside evidence of
     such a trial spans a lower-dimensional set with zero measure. That set is well defined,
     but a hull region cannot represent it, so the search can never apply the proposal as its
@@ -2013,7 +2013,7 @@ def trim_components(
 
     A rank-deficient hull trial is a different outcome. Its inside evidence has at most ``d``
     rows, or a numerical affine rank below ``d``, in ``d`` coordinates
-    (:class:`~designopt.sso.regions.base.RankDeficientEvidenceError`). The trial region is
+    (:class:`~designoptpy.sso.regions.base.RankDeficientEvidenceError`). The trial region is
     then lower-dimensional, with zero measure. That geometry is well defined, but a hull
     region cannot represent it, so it can never be the best proposal. The search rejects such
     a trial: it skips the proposal, counts it in ``rank_deficient_trials``, and records no
@@ -2275,7 +2275,7 @@ def component_trimming_leanness(
     unsampled design.
 
     A hull proposal whose inside evidence cannot span a full-dimensional hull
-    (:class:`~designopt.sso.regions.base.RankDeficientEvidenceError`) is rejected like a cut
+    (:class:`~designoptpy.sso.regions.base.RankDeficientEvidenceError`) is rejected like a cut
     that is not safe. Its region would be lower-dimensional, with zero measure, and a hull
     region cannot represent it. The rejection does not raise, because no representable
     proposal is lost. Component SSO reports the count of such trials in
@@ -2345,7 +2345,7 @@ def _component_leanness_pass(
     Unavailable proposal arithmetic preserves the affected component and records
     work.trimming_unavailable. Other available component proposals still run.
     The full update of each individual proposal is its trial. A rank-deficient hull trial
-    (:class:`~designopt.sso.regions.base.RankDeficientEvidenceError`) is rejected: it adds one
+    (:class:`~designoptpy.sso.regions.base.RankDeficientEvidenceError`) is rejected: it adds one
     to ``work.rank_deficient_trials`` and records no unavailable geometry. The combined update
     of the safe proposals has no work, so it keeps its fallback to the first safe trial.
 

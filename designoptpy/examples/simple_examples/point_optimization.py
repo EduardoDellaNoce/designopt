@@ -18,17 +18,17 @@ from typing import Literal
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt.core.arrays import as_samples
-from designopt.core.io import RunArchive
-from designopt.point.adapters import ScipyMinimizeOptions
-from designopt.point.benchmarks import rosenbrock
-from designopt.point.methods.genetic_algorithm import GeneticAlgorithmOptions
-from designopt.point.methods.pattern_search import PatternSearchOptions
-from designopt.point.methods.quasi_newton import quasi_newton
-from designopt.point.options import FeasibleStartOptions, LocalOptions
-from designopt.point.problem import Bounds, NonlinearConstraints, OptimizationProblem
-from designopt.point.results import OptimizationResult, SequentialOptimizationResult
-from designopt.point.workflow_dispatch import solve
+from designoptpy.core.arrays import as_samples
+from designoptpy.core.io import RunArchive
+from designoptpy.point.adapters import ScipyMinimizeOptions
+from designoptpy.point.benchmarks import rosenbrock
+from designoptpy.point.methods.genetic_algorithm import GeneticAlgorithmOptions
+from designoptpy.point.methods.pattern_search import PatternSearchOptions
+from designoptpy.point.methods.quasi_newton import quasi_newton
+from designoptpy.point.options import FeasibleStartOptions, LocalOptions
+from designoptpy.point.problem import Bounds, NonlinearConstraints, OptimizationProblem
+from designoptpy.point.results import OptimizationResult, SequentialOptimizationResult
+from designoptpy.point.workflow_dispatch import solve
 
 type ProblemFamily = Literal[
     "rosenbrock",
@@ -132,7 +132,7 @@ def make_problem(family: ProblemFamily) -> OptimizationProblem:
     Notes
     -----
     A callback is a caller-supplied function invoked by another operation.
-    Inequality callbacks follow the DesignOpt convention ``c(x) <= 0``.
+    Inequality callbacks follow the DesignOptPy convention ``c(x) <= 0``.
     Consequently the constrained Rosenbrock problem requires ``x[0] <= 0.5``;
     the constrained Himmelblau problem requires ``x[0] <= 0`` and ``x[1] <= 2``.
     """

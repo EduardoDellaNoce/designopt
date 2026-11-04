@@ -14,9 +14,9 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from designopt.core import DesignEvaluation
-from designopt.core.geometry import Box
-from designopt.sso import (
+from designoptpy.core import DesignEvaluation
+from designoptpy.core.geometry import Box
+from designoptpy.sso import (
     BoxSsoOptions,
     ComponentSsoOptions,
     OptimizationPhase,
@@ -25,7 +25,7 @@ from designopt.sso import (
     postprocess_box,
     postprocess_components,
 )
-from designopt.sso.models import (
+from designoptpy.sso.models import (
     BoxIterationRecord,
     BoxOptimizationResult,
     ComponentIterationRecord,

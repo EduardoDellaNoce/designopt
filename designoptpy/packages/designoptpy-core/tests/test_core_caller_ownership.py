@@ -23,11 +23,11 @@ import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 from numpy.typing import NDArray
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord
-from designopt.core.evaluation import measure_to_deficit
-from designopt.core.geometry import ConvexPolytope, Ellipsoid
-from designopt.core.grid import DesignSpaceGridData
-from designopt.core.io import RunArchive, WorkbookModelData
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
+from designoptpy.core.evaluation import measure_to_deficit
+from designoptpy.core.geometry import ConvexPolytope, Ellipsoid
+from designoptpy.core.grid import DesignSpaceGridData
+from designoptpy.core.io import RunArchive, WorkbookModelData
 
 
 @dataclass(frozen=True, slots=True)

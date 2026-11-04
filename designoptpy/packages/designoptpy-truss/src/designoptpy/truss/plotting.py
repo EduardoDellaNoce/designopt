@@ -23,8 +23,8 @@ from mpl_toolkits.mplot3d.art3d import Line3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import FloatArray, IntArray, as_float_array, as_samples
-from designopt.truss.analysis import _validate_connectivity
+from designoptpy.core.arrays import FloatArray, IntArray, as_float_array, as_samples
+from designoptpy.truss.analysis import _validate_connectivity
 
 type ArtistOptions = Mapping[str, object]
 type TrussLineCollection = LineCollection | Line3DCollection

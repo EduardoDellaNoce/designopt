@@ -17,15 +17,15 @@ import pytest
 pytestmark = pytest.mark.slow
 
 _CORE_FACADES = (
-    "designopt.core",
-    "designopt.core.arrays",
-    "designopt.core.geometry",
-    "designopt.core.grid",
-    "designopt.core.io",
-    "designopt.core.metrics",
-    "designopt.core.plotting",
-    "designopt.core.regions",
-    "designopt.core.sampling",
+    "designoptpy.core",
+    "designoptpy.core.arrays",
+    "designoptpy.core.geometry",
+    "designoptpy.core.grid",
+    "designoptpy.core.io",
+    "designoptpy.core.metrics",
+    "designoptpy.core.plotting",
+    "designoptpy.core.regions",
+    "designoptpy.core.sampling",
 )
 
 
@@ -89,8 +89,8 @@ def test_each_public_core_facade_imports_first(module_name: str) -> None:
 @pytest.mark.parametrize(
     ("first", "second"),
     (
-        ("designopt.core.regions", "designopt.core.geometry"),
-        ("designopt.core.geometry", "designopt.core.regions"),
+        ("designoptpy.core.regions", "designoptpy.core.geometry"),
+        ("designoptpy.core.geometry", "designoptpy.core.regions"),
     ),
 )
 def test_geometry_and_regions_behave_consistently_in_either_import_order(
@@ -123,9 +123,9 @@ def test_geometry_and_regions_behave_consistently_in_either_import_order(
         "import importlib; import numpy as np; "
         f"importlib.import_module({first!r}); "
         f"importlib.import_module({second!r}); "
-        "from designopt.core.geometry import Box; "
-        "from designopt.core.grid import compute_design_space_grid_value; "
-        "from designopt.core.regions import boundary_samples, region_limit_line_search; "
+        "from designoptpy.core.geometry import Box; "
+        "from designoptpy.core.grid import compute_design_space_grid_value; "
+        "from designoptpy.core.regions import boundary_samples, region_limit_line_search; "
         "box = Box([0.0], [1.0]); "
         "grid, data = compute_design_space_grid_value("
         "lambda rows: 2 * rows[:, 0], box, number_points=1); "

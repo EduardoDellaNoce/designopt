@@ -15,7 +15,7 @@ from collections.abc import Callable
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import FloatArray, as_float_array, as_integer_array, as_samples
+from designoptpy.core.arrays import FloatArray, as_float_array, as_integer_array, as_samples
 
 
 def evaluate_samples(

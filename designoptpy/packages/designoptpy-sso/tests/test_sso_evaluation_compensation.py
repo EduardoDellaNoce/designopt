@@ -18,9 +18,9 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from designopt.core import DesignEvaluation, DesignEvaluator, deficit_to_label_score
-from designopt.core.arrays import FloatArray
-from designopt.sso import (
+from designoptpy.core import DesignEvaluation, DesignEvaluator, deficit_to_label_score
+from designoptpy.core.arrays import FloatArray
+from designoptpy.sso import (
     CompensationEvaluationMetadata,
     CompensationEvaluator,
     CompensationOptimizationStep,

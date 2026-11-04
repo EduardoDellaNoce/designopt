@@ -20,10 +20,10 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
-from designopt.core import MappingResult
-from designopt.core.arrays import BoolArray, FloatArray
-from designopt.core.geometry import Box
-from designopt.surrogate import (
+from designoptpy.core import MappingResult
+from designoptpy.core.arrays import BoolArray, FloatArray
+from designoptpy.core.geometry import Box
+from designoptpy.surrogate import (
     ActiveLearningSnapshotPolicy,
     ClassificationPredicate,
     ClassificationPrediction,
@@ -33,7 +33,7 @@ from designopt.surrogate import (
     train_svm_active,
     train_svm_classifier,
 )
-from designopt.surrogate.classification import _stratified_folds, validate_classification_batch
+from designoptpy.surrogate.classification import _stratified_folds, validate_classification_batch
 
 UNIT_BOX = Box([0.0], [1.0])
 # Labels of the controlled resumed classifiers: feasible when the response is <= 0.
@@ -671,7 +671,7 @@ def test_completion_log_reports_actual_budget_limited_round(
     Regression: Prevent budget-limited completion logs from reporting requested rather than
     completed rounds.
     """
-    caplog.set_level(logging.INFO, logger="designopt.surrogate.classification")
+    caplog.set_level(logging.INFO, logger="designoptpy.surrogate.classification")
     result = train_svm_active(
         lambda x: x,
         UNIT_BOX,

@@ -1,7 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Call SciPy solvers and return common DesignOpt result records.
+"""Call SciPy solvers and return common DesignOptPy result records.
 
 The module translates bounds, constraints, termination codes, and derivative counts at the
 solver interface. Converting inputs and results between these interfaces makes each wrapper an
@@ -29,12 +29,12 @@ from scipy.optimize import Bounds as ScipyBounds
 from scipy.optimize import NonlinearConstraint, OptimizeResult, minimize
 from scipy.optimize import differential_evolution as scipy_de
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.core.validation import validate_integer
-from designopt.point._accounting import account_evaluations
-from designopt.point.options import _validate_rng
-from designopt.point.problem import OptimizationProblem, _as_real_scalar
-from designopt.point.results import (
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.validation import validate_integer
+from designoptpy.point._accounting import account_evaluations
+from designoptpy.point.options import _validate_rng
+from designoptpy.point.problem import OptimizationProblem, _as_real_scalar
+from designoptpy.point.results import (
     EvaluationCounts,
     IterationRecord,
     OptimizationResult,
@@ -201,7 +201,7 @@ def scipy_minimize(
     """Run ``scipy.optimize.minimize`` through the common result rules.
 
     The function requires one continuous starting design and a method that supports the supplied
-    bounds and constraints. It converts the DesignOpt residual groups to SciPy constraints, runs
+    bounds and constraints. It converts the DesignOptPy residual groups to SciPy constraints, runs
     SciPy, and translates its result to the common result fields.
 
     The adapter evaluates the objective once at the starting design for
@@ -420,14 +420,14 @@ def scipy_differential_evolution(
     Serial callbacks run one call at a time. Vectorized mode combines evaluations differently,
     while workers distribute calls across processes. The counters require the supported
     row-oriented interface. This function converts problem inputs and result fields between
-    SciPy and DesignOpt; it is an adapter.
+    SciPy and DesignOptPy; it is an adapter.
 
     The result records the bit-generator state of the converted generator before SciPy draws
     from it, in ``initial_rng_state``. The default ``"latinhypercube"`` initial population and
     the generations draw from that state, so the recorded state replays the run. The
     ``"sobol"`` and ``"halton"`` initial populations (``scipy_options["init"]``) spawn a child
     generator from the seed sequence instead. Replay those runs with a full copy of the
-    generator made before the solve, ``designopt.core.sampling.copy_generator(rng)``, or with
+    generator made before the solve, ``designoptpy.core.sampling.copy_generator(rng)``, or with
     the same integer seed.
 
     Parameters

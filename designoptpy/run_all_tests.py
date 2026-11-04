@@ -1,7 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Run selected DesignOpt Python behavior tests.
+"""Run selected DesignOptPy behavior tests.
 
 The runner starts pytest in a separate process (a subprocess) with private temporary folders.
 The root
@@ -55,7 +55,7 @@ def _parser() -> argparse.ArgumentParser:
     """
 
     parser = argparse.ArgumentParser(
-        description="Run the strict DesignOpt workspace tests locally.",
+        description="Run the strict DesignOptPy workspace tests locally.",
     )
     parser.add_argument(
         "test_paths",
@@ -222,7 +222,7 @@ def _pytest_environment(options: argparse.Namespace, base_temp: Path) -> dict[st
     """
 
     environment: dict[str, str]
-    if options.fail_on_skips or os.environ.get("DESIGNOPT_QUALIFICATION") == "1":
+    if options.fail_on_skips or os.environ.get("DESIGNOPTPY_QUALIFICATION") == "1":
         environment = qualification_environment(base_temp, environment_root=base_temp)
     else:
         environment = os.environ.copy()
@@ -276,7 +276,7 @@ def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, 
         "-q",
         "-p",
         "tooling.pytest_timing",
-        f"--designopt-timing-file={options.timing_file}",
+        f"--designoptpy-timing-file={options.timing_file}",
         f"--basetemp={base_temp}",
         "-o",
         f"cache_dir={base_temp / 'pytest-cache'}",
@@ -288,7 +288,7 @@ def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, 
             (
                 "-p",
                 "tooling.sampling_profile",
-                f"--designopt-sample-profile={_prepare_parent(options.sample_profile)}",
+                f"--designoptpy-sample-profile={_prepare_parent(options.sample_profile)}",
             )
         )
     if options.fail_on_skips:
@@ -297,7 +297,7 @@ def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, 
         command.extend(("-o", "addopts=--strict-config --strict-markers", "-m", options.markers))
 
     if _coverage_requested(options):
-        command.extend(("--cov=designopt", "--cov-branch", "--cov-report=term-missing"))
+        command.extend(("--cov=designoptpy", "--cov-branch", "--cov-report=term-missing"))
         if options.coverage_html is not None:
             coverage_html = options.coverage_html.resolve()
             coverage_html.mkdir(parents=True, exist_ok=True)
@@ -336,7 +336,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     options = _parser().parse_args(argv)
     if options.timeout_seconds <= 0:
         _parser().error("--timeout-seconds must be positive")
-    strict = options.fail_on_skips or os.environ.get("DESIGNOPT_QUALIFICATION") == "1"
+    strict = options.fail_on_skips or os.environ.get("DESIGNOPTPY_QUALIFICATION") == "1"
     try:
         _select_outputs(options, strict)
     except FileExistsError as error:
@@ -345,7 +345,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"Timing report: {options.timing_file}", flush=True)
     if options.junit_file is not None:
         print(f"JUnit report: {options.junit_file.resolve()}", flush=True)
-    with tempfile.TemporaryDirectory(prefix="designopt-pytest-") as storage:
+    with tempfile.TemporaryDirectory(prefix="designoptpy-pytest-") as storage:
         base_temp = Path(storage)
         command = _pytest_command(options, base_temp)
         environment = _pytest_environment(options, base_temp)

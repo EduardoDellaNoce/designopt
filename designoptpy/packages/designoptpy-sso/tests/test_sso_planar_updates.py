@@ -14,9 +14,9 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from designopt.core.geometry import Box
-from designopt.sso import PlanarCut, PlanarRegion, RegionDefinition, planar_trimming_candidates
-from designopt.sso.regions.base import TrimmingGeometryUnavailableError
+from designoptpy.core.geometry import Box
+from designoptpy.sso import PlanarCut, PlanarRegion, RegionDefinition, planar_trimming_candidates
+from designoptpy.sso.regions.base import TrimmingGeometryUnavailableError
 
 
 @pytest.mark.parametrize("mode", ["none", "extremes", "extremes-and-anchors"])
@@ -186,7 +186,7 @@ def test_stored_optimum_stays_when_it_satisfies_the_cuts_added_since_its_solve(
         """
         raise AssertionError("a stored optimum that satisfies the new cut needs no solve")
 
-    monkeypatch.setattr("designopt.sso.regions.planar.linprog", no_solve)
+    monkeypatch.setattr("designoptpy.sso.regions.planar.linprog", no_solve)
     updated = region.updated((PlanarCut([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0], np.ones(3)),))
     np.testing.assert_array_equal(updated.sampling_box.as_array(), solved)
 

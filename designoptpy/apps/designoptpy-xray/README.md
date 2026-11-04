@@ -1,4 +1,4 @@
-# designopt-xray
+# designoptpy-xray
 
 This application displays and edits Box X-Ray projections in an interactive window.
 A projection shows two selected design variables and sampled requirement results.
@@ -6,18 +6,18 @@ The window uses Qt for its controls and Matplotlib for its projections.
 
 Division of work:
 
-- The `designopt.sso.xray` engine configures the domain, computes projections, stores session state, and reads Excel workbooks.
+- The `designoptpy.sso.xray` engine configures the domain, computes projections, stores session state, and reads Excel workbooks.
 - The application provides the window, controls, and background model calculations.
 - The controller coordinates window actions with engine state.
 - Widgets are controls such as sliders, buttons, and text fields.
 
 ## Install
 
-From `PythonPort`, run `uv sync --locked --package designopt-xray --no-dev`.
+From `PythonPort`, run `uv sync --locked --package designoptpy-xray --no-dev`.
 This installs the application, workbook support, and the Solution Space Optimization (SSO) engine.
 Before these projects are published to an index, install all three local projects together with pip:
-`./packages/designopt-core`, `./packages/designopt-sso`, and `./apps/designopt-xray`.
-The `designopt` distribution also includes this application.
+`./packages/designoptpy-core`, `./packages/designoptpy-sso`, and `./apps/designoptpy-xray`.
+The `designoptpy` distribution also includes this application.
 Before installing by package name from an index, verify the account that published the package and inspect its published files.
 
 The window needs `PySide6-Essentials`, the Qt library for Python, which is available under the GNU Lesser General Public License (LGPL) version 3.
@@ -25,7 +25,7 @@ On a minimal Linux system, Qt also needs the system library `libEGL`, even for a
 On Linux without a display, the application selects Qt's `offscreen` platform, which draws into memory.
 
 The application can be released separately from the engine.
-The [designopt-sso README](../../packages/designopt-sso/README.md#box-x-ray-engine) explains the engine.
+The [designoptpy-sso README](../../packages/designoptpy-sso/README.md#box-x-ray-engine) explains the engine.
 It covers domain configuration, the workbook schema, sessions, result freshness, exports, and resource limits.
 
 ## Create a small interactive study
@@ -36,8 +36,8 @@ An upper limit of 0.5 accepts points inside the corresponding disk.
 ```python
 import numpy as np
 
-from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain
-from designopt.xray import create_xray_gui
+from designoptpy.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain
+from designoptpy.xray import create_xray_gui
 
 
 def measures(samples):
@@ -97,7 +97,7 @@ The engine README describes its columns and data-construction helpers.
 
 ## Command line
 
-Installation provides the `designopt-xray` console command, equivalent to `python -m designopt.xray`.
+Installation provides the `designoptpy-xray` console command, equivalent to `python -m designoptpy.xray`.
 The command reads a Box X-Ray workbook, loads the optional evaluator selected by `--evaluator`, and opens the window.
 Omit `--evaluator` when the workbook contains stored samples.
 The evaluator reference has the form `MODULE:ATTRIBUTE`.
@@ -105,7 +105,7 @@ It must be importable in the running environment.
 `MODULE` identifies the Python module. `ATTRIBUTE` names its evaluator function or object.
 
 ```shell
-designopt-xray XRayInputCarCrash.xlsx --evaluator my_models:car_crash_evaluator
+designoptpy-xray XRayInputCarCrash.xlsx --evaluator my_models:car_crash_evaluator
 ```
 
 The option `--seed` makes projection sampling reproducible.
@@ -395,7 +395,7 @@ Nearest-sample selection:
 
 ## Figures and exports
 
-The window draws each projection with `designopt.sso.plotting.plot_projection`, so it shows the sample categories of the library plots.
+The window draws each projection with `designoptpy.sso.plotting.plot_projection`, so it shows the sample categories of the library plots.
 Axis labels use 12 points from the first draw, unless `axis_labels_options` overrides the size.
 
 The sample categories are:
@@ -423,7 +423,7 @@ With `marker_colors_criterion=None`, every bad sample has one common color.
   Spreadsheet programs then show it as text and do not run it as a formula.
 - `data.npz`, a NumPy archive with bounds, projection samples, labels, deficits, and any retained box-optimization result.
 
-Use `designopt.sso.xray.XRaySession.export_npz` and `export_results_table` for numeric exports without the graphical user interface (GUI).
+Use `designoptpy.sso.xray.XRaySession.export_npz` and `export_results_table` for numeric exports without the graphical user interface (GUI).
 A full repository checkout includes `PythonPort/examples/application_examples/xray_session.py` with workbook and export examples.
 The application distribution does not include those scripts or workbooks.
 
@@ -465,13 +465,13 @@ The application distribution does not include those scripts or workbooks.
 - A save writes PNG images, a CSV table, and an NPZ archive.
   The table uses CSV because the application has no workbook writer.
 - The workbook reader limits untrusted input files.
-  The limits are `XRayResourceLimits.maximum_sheets` (16), `maximum_theme_bytes` (1 MiB), and the shared `designopt.core.InputLimits`.
+  The limits are `XRayResourceLimits.maximum_sheets` (16), `maximum_theme_bytes` (1 MiB), and the shared `designoptpy.core.InputLimits`.
   The reader applies them before it reads worksheet data.
   They validate the input for the OpenPyXL and `defusedxml` parsing for security. They are not resource caps on the work.
 - To accept a larger workbook or a longer job, pass a larger `XRayResourceLimits` or `InputLimits` value directly.
   No confirmation text or trusted destination is required.
 
-The [engine resource limits](../../packages/designopt-sso/README.md#resource-limits-and-trust) list every limit and its default.
+The [engine resource limits](../../packages/designoptpy-sso/README.md#resource-limits-and-trust) list every limit and its default.
 
 ## Engine results and recorded evidence
 

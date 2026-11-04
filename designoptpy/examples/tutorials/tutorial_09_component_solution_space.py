@@ -20,10 +20,10 @@ from typing import cast
 import numpy as np
 from matplotlib.figure import Figure
 
-from designopt.core.arrays import FloatArray
-from designopt.core.geometry import Box
-from designopt.core.io import RunArchive
-from designopt.sso import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.geometry import Box
+from designoptpy.core.io import RunArchive
+from designoptpy.sso import (
     CandidateRegion,
     ComponentLayout,
     ComponentOptimizationResult,
@@ -34,7 +34,7 @@ from designopt.sso import (
     PlanarTrimmingOptions,
     optimize_components,
 )
-from designopt.sso.plotting import plot_region
+from designoptpy.sso.plotting import plot_region
 
 #: Exact acceptable interval of each component: ``x[0]**2 <= 1`` and ``x[1]**2 <= 0.25``.
 ANALYTIC_INTERVALS: tuple[tuple[float, float], ...] = ((-1.0, 1.0), (-0.5, 0.5))

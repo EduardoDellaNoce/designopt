@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
-from designopt.core import (
+from designoptpy.core import (
     CallableMapping,
     DeficitConversionPolicy,
     DeficitScoringPolicy,
@@ -33,7 +33,7 @@ from designopt.core import (
     measure_to_deficit,
     requirement_space_labels,
 )
-from designopt.core.arrays import FloatArray
+from designoptpy.core.arrays import FloatArray
 
 
 def test_normalization_factor_falls_back_from_limit_to_range_to_mean() -> None:

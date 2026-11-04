@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core.signal import (
+from designoptpy.core.signal import (
     FilterState,
     derivative_with_low_pass_filter,
     low_pass_filter_first_order,

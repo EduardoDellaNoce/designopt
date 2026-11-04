@@ -34,15 +34,15 @@ from typing import Literal
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt.core.arrays import FloatArray
-from designopt.core.evaluation import deficit_to_label_score
-from designopt.sso.family.assignments import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.evaluation import deficit_to_label_score
+from designoptpy.sso.family.assignments import (
     AssignmentScheme,
     _validate_evaluation_budget,
     canonicalize_assignment,
     increase_binary_cardinality,
 )
-from designopt.sso.family.common_design import (
+from designoptpy.sso.family.common_design import (
     CommonDesignFinder,
     CommonDesignOptions,
     GroupingLimitReachedError,
@@ -53,12 +53,12 @@ from designopt.sso.family.common_design import (
     all_inclusive_bounds,
     common_bounds,
 )
-from designopt.sso.family.search_adapters import (
+from designoptpy.sso.family.search_adapters import (
     DEFAULT_FEASIBILITY_TOLERANCE,
     _inequality_values,
     _validate_feasibility_tolerance,
 )
-from designopt.sso.family.search_state import (
+from designoptpy.sso.family.search_state import (
     CliqueGroupingResult,
     CommonalityValidationResult,
     CommonDesignResult,
@@ -66,7 +66,7 @@ from designopt.sso.family.search_state import (
     SearchDiagnostics,
     VariantConstraint,
 )
-from designopt.sso.regions import RegionQuery
+from designoptpy.sso.regions import RegionQuery
 
 type GroupingSampler = Callable[..., FloatArray]
 type SampleRanking = Literal["worst-case", "cumulative"]

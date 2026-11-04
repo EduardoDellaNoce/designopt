@@ -25,11 +25,11 @@ from xray_domains import (
     metadata_variables,
 )
 
-from designopt.core import DesignEvaluation
-from designopt.sso import BoxSsoOptions
-from designopt.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRaySession
-from designopt.xray import XRayController, XRayRenderPolicy, create_xray_gui
-from designopt.xray._export import _staged_export
+from designoptpy.core import DesignEvaluation
+from designoptpy.sso import BoxSsoOptions
+from designoptpy.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRaySession
+from designoptpy.xray import XRayController, XRayRenderPolicy, create_xray_gui
+from designoptpy.xray._export import _staged_export
 
 
 class _SwitchableDeficits(RadialDeficits):

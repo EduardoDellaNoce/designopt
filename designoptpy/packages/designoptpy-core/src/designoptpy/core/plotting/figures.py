@@ -26,7 +26,7 @@ from matplotlib.legend import Legend
 from matplotlib.text import Text
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
-from designopt.core.io.outputs import staged_output_files
+from designoptpy.core.io.outputs import staged_output_files
 
 if TYPE_CHECKING:
     from PIL import Image
@@ -422,7 +422,7 @@ def save_figure(
     -----
     All formats render before any destination is replaced. A handled rendering or commit failure
     preserves prior destination bytes and removes newly created outputs. Recovery failures
-    retain backups as documented by :func:`designopt.core.io.outputs.staged_output_files`. The
+    retain backups as documented by :func:`designoptpy.core.io.outputs.staged_output_files`. The
     figure remains under the caller's control and is neither closed nor reformatted.
     """
     destination = Path(path)
@@ -526,7 +526,7 @@ def save_print_figure(
     All formats render to temporary files before committing completed outputs. Handled
     rendering or commit failures preserve prior destination bytes and remove newly created
     outputs. Recovery failures retain backups as described by
-    :func:`designopt.core.io.outputs.staged_output_files`. Before changing the figure, the
+    :func:`designoptpy.core.io.outputs.staged_output_files`. Before changing the figure, the
     exporter stores every readable, settable figure property. A failed export restores changed
     properties only. Resolution is restored before physical size because both affect pixel
     dimensions. Layout aliases share the saved layout engine and its settings. The exporter
@@ -754,7 +754,7 @@ def save_gif_video_3d_azimuth_rotation(
     The original axes view is restored even if export fails. Requested media render to temporary
     output files before any destination is replaced. Handled rendering or commit failures
     preserve prior output bytes and remove newly created outputs, using
-    :func:`designopt.core.io.outputs.staged_output_files`.
+    :func:`designoptpy.core.io.outputs.staged_output_files`.
 
     The frame count is ``round(duration * frames_per_second)``. Frame ``k`` uses azimuth
     ``start + 360 * k / frame_count`` degrees. The last frame therefore stops one step before

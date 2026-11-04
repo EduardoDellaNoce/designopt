@@ -16,7 +16,7 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt.core.arrays import FloatArray
+from designoptpy.core.arrays import FloatArray
 
 
 def crosses_level(scores: FloatArray, level: float) -> bool:

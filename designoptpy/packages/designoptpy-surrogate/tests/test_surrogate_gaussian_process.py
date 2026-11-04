@@ -27,7 +27,7 @@ from scipy.optimize import OptimizeResult, minimize
 from sklearn.gaussian_process import GaussianProcessRegressor
 from sklearn.gaussian_process.kernels import RBF, Kernel, Matern, RationalQuadratic
 
-from designopt.surrogate import GaussianProcessSurrogate, predict_measures
+from designoptpy.surrogate import GaussianProcessSurrogate, predict_measures
 
 NATIVE_KERNELS = (
     "squared_exponential",

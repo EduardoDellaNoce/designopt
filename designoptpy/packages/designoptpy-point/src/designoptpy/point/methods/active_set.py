@@ -53,7 +53,7 @@ count. Dense matrix calculations limit this implementation to small or moderate 
 Examples
 --------
 >>> import numpy as np
->>> from designopt.point import Bounds, QuadraticProgram, solve_quadratic_program
+>>> from designoptpy.point import Bounds, QuadraticProgram, solve_quadratic_program
 >>> program = QuadraticProgram(quadratic=np.array([[1.0]]), linear=np.array([-2.0]),
 ...                            constant=0.0, bounds=Bounds([0.0], [2.0]))
 >>> result = solve_quadratic_program(program, [0.0])
@@ -72,17 +72,17 @@ import numpy as np
 from numpy.typing import ArrayLike
 from scipy.linalg import null_space
 
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.core.validation import validate_integer
-from designopt.point.methods.simplex import SimplexOptions, simplex
-from designopt.point.problem import _normalize_real_fields
-from designopt.point.program_models import (
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.validation import validate_integer
+from designoptpy.point.methods.simplex import SimplexOptions, simplex
+from designoptpy.point.problem import _normalize_real_fields
+from designoptpy.point.program_models import (
     QuadraticProgram,
     _constraints,
     _symmetric_part,
     typed_program_to_problem,
 )
-from designopt.point.results import (
+from designoptpy.point.results import (
     EvaluationCounts,
     IterationRecord,
     LinearProgrammingResult,

@@ -22,8 +22,8 @@ from numpy.random import Generator, default_rng
 from numpy.testing import assert_allclose, assert_array_equal
 from numpy.typing import ArrayLike, NDArray
 
-from designopt.core.arrays import FloatArray
-from designopt.point import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.point import (
     DifferentialEvolutionOptions,
     EvaluationOptions,
     GeneticAlgorithmOptions,
@@ -46,18 +46,18 @@ from designopt.point import (
     uniform_mutation,
     variable_exchange_crossover,
 )
-from designopt.point.methods.covariance_matrix_adaptation import (
+from designoptpy.point.methods.covariance_matrix_adaptation import (
     CovarianceMatrixAdaptationOptions,
     covariance_matrix_adaptation,
 )
-from designopt.point.methods.differential_evolution import DifferentialEvolutionIteration
-from designopt.point.methods.genetic_algorithm import GeneticIteration
-from designopt.point.methods.particle_swarm import ParticleSwarmIteration
-from designopt.point.methods.sampling_optimization import SamplingOptions
-from designopt.point.options import LocalOptions, PopulationOptions
-from designopt.point.problem import Bounds, NonlinearConstraints
-from designopt.point.results import OptimizationResult, OptimizationStatus
-from designopt.point.workflow_logging import ObjectiveLog
+from designoptpy.point.methods.differential_evolution import DifferentialEvolutionIteration
+from designoptpy.point.methods.genetic_algorithm import GeneticIteration
+from designoptpy.point.methods.particle_swarm import ParticleSwarmIteration
+from designoptpy.point.methods.sampling_optimization import SamplingOptions
+from designoptpy.point.options import LocalOptions, PopulationOptions
+from designoptpy.point.problem import Bounds, NonlinearConstraints
+from designoptpy.point.results import OptimizationResult, OptimizationStatus
+from designoptpy.point.workflow_logging import ObjectiveLog
 
 
 def _unit_interval_problem() -> OptimizationProblem:

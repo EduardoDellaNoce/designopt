@@ -1,25 +1,25 @@
-# designopt-sso
+# designoptpy-sso
 
-This package provides DesignOpt Solution Space Optimization (SSO), product-family design, and Box X-Ray computation.
+This package provides DesignOptPy Solution Space Optimization (SSO), product-family design, and Box X-Ray computation.
 SSO searches for acceptable design regions using random samples, growth, and trimming.
 Product-family design groups variants that can share a verified component design.
 Box X-Ray displays two selected variables and sampled requirement results.
-This package has its own installation and version. Import it through `designopt.sso`.
+This package has its own installation and version. Import it through `designoptpy.sso`.
 
-- After publication, install it with `python -m pip install designopt-sso`.
-- In the source workspace, run `uv sync --package designopt-sso`.
-- For the complete package family, including X-Ray and optional workbook and palette support, install `designopt`.
+- After publication, install it with `python -m pip install designoptpy-sso`.
+- In the source workspace, run `uv sync --package designoptpy-sso`.
+- For the complete package family, including X-Ray and optional workbook and palette support, install `designoptpy`.
 
 See the [workspace documentation](../../README.md) for development and release procedures.
 
-Evaluators and mappings return the result forms of the [core result contract](../designopt-core/README.md#evaluator-and-mapping-results).
-`DesignEvaluator` is the core protocol. Import it, `DesignEvaluation`, `RequirementSpace`, and the other shared result records from `designopt.core`, and `Box` from `designopt.core.geometry`.
-`designopt.sso` does not repeat these core names, so each object has one import path.
+Evaluators and mappings return the result forms of the [core result contract](../designoptpy-core/README.md#evaluator-and-mapping-results).
+`DesignEvaluator` is the core protocol. Import it, `DesignEvaluation`, `RequirementSpace`, and the other shared result records from `designoptpy.core`, and `Box` from `designoptpy.core.geometry`.
+`designoptpy.sso` does not repeat these core names, so each object has one import path.
 
-Importing `designopt.sso` imports every listed name directly. This is an eager import, and it does not import Matplotlib.
-Python imports a package before its submodules, so an import of any `designopt.sso` submodule, such as `designopt.sso.xray`, also runs this eager import.
-Import plots from `designopt.sso.plotting` and `designopt.sso.batch_plotting`, and the Box X-Ray engine from `designopt.sso.xray`.
-`GeometryWorkPolicy` is defined in `designopt.sso.geometry_policy`; the package root also lists it.
+Importing `designoptpy.sso` imports every listed name directly. This is an eager import, and it does not import Matplotlib.
+Python imports a package before its submodules, so an import of any `designoptpy.sso` submodule, such as `designoptpy.sso.xray`, also runs this eager import.
+Import plots from `designoptpy.sso.plotting` and `designoptpy.sso.batch_plotting`, and the Box X-Ray engine from `designoptpy.sso.xray`.
+`GeometryWorkPolicy` is defined in `designoptpy.sso.geometry_policy`; the package root also lists it.
 
 ## Method: grow and trim a box of acceptable designs
 
@@ -69,8 +69,8 @@ The largest centered square inside the unit disk has half-width `1/sqrt(2)`, abo
 ```python
 import numpy as np
 
-from designopt.core.geometry import Box
-from designopt.sso import BoxSsoOptions, MappingEvaluator, optimize_box
+from designoptpy.core.geometry import Box
+from designoptpy.sso import BoxSsoOptions, MappingEvaluator, optimize_box
 
 evaluator = MappingEvaluator(
     lambda designs: np.sum(designs**2, axis=1, keepdims=True),
@@ -111,8 +111,8 @@ Component lists must be disjoint and must cover every variable.
 ```python
 from functools import partial
 
-from designopt.sso import ComponentSsoOptions
-from designopt.sso.regions import (
+from designoptpy.sso import ComponentSsoOptions
+from designoptpy.sso.regions import (
     ComponentLayout,
     CornerRemovalRegion,
     PlanarRegion,
@@ -148,7 +148,7 @@ These adapters implement the protocol:
   The record has no observed-normalization switch.
   When the limits give no useful scale, pass explicit `normalization_factor` values, for example from `measure_normalization_factor` on a reference batch.
   Construction converts a zero-row batch of each group with its limits, factors, and weights, so an invalid setting raises `ValueError` before any mapping work. `FastForwardEvaluator` applies the same check.
-- `FastForwardEvaluator` replaces the mapping with fitted surrogate models. It composes `designopt.core.SurrogateMapping` with `MappingEvaluator`.
+- `FastForwardEvaluator` replaces the mapping with fitted surrogate models. It composes `designoptpy.core.SurrogateMapping` with `MappingEvaluator`.
   Without a model, it repeats a configured default deficit row.
   `performance_trusted_range` and `physical_trusted_range` are explicit `(2, n)` design boxes `[lower; upper]`, `None` by default.
   A design outside a box never reaches that model, so a model that fails outside its range cannot stop the batch.
@@ -268,7 +268,7 @@ Nested evaluators retain their own cost evidence in their evaluation metadata.
 
 ## Candidate geometry
 
-The `designopt.sso.regions` regions are `BoundingBoxRegion`, `ConvexHullRegion`, `CornerRemovalRegion`, `PlanarRegion`, and `AnalyticalRegion`.
+The `designoptpy.sso.regions` regions are `BoundingBoxRegion`, `ConvexHullRegion`, `CornerRemovalRegion`, `PlanarRegion`, and `AnalyticalRegion`.
 The `CandidateRegion` protocol provides `bounds`, `sampling_box`, `membership_box`, `plot_envelope`, `measure`, `definition`, `classify`, and `expanded`.
 `definition` is the retained evidence: samples and their membership labels.
 `plot_envelope` is the box that the candidate-space plotters cover (see [Projections and plots](#projections-and-plots)).
@@ -370,7 +370,7 @@ Planar and corner scores:
   Example: with envelope `[0, 1]`, the cut `x >= 0.5`, and `tolerance=0`, `classify([[0.45]], distance_to_plane_tolerance=0.1)` accepts the point, although `sampling_box` is `[0.5, 1]`.
 - With `compute_variant_score=True`, inside rows use the negative geometric mean of the cut margins.
   Outside rows then use the Euclidean norm of positive cut deficits. This mode changes ranking, not membership.
-- Planar and hull regions also accept `variant_score_policy`, a `designopt.core.DeficitScoringPolicy` with weights and named or custom scorers for this mode. `None` keeps the default scorers.
+- Planar and hull regions also accept `variant_score_policy`, a `designoptpy.core.DeficitScoringPolicy` with weights and named or custom scorers for this mode. `None` keeps the default scorers.
 
 Hull scores:
 
@@ -483,7 +483,7 @@ Proposal limits:
 
 Limit errors:
 
-- A rejection sampler that reaches `maximum_evaluations`, `maximum_evaluations_per_component`, or `maximum_batches` before it fills the sample raises `SamplingLimitError` from `designopt.sso.regions`.
+- A rejection sampler that reaches `maximum_evaluations`, `maximum_evaluations_per_component`, or `maximum_batches` before it fills the sample raises `SamplingLimitError` from `designoptpy.sso.regions`.
 - This `RuntimeError` keeps the completed work: `attempted_count`, `batches`, `accepted_count`, `requested_count`, the exhausted `limit`, and the stopped `component` of independent sampling.
 - Cancellation raises a plain `RuntimeError`.
 
@@ -543,7 +543,7 @@ Default component cut ranking:
 
 An excluded row is a row listed in any removal order, so passes with different orders are compared on the same rows.
 `trim_components` uses it when `optimal_choice` is `None`. Batch `TrimmingOptimalChoiceOptions` configure it, so both routes select the same pass.
-`designopt.sso` exports `choose_component_trim_result`, `balanced_component_choice`, and `preserve_viable_cut_cost`.
+`designoptpy.sso` exports `choose_component_trim_result`, `balanced_component_choice`, and `preserve_viable_cut_cost`.
 It also exports the protocols `CutCostStrategy`, `ComponentChoiceStrategy`, and `OptimalComponentChoiceStrategy` that a custom strategy implements.
 
 The viable-volume criterion:
@@ -595,7 +595,7 @@ Rank-deficient hull trials:
 
 - A hull fit in `d` coordinates needs more than `d` inside rows whose differences have numerical rank `d`.
   `ConvexHullRegion.apply_trimming` tests the new inside rows of a mixed-label update and the merged inside evidence before it fits.
-  When a test fails, it raises `RankDeficientEvidenceError` (in `designopt.sso.regions.base`), a subclass of `TrimmingGeometryUnavailableError`.
+  When a test fails, it raises `RankDeficientEvidenceError` (in `designoptpy.sso.regions.base`), a subclass of `TrimmingGeometryUnavailableError`.
 - Such rows span a lower-dimensional set: a point, a segment, or a flat polygon. The set has zero measure.
   The geometry is well defined, but a hull region cannot represent it, so the proposal can never be the best one.
 - Component trimming and leanness therefore reject such a trial. They skip the proposal, count it, and record no unavailable geometry.
@@ -770,7 +770,7 @@ Rounding and boxes:
 - Coordinates in every comparison representation, box endpoints included, are rounded to `GeometryWorkPolicy.precision_digits` decimals, default 12 (0 to 15).
 - Equal sets therefore compare as zero in every representation. A box face that moves by less than about half a unit of the last digit compares as unchanged.
 - A box compared with a hull or a planar region uses the convex distance, so equal sets in different representations also compare as zero.
-- See the [geometry_change source documentation](src/designopt/sso/regions/geometry.py) for the full comparison contract.
+- See the [geometry_change source documentation](src/designoptpy/sso/regions/geometry.py) for the full comparison contract.
 - Box-to-box comparison uses analytical endpoint differences and requires no vertex enumeration.
   A box is a `BoundingBoxRegion`, a `ConvexHullRegion` before its first fit, or a `PlanarRegion` without cuts.
 - Box-to-box containment in `geometry_is_subset` compares the rounded endpoints without a tolerance.
@@ -896,7 +896,7 @@ The `no-valid-sample` reason:
 
 Records and exports:
 
-- `designopt.sso` exports `SsoTerminationReason`, the iteration records `BoxIterationRecord` and `ComponentIterationRecord`, and their `IterationTimings`.
+- `designoptpy.sso` exports `SsoTerminationReason`, the iteration records `BoxIterationRecord` and `ComponentIterationRecord`, and their `IterationTimings`.
 - A component record also holds `TrimmingTimings`: the seconds that its trimming search spent proposing, ranking, and applying cuts.
 - `BoxTrimResult` reports the selected box and measure, `passes_completed`, `search_complete`, and `residual_exclusions`. Unpacking it yields the box and measure.
 - `ComponentTrimResult` reports the corresponding component search data.
@@ -975,8 +975,8 @@ Pass a separate `rng` to keep the validation draws apart from the optimizer draw
 
 ### Progress logging
 
-While a run works, it writes progress records to the `designopt.sso.box` or `designopt.sso.component` logger of the Python `logging` module.
-These are logger names. Both are children of the `designopt.sso` logger, so one handler on `designopt.sso` receives both.
+While a run works, it writes progress records to the `designoptpy.sso.box` or `designoptpy.sso.component` logger of the Python `logging` module.
+These are logger names. Both are children of the `designoptpy.sso` logger, so one handler on `designoptpy.sso` receives both.
 Each iteration writes its label counts at DEBUG after it labels its sample, and its purity and measure at INFO after it records the iteration.
 An iteration that a limit stops before it is recorded writes no INFO record.
 WARNING records report three conditions:
@@ -987,7 +987,7 @@ WARNING records report three conditions:
 
 A severity is the importance number of a record, such as `logging.INFO` (20).
 `logging_level` is a severity threshold: the run writes a record only when its severity is at least this value.
-The option accepts a standard integer severity, a case-insensitive standard level name such as `"debug"` or `"warning"`, `"off"`, or `None`, with the value rule of `designopt.surrogate`.
+The option accepts a standard integer severity, a case-insensitive standard level name such as `"debug"` or `"warning"`, `"off"`, or `None`, with the value rule of `designoptpy.surrogate`.
 `None` and `"off"` disable every record, including warnings. The default is `"info"`.
 `batch_sso_stochastic_analysis`, `iter_batch_sso_stochastic_analysis`, and `sso_stochastic_options` treat a `None` option value as blank: it keeps the inherited or default value, as for every option there.
 The generic `run_batch` and `iter_batch` pass fixed options to the runner unchanged and treat only a `None` case value as blank.
@@ -1047,13 +1047,13 @@ Retained `design_score` arrays preserve positive-infinity rejection scores.
 `run_batch(cases, runner, ...)` runs `BatchCase` option variants with a caller-supplied runner.
 It calls `runner(evaluator=..., rng=..., **options)` once per case. Nonblank case options override `fixed_options`.
 Every case receives a full copy of one starting generator, built from the batch argument `rng`, so all cases start from the same random state.
-The copy, made with `designopt.core.sampling.copy_generator`, holds the bit state and the seed sequence, so samplers that spawn child generators, such as Latin-hypercube sampling, also start equal.
+The copy, made with `designoptpy.core.sampling.copy_generator`, holds the bit state and the seed sequence, so samplers that spawn child generators, such as Latin-hypercube sampling, also start equal.
 A generator without a seed sequence, such as `Generator(Philox(key=42))`, gives copies without one, so a spawning sampler fails in every case, as it fails for that generator.
 Giving compared cases the same random stream is called common random numbers.
 Matching starts control the initial sampling variation; different algorithms can still consume different later draws.
 `rng` is a NumPy `Generator`, an integer seed, or `None`. An integer seed reproduces the starts across invocations, and a supplied Generator does not advance.
 
-`designopt.sso.batch.batch_sso_stochastic_analysis` and `iter_batch_sso_stochastic_analysis` run box or component SSO studies.
+`designoptpy.sso.batch.batch_sso_stochastic_analysis` and `iter_batch_sso_stochastic_analysis` run box or component SSO studies.
 A `component_layout` selects component SSO; otherwise the study runs box SSO.
 They use the same `rng` argument and the same full copies, so every case starts from one state.
 The SSO options hold no random state, so a case cannot set its own generator.
@@ -1086,8 +1086,8 @@ Names inside a `...Options` cell follow the configured function: its CamelCase n
 Cases and `fixed_options` that Python code constructs use the Python field names.
 An empty option cell inherits the fixed run option. An `Inf` cell selects no cap for an evaluation limit.
 `read_batch_cases(..., limits=...)` and the study functions' `input_limits=` take a core `InputLimits` object.
-The [core README](../designopt-core/README.md) describes these untrusted-input limits.
-`sso_stochastic_options("box" | "component", options)`, exported from `designopt.sso`, accepts the same table names.
+The [core README](../designoptpy-core/README.md) describes these untrusted-input limits.
+`sso_stochastic_options("box" | "component", options)`, exported from `designoptpy.sso`, accepts the same table names.
 It returns a validated `BoxSsoOptions` or `ComponentSsoOptions`. Python code can construct these classes directly, with their field names.
 
 Sensitivity plots group cases by their `reference_id` and require the reference case to be present.
@@ -1118,7 +1118,7 @@ The built-in regions qualify, and so can a small adapter without sampling or tri
 The number of assignments of `n` variants is the Bell number `bell_number(n)`, for example 115,975 for ten variants.
 The example [`product_family_design.py`](../../examples/simple_examples/product_family_design.py) optimizes three interval variants and states the analytic optimum.
 
-`designopt.sso.family` has one module per concept. Import every name from the package.
+`designoptpy.sso.family` has one module per concept. Import every name from the package.
 
 | Module | Content |
 | --- | --- |
@@ -1358,8 +1358,8 @@ The per-run views of `plot_batch_box_metrics` and `plot_batch_component_metrics`
 
 Box X-Ray displays two-variable projections against quantity-of-interest (QOI) limits.
 A quantity of interest is a direct measured or computed response with acceptance limits.
-`designopt.sso.xray` holds the engine. It runs without a display.
-The [designopt-xray application](../../apps/designopt-xray/README.md) adds the interactive window.
+`designoptpy.sso.xray` holds the engine. It runs without a display.
+The [designoptpy-xray application](../../apps/designoptpy-xray/README.md) adds the interactive window.
 Projections use the `evaluate_selective_projection` sampling and classification above, with 3,000 samples per plot by default.
 
 ### Stored observations
@@ -1367,7 +1367,7 @@ Projections use the `evaluate_selective_projection` sampling and classification 
 `XRaySampleData` replaces the model with aligned design rows and their direct responses:
 
 ```python
-from designopt.sso.xray import XRayDomain, XRaySampleData, XRaySession
+from designoptpy.sso.xray import XRayDomain, XRaySampleData, XRaySession
 
 data = XRaySampleData(
     design_samples=[[0.0, 0.0, 0.2], [1.0, 0.5, 0.8]],
@@ -1449,7 +1449,7 @@ X-Ray uses these declarations to detect stale results. It does not inspect other
 
 `parse_xray_workbook(path, evaluator=..., input_limits=...)` reads a configuration workbook and returns `(XRayDomain, XRaySession)`.
 It needs the `io` extra and no Excel installation. Put column headers in the first row of each sheet.
-`input_limits` is the `designopt.core.InputLimits` object that every DesignOpt reader uses; `None` selects its defaults.
+`input_limits` is the `designoptpy.core.InputLimits` object that every DesignOptPy reader uses; `None` selects its defaults.
 
 | Worksheet | Required columns |
 | --- | --- |
@@ -1517,7 +1517,7 @@ The projection request checks the rule before any sample is drawn or any evaluat
 The configuration itself accepts any size, so its settings can change in any order: for example, raise the samples per plot first and select fewer pairs next.
 A configuration above the rule fails only when a projection request, such as `evaluate_projections` or an application job, plans its work.
 No count of variables, quantities, pairs, or figures has its own limit, and no memory, evaluator-row, or output limit rejects work or exports; a request larger than the available memory raises `MemoryError`.
-The workbook reader takes its file, archive, worksheet, and literal limits from `designopt.core.InputLimits`, as every DesignOpt reader does.
+The workbook reader takes its file, archive, worksheet, and literal limits from `designoptpy.core.InputLimits`, as every DesignOptPy reader does.
 These workbook and input limits are input-security validation of an untrusted file, not resource caps on the work.
 
 | Scope | Owner | Default limits |
@@ -1580,8 +1580,8 @@ Keep coordinates, bounds, and cut anchors at comparable, ordinary magnitudes.
 Growth, trimming, and walk directions divide each vector by its largest magnitude before its Euclidean norm.
 This step keeps tiny and large finite directions from becoming zero or infinite.
 It stays because it also sets the rounding of every in-domain direction; removing it changes in-domain results.
-`Box` belongs to `designopt-core`. Its README section "Supported numeric domain" states its signals.
+`Box` belongs to `designoptpy-core`. Its README section "Supported numeric domain" states its signals.
 `Box` unit coordinates and growth accept every finite box. Region operations that use them raise its `ValueError` for a point whose unit coordinate is not finite.
-`box_measure_volume` uses the range-safe `designopt.core.geometry.box_measure`: compensating side lengths give their finite product.
+`box_measure_volume` uses the range-safe `designoptpy.core.geometry.box_measure`: compensating side lengths give their finite product.
 A final volume above the float64 range returns `inf`, which box SSO rejects as a measure result. A zero `fraction_useful` returns zero.
 Its `reference_box` divides each side length by a reference side length, such as the design-space width, which gives a dimensionless relative volume.

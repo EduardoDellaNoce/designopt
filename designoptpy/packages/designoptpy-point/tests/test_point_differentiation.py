@@ -20,14 +20,14 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core.arrays import FloatArray
-from designopt.point import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.point import (
     NonlinearConstraints,
     OptimizationProblem,
     sequential_linear_programming,
     sequential_quadratic_programming,
 )
-from designopt.point.differentiation import (
+from designoptpy.point.differentiation import (
     DerivativePolicy,
     bfgs_inverse_update,
     damped_bfgs_hessian_update,
@@ -37,9 +37,9 @@ from designopt.point.differentiation import (
     finite_difference_jacobian,
     is_negligible_step,
 )
-from designopt.point.methods.sequential_quadratic_programming import SqpOptions
-from designopt.point.problem import Bounds
-from designopt.point.results import OptimizationResult
+from designoptpy.point.methods.sequential_quadratic_programming import SqpOptions
+from designoptpy.point.problem import Bounds
+from designoptpy.point.results import OptimizationResult
 
 ENGINEERING_MAGNITUDES = [-1e6, -2e2, -1.0, 1e-6, 3e-3, 1.0, 2e2, 1e6]
 

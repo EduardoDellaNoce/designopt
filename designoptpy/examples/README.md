@@ -1,6 +1,6 @@
-# Learn DesignOpt through examples
+# Learn DesignOptPy through examples
 
-DesignOpt selects design variables that meet requirements.
+DesignOptPy selects design variables that meet requirements.
 **Point optimization** searches for one best design.
 **Solution Space Optimization (SSO)** searches for a region of acceptable designs.
 For example, a truss model predicts displacement, and requirements limit the permitted displacement.
@@ -66,7 +66,7 @@ print(box.lower, box.upper, validation.empirical_purity, validation.purity_inter
 ```
 
 Importing a module does not run its example.
-The installed `designopt` packages contain the numerical methods.
+The installed `designoptpy` packages contain the numerical methods.
 These scripts demonstrate the public APIs.
 For algorithm options, read the component guides listed in the
 [workspace README](../README.md#solve-and-check-a-design).
@@ -84,7 +84,7 @@ The learning workflows accept `results_folder="RESULTS"` to record an optional r
 For example, configure a short box lesson explicitly:
 
 ```python
-from designopt.sso import BoxSsoOptions
+from designoptpy.sso import BoxSsoOptions
 from examples.tutorials.tutorial_02_box_solution_space import run
 
 result = run(

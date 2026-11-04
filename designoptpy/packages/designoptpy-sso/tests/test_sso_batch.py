@@ -20,10 +20,10 @@ import numpy as np
 import openpyxl
 import pytest
 
-from designopt.core import DesignEvaluation, DesignEvaluator, InputLimits
-from designopt.core.arrays import FloatArray
-from designopt.core.geometry import Box
-from designopt.sso import (
+from designoptpy.core import DesignEvaluation, DesignEvaluator, InputLimits
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.geometry import Box
+from designoptpy.sso import (
     BatchCase,
     BatchCaseLimits,
     BatchSsoResult,
@@ -45,7 +45,7 @@ from designopt.sso import (
     sample_set_hit_and_run,
     trimming_order,
 )
-from designopt.sso.batch import (
+from designoptpy.sso.batch import (
     BatchResult,
     BatchRun,
     batch_sso_stochastic_analysis,

@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
-from designopt.core.numdiff import (
+from designoptpy.core.numdiff import (
     DerivativeResult,
     finite_difference_coefficients,
     gradient,

@@ -1,7 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Run the DesignOpt Python package checks locally and retain their reports.
+"""Run the DesignOptPy package checks locally and retain their reports.
 
 ``run_pre_release_checks.py`` calls ``main``. The run copies the current source into a
 private candidate folder. It then runs each stage on that candidate in a fixed order:
@@ -75,12 +75,12 @@ OUTPUT_DRAIN_SECONDS = 10.0
 UNTRUSTED_STAGE_ENVIRONMENT_KEYS = frozenset(
     {
         "PYTHONHOME",
-        "DESIGNOPT_CANDIDATE_WORKSPACE",
+        "DESIGNOPTPY_CANDIDATE_WORKSPACE",
         "PYTHONPATH",
         "PYTEST_ADDOPTS",
         "PYTEST_PLUGINS",
         "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
-        "DESIGNOPT_QUALIFICATION_STORAGE_PARENT",
+        "DESIGNOPTPY_QUALIFICATION_STORAGE_PARENT",
         "UV_ACTIVE",
         "UV_NO_PROJECT",
         "UV_NO_SYNC",
@@ -301,7 +301,7 @@ def _parser() -> argparse.ArgumentParser:
     """
 
     parser = argparse.ArgumentParser(
-        description="Run the DesignOpt Python package checks locally.",
+        description="Run the DesignOptPy package checks locally.",
     )
     parser.add_argument(
         "--artifact-root",
@@ -382,8 +382,8 @@ def qualification_storage(
     root leaves path space for installed compiled libraries and nested test environments.
     """
     ambient = os.environ if source is None else source
-    if parent is None and ambient.get("DESIGNOPT_QUALIFICATION") == "1":
-        inherited = ambient.get("DESIGNOPT_QUALIFICATION_STORAGE_PARENT")
+    if parent is None and ambient.get("DESIGNOPTPY_QUALIFICATION") == "1":
+        inherited = ambient.get("DESIGNOPTPY_QUALIFICATION_STORAGE_PARENT")
         if inherited:
             parent = Path(inherited)
     if parent is not None:
@@ -421,7 +421,7 @@ def qualification_prerequisite_errors() -> list[str]:
         The probe uses and removes temporary files; it does not qualify source behavior.
     """
     try:
-        with tempfile.TemporaryDirectory(prefix="designopt-link-prerequisite-") as folder:
+        with tempfile.TemporaryDirectory(prefix="designoptpy-link-prerequisite-") as folder:
             root = Path(folder)
             target = root / "target"
             target.mkdir()
@@ -675,8 +675,10 @@ def qualification_environment(
         environment.pop(key, None)
     environment["VIRTUAL_ENV"] = str(Path(sys.prefix).resolve())
     environment["PYTHONNOUSERSITE"] = "1"
-    environment["DESIGNOPT_QUALIFICATION"] = "1"
-    environment.setdefault("UV_CACHE_DIR", str(Path(tempfile.gettempdir()) / "designopt-uv-cache"))
+    environment["DESIGNOPTPY_QUALIFICATION"] = "1"
+    environment.setdefault(
+        "UV_CACHE_DIR", str(Path(tempfile.gettempdir()) / "designoptpy-uv-cache")
+    )
     environment.setdefault("PIP_CACHE_DIR", str(artifact_root / ".pip-cache"))
     environment.setdefault("MPLCONFIGDIR", str(artifact_root / ".mplconfig"))
     if environment_root is not None:
@@ -686,8 +688,8 @@ def qualification_environment(
             environment[key] = str(temporary)
         environment["MPLCONFIGDIR"] = str(environment_root / "m")
         environment["PIP_CACHE_DIR"] = str(environment_root / "p")
-        environment["DESIGNOPT_QUALIFICATION_STORAGE_PARENT"] = str(environment_root.parent)
-    environment["DESIGNOPT_ARTIFACT_DIR"] = str(artifact_root / "distributions")
+        environment["DESIGNOPTPY_QUALIFICATION_STORAGE_PARENT"] = str(environment_root.parent)
+    environment["DESIGNOPTPY_ARTIFACT_DIR"] = str(artifact_root / "distributions")
     return environment
 
 
@@ -708,7 +710,7 @@ def run_stage(
     command : tuple of str
         Executable and arguments.
     environment : dict of str to str
-        Child environment. ``DESIGNOPT_CANDIDATE_WORKSPACE`` selects the working directory;
+        Child environment. ``DESIGNOPTPY_CANDIDATE_WORKSPACE`` selects the working directory;
         otherwise the command runs in the current Python workspace.
     timeout_seconds : int
         Deadline of the command. It bounds the operation, not algorithm speed.
@@ -747,7 +749,7 @@ def run_stage(
     started = time.perf_counter()
     started_at = _timestamp()
     log_file.parent.mkdir(parents=True, exist_ok=True)
-    workspace = Path(environment.get("DESIGNOPT_CANDIDATE_WORKSPACE", str(PYTHON_ROOT)))
+    workspace = Path(environment.get("DESIGNOPTPY_CANDIDATE_WORKSPACE", str(PYTHON_ROOT)))
     return_code: int | None
     error = None
     copy = _OutputCopy()
@@ -932,7 +934,7 @@ def _tool_versions() -> dict[str, str | None]:
         "ruff",
         "scikit-learn",
         "scipy",
-        # Optional extra designopt-point[symbolic]; None when it is not installed.
+        # Optional extra designoptpy-point[symbolic]; None when it is not installed.
         "sympy",
         "uv",
     ):
@@ -1449,7 +1451,7 @@ def _execute_gate(
         from noxfile import snapshot_workspace
 
         candidate_root = snapshot_workspace(environment_root / "candidate")
-        environment["DESIGNOPT_CANDIDATE_WORKSPACE"] = str(candidate_root)
+        environment["DESIGNOPTPY_CANDIDATE_WORKSPACE"] = str(candidate_root)
     projects = tuple(project.name for project in discover_distributions(candidate_root))
     definitions = stage_commands(
         artifact_root,
@@ -1514,7 +1516,7 @@ def _execute_gate(
             projects=projects,
         )
 
-    print("=== DesignOpt Python local pre-release checks ===", flush=True)
+    print("=== DesignOptPy local pre-release checks ===", flush=True)
     print(f"Workspace: {PYTHON_ROOT}", flush=True)
     print(f"Started: {started_at}", flush=True)
     if unknown:

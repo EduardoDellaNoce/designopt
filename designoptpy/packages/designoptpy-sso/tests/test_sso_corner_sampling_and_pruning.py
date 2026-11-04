@@ -11,9 +11,9 @@ from itertools import product
 import numpy as np
 import pytest
 
-from designopt.core.geometry import Box
-from designopt.sso import ConvexHullRegion, CornerCut, CornerRemovalRegion
-from designopt.sso.regions.geometry import geometry_is_subset
+from designoptpy.core.geometry import Box
+from designoptpy.sso import ConvexHullRegion, CornerCut, CornerRemovalRegion
+from designoptpy.sso.regions.geometry import geometry_is_subset
 
 
 def test_corner_sampling_box_preserves_membership_and_growth_envelope() -> None:

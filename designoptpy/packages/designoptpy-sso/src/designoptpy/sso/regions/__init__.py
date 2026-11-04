@@ -7,14 +7,14 @@ Component solution space optimization (SSO) represents each component by an inde
 embedded in the full design domain. This package provides bounding-box, convex-hull,
 planar-cut, and corner-removal implementations, a test-only analytical region,
 and uniform and hit-and-run samplers behind the shared
-:class:`~designopt.sso.regions.base.CandidateRegion` required interface.  Point arrays
+:class:`~designoptpy.sso.regions.base.CandidateRegion` required interface.  Point arrays
 are arranged with one sample per row with shape ``(n_samples, dimension)``. Built-in geometric
 regions include their boundaries and use zero-based indices. Classification returns authoritative
 membership labels and a score whose nonpositive values indicate inside points. Analytical regions
 use the caller's score and optional box intersection. Geometry and distances inherit
 design-variable units unless a region explicitly normalizes coordinates.
 
-Every public name stays importable from ``designopt.sso.regions``.
+Every public name stays importable from ``designoptpy.sso.regions``.
 """
 
 from .analytical import AnalyticalRegion

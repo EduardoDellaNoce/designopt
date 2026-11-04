@@ -1,12 +1,12 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check that the designopt.point package root imports first in a fresh Python process.
+"""Check that the designoptpy.point package root imports first in a fresh Python process.
 
 A fresh process starts without earlier package imports. It exposes import cycles and missing
 dependencies that the import order of one test session can hide.
 The root imports every listed name directly, which is an eager import. Plots live in the
-designopt.point.plotting subpackage.
+designoptpy.point.plotting subpackage.
 Importing the root therefore must not load Matplotlib.
 """
 
@@ -39,10 +39,10 @@ def test_point_root_imports_every_listed_name_without_loading_matplotlib() -> No
     Regression: Prevent unbound public exports or eager Matplotlib imports in a fresh process.
     """
     code = (
-        "import sys; import designopt.point as package; "
+        "import sys; import designoptpy.point as package; "
         "missing = [name for name in package.__all__ if not hasattr(package, name)]; "
         "assert not missing, missing; "
-        "assert 'matplotlib' not in sys.modules, 'importing designopt.point loaded matplotlib'"
+        "assert 'matplotlib' not in sys.modules, 'importing designoptpy.point loaded matplotlib'"
     )
     completed = subprocess.run(
         [sys.executable, "-c", code], check=False, capture_output=True, text=True, timeout=120

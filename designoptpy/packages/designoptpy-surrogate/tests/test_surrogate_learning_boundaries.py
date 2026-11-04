@@ -19,10 +19,10 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core import MappingResult
-from designopt.core.arrays import BoolArray, FloatArray
-from designopt.core.geometry import Box
-from designopt.surrogate import (
+from designoptpy.core import MappingResult
+from designoptpy.core.arrays import BoolArray, FloatArray
+from designoptpy.core.geometry import Box
+from designoptpy.surrogate import (
     BayesianUncertaintyResult,
     CandidateRequest,
     CandidateSelection,
@@ -41,8 +41,8 @@ from designopt.surrogate import (
     train_top_down,
     train_top_down_mapping,
 )
-from designopt.surrogate.active_learning import BayesianUncertaintyIteration
-from designopt.surrogate.top_down import TopDownIteration
+from designoptpy.surrogate.active_learning import BayesianUncertaintyIteration
+from designoptpy.surrogate.top_down import TopDownIteration
 
 UNIT_BOX = Box([0.0], [1.0])
 Result = TopDownActiveLearningResult | BayesianUncertaintyResult | SvmActiveLearningResult

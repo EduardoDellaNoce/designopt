@@ -72,18 +72,18 @@ When the evaluation budget denies a callback batch, the run stops with MAX_EVALU
 accepted design. A denied initial objective batch returns the initial design with a NaN objective
 and no residuals. A denied initial constraint batch keeps the observed start objective with no
 residuals and ``feasible=None`` (the budget-stop contract in
-:mod:`designopt.point.methods.constrained`).
+:mod:`designoptpy.point.methods.constrained`).
 
 Examples
 --------
 >>> import numpy as np
->>> from designopt.point import OptimizationProblem, NonlinearConstraints
+>>> from designoptpy.point import OptimizationProblem, NonlinearConstraints
 >>> problem = OptimizationProblem.from_bounds(
 ...     objective=lambda points: (points[:, 0] - 1.0)**2,
 ...     initial_design=[0.0], lower=[-2.0], upper=[2.0],
 ...     constraints=NonlinearConstraints(inequality=lambda points: points[:, :1]-0.5),
 ... )
->>> from designopt.point import sequential_quadratic_programming, SqpOptions
+>>> from designoptpy.point import sequential_quadratic_programming, SqpOptions
 >>> result = sequential_quadratic_programming(problem, options=SqpOptions(max_iterations=20))
 >>> bool(result.objective_value < 1.0)
 True
@@ -103,19 +103,19 @@ from typing import Literal
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.core.validation import validate_integer
-from designopt.point._accounting import account_evaluations
-from designopt.point.differentiation import (
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.validation import validate_integer
+from designoptpy.point._accounting import account_evaluations
+from designoptpy.point.differentiation import (
     BfgsUpdateRecord,
     DerivativePolicy,
     damped_bfgs_hessian_update,
     finite_difference_hessian,
     is_negligible_step,
 )
-from designopt.point.evaluation import ObjectiveEvaluator
-from designopt.point.line_search import GoldenSectionOptions, golden_section_search
-from designopt.point.methods._gradient import (
+from designoptpy.point.evaluation import ObjectiveEvaluator
+from designoptpy.point.line_search import GoldenSectionOptions, golden_section_search
+from designoptpy.point.methods._gradient import (
     GradientFunction,
     LineSearch,
     _budget_message,
@@ -123,12 +123,12 @@ from designopt.point.methods._gradient import (
     _single_initial_point,
     _validated_line_search,
 )
-from designopt.point.methods.active_set import (
+from designoptpy.point.methods.active_set import (
     ActiveSetOptions,
     QuadraticProgrammingResult,
     solve_quadratic_program,
 )
-from designopt.point.methods.constrained import (
+from designoptpy.point.methods.constrained import (
     ConstraintConvergence,
     ConstraintEvaluator,
     JacobianFunction,
@@ -139,14 +139,14 @@ from designopt.point.methods.constrained import (
     _objective_evaluator,
     _required_constraints,
 )
-from designopt.point.problem import (
+from designoptpy.point.problem import (
     Bounds,
     ConstraintValues,
     OptimizationProblem,
     _normalize_real_fields,
 )
-from designopt.point.program_models import QuadraticProgram
-from designopt.point.results import (
+from designoptpy.point.program_models import QuadraticProgram
+from designoptpy.point.results import (
     ConstrainedIteration,
     ConstrainedOptimizationResult,
     EvaluationBudgetExceededError,

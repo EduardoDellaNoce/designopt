@@ -14,8 +14,8 @@ from typing import Any
 
 import numpy as np
 
-from designopt.core import DesignEvaluation
-from designopt.core.arrays import FloatArray, IntArray
+from designoptpy.core import DesignEvaluation
+from designoptpy.core.arrays import FloatArray, IntArray
 
 from .models import CommonSsoOptions, DesignLabels, OptimizationPhase, SsoIterationRecord
 

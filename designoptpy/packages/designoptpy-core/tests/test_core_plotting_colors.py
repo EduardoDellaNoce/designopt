@@ -18,7 +18,7 @@ import pytest
 from numpy.testing import assert_allclose
 from numpy.typing import NDArray
 
-from designopt.core.plotting import (
+from designoptpy.core.plotting import (
     color_palette_ibm,
     color_palette_okabe_ito,
     color_palette_tol,
@@ -654,7 +654,7 @@ def test_cmocean_reports_the_missing_optional_dependency(monkeypatch: pytest.Mon
     Regression: A missing optional color package must produce an actionable dependency error.
     """
     monkeypatch.setitem(sys.modules, "cmocean.cm", None)
-    with pytest.raises(ImportError, match=r"designopt-core\[colors\]"):
+    with pytest.raises(ImportError, match=r"designoptpy-core\[colors\]"):
         colormap_cmocean()
 
 

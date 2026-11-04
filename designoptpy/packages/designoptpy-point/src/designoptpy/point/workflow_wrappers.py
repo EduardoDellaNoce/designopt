@@ -30,24 +30,24 @@ from dataclasses import dataclass, replace
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import FloatArray, as_float_array
-from designopt.point._accounting import account_evaluations
-from designopt.point.adapters import (
+from designoptpy.core.arrays import FloatArray, as_float_array
+from designoptpy.point._accounting import account_evaluations
+from designoptpy.point.adapters import (
     ScipyDifferentialEvolutionOptions,
     ScipyMinimizeOptions,
     scipy_differential_evolution,
     scipy_minimize,
 )
-from designopt.point.methods.pattern_search import PatternSearchResult
-from designopt.point.options import FeasibleStartOptions
-from designopt.point.problem import (
+from designoptpy.point.methods.pattern_search import PatternSearchResult
+from designoptpy.point.options import FeasibleStartOptions
+from designoptpy.point.problem import (
     DEFAULT_CONSTRAINT_TOLERANCE,
     ConstraintValues,
     NonlinearConstraints,
     OptimizationProblem,
     as_points,
 )
-from designopt.point.results import (
+from designoptpy.point.results import (
     ConstrainedOptimizationResult,
     EvaluationCounts,
     MultiobjectiveOptimizationResult,
@@ -56,7 +56,7 @@ from designopt.point.results import (
     PopulationOptimizationResult,
     SequentialOptimizationResult,
 )
-from designopt.point.workflow_logging import (
+from designoptpy.point.workflow_logging import (
     ConstraintLogger,
     ObjectiveLogger,
     _merge_logs,

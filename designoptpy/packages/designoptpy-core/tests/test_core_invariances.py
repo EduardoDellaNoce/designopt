@@ -13,8 +13,8 @@ from __future__ import annotations
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
-from designopt.core.regions import select_max_distance, sort_min_distance
-from designopt.core.signal import derivative_with_low_pass_filter, low_pass_filter_first_order
+from designoptpy.core.regions import select_max_distance, sort_min_distance
+from designoptpy.core.signal import derivative_with_low_pass_filter, low_pass_filter_first_order
 
 
 def test_filter_preserves_an_additive_offset() -> None:

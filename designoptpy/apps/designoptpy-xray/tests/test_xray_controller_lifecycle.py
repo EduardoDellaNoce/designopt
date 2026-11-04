@@ -20,9 +20,9 @@ from xray_domains import (
     zero_measure_domain,
 )
 
-from designopt.core import DesignEvaluation
-from designopt.sso.xray import DesignVariable, XRayDomain, XRaySession
-from designopt.xray import create_xray_gui
+from designoptpy.core import DesignEvaluation
+from designoptpy.sso.xray import DesignVariable, XRayDomain, XRaySession
+from designoptpy.xray import create_xray_gui
 
 
 class _SwitchableEvaluator(RadialDeficits):

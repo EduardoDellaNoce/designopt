@@ -1,7 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Run repeatable local quality sessions for the DesignOpt Python workspace.
+"""Run repeatable local quality sessions for the DesignOptPy workspace.
 
 The sessions use the checked lock for repeatable package checks. The runtime-matrix and
 dependency-range sessions install wheels built from the current source and resolve the declared
@@ -52,7 +52,7 @@ TEST_PATHS = {item.target: item.tests for item in RELEASE_DISTRIBUTIONS}
 PUBLISHABLE_DISTRIBUTIONS = tuple(item.name for item in RELEASE_DISTRIBUTIONS)
 PYTHON_SUPPORT = declared_python_support(PYTHON_ROOT)
 MATRIX_PYTHON_VERSIONS = selected_python_versions(PYTHON_SUPPORT)
-UMBRELLA_PYTHON_VERSIONS = selected_python_versions({"designopt": PYTHON_SUPPORT["designopt"]})
+UMBRELLA_PYTHON_VERSIONS = selected_python_versions({"designoptpy": PYTHON_SUPPORT["designoptpy"]})
 
 
 def matrix_test_roots(
@@ -96,12 +96,12 @@ def matrix_test_roots(
 
 ARTIFACT_BEHAVIOR_STATEMENT = """\
 import numpy as np
-from designopt.core import measure_to_deficit
-from designopt.core.plotting import colormap_viridis
-from designopt.point import nondominated_mask
-from designopt.sso.family import iter_assignment_schemes
-from designopt.surrogate import regression_metrics
-from designopt.truss import truss_strain
+from designoptpy.core import measure_to_deficit
+from designoptpy.core.plotting import colormap_viridis
+from designoptpy.point import nondominated_mask
+from designoptpy.sso.family import iter_assignment_schemes
+from designoptpy.surrogate import regression_metrics
+from designoptpy.truss import truss_strain
 
 deficit, factor = measure_to_deficit(
     [[-1.0, 3.0], [2.0, 1.0]],
@@ -144,7 +144,7 @@ assert colors.shape == (3, 3)
 assert np.all(np.isfinite(colors))
 assert np.all((0.0 <= colors) & (colors <= 1.0))
 
-import designopt.xray
+import designoptpy.xray
 """
 
 
@@ -155,7 +155,7 @@ def _configure_headless_environment(session: nox.Session) -> Path:
     cache state.
     The root ``conftest.py`` already selects the Agg backend for pytest. ``MPLBACKEND=Agg``
     is still set here, because sessions also run Python commands outside pytest, such as
-    the installed-archive smoke test and ``designopt-xray --help``.
+    the installed-archive smoke test and ``designoptpy-xray --help``.
 
     Parameters
     ----------
@@ -401,7 +401,7 @@ def render_citation(text: str, version: str) -> str:
         Complete ``CITATION.cff`` text. CFF, the Citation File Format, is a plain-text
         format for software citation metadata.
     version : str
-        Version read from the metadata-only ``designopt`` project. The metadata stage
+        Version read from the metadata-only ``designoptpy`` project. The metadata stage
         checks its canonical spelling.
 
     Returns
@@ -576,10 +576,10 @@ def base_install(session: nox.Session) -> None:
     """
     _configure_headless_environment(session)
     requirements = _export_locked(
-        session, ("--package", "designopt-core", "--no-dev", "--no-emit-workspace")
+        session, ("--package", "designoptpy-core", "--no-dev", "--no-emit-workspace")
     )
     session.install("-r", str(requirements))
-    session.install("--no-deps", "packages/designopt-core")
+    session.install("--no-deps", "packages/designoptpy-core")
     session.chdir(session.create_tmp())
     session.run(
         "python",
@@ -587,17 +587,17 @@ def base_install(session: nox.Session) -> None:
         """
 import importlib.util
 import numpy as np
-from designopt.core import measure_to_deficit
-from designopt.core.io import read_workbook_model_data
-from designopt.core.plotting import colormap_cmocean
+from designoptpy.core import measure_to_deficit
+from designoptpy.core.io import read_workbook_model_data
+from designoptpy.core.plotting import colormap_cmocean
 for dependency in ('openpyxl', 'defusedxml', 'cmocean'):
     if importlib.util.find_spec(dependency) is not None:
         raise RuntimeError('base-install lane unexpectedly contains ' + dependency)
 deficit, _ = measure_to_deficit([[0.5]], [0.0], [1.0])
 assert np.all(deficit <= 0)
 callbacks = ((lambda: read_workbook_model_data('unused.xlsx', has_header=True),
-              'designopt-core[io]'),
-             (lambda: colormap_cmocean('thermal'), 'designopt-core[colors]'))
+              'designoptpy-core[io]'),
+             (lambda: colormap_cmocean('thermal'), 'designoptpy-core[colors]'))
 for callback, token in callbacks:
     try:
         callback()
@@ -825,7 +825,7 @@ def examples(session: nox.Session) -> None:
     _configure_headless_environment(session)
     _sync_locked(
         session,
-        ("--package", "designopt-examples", "--no-dev"),
+        ("--package", "designoptpy-examples", "--no-dev"),
         (("--only-group", "test"),),
     )
     session.run(
@@ -886,14 +886,14 @@ def package(session: nox.Session) -> None:
     Supplying each complete archive set to one installation command ensures that
     inter-distribution requirements resolve to the exact archives just built. Each
     component wheel is also installed alone with its locked runtime dependencies.
-    When ``DESIGNOPT_ARTIFACT_DIR`` is set, the session copies the tested archives there
+    When ``DESIGNOPTPY_ARTIFACT_DIR`` is set, the session copies the tested archives there
     and copies the tested ``uv.lock`` to ``qualification-inputs``.
 
     A Nox session runs named commands in an isolated Python environment.
     """
 
     _configure_headless_environment(session)
-    bound_candidate = os.environ.get("DESIGNOPT_CANDIDATE_WORKSPACE")
+    bound_candidate = os.environ.get("DESIGNOPTPY_CANDIDATE_WORKSPACE")
     build_root = (
         Path(bound_candidate)
         if bound_candidate
@@ -901,7 +901,7 @@ def package(session: nox.Session) -> None:
     )
     session.chdir(build_root)
     locked_requirements = _export_locked(
-        session, ("--package", "designopt", "--no-dev", "--no-emit-workspace")
+        session, ("--package", "designoptpy", "--no-dev", "--no-emit-workspace")
     )
     build_requirements = _export_locked(
         session,
@@ -939,7 +939,7 @@ def package(session: nox.Session) -> None:
             build_requirements,
         )
 
-    retained_root = os.environ.get("DESIGNOPT_ARTIFACT_DIR")
+    retained_root = os.environ.get("DESIGNOPTPY_ARTIFACT_DIR")
     _test_component_wheels(session, artifact_sets["wheel"])
     if retained_root is not None:
         inputs = Path(retained_root).parent / "qualification-inputs"
@@ -977,7 +977,7 @@ def _test_component_wheels(session: nox.Session, wheels: Sequence[Path]) -> None
     """
     for index, wheel in enumerate(wheels):
         name = _artifact_distribution(wheel)
-        if name == "designopt":
+        if name == "designoptpy":
             continue
         runtime = _export_locked(
             session, ("--package", name, "--no-dev", "--no-emit-workspace"), name
@@ -1015,7 +1015,7 @@ def _test_component_wheels(session: nox.Session, wheels: Sequence[Path]) -> None
             "import importlib, importlib.metadata; "
             f"[importlib.import_module(module) for module in "
             f"{next(item.import_roots for item in RELEASE_DISTRIBUTIONS if item.name == name)!r}]; "
-            "assert 'designopt' not in "
+            "assert 'designoptpy' not in "
             "{d.metadata['Name'] for d in importlib.metadata.distributions()}",
             external=True,
         )
@@ -1155,13 +1155,13 @@ def _test_artifact_set(
         *(("--no-build-isolation", "--no-binary", ":all:") if kind == "sdist" else ()),
         str(
             next(
-                path for path in artifacts if _artifact_distribution(path) == "designopt"
+                path for path in artifacts if _artifact_distribution(path) == "designoptpy"
             ).resolve()
         ),
         external=True,
     )
     session.run(str(python), "-c", ARTIFACT_BEHAVIOR_STATEMENT, external=True)
-    session.run(str(_venv_script(environment, "designopt-xray")), "--help", external=True)
+    session.run(str(_venv_script(environment, "designoptpy-xray")), "--help", external=True)
     if kind == "sdist":
         test_requirements = _export_locked(session, ("--only-group", "test"), "sdist-test-tools")
         session.run(
@@ -1176,7 +1176,7 @@ def _test_artifact_set(
         )
         extraction = Path(session.create_tmp()) / "sdist-tests"
         for archive_path in artifacts:
-            if _artifact_distribution(archive_path) == "designopt":
+            if _artifact_distribution(archive_path) == "designoptpy":
                 continue
             with tarfile.open(archive_path) as archive:
                 archive.extractall(extraction, filter="data")

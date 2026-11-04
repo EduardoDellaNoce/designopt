@@ -15,10 +15,10 @@ from pathlib import Path
 
 import numpy as np
 
-from designopt.core import DesignEvaluation
-from designopt.core.arrays import FloatArray
-from designopt.core.io import RunArchive
-from designopt.sso import MappingEvaluator, MultiFidelityEvaluator, score_threshold_decision
+from designoptpy.core import DesignEvaluation
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.io import RunArchive
+from designoptpy.sso import MappingEvaluator, MultiFidelityEvaluator, score_threshold_decision
 
 
 def run(

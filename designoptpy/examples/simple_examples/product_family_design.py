@@ -14,8 +14,8 @@ from pathlib import Path
 
 import numpy as np
 
-from designopt.core.io import RunArchive
-from designopt.sso.family import (
+from designoptpy.core.io import RunArchive
+from designoptpy.sso.family import (
     AssignmentScheme,
     BoxExhaustiveResult,
     BoxGrouping,

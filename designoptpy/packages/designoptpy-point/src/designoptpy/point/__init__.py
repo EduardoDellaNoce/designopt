@@ -6,15 +6,15 @@
 Point optimization searches for one best design: the variable values that minimize an objective.
 Importing this package imports every listed name directly. This is an eager import.
 It imports every bundled solver, but it does not import Matplotlib.
-Import plot functions and plot options from ``designopt.point.plotting``.
+Import plot functions and plot options from ``designoptpy.point.plotting``.
 """
 
-from designopt.point.adapters import scipy_differential_evolution, scipy_minimize
-from designopt.point.coefficients import (
+from designoptpy.point.adapters import scipy_differential_evolution, scipy_minimize
+from designoptpy.point.coefficients import (
     CoefficientProbeOptions,
     extract_program_coefficients_symbolic,
 )
-from designopt.point.differentiation import (
+from designoptpy.point.differentiation import (
     BfgsUpdateRecord,
     DerivativePolicy,
     bfgs_inverse_update,
@@ -25,7 +25,7 @@ from designopt.point.differentiation import (
     finite_difference_jacobian,
     is_negligible_step,
 )
-from designopt.point.evaluation import (
+from designoptpy.point.evaluation import (
     EvaluationOptions,
     ObjectiveEvaluator,
     ScalarizationOptions,
@@ -39,28 +39,28 @@ from designopt.point.evaluation import (
     squared_equality_penalty,
     squared_inequality_penalty,
 )
-from designopt.point.least_squares import (
+from designoptpy.point.least_squares import (
     LeastSquaresOptions,
     LeastSquaresProblem,
     LeastSquaresResult,
 )
-from designopt.point.line_search import (
+from designoptpy.point.line_search import (
     BacktrackingOptions,
     GoldenSectionOptions,
     backtracking_search,
     golden_section_search,
 )
-from designopt.point.methods.active_set import (
+from designoptpy.point.methods.active_set import (
     ActiveSetOptions,
     QuadraticProgrammingResult,
     solve_quadratic_program,
 )
-from designopt.point.methods.augmented_lagrangian import (
+from designoptpy.point.methods.augmented_lagrangian import (
     AugmentedLagrangianIteration,
     AugmentedLagrangianOptions,
     augmented_lagrangian,
 )
-from designopt.point.methods.bayesian_optimization import (
+from designoptpy.point.methods.bayesian_optimization import (
     BayesianOptions,
     GaussianProcess,
     GaussianProcessPrediction,
@@ -69,26 +69,26 @@ from designopt.point.methods.bayesian_optimization import (
     expected_improvement,
     probability_of_improvement,
 )
-from designopt.point.methods.conjugate_gradient import (
+from designoptpy.point.methods.conjugate_gradient import (
     conjugate_gradient,
     fletcher_reeves_coefficient,
 )
-from designopt.point.methods.constrained import StationarityOptions
-from designopt.point.methods.covariance_matrix_adaptation import (
+from designoptpy.point.methods.constrained import StationarityOptions
+from designoptpy.point.methods.covariance_matrix_adaptation import (
     CovarianceMatrixAdaptationIteration,
     CovarianceMatrixAdaptationOptions,
     covariance_matrix_adaptation,
 )
-from designopt.point.methods.differential_evolution import (
+from designoptpy.point.methods.differential_evolution import (
     DifferentialEvolutionOptions,
     differential_evolution,
 )
-from designopt.point.methods.gauss_newton import (
+from designoptpy.point.methods.gauss_newton import (
     GaussNewtonIteration,
     GaussNewtonOptions,
     gauss_newton,
 )
-from designopt.point.methods.genetic_algorithm import (
+from designoptpy.point.methods.genetic_algorithm import (
     GeneticAlgorithmOptions,
     arithmetic_crossover,
     boundary_mutation,
@@ -100,54 +100,58 @@ from designopt.point.methods.genetic_algorithm import (
     uniform_mutation,
     variable_exchange_crossover,
 )
-from designopt.point.methods.levenberg_marquardt import (
+from designoptpy.point.methods.levenberg_marquardt import (
     LevenbergMarquardtIteration,
     LevenbergMarquardtOptions,
     levenberg_marquardt,
 )
-from designopt.point.methods.limited_memory_bfgs import (
+from designoptpy.point.methods.limited_memory_bfgs import (
     LimitedMemoryBFGSIteration,
     LimitedMemoryBFGSOptions,
     limited_memory_bfgs,
 )
-from designopt.point.methods.linear_program import LPBackendOptions, solve_linear_program
-from designopt.point.methods.method_of_moving_asymptotes import (
+from designoptpy.point.methods.linear_program import LPBackendOptions, solve_linear_program
+from designoptpy.point.methods.method_of_moving_asymptotes import (
     MmaIteration,
     MmaOptions,
     MmaSubproblemResult,
     method_of_moving_asymptotes,
     mma_subproblem,
 )
-from designopt.point.methods.modified_newton import modified_newton
-from designopt.point.methods.nelder_mead import NelderMeadIteration, NelderMeadOptions, nelder_mead
-from designopt.point.methods.pareto_search import (
+from designoptpy.point.methods.modified_newton import modified_newton
+from designoptpy.point.methods.nelder_mead import (
+    NelderMeadIteration,
+    NelderMeadOptions,
+    nelder_mead,
+)
+from designoptpy.point.methods.pareto_search import (
     ParetoSearchOptions,
     nondominated_mask,
     pareto_search,
 )
-from designopt.point.methods.particle_swarm import ParticleSwarmOptions, particle_swarm
-from designopt.point.methods.pattern_search import (
+from designoptpy.point.methods.particle_swarm import ParticleSwarmOptions, particle_swarm
+from designoptpy.point.methods.pattern_search import (
     PatternSearchOptions,
     PatternSearchResult,
     pattern_search,
 )
-from designopt.point.methods.penalty_barrier import (
+from designoptpy.point.methods.penalty_barrier import (
     PenaltyIteration,
     PenaltyOptions,
     penalty_barrier,
     penalty_factor_update,
 )
-from designopt.point.methods.population import (
+from designoptpy.point.methods.population import (
     PopulationState,
     best_objective_change,
     population_objective_range,
 )
-from designopt.point.methods.quasi_newton import quasi_newton
-from designopt.point.methods.sampling_optimization import (
+from designoptpy.point.methods.quasi_newton import quasi_newton
+from designoptpy.point.methods.sampling_optimization import (
     SamplingOptions,
     sampling_optimization,
 )
-from designopt.point.methods.sequential_linear_programming import (
+from designoptpy.point.methods.sequential_linear_programming import (
     SlpIteration,
     SlpOptions,
     SlpResult,
@@ -155,21 +159,21 @@ from designopt.point.methods.sequential_linear_programming import (
     relative_move_limits,
     sequential_linear_programming,
 )
-from designopt.point.methods.sequential_quadratic_programming import (
+from designoptpy.point.methods.sequential_quadratic_programming import (
     SqpIteration,
     SqpOptions,
     SqpResult,
     sequential_quadratic_programming,
 )
-from designopt.point.methods.simplex import SimplexOptions, simplex
-from designopt.point.methods.steepest_descent import steepest_descent
-from designopt.point.methods.trust_region import (
+from designoptpy.point.methods.simplex import SimplexOptions, simplex
+from designoptpy.point.methods.steepest_descent import steepest_descent
+from designoptpy.point.methods.trust_region import (
     TrustRegionIteration,
     TrustRegionOptions,
     trust_region,
 )
-from designopt.point.options import FeasibleStartOptions, LocalOptions, PopulationOptions
-from designopt.point.problem import (
+from designoptpy.point.options import FeasibleStartOptions, LocalOptions, PopulationOptions
+from designoptpy.point.problem import (
     Bounds,
     ConstraintValues,
     EvaluationBudget,
@@ -178,12 +182,16 @@ from designopt.point.problem import (
     OptimizationProblem,
     normalize_constraint_matrix,
 )
-from designopt.point.program_models import LinearProgram, QuadraticProgram, typed_program_to_problem
-from designopt.point.programming import (
+from designoptpy.point.program_models import (
+    LinearProgram,
+    QuadraticProgram,
+    typed_program_to_problem,
+)
+from designoptpy.point.programming import (
     optimization_linear_programming,
     optimization_quadratic_programming,
 )
-from designopt.point.results import (
+from designoptpy.point.results import (
     BayesianOptimizationResult,
     ConstrainedOptimizationResult,
     EvaluationBudgetExceededError,
@@ -198,16 +206,16 @@ from designopt.point.results import (
     SamplingResult,
     SequentialOptimizationResult,
 )
-from designopt.point.workflow_dispatch import SolverSpec, describe_solver, list_solvers, solve
-from designopt.point.workflow_logging import ConstraintLogger, ObjectiveLogger
-from designopt.point.workflow_mapping import (
+from designoptpy.point.workflow_dispatch import SolverSpec, describe_solver, list_solvers, solve
+from designoptpy.point.workflow_logging import ConstraintLogger, ObjectiveLogger
+from designoptpy.point.workflow_mapping import (
     MappedOptimizationResult,
     MappedParetoResult,
     optimize_performance_score,
     optimize_quantities_of_interest,
     optimize_quantities_of_interest_pareto,
 )
-from designopt.point.workflow_wrappers import nonlinear_constraint_violation
+from designoptpy.point.workflow_wrappers import nonlinear_constraint_violation
 
 __all__ = [
     "ActiveSetOptions",

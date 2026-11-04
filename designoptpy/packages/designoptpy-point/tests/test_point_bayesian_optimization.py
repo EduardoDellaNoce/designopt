@@ -20,24 +20,28 @@ import pytest
 from numpy.random import Generator, default_rng
 from numpy.testing import assert_allclose
 
-from designopt.core.arrays import FloatArray
-from designopt.point import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.point import (
     GaussianProcessPrediction,
     expected_improvement,
     probability_of_improvement,
 )
-from designopt.point.methods.bayesian_optimization import (
+from designoptpy.point.methods.bayesian_optimization import (
     BayesianOptions,
     GaussianProcess,
     bayesian_optimization,
 )
-from designopt.point.problem import (
+from designoptpy.point.problem import (
     Bounds,
     EvaluationBudget,
     NonlinearConstraints,
     OptimizationProblem,
 )
-from designopt.point.results import BayesianOptimizationResult, IterationRecord, OptimizationStatus
+from designoptpy.point.results import (
+    BayesianOptimizationResult,
+    IterationRecord,
+    OptimizationStatus,
+)
 
 
 def _observation_stream(

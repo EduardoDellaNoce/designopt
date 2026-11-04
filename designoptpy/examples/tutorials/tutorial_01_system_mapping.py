@@ -14,8 +14,8 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt.core import CallableMapping
-from designopt.core.io import RunArchive
+from designoptpy.core import CallableMapping
+from designoptpy.core.io import RunArchive
 
 FloatArray = NDArray[np.float64]
 

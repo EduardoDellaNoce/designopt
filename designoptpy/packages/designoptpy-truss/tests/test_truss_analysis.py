@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.truss import (
+from designoptpy.truss import (
     TrussDesignRejectedError,
     TrussModel,
     analyze_truss,

@@ -27,19 +27,19 @@ from typing import Any, Protocol, cast
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core import BottomUpMapping
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
-from designopt.core.geometry import Box
-from designopt.core.validation import is_binary_label_array, validate_integer
-from designopt.surrogate.active_learning import (
+from designoptpy.core import BottomUpMapping
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
+from designoptpy.core.geometry import Box
+from designoptpy.core.validation import is_binary_label_array, validate_integer
+from designoptpy.surrogate.active_learning import (
     uniform_design_box_sampler,
 )
-from designopt.surrogate.fitting import (
+from designoptpy.surrogate.fitting import (
     FitMetadataPolicy,
     _weighted_standardization,
     observation_weights,
 )
-from designopt.surrogate.learning_boundaries import (
+from designoptpy.surrogate.learning_boundaries import (
     BottomUpEvaluation,
     BoxSamplingFunction,
     LearningRunOptions,
@@ -58,14 +58,14 @@ from designopt.surrogate.learning_boundaries import (
     _stable_unique_rows,
     _use_performance,
 )
-from designopt.surrogate.learning_snapshots import (
+from designoptpy.surrogate.learning_snapshots import (
     ActiveLearningSnapshotPolicy,
     _resolve_snapshot_policy,
     _RoundHistory,
 )
-from designopt.surrogate.logging_options import ProgressLog
-from designopt.surrogate.logging_options import logging_level as _logging_level
-from designopt.surrogate.model_protocols import _real_numeric_array
+from designoptpy.surrogate.logging_options import ProgressLog
+from designoptpy.surrogate.logging_options import logging_level as _logging_level
+from designoptpy.surrogate.model_protocols import _real_numeric_array
 
 
 def _binary_labels(value: ArrayLike) -> BoolArray:

@@ -12,10 +12,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from designopt.core import DesignEvaluation
-from designopt.core.arrays import FloatArray
-from designopt.core.geometry import Box
-from designopt.sso import (
+from designoptpy.core import DesignEvaluation
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.geometry import Box
+from designoptpy.sso import (
     CandidateRegion,
     ComponentLayout,
     ComponentSsoOptions,
@@ -29,8 +29,8 @@ from designopt.sso import (
     optimize_components,
     sample_component_shapes,
 )
-from designopt.sso.models import ComponentShapeStrategy
-from designopt.sso.regions import SamplingLimitError
+from designoptpy.sso.models import ComponentShapeStrategy
+from designoptpy.sso.regions import SamplingLimitError
 
 
 def _regions_with_excluded_shapes() -> tuple[PlanarRegion, PlanarRegion]:

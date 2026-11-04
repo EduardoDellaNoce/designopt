@@ -12,7 +12,7 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import BoolArray, FloatArray, as_float_array, as_samples
+from designoptpy.core.arrays import BoolArray, FloatArray, as_float_array, as_samples
 
 
 def _points(value: ArrayLike, dimension: int, name: str = "samples") -> FloatArray:

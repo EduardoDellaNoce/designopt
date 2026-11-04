@@ -11,7 +11,7 @@ best objective). A population with an infeasible member does not converge. A fix
 the initial evaluation, with success and zero generations.
 
 Selection compares designs by the default ``constraint_selection="feasible-first"`` rule of
-:mod:`designopt.point.methods.population`, or by the scalar merit under ``"scalar-merit"``.
+:mod:`designoptpy.point.methods.population`, or by the scalar merit under ``"scalar-merit"``.
 
 Each particle i has a position x_i, a velocity v_i, and its best observed position p_i. The swarm
 best position g is the best p_i. The initial velocities are uniform inside the velocity limits by
@@ -58,12 +58,12 @@ multidimensional complex space, IEEE Transactions on Evolutionary Computation 6 
 Examples
 --------
 >>> import numpy as np
->>> from designopt.point import OptimizationProblem
+>>> from designoptpy.point import OptimizationProblem
 >>> problem = OptimizationProblem.from_bounds(
 ...     objective=lambda points: (points[:, 0] - 1.0)**2,
 ...     initial_design=[[0.0], [0.5], [1.5], [2.0]], lower=[-2.0], upper=[2.0],
 ... )
->>> from designopt.point import particle_swarm, ParticleSwarmOptions
+>>> from designoptpy.point import particle_swarm, ParticleSwarmOptions
 >>> result = particle_swarm(problem, options=ParticleSwarmOptions(
 ...     population_size=4, max_iterations=3, rng=7,
 ... ))
@@ -85,10 +85,10 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.random import Generator
 
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.point._accounting import account_evaluations
-from designopt.point.evaluation import ObjectiveEvaluator
-from designopt.point.methods.population import (
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.point._accounting import account_evaluations
+from designoptpy.point.evaluation import ObjectiveEvaluator
+from designoptpy.point.methods.population import (
     PopulationConvergence,
     PopulationSampler,
     _best_index,
@@ -100,9 +100,9 @@ from designopt.point.methods.population import (
     _ranks_before,
     _selection_excess,
 )
-from designopt.point.options import PopulationOptions
-from designopt.point.problem import OptimizationProblem, _normalize_real_fields
-from designopt.point.results import (
+from designoptpy.point.options import PopulationOptions
+from designoptpy.point.problem import OptimizationProblem, _normalize_real_fields
+from designoptpy.point.results import (
     EvaluationBudgetExceededError,
     OptimizationStatus,
     PopulationIteration,

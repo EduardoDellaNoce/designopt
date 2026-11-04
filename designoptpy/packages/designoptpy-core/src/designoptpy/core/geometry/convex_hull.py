@@ -20,7 +20,7 @@ from scipy.optimize import linprog
 from scipy.spatial import ConvexHull as ScipyConvexHull
 from scipy.spatial import QhullError
 
-from designopt.core.arrays import (
+from designoptpy.core.arrays import (
     BoolArray,
     FloatArray,
     ImmutableArrayRecord,
@@ -29,7 +29,7 @@ from designopt.core.arrays import (
     as_samples,
     as_vector,
 )
-from designopt.core.evaluation import DeficitScoringPolicy
+from designoptpy.core.evaluation import DeficitScoringPolicy
 
 # Target number of query-facet-coordinate differences held at once by the facet projections.
 # A block of 65,536 float64 values (512 KiB) stays in a typical processor cache. A block holds
@@ -498,7 +498,7 @@ class ConvexPolytope(ImmutableArrayRecord):
         numpy.ndarray
             Matrix of shape ``(n_samples, n_facets)`` of ``projection - plane - facet_tolerance``.
             A zero or negative entry means the sample satisfies that facet. Pass the matrix to
-            :class:`~designopt.core.evaluation.DeficitScoringPolicy` for an aggregate score
+            :class:`~designoptpy.core.evaluation.DeficitScoringPolicy` for an aggregate score
             over all facets.
 
         Raises

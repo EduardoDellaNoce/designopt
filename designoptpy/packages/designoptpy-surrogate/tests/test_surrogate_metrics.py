@@ -12,7 +12,7 @@ import warnings
 import numpy as np
 import pytest
 
-from designopt.surrogate import regression_metrics
+from designoptpy.surrogate import regression_metrics
 
 
 def test_unweighted_metrics_match_hand_calculation() -> None:

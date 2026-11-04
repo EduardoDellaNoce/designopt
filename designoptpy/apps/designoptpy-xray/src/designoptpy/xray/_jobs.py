@@ -22,9 +22,9 @@ from threading import Event, Lock
 
 import numpy as np
 
-from designopt.core import RequirementSpace
-from designopt.sso.models import BoxSsoOptions
-from designopt.sso.xray import (
+from designoptpy.core import RequirementSpace
+from designoptpy.sso.models import BoxSsoOptions
+from designoptpy.sso.xray import (
     XRayEvaluationCancelledError,
     XRayOptimizationResult,
     XRayProjectionResult,
@@ -243,7 +243,7 @@ class XRayJobService:
         ------
         ValueError
             If the pairs times the samples per pair exceed 2,000,000 (the total-sample rule
-            of :meth:`designopt.sso.xray.XRayDomain.plan_workload`). The check runs before
+            of :meth:`designoptpy.sso.xray.XRayDomain.plan_workload`). The check runs before
             the job is queued, so no worker starts.
         RuntimeError
             If the service is shut down or another job is running.

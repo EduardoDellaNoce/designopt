@@ -12,7 +12,7 @@ from __future__ import annotations
 import numpy as np
 from numpy.testing import assert_allclose
 
-from designopt.core.plotting import marching_tetrahedra
+from designoptpy.core.plotting import marching_tetrahedra
 
 
 def test_marching_tetrahedra_preserves_analytic_plane_position_and_area() -> None:

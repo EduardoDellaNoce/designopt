@@ -16,8 +16,8 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import ImmutableArrayRecord
-from designopt.core.geometry import Box
+from designoptpy.core.arrays import ImmutableArrayRecord
+from designoptpy.core.geometry import Box
 
 from .base import (
     RegionClassification,

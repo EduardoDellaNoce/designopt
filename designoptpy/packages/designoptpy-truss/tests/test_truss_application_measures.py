@@ -18,8 +18,8 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core import CallableMapping, MappingResult
-from designopt.truss import (
+from designoptpy.core import CallableMapping, MappingResult
+from designoptpy.truss import (
     TrussApplicationDefinition,
     evaluate_movable_node_truss,
     evaluate_truss_bar_properties,

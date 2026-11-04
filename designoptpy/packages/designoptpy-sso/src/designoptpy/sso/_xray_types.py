@@ -28,7 +28,7 @@ from typing import Literal, cast
 
 import numpy as np
 
-from designopt.core import DesignEvaluator
+from designoptpy.core import DesignEvaluator
 
 type Evaluator = DesignEvaluator | Callable[..., object]
 type PlotOptions = Mapping[str, object]
@@ -36,7 +36,7 @@ type Sampler = Callable[..., object]
 
 # The fixed cap on the pairs times the samples per pair of one X-Ray projection request.
 # It equals the default ``maximum_total_samples`` of
-# :func:`designopt.sso.plotting.evaluate_selective_projection`.
+# :func:`designoptpy.sso.plotting.evaluate_selective_projection`.
 _MAXIMUM_TOTAL_PROJECTION_SAMPLES = 2_000_000
 
 
@@ -204,7 +204,7 @@ class XRayWorkPlan:
         In model mode the sample count bounds evaluator rows and retained arrays directly,
         and the check runs before any sample is drawn. This is the one admission rule of
         projection work, the default ``maximum_total_samples`` of
-        :func:`designopt.sso.plotting.evaluate_selective_projection`. The rule belongs to the
+        :func:`designoptpy.sso.plotting.evaluate_selective_projection`. The rule belongs to the
         projection request, not to the configuration. A domain accepts a larger
         configuration, so that its settings can change in any order. The request then
         rejects it. A request above the limit needs fewer pairs or fewer samples per pair.
@@ -570,8 +570,8 @@ class XRayResourceLimits:
     limit rejects work: a request larger than the available memory raises ``MemoryError``.
 
     The file, archive, worksheet, text, and literal limits of a workbook are not here.
-    :func:`~designopt.sso.xray.parse_xray_workbook` takes them as a shared
-    :class:`designopt.core.InputLimits` object, as the other DesignOpt readers do.
+    :func:`~designoptpy.sso.xray.parse_xray_workbook` takes them as a shared
+    :class:`designoptpy.core.InputLimits` object, as the other DesignOptPy readers do.
     """
 
     maximum_wall_time_seconds: float = 3_600.0

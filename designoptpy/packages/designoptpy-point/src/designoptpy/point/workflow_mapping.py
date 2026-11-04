@@ -7,7 +7,8 @@ The main entry point returns a MappedOptimizationResult: the reconstructed full 
 free-coordinate solver result, and the retained ResponseRecord evidence of the mapping calls. The
 Pareto entry point returns a MappedParetoResult with the reconstructed archive instead. Separate
 matrices hold performance and physical feasibility measures. The mapping and evaluator interfaces
-are the core protocols ``designopt.core.BottomUpMapping`` and ``designopt.core.DesignEvaluator``.
+are the core protocols ``designoptpy.core.BottomUpMapping`` and
+``designoptpy.core.DesignEvaluator``.
 The workflow restores fixed design coordinates before it calls the mapping and reuses its latest
 response. The shared response cache avoids duplicate model work across objective and constraint
 requests. Only a request with exactly the latest free-coordinate matrix reuses that response.
@@ -26,22 +27,22 @@ from typing import Literal
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core import (
+from designoptpy.core import (
     BottomUpMapping,
     DesignEvaluator,
     coerce_evaluation,
     coerce_mapping_result,
 )
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.core.evaluation import (
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.evaluation import (
     ScoreFunction,
     ScoreOptions,
     deficit_to_label_score,
     finite_solver_residuals,
 )
-from designopt.point.evaluation import ObjectiveEvaluator
-from designopt.point.methods.pareto_search import ParetoSearchOptions
-from designopt.point.problem import (
+from designoptpy.point.evaluation import ObjectiveEvaluator
+from designoptpy.point.methods.pareto_search import ParetoSearchOptions
+from designoptpy.point.problem import (
     Bounds,
     EvaluationBudget,
     NonlinearConstraints,
@@ -49,13 +50,13 @@ from designopt.point.problem import (
     _as_real_scalar,
     as_points,
 )
-from designopt.point.results import (
+from designoptpy.point.results import (
     BayesianOptimizationResult,
     MultiobjectiveOptimizationResult,
     OptimizationResult,
     OptimizationStatus,
 )
-from designopt.point.workflow_dispatch import SolverFunction, SolverOptions, solve
+from designoptpy.point.workflow_dispatch import SolverFunction, SolverOptions, solve
 
 # Performance matrix, physical-feasibility matrix, and metadata of one model batch.
 type _ResponseParts = tuple[FloatArray, FloatArray, object | None]
@@ -255,7 +256,7 @@ def optimize_quantities_of_interest(
     ----------
     mapping : BottomUpMapping
         Bottom-up response provider for full design rows. Its ``response`` method returns a
-        result that :func:`designopt.core.coerce_mapping_result` accepts. An absent output
+        result that :func:`designoptpy.core.coerce_mapping_result` accepts. An absent output
         group becomes a zero-column matrix with one row per design.
     initial_design : object
         One initial design, as a vector or a one-row sample-major matrix, or an empty start
@@ -858,7 +859,7 @@ def optimize_performance_score(
     ----------
     evaluator : DesignEvaluator
         Provider of performance and physical-feasibility deficits with one sample per row.
-        Its ``evaluate`` method returns a result that :func:`designopt.core.coerce_evaluation`
+        Its ``evaluate`` method returns a result that :func:`designoptpy.core.coerce_evaluation`
         accepts. A measure result, such as ``MappingResult``, raises TypeError.
     initial_design : object
         One initial design, as a vector or a one-row sample-major matrix, or an empty start
@@ -880,7 +881,7 @@ def optimize_performance_score(
         Boolean mask with one entry per design variable; true entries stay at their initial values.
         None leaves every coordinate free. At least one coordinate must remain free.
     score_good, score_bad : callable or str, optional
-        Scoring rule forwarded to :func:`designopt.core.evaluation.deficit_to_label_score` for
+        Scoring rule forwarded to :func:`designoptpy.core.evaluation.deficit_to_label_score` for
         satisfying and violating performance rows. ``score_good`` names ``"geometric-mean"`` or
         ``"worst-case"``, and ``score_bad`` names ``"euclidean-norm"`` or ``"worst-case"``, compared
         exactly. A callable is a custom rule. The default score is the
@@ -937,7 +938,7 @@ def optimize_performance_score(
     def deficits(designs: FloatArray) -> _ResponseParts:
         """Return the evaluator deficits of full designs.
 
-        :func:`designopt.core.coerce_evaluation` rejects a measure result. A measure is a raw
+        :func:`designoptpy.core.coerce_evaluation` rejects a measure result. A measure is a raw
         quantity, and a deficit is its signed requirement residual. Scoring measures as
         deficits would rank designs by the wrong quantity.
 
@@ -1881,7 +1882,7 @@ def _deficit_score(deficits: FloatArray, weight: object) -> FloatArray:
     Returns
     -------
     FloatArray
-        Score per row from :func:`designopt.core.evaluation.deficit_to_label_score`, shape
+        Score per row from :func:`designoptpy.core.evaluation.deficit_to_label_score`, shape
         (n_samples,): nonpositive when every requirement holds, positive for a violation, and
         positive infinity for an explicit rejection. The workflow minimizes this score.
 

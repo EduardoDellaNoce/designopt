@@ -2,15 +2,15 @@
 
 ## Unreleased
 
-First-release summary. No version of the `designopt` umbrella has been released yet.
+First-release summary. No version of the `designoptpy` umbrella has been released yet.
 This file covers the umbrella distribution, the examples, and the workspace tooling.
 Each component distribution and the X-Ray application has its own changelog:
-[core](packages/designopt-core/CHANGELOG.md), [point](packages/designopt-point/CHANGELOG.md),
-[surrogate](packages/designopt-surrogate/CHANGELOG.md), [SSO](packages/designopt-sso/CHANGELOG.md),
-[truss](packages/designopt-truss/CHANGELOG.md), and [X-Ray](apps/designopt-xray/CHANGELOG.md).
+[core](packages/designoptpy-core/CHANGELOG.md), [point](packages/designoptpy-point/CHANGELOG.md),
+[surrogate](packages/designoptpy-surrogate/CHANGELOG.md), [SSO](packages/designoptpy-sso/CHANGELOG.md),
+[truss](packages/designoptpy-truss/CHANGELOG.md), and [X-Ray](apps/designoptpy-xray/CHANGELOG.md).
 
-- Umbrella: `designopt` contains no code of its own. It installs `designopt-core[all]`, `designopt-point[all]`,
-  `designopt-surrogate`, `designopt-sso`, `designopt-truss`, and `designopt-xray`. It declares no extras.
+- Umbrella: `designoptpy` contains no code of its own. It installs `designoptpy-core[all]`, `designoptpy-point[all]`,
+  `designoptpy-surrogate`, `designoptpy-sso`, `designoptpy-truss`, and `designoptpy-xray`. It declares no extras.
 - Examples (`examples/`, MIT OR Apache-2.0 license, not published): nine numbered tutorials with bounded starting recipes,
   mathematical examples and benchmark studies, and physical applications.
   The applications cover trusses, bars with varying area, a bead slide, car crashes, an X-Ray session, and quadrotor drones.

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-from designopt.sso import (
+from designoptpy.sso import (
     BoxSsoOptions,
     ComponentSsoOptions,
     LeannessPolicy,

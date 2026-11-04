@@ -59,7 +59,7 @@ selection would keep earlier parents in the next selection pool.
 Examples
 --------
 >>> import numpy as np
->>> from designopt.point import OptimizationProblem
+>>> from designoptpy.point import OptimizationProblem
 >>> problem = OptimizationProblem.from_bounds(
 ...     objective=lambda points: np.sum((points - 0.3)**2, axis=1),
 ...     initial_design=[0.8, 0.8], lower=[0.0, 0.0], upper=[1.0, 1.0])
@@ -81,18 +81,18 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 from numpy.random import Generator
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, IntArray
-from designopt.core.validation import validate_integer
-from designopt.point._accounting import account_evaluations, with_row_cap
-from designopt.point.evaluation import EvaluationOptions, ObjectiveEvaluator
-from designopt.point.methods.population import _ranks_before, _selection_excess
-from designopt.point.options import (
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, IntArray
+from designoptpy.core.validation import validate_integer
+from designoptpy.point._accounting import account_evaluations, with_row_cap
+from designoptpy.point.evaluation import EvaluationOptions, ObjectiveEvaluator
+from designoptpy.point.methods.population import _ranks_before, _selection_excess
+from designoptpy.point.options import (
     ConstraintSelection,
     _validate_constraint_selection,
     _validate_rng,
 )
-from designopt.point.problem import ConstraintValues, OptimizationProblem, _normalize_real_fields
-from designopt.point.results import (
+from designoptpy.point.problem import ConstraintValues, OptimizationProblem, _normalize_real_fields
+from designoptpy.point.results import (
     EvaluationBudgetExceededError,
     EvaluationCounts,
     OptimizationStatus,
@@ -240,7 +240,8 @@ def covariance_matrix_adaptation(
     another observation of equal coordinates. ``max_evaluations`` caps the objective rows plus the
     nonlinear constraint callback rows, the final feasibility check included. The solver therefore
     runs on a copy of ``problem`` whose ``evaluation_budget`` holds the smaller of
-    ``max_evaluations`` and the problem budget (:func:`~designopt.point._accounting.with_row_cap`);
+    ``max_evaluations`` and the problem budget
+    (:func:`~designoptpy.point._accounting.with_row_cap`);
     the result returns the caller's ``problem``.
 
     Parameters

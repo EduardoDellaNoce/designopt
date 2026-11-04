@@ -13,8 +13,8 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.point import ConstraintLogger, ObjectiveLogger
-from designopt.point.problem import NonlinearConstraints
+from designoptpy.point import ConstraintLogger, ObjectiveLogger
+from designoptpy.point.problem import NonlinearConstraints
 
 
 def test_instance_loggers_preserve_exact_calls_and_flattened_history() -> None:

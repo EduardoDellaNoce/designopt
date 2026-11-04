@@ -17,15 +17,15 @@ from typing import Never
 import numpy as np
 import pytest
 
-from designopt.core import DeficitScoringPolicy, DesignEvaluation
-from designopt.core.arrays import BoolArray, FloatArray
-from designopt.sso import (
+from designoptpy.core import DeficitScoringPolicy, DesignEvaluation
+from designoptpy.core.arrays import BoolArray, FloatArray
+from designoptpy.sso import (
     FastForwardEvaluator,
     MeasureDeficitOptions,
     MultiFidelityEvaluator,
     score_threshold_decision,
 )
-from designopt.sso.evaluation import MultiFidelityEvaluationMetadata
+from designoptpy.sso.evaluation import MultiFidelityEvaluationMetadata
 
 
 class CircleEvaluator:

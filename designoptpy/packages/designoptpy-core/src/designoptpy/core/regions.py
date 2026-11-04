@@ -17,7 +17,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 from scipy.spatial.distance import cdist
 
-from designopt.core.arrays import (
+from designoptpy.core.arrays import (
     BoolArray,
     FloatArray,
     IntArray,
@@ -25,7 +25,7 @@ from designopt.core.arrays import (
     as_integer_array,
     as_samples,
 )
-from designopt.core.geometry.box import Box
+from designoptpy.core.geometry.box import Box
 
 RegionCriterion = Callable[[FloatArray], object]
 

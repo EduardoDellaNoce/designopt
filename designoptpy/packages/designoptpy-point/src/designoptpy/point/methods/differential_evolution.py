@@ -11,7 +11,7 @@ meaningful. A population with an infeasible member does not converge. A fixed bo
 initial evaluation, with success and zero generations.
 
 Selection compares designs by the default ``constraint_selection="feasible-first"`` rule of
-:mod:`designopt.point.methods.population`, or by the scalar merit under ``"scalar-merit"``.
+:mod:`designoptpy.point.methods.population`, or by the scalar merit under ``"scalar-merit"``.
 
 Each generation applies the canonical DE/rand/1/bin scheme of Storn and Price to every population
 row i, called the target row x_i:
@@ -57,12 +57,12 @@ global optimization over continuous spaces, Journal of Global Optimization 11 (1
 Examples
 --------
 >>> import numpy as np
->>> from designopt.point import OptimizationProblem
+>>> from designoptpy.point import OptimizationProblem
 >>> problem = OptimizationProblem.from_bounds(
 ...     objective=lambda points: (points[:, 0] - 1.0)**2,
 ...     initial_design=[[0.0], [0.5], [1.5], [2.0]], lower=[-2.0], upper=[2.0],
 ... )
->>> from designopt.point import differential_evolution, DifferentialEvolutionOptions
+>>> from designoptpy.point import differential_evolution, DifferentialEvolutionOptions
 >>> result = differential_evolution(problem, options=DifferentialEvolutionOptions(
 ...     population_size=4, max_iterations=3, rng=7,
 ... ))
@@ -83,10 +83,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
-from designopt.point._accounting import account_evaluations
-from designopt.point.evaluation import ObjectiveEvaluator
-from designopt.point.methods.population import (
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
+from designoptpy.point._accounting import account_evaluations
+from designoptpy.point.evaluation import ObjectiveEvaluator
+from designoptpy.point.methods.population import (
     PopulationConvergence,
     PopulationSampler,
     _best_index,
@@ -98,9 +98,9 @@ from designopt.point.methods.population import (
     _ranks_before,
     _selection_excess,
 )
-from designopt.point.options import PopulationOptions
-from designopt.point.problem import OptimizationProblem, _normalize_real_fields
-from designopt.point.results import (
+from designoptpy.point.options import PopulationOptions
+from designoptpy.point.problem import OptimizationProblem, _normalize_real_fields
+from designoptpy.point.results import (
     EvaluationBudgetExceededError,
     OptimizationStatus,
     PopulationIteration,

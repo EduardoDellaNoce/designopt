@@ -32,10 +32,10 @@ from mpl_toolkits.mplot3d import Axes3D, proj3d
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from scipy.spatial import ConvexHull
 
-from designopt.core import DesignEvaluation
-from designopt.core.arrays import FloatArray, IntArray
-from designopt.core.geometry import Box
-from designopt.sso import (
+from designoptpy.core import DesignEvaluation
+from designoptpy.core.arrays import FloatArray, IntArray
+from designoptpy.core.geometry import Box
+from designoptpy.sso import (
     AnalyticalRegion,
     BoundingBoxRegion,
     BoxRunMetrics,
@@ -51,8 +51,8 @@ from designopt.sso import (
     SamplingResult,
     optimize_components,
 )
-from designopt.sso.models import ComponentIterationRecord
-from designopt.sso.plotting import (
+from designoptpy.sso.models import ComponentIterationRecord
+from designoptpy.sso.plotting import (
     plot_box,
     plot_box_metrics,
     plot_candidate_space_1d,

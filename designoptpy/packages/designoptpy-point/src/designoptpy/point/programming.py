@@ -19,8 +19,8 @@ from dataclasses import replace
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, as_float_array, as_output_group
-from designopt.point.coefficients import (
+from designoptpy.core.arrays import FloatArray, as_float_array, as_output_group
+from designoptpy.point.coefficients import (
     AffineCoefficients,
     CoefficientProbeOptions,
     QuadraticCoefficients,
@@ -30,16 +30,16 @@ from designopt.point.coefficients import (
     extract_affine_coefficients,
     extract_quadratic_coefficients,
 )
-from designopt.point.evaluation import evaluate_optimization_constraint
-from designopt.point.methods.active_set import (
+from designoptpy.point.evaluation import evaluate_optimization_constraint
+from designoptpy.point.methods.active_set import (
     ActiveSetOptions,
     QuadraticProgrammingResult,
     solve_quadratic_program,
 )
-from designopt.point.methods.simplex import SimplexOptions, simplex
-from designopt.point.problem import Bounds, _as_real_scalar
-from designopt.point.program_models import LinearProgram, QuadraticProgram
-from designopt.point.results import (
+from designoptpy.point.methods.simplex import SimplexOptions, simplex
+from designoptpy.point.problem import Bounds, _as_real_scalar
+from designoptpy.point.program_models import LinearProgram, QuadraticProgram
+from designoptpy.point.results import (
     LinearProgrammingResult,
     OptimizationStatus,
 )
@@ -61,7 +61,7 @@ def optimization_linear_programming(
 ) -> LinearProgrammingResult:
     """Recover an affine callback model and solve it with the Python dense two-phase simplex.
 
-    The function returns a :func:`~designopt.point.simplex` result with callback recovery and
+    The function returns a :func:`~designoptpy.point.simplex` result with callback recovery and
     validation counts included. It probes the callback within its design domain, converts
     residual constants to right-hand sides, and solves the coefficient model. Independent finite
     samples check the affine (linear terms plus a constant) assumption but cannot prove it globally.
@@ -75,7 +75,7 @@ def optimization_linear_programming(
     reduced-cost tolerance can report a suboptimal vertex as optimal at a small objective scale.
     Free coordinates (lower bound -inf) are split into two nonnegative parts. Dense tableaus grow
     with rows times columns, so this route is slower than HiGHS for large programs. Solve a large
-    coefficient model with :func:`~designopt.point.solve_linear_program`, the HiGHS adapter.
+    coefficient model with :func:`~designoptpy.point.solve_linear_program`, the HiGHS adapter.
 
     The wrapper runs four steps:
 
@@ -311,7 +311,7 @@ def optimization_quadratic_programming(
         Optimality requires the corresponding successful termination evidence.
         Iteration-limit, infeasible, and unbounded outcomes do not certify an optimum.
         A failed start repair returns the clipped start with its repair status and
-        ``preparation_iterations``; see :func:`~designopt.point.solve_quadratic_program`.
+        ``preparation_iterations``; see :func:`~designoptpy.point.solve_quadratic_program`.
         ``feasible`` is False when the step-4 callback check fails, else the solver value.
 
     Raises
@@ -392,7 +392,7 @@ def _callback_matrix(
 
     The function forwards callback keyword options and normalizes outputs to a finite real matrix
     with one row per sample. The output-group shape rule of
-    :func:`designopt.core.arrays.as_output_group` applies: for example, a scalar output is valid
+    :func:`designoptpy.core.arrays.as_output_group` applies: for example, a scalar output is valid
     only for one requested sample.
 
     Parameters
@@ -598,10 +598,11 @@ def _validate_callback_program(
     relative and absolute tolerances; finite comparisons cannot establish a global polynomial
     identity.
 
-    The four validation designs come from :func:`designopt.point.coefficients._validation_designs`,
-    the rule that :func:`~designopt.point.coefficients.extract_program_coefficients` also uses: the
-    probe center and three fixed off-center patterns, scaled by the probe half-steps and clipped to
-    the bounds.
+    The four validation designs come from
+    :func:`designoptpy.point.coefficients._validation_designs`, the rule that
+    :func:`~designoptpy.point.coefficients.extract_program_coefficients` also uses: the probe
+    center and three fixed off-center patterns, scaled by the probe half-steps and clipped to the
+    bounds.
 
     Parameters
     ----------

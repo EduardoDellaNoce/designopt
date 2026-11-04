@@ -24,9 +24,9 @@ from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike, NDArray
 
-from designopt.core.arrays import FloatArray, as_samples
-from designopt.core.plotting.level_sets import crosses_level, marching_tetrahedra
-from designopt.surrogate.model_protocols import _real_numeric_array
+from designoptpy.core.arrays import FloatArray, as_samples
+from designoptpy.core.plotting.level_sets import crosses_level, marching_tetrahedra
+from designoptpy.surrogate.model_protocols import _real_numeric_array
 
 
 class DecisionClassifier(Protocol):

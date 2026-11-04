@@ -16,8 +16,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from designopt.core.arrays import ImmutableArrayRecord, IntArray
-from designopt.core.validation import is_valid_component_index
+from designoptpy.core.arrays import ImmutableArrayRecord, IntArray
+from designoptpy.core.validation import is_valid_component_index
 
 from .base import _strict_logical
 

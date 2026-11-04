@@ -88,7 +88,7 @@ A reduced cost is the objective-change coefficient of a nonbasic variable.
 Examples
 --------
 >>> import numpy as np
->>> from designopt.point import simplex
+>>> from designoptpy.point import simplex
 >>> result = simplex([-1.0], 0.0, None, None, None, None, [0.0], [2.0])
 >>> np.allclose(result.point, [2.0], atol=1e-10)
 True
@@ -108,23 +108,23 @@ from typing import Literal
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import (
+from designoptpy.core.arrays import (
     BoolArray,
     FloatArray,
     ImmutableArrayRecord,
     IntArray,
     as_float_array,
 )
-from designopt.core.validation import validate_integer
-from designopt.point.problem import (
+from designoptpy.core.validation import validate_integer
+from designoptpy.point.problem import (
     Bounds,
     _as_real_scalar,
     _constraint_matrix,
     _constraint_rhs,
     _normalize_real_fields,
 )
-from designopt.point.program_models import LinearProgram, typed_program_to_problem
-from designopt.point.results import (
+from designoptpy.point.program_models import LinearProgram, typed_program_to_problem
+from designoptpy.point.results import (
     EvaluationCounts,
     IterationRecord,
     LinearProgrammingResult,

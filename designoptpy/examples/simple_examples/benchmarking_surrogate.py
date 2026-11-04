@@ -38,16 +38,16 @@ from pathlib import Path
 
 import numpy as np
 
-from designopt.core.arrays import ImmutableArrayRecord, as_float_array
-from designopt.core.io import RunArchive
-from designopt.point.benchmarks import BENCHMARK_REGISTRY, BenchmarkDefinition
-from designopt.surrogate.active_learning import (
+from designoptpy.core.arrays import ImmutableArrayRecord, as_float_array
+from designoptpy.core.io import RunArchive
+from designoptpy.point.benchmarks import BENCHMARK_REGISTRY, BenchmarkDefinition
+from designoptpy.surrogate.active_learning import (
     ActiveLearningIteration,
     ActiveLearningResult,
     gaussian_straddle_acquisition,
     train_active,
 )
-from designopt.surrogate.gaussian_process import GaussianProcessSurrogate
+from designoptpy.surrogate.gaussian_process import GaussianProcessSurrogate
 
 #: Inexpensive single-output benchmarks selected for a short
 #: example study.

@@ -23,8 +23,8 @@ import openpyxl
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core import InputLimits
-from designopt.core.io import (
+from designoptpy.core import InputLimits
+from designoptpy.core.io import (
     WorkbookModelData,
     iter_bounded_worksheet_rows,
     preflight_workbook_worksheets,

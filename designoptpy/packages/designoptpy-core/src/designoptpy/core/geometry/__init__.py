@@ -5,13 +5,13 @@
 
 Boxes use coordinate limits. A facet is a hull boundary face. Barycentric coordinates are
 nonnegative point weights that sum to one and reconstruct a query point. Ellipsoids use
-normalized principal-axis distances. Design-space grids are in :mod:`designopt.core.grid`.
-Labeled-sample region operations are in :mod:`designopt.core.regions`.
+normalized principal-axis distances. Design-space grids are in :mod:`designoptpy.core.grid`.
+Labeled-sample region operations are in :mod:`designoptpy.core.regions`.
 """
 
 from __future__ import annotations
 
-from designopt.core.geometry.box import (
+from designoptpy.core.geometry.box import (
     Box,
     bounding_boxes,
     box_measure,
@@ -19,7 +19,7 @@ from designopt.core.geometry.box import (
     grow_box,
     points_in_box,
 )
-from designopt.core.geometry.convex_hull import (
+from designoptpy.core.geometry.convex_hull import (
     ConvexPolytope,
     HullConsistencyError,
     compute_convex_hull,
@@ -29,7 +29,7 @@ from designopt.core.geometry.convex_hull import (
     is_in_convex_hull_linear_programming,
     is_in_convex_hull_with_facet_normal,
 )
-from designopt.core.geometry.ellipsoid import (
+from designoptpy.core.geometry.ellipsoid import (
     Ellipsoid,
     circle_2d,
     ellipse_2d,

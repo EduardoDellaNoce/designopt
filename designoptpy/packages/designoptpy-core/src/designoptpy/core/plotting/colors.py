@@ -27,7 +27,7 @@ from matplotlib.colors import Colormap, LinearSegmentedColormap, to_rgb
 from numpy.typing import ArrayLike, NDArray
 from scipy.interpolate import Akima1DInterpolator, PchipInterpolator, interp1d
 
-from designopt.core.validation import validate_integer
+from designoptpy.core.validation import validate_integer
 
 type InterpolationMethod = Literal[
     "linear",
@@ -979,7 +979,7 @@ def colormap_cmocean(
     Raises
     ------
     ImportError
-        If the optional cmocean dependency is absent. Install ``designopt-core[colors]``.
+        If the optional cmocean dependency is absent. Install ``designoptpy-core[colors]``.
     TypeError
         If invert is not Boolean, number_levels is not an integer, or interpolation_options has
         an unsupported type.
@@ -1023,7 +1023,8 @@ def colormap_cmocean(
         import cmocean.cm as cmocean_colormaps
     except ImportError as error:
         raise ImportError(
-            "cmocean palettes require the optional dependency: pip install 'designopt-core[colors]'"
+            "cmocean palettes require the optional dependency: "
+            "pip install 'designoptpy-core[colors]'"
         ) from error
     if normalized_name not in cmocean_colormaps.cmapnames:
         raise ValueError("unknown cmocean colormap")
@@ -1128,7 +1129,7 @@ def _cached_colormap(folder: str, filename: str) -> NDArray[np.float64] | None:
     The cached array is read-only, so no caller can change the table that later requests
     receive. :func:`_load_first_party_colormap` returns writable copies.
     """
-    resource = files("designopt.core.plotting").joinpath("_color_data", folder, filename)
+    resource = files("designoptpy.core.plotting").joinpath("_color_data", folder, filename)
     if not resource.is_file():
         return None
     with resource.open("r", encoding="utf-8") as stream:

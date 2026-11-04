@@ -17,10 +17,10 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-from designopt.core.arrays import FloatArray
-from designopt.core.io import RunArchive
-from designopt.surrogate import GaussianProcessSurrogate, PolynomialSurrogate
-from designopt.surrogate.plotting import plot_surrogate_sections
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.io import RunArchive
+from designoptpy.surrogate import GaussianProcessSurrogate, PolynomialSurrogate
+from designoptpy.surrogate.plotting import plot_surrogate_sections
 
 
 def true_response(designs: FloatArray) -> FloatArray:

@@ -44,7 +44,7 @@ Rank loss means the vertex differences no longer span all free design directions
 Examples
 --------
 >>> import numpy as np
->>> from designopt.point import OptimizationProblem
+>>> from designoptpy.point import OptimizationProblem
 >>> problem = OptimizationProblem.from_bounds(
 ...     objective=lambda points: (points[:, 0] - 0.3)**2,
 ...     initial_design=[1.0], lower=[0.0], upper=[1.0])
@@ -63,12 +63,12 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord
-from designopt.core.validation import validate_integer
-from designopt.point._accounting import account_evaluations, with_row_cap
-from designopt.point.evaluation import EvaluationOptions, ObjectiveEvaluator
-from designopt.point.problem import ConstraintValues, OptimizationProblem, _normalize_real_fields
-from designopt.point.results import (
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
+from designoptpy.core.validation import validate_integer
+from designoptpy.point._accounting import account_evaluations, with_row_cap
+from designoptpy.point.evaluation import EvaluationOptions, ObjectiveEvaluator
+from designoptpy.point.problem import ConstraintValues, OptimizationProblem, _normalize_real_fields
+from designoptpy.point.results import (
     ConstrainedOptimizationResult,
     EvaluationBudgetExceededError,
     EvaluationCounts,
@@ -208,7 +208,8 @@ def nelder_mead(
     observation of equal coordinates. ``max_evaluations`` caps the objective rows plus the
     nonlinear constraint callback rows, the final feasibility check included. The solver therefore
     runs on a copy of ``problem`` whose ``evaluation_budget`` holds the smaller of
-    ``max_evaluations`` and the problem budget (:func:`~designopt.point._accounting.with_row_cap`);
+    ``max_evaluations`` and the problem budget
+    (:func:`~designoptpy.point._accounting.with_row_cap`);
     the result returns the caller's ``problem``.
 
     Parameters

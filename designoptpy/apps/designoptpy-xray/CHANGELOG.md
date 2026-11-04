@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-First-release summary. No version of `designopt-xray` has been released yet.
+First-release summary. No version of `designoptpy-xray` has been released yet.
 This application displays and edits Box X-Ray projections in an interactive Qt window with Matplotlib projections.
-The `designopt.sso.xray` engine of `designopt-sso` performs the calculations. Import the application through `designopt.xray`.
+The `designoptpy.sso.xray` engine of `designoptpy-sso` performs the calculations. Import the application through `designoptpy.xray`.
 
 - Window: a Qt window replaces the Matplotlib widgets and the separate editor window.
   Tabs (Variables, Parameters, Quantities, Inspect, Export) hold design variables, system parameters, quantities of interest, the selected sample, and the export settings.
@@ -51,8 +51,8 @@ The `designopt.sso.xray` engine of `designopt-sso` performs the calculations. Im
 - A window rejects source-mode changes before applying any input edit. A new window can use the other source mode.
 
 - Entry points: `create_xray_gui(domain, rng=...)` returns an `XRayController`.
-  The console command `designopt-xray WORKBOOK --evaluator MODULE:ATTRIBUTE` reads a Box X-Ray workbook and opens the window.
-  `python -m designopt.xray` is equivalent. `--seed` makes projection sampling reproducible.
+  The console command `designoptpy-xray WORKBOOK --evaluator MODULE:ATTRIBUTE` reads a Box X-Ray workbook and opens the window.
+  `python -m designoptpy.xray` is equivalent. `--seed` makes projection sampling reproducible.
 - Background jobs: one worker thread evaluates a copied session. The live session changes only when the controller commits the result.
   Projection jobs check cancellation and the job deadline between variable pairs and evaluation batches.
 - Controls: range sliders, text fields, checkboxes, color buttons, click-and-drag bound lines, and keyboard shortcuts.
@@ -70,7 +70,7 @@ The `designopt.sso.xray` engine of `designopt-sso` performs the calculations. Im
   A save no longer fails with "the export render does not have the expected pixel size" when the export size lies a rounding error
   below a whole pixel; the check now rounds as Matplotlib does.
 - Rendering: `XRayRenderPolicy` sets the panel sizes and the window and export resolutions. `XRayRenderPlan` records one raster buffer size.
-- Requirements: Python 3.12 to 3.14, `designopt-core[io]`, `designopt-sso`, NumPy, Matplotlib 3.11 or later, and PySide6-Essentials 6.10 or later.
+- Requirements: Python 3.12 to 3.14, `designoptpy-core[io]`, `designoptpy-sso`, NumPy, Matplotlib 3.11 or later, and PySide6-Essentials 6.10 or later.
 - Limits: the in-process worker cannot interrupt model code that is running, so a hard deadline is not enforced.
   A projection request admits at most 2,000,000 total samples. A canvas or export that does not fit in memory raises an error.
   The `--evaluator` target runs with the permissions of the current process. Use trusted workbooks and evaluator modules.

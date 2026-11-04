@@ -17,15 +17,15 @@ from numpy.random import default_rng
 from numpy.testing import assert_allclose
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import FloatArray
-from designopt.point.adapters import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.point.adapters import (
     ScipyDifferentialEvolutionOptions,
     ScipyMinimizeOptions,
     scipy_differential_evolution,
     scipy_minimize,
 )
-from designopt.point.problem import Bounds, NonlinearConstraints, OptimizationProblem
-from designopt.point.results import OptimizationStatus
+from designoptpy.point.problem import Bounds, NonlinearConstraints, OptimizationProblem
+from designoptpy.point.results import OptimizationStatus
 
 
 def _shifted_bowl(initial: ArrayLike = ((-1.5, 1.5),)) -> OptimizationProblem:

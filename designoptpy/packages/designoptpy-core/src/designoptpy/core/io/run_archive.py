@@ -35,7 +35,7 @@ from weakref import WeakValueDictionary
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.input_limits import InputLimits
+from designoptpy.core.input_limits import InputLimits
 
 _INVALID_FOLDER_CHARACTER = re.compile(r'[<>:"|?*/\\]')
 _DIAGNOSTIC_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z]\w*(?::[A-Za-z]\w*)+$")
@@ -248,7 +248,7 @@ class ConsoleLogging:
     streams : iterable of text streams, optional
         Additional destinations receiving formatted messages without added terminators.
     logger : logging.Logger, optional
-        Logger receiving enabled records; defaults to ``designopt.console``.
+        Logger receiving enabled records; defaults to ``designoptpy.console``.
 
     Raises
     ------
@@ -285,7 +285,7 @@ class ConsoleLogging:
             Additional borrowed streams. Each must expose ``write`` or construction raises
             ``TypeError``. The streams are retained as a tuple and are not closed here.
         logger : logging.Logger or None, optional
-            Borrowed logger. None selects ``logging.getLogger("designopt.console")``.
+            Borrowed logger. None selects ``logging.getLogger("designoptpy.console")``.
 
         Returns
         -------
@@ -312,7 +312,7 @@ class ConsoleLogging:
         self.streams = tuple(streams)
         if any(not hasattr(stream, "write") for stream in self.streams):
             raise TypeError("streams must be writable text streams")
-        self.logger = logger or logging.getLogger("designopt.console")
+        self.logger = logger or logging.getLogger("designoptpy.console")
 
     def _emit(
         self,

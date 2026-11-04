@@ -45,12 +45,12 @@ effective conjugacy coefficients.
 Examples
 --------
 >>> import numpy as np
->>> from designopt.point import OptimizationProblem
+>>> from designoptpy.point import OptimizationProblem
 >>> problem = OptimizationProblem.from_bounds(
 ...     objective=lambda points: (points[:, 0] - 1.0)**2,
 ...     initial_design=[0.0], lower=[-2.0], upper=[2.0],
 ... )
->>> from designopt.point import conjugate_gradient
+>>> from designoptpy.point import conjugate_gradient
 >>> result = conjugate_gradient(problem)
 >>> np.allclose(result.point, [1.0], atol=1e-3)
 True
@@ -70,11 +70,11 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from designopt.core.arrays import BoolArray, FloatArray, as_float_array
-from designopt.point._accounting import account_evaluations
-from designopt.point.evaluation import ObjectiveEvaluator
-from designopt.point.line_search import golden_section_search
-from designopt.point.methods._gradient import (
+from designoptpy.core.arrays import BoolArray, FloatArray, as_float_array
+from designoptpy.point._accounting import account_evaluations
+from designoptpy.point.evaluation import ObjectiveEvaluator
+from designoptpy.point.line_search import golden_section_search
+from designoptpy.point.methods._gradient import (
     ConvergenceFunction,
     GradientFunction,
     LineSearch,
@@ -91,9 +91,9 @@ from designopt.point.methods._gradient import (
     _TrialRecorder,
     _validated_line_search,
 )
-from designopt.point.options import LocalOptions
-from designopt.point.problem import OptimizationProblem, _as_real_scalar
-from designopt.point.results import (
+from designoptpy.point.options import LocalOptions
+from designoptpy.point.problem import OptimizationProblem, _as_real_scalar
+from designoptpy.point.results import (
     EvaluationBudgetExceededError,
     EvaluationCounts,
     GradientIteration,

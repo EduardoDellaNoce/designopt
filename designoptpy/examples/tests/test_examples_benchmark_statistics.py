@@ -17,7 +17,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d import proj3d
 
-from designopt.point.benchmarks import BENCHMARK_REGISTRY
+from designoptpy.point.benchmarks import BENCHMARK_REGISTRY
 from examples.simple_examples.visualize_benchmark_functions import (
     BenchmarkStatistics,
     compute_benchmark_statistics,

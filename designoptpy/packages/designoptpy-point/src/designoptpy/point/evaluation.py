@@ -16,8 +16,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.point.problem import (
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.point.problem import (
     ConstraintValues,
     OptimizationProblem,
     PenalizedObjectiveValues,
@@ -25,7 +25,7 @@ from designopt.point.problem import (
     _normalize_real_fields,
     as_points,
 )
-from designopt.point.results import ObjectiveEvaluation
+from designoptpy.point.results import ObjectiveEvaluation
 
 type Scalarizer = Callable[[FloatArray], FloatArray]
 type PenaltyFunction = Callable[[FloatArray], FloatArray]

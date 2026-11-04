@@ -36,8 +36,8 @@ The dimension budget permits at most one conjugate-gradient iteration per free c
 Examples
 --------
 >>> import numpy as np
->>> from designopt.point.problem import OptimizationProblem
->>> from designopt.point.methods.trust_region import trust_region
+>>> from designoptpy.point.problem import OptimizationProblem
+>>> from designoptpy.point.methods.trust_region import trust_region
 >>> problem = OptimizationProblem.from_bounds(
 ...     objective=lambda points: (points[:, 0] - 1.0)**2,
 ...     initial_design=[0.0], lower=[-2.0], upper=[2.0])
@@ -56,16 +56,16 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.core.validation import validate_integer
-from designopt.point._accounting import account_evaluations
-from designopt.point.differentiation import (
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.validation import validate_integer
+from designoptpy.point._accounting import account_evaluations
+from designoptpy.point.differentiation import (
     DEFAULT_GRADIENT_STEP,
     DEFAULT_HESSIAN_STEP,
     finite_difference_hessian,
 )
-from designopt.point.evaluation import EvaluationOptions, ObjectiveEvaluator
-from designopt.point.methods._gradient import (
+from designoptpy.point.evaluation import EvaluationOptions, ObjectiveEvaluator
+from designoptpy.point.methods._gradient import (
     GradientFunction,
     _bounded_step_point,
     _budget_message,
@@ -74,10 +74,10 @@ from designopt.point.methods._gradient import (
     _projected_gradient,
     _single_initial_point,
 )
-from designopt.point.methods.modified_newton import HessianFunction
-from designopt.point.options import _positive_coordinate_control
-from designopt.point.problem import OptimizationProblem, _normalize_real_fields
-from designopt.point.results import (
+from designoptpy.point.methods.modified_newton import HessianFunction
+from designoptpy.point.options import _positive_coordinate_control
+from designoptpy.point.problem import OptimizationProblem, _normalize_real_fields
+from designoptpy.point.results import (
     EvaluationBudgetExceededError,
     EvaluationCounts,
     GradientIteration,

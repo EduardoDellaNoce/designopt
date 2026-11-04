@@ -3,7 +3,7 @@ requires = ["hatchling>=1.27,<2"]
 build-backend = "hatchling.build"
 
 [project]
-name = "designopt"
+name = "designoptpy"
 version = "0.1.0.dev0"
 description = "Engineering optimization algorithms and applications"
 readme = "README.md"
@@ -12,12 +12,12 @@ license = "MIT OR Apache-2.0"
 license-files = ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
 authors = [{ name = "Eduardo Rodrigues Della Noce" }]
 dependencies = [
-    "designopt-core[all]>=0.1.0.dev0,<0.2",
-    "designopt-point[all]>=0.1.0.dev0,<0.2",
-    "designopt-surrogate>=0.1.0.dev0,<0.2",
-    "designopt-sso>=0.1.0.dev0,<0.2",
-    "designopt-truss>=0.1.0.dev0,<0.2",
-    "designopt-xray>=0.1.0.dev0,<0.2",
+    "designoptpy-core[all]>=0.1.0.dev0,<0.2",
+    "designoptpy-point[all]>=0.1.0.dev0,<0.2",
+    "designoptpy-surrogate>=0.1.0.dev0,<0.2",
+    "designoptpy-sso>=0.1.0.dev0,<0.2",
+    "designoptpy-truss>=0.1.0.dev0,<0.2",
+    "designoptpy-xray>=0.1.0.dev0,<0.2",
 ]
 
 [dependency-groups]
@@ -58,13 +58,13 @@ exclude = ["**/.mpl-cache", "**/__pycache__", "**/*.pyc"]
 members = ["packages/*", "apps/*", "examples"]
 
 [tool.uv.sources]
-designopt = { workspace = true }
-designopt-core = { workspace = true }
-designopt-point = { workspace = true }
-designopt-surrogate = { workspace = true }
-designopt-sso = { workspace = true }
-designopt-truss = { workspace = true }
-designopt-xray = { workspace = true }
+designoptpy = { workspace = true }
+designoptpy-core = { workspace = true }
+designoptpy-point = { workspace = true }
+designoptpy-surrogate = { workspace = true }
+designoptpy-sso = { workspace = true }
+designoptpy-truss = { workspace = true }
+designoptpy-xray = { workspace = true }
 
 [tool.pytest.ini_options]
 addopts = "--strict-config --strict-markers -m 'not slow'"
@@ -81,7 +81,7 @@ markers = [
 
 [tool.coverage.run]
 branch = true
-source = ["designopt"]
+source = ["designoptpy"]
 
 [tool.coverage.report]
 show_missing = true
@@ -93,21 +93,21 @@ strict = true
 warn_unreachable = true
 explicit_package_bases = true
 mypy_path = [
-    "packages/designopt-core/src",
-    "packages/designopt-point/src",
-    "packages/designopt-surrogate/src",
-    "packages/designopt-sso/src",
-    "packages/designopt-truss/src",
-    "apps/designopt-xray/src",
+    "packages/designoptpy-core/src",
+    "packages/designoptpy-point/src",
+    "packages/designoptpy-surrogate/src",
+    "packages/designoptpy-sso/src",
+    "packages/designoptpy-truss/src",
+    "apps/designoptpy-xray/src",
     "examples",
 ]
 files = [
-    "packages/designopt-core/src",
-    "packages/designopt-point/src",
-    "packages/designopt-surrogate/src",
-    "packages/designopt-sso/src",
-    "packages/designopt-truss/src",
-    "apps/designopt-xray/src",
+    "packages/designoptpy-core/src",
+    "packages/designoptpy-point/src",
+    "packages/designoptpy-surrogate/src",
+    "packages/designoptpy-sso/src",
+    "packages/designoptpy-truss/src",
+    "apps/designoptpy-xray/src",
     "examples/application_examples/*.py",
     "examples/simple_examples/*.py",
     "examples/tutorials/*.py",
@@ -164,34 +164,34 @@ select = [
 "tooling/type_fixtures/**" = ["D100", "D101", "D102", "D103", "D104"]
 
 [tool.importlinter]
-root_packages = ["designopt"]
+root_packages = ["designoptpy"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
-name = "Core has no upward DesignOpt dependencies"
+name = "Core has no upward DesignOptPy dependencies"
 type = "forbidden"
-source_modules = ["designopt.core"]
-forbidden_modules = ["designopt.point", "designopt.surrogate", "designopt.sso", "designopt.truss"]
+source_modules = ["designoptpy.core"]
+forbidden_modules = ["designoptpy.point", "designoptpy.surrogate", "designoptpy.sso", "designoptpy.truss"]
 
 [[tool.importlinter.contracts]]
 name = "Upper libraries are independent"
 type = "independence"
-modules = ["designopt.point", "designopt.surrogate", "designopt.sso", "designopt.truss"]
+modules = ["designoptpy.point", "designoptpy.surrogate", "designoptpy.sso", "designoptpy.truss"]
 
 [[tool.importlinter.contracts]]
 name = "No library imports the X-Ray app"
 type = "forbidden"
-source_modules = ["designopt.core", "designopt.point", "designopt.surrogate", "designopt.sso", "designopt.truss"]
-forbidden_modules = ["designopt.xray"]
+source_modules = ["designoptpy.core", "designoptpy.point", "designoptpy.surrogate", "designoptpy.sso", "designoptpy.truss"]
+forbidden_modules = ["designoptpy.xray"]
 
 [[tool.importlinter.contracts]]
 name = "X-Ray app depends only on SSO"
 type = "forbidden"
-source_modules = ["designopt.xray"]
-forbidden_modules = ["designopt.point", "designopt.surrogate", "designopt.truss"]
+source_modules = ["designoptpy.xray"]
+forbidden_modules = ["designoptpy.point", "designoptpy.surrogate", "designoptpy.truss"]
 
 [[tool.importlinter.contracts]]
 name = "Libraries do not import workspace-only tools or examples"
 type = "forbidden"
-source_modules = ["designopt.core", "designopt.point", "designopt.surrogate", "designopt.sso", "designopt.truss"]
+source_modules = ["designoptpy.core", "designoptpy.point", "designoptpy.surrogate", "designoptpy.sso", "designoptpy.truss"]
 forbidden_modules = ["tooling", "application_examples", "simple_examples", "tutorials"]

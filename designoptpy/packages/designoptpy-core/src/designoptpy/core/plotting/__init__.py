@@ -1,13 +1,13 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Create and format Matplotlib graphics used across DesignOpt packages.
+"""Create and format Matplotlib graphics used across DesignOptPy packages.
 
 The functions apply changes to the supplied figure or axes. Local formatting preserves
 application defaults. The caller controls when its figures are closed or removed.
 """
 
-from designopt.core.plotting.colors import (
+from designoptpy.core.plotting.colors import (
     SSO_COLORS,
     color_palette_ibm,
     color_palette_okabe_ito,
@@ -21,7 +21,7 @@ from designopt.core.plotting.colors import (
     is_hex_color,
     sso_color,
 )
-from designopt.core.plotting.figures import (
+from designoptpy.core.plotting.figures import (
     activate_graphics_object,
     format_figure_text,
     legend_valid,
@@ -31,7 +31,7 @@ from designopt.core.plotting.figures import (
     set_figure_size,
     style_axes,
 )
-from designopt.core.plotting.geometry import (
+from designoptpy.core.plotting.geometry import (
     plot_circle_2d,
     plot_convex_hull_1d,
     plot_convex_hull_2d,
@@ -41,7 +41,7 @@ from designopt.core.plotting.geometry import (
     plot_line_with_shaded_region,
     plot_sphere_3d,
 )
-from designopt.core.plotting.level_sets import crosses_level, marching_tetrahedra
+from designoptpy.core.plotting.level_sets import crosses_level, marching_tetrahedra
 
 __all__: list[str] = [
     "SSO_COLORS",

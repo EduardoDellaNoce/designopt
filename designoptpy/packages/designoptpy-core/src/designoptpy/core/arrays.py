@@ -3,7 +3,7 @@
 
 """Validate arrays and make independent, read-only value snapshots.
 
-Every installable DesignOpt package uses these array types and validation functions.
+Every installable DesignOptPy package uses these array types and validation functions.
 Sample-major arrays store one sample per row. The aliases are ``FloatArray``, ``BoolArray``, and
 ``IntArray``. Validation checks array rank (number of axes), size, and finite values when
 objects receive data. Finite values exclude not-a-number (NaN) and infinity. The aliases use the

@@ -16,18 +16,18 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core.arrays import FloatArray
-from designopt.point.adapters import ScipyMinimizeOptions, scipy_minimize
-from designopt.point.coefficients import ProgramCoefficients
-from designopt.point.methods.active_set import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.point.adapters import ScipyMinimizeOptions, scipy_minimize
+from designoptpy.point.coefficients import ProgramCoefficients
+from designoptpy.point.methods.active_set import (
     ActiveSetOptions,
     _quadratic_optimality_message,
     _satisfies_stationarity,
     solve_quadratic_program,
 )
-from designopt.point.problem import Bounds
-from designopt.point.program_models import QuadraticProgram
-from designopt.point.results import OptimizationStatus
+from designoptpy.point.problem import Bounds
+from designoptpy.point.program_models import QuadraticProgram
+from designoptpy.point.results import OptimizationStatus
 
 
 def test_active_set_quadratic_program_repairs_start_and_finds_optimum() -> None:
@@ -1165,7 +1165,7 @@ def test_standard_quadratic_conversion_preserves_the_objective() -> None:
     -----
     The conversion accounts for the one-half multiplier in the source quadratic convention.
     """
-    from designopt.point.coefficients import ProgramCoefficients
+    from designoptpy.point.coefficients import ProgramCoefficients
 
     coefficients = ProgramCoefficients(
         np.array([[2.0]]),

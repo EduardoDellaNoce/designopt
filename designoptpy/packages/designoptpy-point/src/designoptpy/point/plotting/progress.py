@@ -24,7 +24,7 @@ from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.contour import QuadContourSet
 from matplotlib.lines import Line2D
 
-from designopt.point.results import (
+from designoptpy.point.results import (
     ConstrainedIteration,
     OptimizationResult,
     PopulationOptimizationResult,
@@ -142,7 +142,7 @@ def plot_objective_value_progress_nd(
     Point colors and the objective-history panel show scalar values for the full recorded designs.
     Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
     objective. A merit value combines objectives into one scalar and applies the saved constraint
-    penalty policy. See :class:`~designopt.point.results.OptimizationResult` for the
+    penalty policy. See :class:`~designoptpy.point.results.OptimizationResult` for the
     ``evaluation_options`` contract. Recorded scalar histories follow the method's evaluation policy
     at the full recorded designs. Background evaluations can call user callbacks again; they do not
     alter completed solver counts. The objective panel uses retained iteration numbers. A panel
@@ -462,7 +462,7 @@ def plot_constraint_optimization_progress(
     Backgrounds prefer the saved ``result.merit_function`` and otherwise evaluate the problem
     objective. A merit value combines
     objectives into one scalar and applies the saved constraint penalty policy. See
-    :class:`~designopt.point.results.OptimizationResult` for the ``evaluation_options`` contract.
+    :class:`~designoptpy.point.results.OptimizationResult` for the ``evaluation_options`` contract.
     Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
     Background evaluations can call user callbacks again; they do not alter completed solver counts.
     The reference arrow starts at ten percent of each coordinate span above the lower display

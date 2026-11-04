@@ -59,10 +59,10 @@ import numpy as np
 from numpy.random import Generator
 from numpy.typing import NDArray
 
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.point.evaluation import ObjectiveEvaluator
-from designopt.point.problem import ConstraintValues, OptimizationProblem, _as_real_scalar
-from designopt.point.results import (
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.point.evaluation import ObjectiveEvaluator
+from designoptpy.point.problem import ConstraintValues, OptimizationProblem, _as_real_scalar
+from designoptpy.point.results import (
     EvaluationBudgetExceededError,
     EvaluationCounts,
     IterationRecord,

@@ -15,17 +15,17 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-from designopt.core.arrays import FloatArray
-from designopt.core.io import RunArchive
-from designopt.point.methods.steepest_descent import steepest_descent
-from designopt.point.options import LocalOptions
-from designopt.point.plotting import (
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.io import RunArchive
+from designoptpy.point.methods.steepest_descent import steepest_descent
+from designoptpy.point.options import LocalOptions
+from designoptpy.point.plotting import (
     PlotResult,
     plot_point_line_search_progress,
     plot_point_optimization_results,
 )
-from designopt.point.problem import Bounds, OptimizationProblem
-from designopt.point.results import OptimizationResult
+from designoptpy.point.problem import Bounds, OptimizationProblem
+from designoptpy.point.results import OptimizationResult
 
 #: Analytic minimum of the lesson objective.
 TARGET = (1.0, -2.0)

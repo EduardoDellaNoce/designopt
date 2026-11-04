@@ -21,9 +21,9 @@ from typing import NamedTuple
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core import DesignEvaluation, DesignEvaluator
-from designopt.core.arrays import BoolArray, FloatArray, IntArray
-from designopt.core.geometry import Box, bounding_boxes, box_measure, box_volumes, grow_box
+from designoptpy.core import DesignEvaluation, DesignEvaluator
+from designoptpy.core.arrays import BoolArray, FloatArray, IntArray
+from designoptpy.core.geometry import Box, bounding_boxes, box_measure, box_volumes, grow_box
 
 from ._iteration import _change_ratio, _common_metric_fields, _retained_fields
 from ._sample_contracts import _points, _trim_inputs
@@ -228,7 +228,7 @@ def _normalized_geometric_volume(box: Box, domain: Box) -> float:
     Growth adaptation needs a geometric volume, because purity times volume estimates the
     acceptable volume only for a volume. The configured ``BoxSsoOptions.measure`` can weight
     side lengths or describe another objective, so growth adaptation does not use it.
-    :func:`designopt.core.geometry.box_measure` divides each side length by its domain width
+    :func:`designoptpy.core.geometry.box_measure` divides each side length by its domain width
     and accumulates binary exponents, so wide and thin intervals compensate without an
     intermediate overflow or underflow.
     """
@@ -269,7 +269,7 @@ def box_measure_volume(
     -------
     float
         ``fraction_useful * prod((box.lengths / reference_lengths) ** weight)``, nonnegative,
-        from :func:`designopt.core.geometry.box_measure`. Intermediate products never overflow
+        from :func:`designoptpy.core.geometry.box_measure`. Intermediate products never overflow
         or underflow, so compensating side lengths give their finite product. A zero
         ``fraction_useful`` or a zero side length returns zero. A final volume above the
         float64 range returns ``+inf``; box SSO rejects it, because it checks every measure
@@ -282,7 +282,7 @@ def box_measure_volume(
         If a weight is not finite and positive, ``fraction_useful`` lies outside ``[0, 1]``,
         or ``reference_box`` has another dimension or a zero side length.
     TypeError
-        If ``reference_box`` is not a :class:`~designopt.core.geometry.Box` or None.
+        If ``reference_box`` is not a :class:`~designoptpy.core.geometry.Box` or None.
 
     Notes
     -----
@@ -607,8 +607,8 @@ def _boundary_moves(
     Each move changes one bound, so its membership is one inclusive comparison per sample.
     All moves of one removal sample are built as arrays. The built-in
     :func:`box_measure_volume` measures every fitting move in one
-    :func:`~designopt.core.geometry.box_volumes` call, which repeats the arithmetic of
-    :func:`~designopt.core.geometry.box_measure` exactly for each box.
+    :func:`~designoptpy.core.geometry.box_volumes` call, which repeats the arithmetic of
+    :func:`~designoptpy.core.geometry.box_measure` exactly for each box.
     """
     dimension_count = points.shape[1]
     remove = points[remove_index]
@@ -1673,7 +1673,7 @@ def optimize_box(
     ----------
     evaluator : DesignEvaluator or callable
         Evaluates a design matrix with one sample per row and returns a value accepted by
-        :func:`designopt.core.coerce_evaluation`.
+        :func:`designoptpy.core.coerce_evaluation`.
     initial_box : Box or array-like
         Initial viable design or hyperrectangle.  A point has shape ``(n_variables,)``. A
         two-row array has shape ``(2, n_variables)`` with lower and upper bounds in the rows.

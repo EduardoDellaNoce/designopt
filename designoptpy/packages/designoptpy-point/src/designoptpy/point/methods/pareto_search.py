@@ -35,7 +35,7 @@ Integer coordinates are rounded. A finite objective span above the largest float
 Examples
 --------
 >>> import numpy as np
->>> from designopt.point import OptimizationProblem, pareto_search, ParetoSearchOptions
+>>> from designoptpy.point import OptimizationProblem, pareto_search, ParetoSearchOptions
 >>> problem = OptimizationProblem.from_bounds(
 ...     objective=lambda points: np.column_stack((points[:, 0]**2, (points[:, 0]-1)**2)),
 ...     initial_design=[[0.0], [0.5], [1.0]], lower=[0.0], upper=[1.0],
@@ -43,7 +43,7 @@ Examples
 >>> result = pareto_search(problem, options=ParetoSearchOptions(
 ...     population_size=4, max_iterations=2, rng=7,
 ... ))
->>> from designopt.point import nondominated_mask
+>>> from designoptpy.point import nondominated_mask
 >>> bool(np.all(nondominated_mask(result.pareto_objectives)))
 True
 >>> archive_after_first_generation = result.history[0].pareto_designs
@@ -61,17 +61,17 @@ from numpy.random import Generator
 from numpy.typing import ArrayLike
 from scipy.spatial import cKDTree
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
-from designopt.core.validation import validate_integer
-from designopt.point._accounting import account_evaluations
-from designopt.point.options import _validate_rng
-from designopt.point.problem import (
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.validation import validate_integer
+from designoptpy.point._accounting import account_evaluations
+from designoptpy.point.options import _validate_rng
+from designoptpy.point.problem import (
     ConstraintValues,
     OptimizationProblem,
     _as_real_scalar,
     _normalize_real_fields,
 )
-from designopt.point.results import (
+from designoptpy.point.results import (
     EvaluationBudgetExceededError,
     EvaluationCounts,
     MultiobjectiveOptimizationResult,

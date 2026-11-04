@@ -5,7 +5,7 @@
 
 The module resolves each solver implementation from its import path when the solver is
 selected. Selecting an implementation from a name or supplied function is dispatch. The package root
-``designopt.point`` already imports every bundled solver, so this late resolution matters for a
+``designoptpy.point`` already imports every bundled solver, so this late resolution matters for a
 custom specification whose module nothing has imported yet. Explicit problem families prevent
 passing scalar objectives to residual or Pareto solver rules. A bundled solver receives the problem
 and its options record. A custom solver receives the problem and, when supplied, the options value.
@@ -25,11 +25,11 @@ from typing import Literal, cast
 
 import numpy as np
 
-from designopt.point._accounting import account_evaluations
-from designopt.point.least_squares import LeastSquaresProblem
-from designopt.point.options import FeasibleStartOptions
-from designopt.point.problem import OptimizationProblem
-from designopt.point.results import MultiobjectiveOptimizationResult, OptimizationResult
+from designoptpy.point._accounting import account_evaluations
+from designoptpy.point.least_squares import LeastSquaresProblem
+from designoptpy.point.options import FeasibleStartOptions
+from designoptpy.point.problem import OptimizationProblem
+from designoptpy.point.results import MultiobjectiveOptimizationResult, OptimizationResult
 
 # Each bundled solver validates its own options class. A custom solver can accept a
 # caller-defined options value, so this alias does not list the solver option types.
@@ -46,7 +46,7 @@ class SolverSpec:
     The spec stores import paths, supported problem family, option type, and integer support for
     one solver. It loads the implementation only when selected. A custom spec can therefore name a
     module that nothing has imported yet, without changing a shared solver collection. The package
-    root ``designopt.point`` already imports every bundled solver.
+    root ``designoptpy.point`` already imports every bundled solver.
 
     Lazy loading imports a solver only when selected. A dataclass is a Python data record class.
     This frozen dataclass prevents callers from reassigning its fields after construction. These
@@ -140,114 +140,114 @@ class SolverSpec:
 _SOLVERS = (
     SolverSpec(
         "trust-region",
-        "designopt.point.methods.trust_region.trust_region",
-        "designopt.point.methods.trust_region.TrustRegionOptions",
+        "designoptpy.point.methods.trust_region.trust_region",
+        "designoptpy.point.methods.trust_region.TrustRegionOptions",
     ),
     SolverSpec(
         "limited-memory-bfgs",
-        "designopt.point.methods.limited_memory_bfgs.limited_memory_bfgs",
-        "designopt.point.methods.limited_memory_bfgs.LimitedMemoryBFGSOptions",
+        "designoptpy.point.methods.limited_memory_bfgs.limited_memory_bfgs",
+        "designoptpy.point.methods.limited_memory_bfgs.LimitedMemoryBFGSOptions",
     ),
     SolverSpec(
         "augmented-lagrangian",
-        "designopt.point.methods.augmented_lagrangian.augmented_lagrangian",
-        "designopt.point.methods.augmented_lagrangian.AugmentedLagrangianOptions",
+        "designoptpy.point.methods.augmented_lagrangian.augmented_lagrangian",
+        "designoptpy.point.methods.augmented_lagrangian.AugmentedLagrangianOptions",
     ),
     SolverSpec(
         "nelder-mead",
-        "designopt.point.methods.nelder_mead.nelder_mead",
-        "designopt.point.methods.nelder_mead.NelderMeadOptions",
+        "designoptpy.point.methods.nelder_mead.nelder_mead",
+        "designoptpy.point.methods.nelder_mead.NelderMeadOptions",
     ),
     SolverSpec(
         "covariance-matrix-adaptation",
-        "designopt.point.methods.covariance_matrix_adaptation.covariance_matrix_adaptation",
-        "designopt.point.methods.covariance_matrix_adaptation.CovarianceMatrixAdaptationOptions",
+        "designoptpy.point.methods.covariance_matrix_adaptation.covariance_matrix_adaptation",
+        "designoptpy.point.methods.covariance_matrix_adaptation.CovarianceMatrixAdaptationOptions",
     ),
     SolverSpec(
         "steepest-descent",
-        "designopt.point.methods.steepest_descent.steepest_descent",
-        "designopt.point.options.LocalOptions",
+        "designoptpy.point.methods.steepest_descent.steepest_descent",
+        "designoptpy.point.options.LocalOptions",
     ),
     SolverSpec(
         "conjugate-gradient",
-        "designopt.point.methods.conjugate_gradient.conjugate_gradient",
-        "designopt.point.options.LocalOptions",
+        "designoptpy.point.methods.conjugate_gradient.conjugate_gradient",
+        "designoptpy.point.options.LocalOptions",
     ),
     SolverSpec(
         "quasi-newton",
-        "designopt.point.methods.quasi_newton.quasi_newton",
-        "designopt.point.options.LocalOptions",
+        "designoptpy.point.methods.quasi_newton.quasi_newton",
+        "designoptpy.point.options.LocalOptions",
     ),
     SolverSpec(
         "modified-newton",
-        "designopt.point.methods.modified_newton.modified_newton",
-        "designopt.point.options.LocalOptions",
+        "designoptpy.point.methods.modified_newton.modified_newton",
+        "designoptpy.point.options.LocalOptions",
     ),
     SolverSpec(
         "genetic-algorithm",
-        "designopt.point.methods.genetic_algorithm.genetic_algorithm",
-        "designopt.point.methods.genetic_algorithm.GeneticAlgorithmOptions",
+        "designoptpy.point.methods.genetic_algorithm.genetic_algorithm",
+        "designoptpy.point.methods.genetic_algorithm.GeneticAlgorithmOptions",
         True,
     ),
     SolverSpec(
         "differential-evolution",
-        "designopt.point.methods.differential_evolution.differential_evolution",
-        "designopt.point.methods.differential_evolution.DifferentialEvolutionOptions",
+        "designoptpy.point.methods.differential_evolution.differential_evolution",
+        "designoptpy.point.methods.differential_evolution.DifferentialEvolutionOptions",
         True,
     ),
     SolverSpec(
         "particle-swarm",
-        "designopt.point.methods.particle_swarm.particle_swarm",
-        "designopt.point.methods.particle_swarm.ParticleSwarmOptions",
+        "designoptpy.point.methods.particle_swarm.particle_swarm",
+        "designoptpy.point.methods.particle_swarm.ParticleSwarmOptions",
         True,
     ),
     SolverSpec(
         "sampling",
-        "designopt.point.methods.sampling_optimization.sampling_optimization",
-        "designopt.point.methods.sampling_optimization.SamplingOptions",
+        "designoptpy.point.methods.sampling_optimization.sampling_optimization",
+        "designoptpy.point.methods.sampling_optimization.SamplingOptions",
         True,
     ),
     SolverSpec(
         "bayesian",
-        "designopt.point.methods.bayesian_optimization.bayesian_optimization",
-        "designopt.point.methods.bayesian_optimization.BayesianOptions",
+        "designoptpy.point.methods.bayesian_optimization.bayesian_optimization",
+        "designoptpy.point.methods.bayesian_optimization.BayesianOptions",
     ),
     SolverSpec(
         "slp",
-        "designopt.point.methods.sequential_linear_programming.sequential_linear_programming",
-        "designopt.point.methods.sequential_linear_programming.SlpOptions",
+        "designoptpy.point.methods.sequential_linear_programming.sequential_linear_programming",
+        "designoptpy.point.methods.sequential_linear_programming.SlpOptions",
     ),
     SolverSpec(
         "sqp",
-        "designopt.point.methods.sequential_quadratic_programming.sequential_quadratic_programming",
-        "designopt.point.methods.sequential_quadratic_programming.SqpOptions",
+        "designoptpy.point.methods.sequential_quadratic_programming.sequential_quadratic_programming",
+        "designoptpy.point.methods.sequential_quadratic_programming.SqpOptions",
     ),
     SolverSpec(
         "mma",
-        "designopt.point.methods.method_of_moving_asymptotes.method_of_moving_asymptotes",
-        "designopt.point.methods.method_of_moving_asymptotes.MmaOptions",
+        "designoptpy.point.methods.method_of_moving_asymptotes.method_of_moving_asymptotes",
+        "designoptpy.point.methods.method_of_moving_asymptotes.MmaOptions",
     ),
     SolverSpec(
         "pattern-search",
-        "designopt.point.methods.pattern_search.pattern_search",
-        "designopt.point.methods.pattern_search.PatternSearchOptions",
+        "designoptpy.point.methods.pattern_search.pattern_search",
+        "designoptpy.point.methods.pattern_search.PatternSearchOptions",
     ),
     SolverSpec(
         "pareto-search",
-        "designopt.point.methods.pareto_search.pareto_search",
-        "designopt.point.methods.pareto_search.ParetoSearchOptions",
+        "designoptpy.point.methods.pareto_search.pareto_search",
+        "designoptpy.point.methods.pareto_search.ParetoSearchOptions",
         True,
         problem_family="multiobjective",
     ),
     SolverSpec(
         "scipy-minimize",
-        "designopt.point.adapters.scipy_minimize",
-        "designopt.point.adapters.ScipyMinimizeOptions",
+        "designoptpy.point.adapters.scipy_minimize",
+        "designoptpy.point.adapters.ScipyMinimizeOptions",
     ),
     SolverSpec(
         "scipy-differential-evolution",
-        "designopt.point.adapters.scipy_differential_evolution",
-        "designopt.point.adapters.ScipyDifferentialEvolutionOptions",
+        "designoptpy.point.adapters.scipy_differential_evolution",
+        "designoptpy.point.adapters.ScipyDifferentialEvolutionOptions",
         True,
     ),
 )
@@ -255,14 +255,14 @@ _SOLVER_NAMES = {entry.name: entry for entry in _SOLVERS}
 _LEAST_SQUARES_SOLVERS = {
     "gauss-newton": SolverSpec(
         "gauss-newton",
-        "designopt.point.methods.gauss_newton.gauss_newton",
-        "designopt.point.methods.gauss_newton.GaussNewtonOptions",
+        "designoptpy.point.methods.gauss_newton.gauss_newton",
+        "designoptpy.point.methods.gauss_newton.GaussNewtonOptions",
         problem_family="residual",
     ),
     "levenberg-marquardt": SolverSpec(
         "levenberg-marquardt",
-        "designopt.point.methods.levenberg_marquardt.levenberg_marquardt",
-        "designopt.point.methods.levenberg_marquardt.LevenbergMarquardtOptions",
+        "designoptpy.point.methods.levenberg_marquardt.levenberg_marquardt",
+        "designoptpy.point.methods.levenberg_marquardt.LevenbergMarquardtOptions",
         problem_family="residual",
     ),
 }
@@ -419,7 +419,7 @@ def solve(
         reports convergence.
     refinement : str | SolverSpec | None
         Bundled scalar solver that starts from the returned design of ``solver``. The result is
-        a :class:`~designopt.point.results.SequentialOptimizationResult`. Default None.
+        a :class:`~designoptpy.point.results.SequentialOptimizationResult`. Default None.
     refinement_options : SolverOptions | None
         Options of the refinement solver, with the same rules as ``options``.
 
@@ -519,7 +519,7 @@ def solve(
         return function(problem, options=effective_options)
 
     # Load the workflow policies, like the solvers, only when a caller selects them.
-    from designopt.point.workflow_wrappers import (
+    from designoptpy.point.workflow_wrappers import (
         _run_pareto_workflow,
         _run_scalar_workflow,
         _run_sequential_workflow,
