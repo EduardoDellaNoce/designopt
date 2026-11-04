@@ -348,9 +348,9 @@ pub fn projection_row_indices(config: &XRayConfig, pair: [usize; 2]) -> Result<V
 pub(crate) fn pair_row_indices(config: &XRayConfig) -> Result<Vec<Vec<usize>>> {
     let data = validated_stored_data(config)?;
     config
-        .desired_pairs
-        .iter()
-        .map(|&pair| eligible_rows(data, config, pair))
+        .projection_pairs()
+        .into_iter()
+        .map(|pair| eligible_rows(data, config, pair))
         .collect()
 }
 
@@ -495,8 +495,9 @@ pub fn compute_stored_projections(
             }
         })
         .collect();
-    let mut projections = Vec::with_capacity(config.desired_pairs.len());
-    for (&pair, rows) in config.desired_pairs.iter().zip(pair_rows) {
+    let pairs = config.projection_pairs();
+    let mut projections = Vec::with_capacity(pairs.len());
+    for (&pair, rows) in pairs.iter().zip(pair_rows) {
         control.check()?;
         let select_flags = |flags: &[bool]| rows.iter().map(|index| flags[*index]).collect();
         projections.push(Projection {

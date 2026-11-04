@@ -89,6 +89,10 @@ pub fn compute_projections<E: XRayEvaluator + ?Sized>(
 
 /// Compute projections with an explicitly supplied native sampling policy and copied declared options.
 /// The mixed box uses outer bounds for displayed coordinates and selected solution bounds for every hidden coordinate.
+/// The pairs come from `XRayConfig::projection_pairs`. With `reuse_samples_of_equivalent_pairs`, a pair
+/// whose two variables an earlier pair already holds, in either axis order, copies the samples and
+/// evaluations of that pair and only swaps its axes; it calls neither the sampler nor the model.
+/// Both pairs have the same sampling box, so the copy is a valid draw for both.
 /// Validate the complete returned sample shape, finite coordinates, and membership before the first model call for each pair.
 /// Record actual sampler calls and optional reported predictor work. Unknown predictor work remains unavailable.
 /// Stored domains invoke neither collaborator and use their source-aware projection path.
@@ -112,14 +116,23 @@ pub fn compute_projections_with_sampler<
     let start = Instant::now();
     let producing_configuration = domain.stamp_checked(control)?;
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let mut projections = Vec::with_capacity(config.desired_pairs.len());
+    let pairs = config.projection_pairs();
+    let sources = config.sample_sources();
+    let mut projections: Vec<Projection> = Vec::with_capacity(pairs.len());
     let mut batches = 0;
     let mut sampling = SamplingDiagnostics::default();
     let solution = config.solution_box()?;
     let design = config.design_space()?;
     let mut expected_schema = None;
-    for &pair in &config.desired_pairs {
+    for (&pair, source) in pairs.iter().zip(&sources) {
         control.check()?;
+        if let Some(&source) = source.as_ref() {
+            let mut copy = projections[source].clone();
+            copy.pair = pair;
+            projections.push(copy);
+            control.advance(0, 1, 0)?;
+            continue;
+        }
         let mut lower = solution.lower().clone();
         let mut upper = solution.upper().clone();
         for &i in &pair {

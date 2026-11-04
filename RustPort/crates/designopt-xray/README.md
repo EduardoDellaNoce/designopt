@@ -58,7 +58,7 @@ Model `compute_optimization` rejects stored mode and names this distinct operati
 
 Portable sessions use schema version 4 and retain the observations and source indices.
 Native stored-session command-line execution requires `--headless`; `--optimize` performs observed-only trimming.
-The optional native GUI also opens stored sources. It shows a read-only `Stored rows: N` line and a point count in each plot title.
+The optional native GUI also opens stored sources. It shows a read-only `Stored rows: N` line, and the class table of each plot counts its rows.
 It names the response `Stored response` and the rejected category `Rejected row`.
 Update Plot selects and labels the stored rows. The GUI Optimize command runs `trim_stored_box` with the stored defaults, without a model, and installs its box.
 A native worker `JobKind::Optimization` job returns `JobResult::StoredTrim`. `XRaySession::commit_stored_trim` installs the box.
@@ -343,9 +343,7 @@ No partial, cancelled, or over-deadline candidate is committed.
 ## Native controls
 
 The left side holds the tabs. The right side shows the projections. The lower row holds the commands and shows the outcome of the last operation.
-The left side is resizable. All tabs share one width of about one third of the window, so a tab change does not move the plots.
-A tab that you resize keeps its own width, which returns with that tab. A double click on the panel edge restores the shared width.
-System Parameters and Quantities of Interest hold few short rows; **Fit input panel width** gives such a tab the width that its content needs, measured from its names, descriptions, and exact values. The button shows only when the Fit all plots would grow, and its hover text states the plot widths before and after. A fitted tab shows **Use shared panel width** instead.
+The left side is resizable. All tabs share one width, about one third of the window at the start, so a tab change never moves the plots. A drag on the panel edge resizes it for every tab.
 A panel too narrow for 13-point tab names shows the tabs in two columns.
 Content that is wider than the side scrolls inside it, so a tab never widens the side.
 **Hide inputs** (`I`) hides the left side, so the plots can use the whole width. **Show inputs** shows it again.
@@ -408,15 +406,24 @@ The projections use a grid of square tiles with a separate legend, so the legend
 When all tiles fit the panel, the grid uses the column count that gives the largest tiles.
 Otherwise the grid scrolls, and it draws every sample without subsampling.
 `maximum_number_of_plots_per_row` sets the maximum column count. Narrow windows reduce the column count.
+
+Settings, **Projection pairs**, chooses the view:
+
+- **Normal** plots the checked pairs in the plot order of the list.
+- **Matrix** plots every ordered pair, one row per design variable. Row `i` holds variable `i` on the vertical axis of every plot, against each other variable on the horizontal axis, in variable order. With `n` variables the view has `n` rows of `n - 1` plots. The column count is fixed, so the header shows `Matrix view: n - 1 per row` in place of Auto columns and Max per row. The checked pairs stay for a return to the normal view.
+
+`projection_view` in the configuration, or `Projection View` (`normal` or `matrix`) in `Other Options`, selects the view at the start. The default is `normal`.
+
+**Reuse samples of equivalent pairs** shares one sample set between two pairs of the same two variables, in the same or the swapped axis order. Both pairs sample their hidden coordinates in the same box and both displayed coordinates in the design space, so one sample set is a valid draw for both. The later pair copies the samples and the evaluations of the first and swaps its axes, so it costs no model evaluation: the matrix view of `n` variables evaluates `n (n - 1) / 2` pairs instead of `n (n - 1)`. The random draws of the later pairs then differ from a run without reuse. `reuse_samples_of_equivalent_pairs`, or `Reuse Samples Of Equivalent Pairs` in `Other Options`, sets it; the default is on. Stored observations evaluate nothing, so it does not apply to them.
 The legend uses the free cells of the last grid row. Fit all compares three legend places and takes the one that gives the largest plots while every plot stays in view: a grid cell, a column beside the grid, or a band below the grid, whose class rows, keys, and explanation stand side by side, with the explanation in two columns and **Hide** beside the title. The band suits a wide panel with free height, for example with hidden inputs.
 Larger plots keep the legend in a fixed column beside the scrolled grid. Below the legend, **All projections** lists every projection with its count; a click scrolls that projection into view, and gray rows mark the projections in view.
-The title of each projection names its two variables. A second, quieter line counts the good samples, or the valid samples when physical feasibility requirements exist, over the whole projection. Stored rows give each projection its own row count, so the line then also states the share of good or valid rows. The "Whole plot" lead always stays; a line that is too wide first writes the fraction with a slash and then leaves the share to the title hover text, and all lines use the same form.
+A tile has no title: its axis labels name its two variables. Its class table holds the counts.
 Larger tiles draw markers up to a quarter larger, and small tiles draw them slightly smaller.
 
-The hover text of a tile title also counts its plotted classes. The bar icon left of the enlarge icon opens a pinned table of these classes with counts, shares, and bars; its rows emphasize their classes like legend rows.
+The bar icon left of the enlarge icon opens a pinned table of the plotted classes of that projection with counts, shares, and bars; its rows emphasize their classes like legend rows.
 The table stands beside its tile inside the plot panel, so the plot stays visible. It closes when its tile leaves the view, for example when another projection is enlarged; a frame marks that tile, and the table states when the shown samples come from earlier inputs. **Close**, `Escape`, or a click elsewhere closes it. A table opened from the keyboard gives the focus to its first class row, and closing it returns the focus to its button.
-A hovered tile names the action of its icons left of them. A name that would cover the title is not drawn; the hover text of the icon still names its action.
-The corner icon of a tile, or a double click on its title, enlarges that projection. An enlarged projection has larger markers and labels and light grid lines.
+A hovered tile names the action of its icons left of them.
+The corner icon of a tile enlarges that projection. An enlarged projection has larger markers and labels and light grid lines.
 **Previous** and **Next**, or the left and right arrow keys, step through the projections. The same icon or **Show all projections** returns to the grid.
 Below its legend, the enlarged view lists **All projections** with their counts; a click on a row enlarges that projection.
 
@@ -432,8 +439,7 @@ When the explanation does not fit, the legend keeps a short form: which samples 
 - A click on a class in the legend hides or shows its markers. The counts and the labels do not change.
 - A class row under the pointer or with the keyboard focus emphasizes that class.
   A white veil fades the other samples in every plot, the box tint stays, and the emphasized class is drawn again above the veil.
-  The count line of each plot stays unchanged. The title line adds how many samples the plot shows as that class, for example `F₁ × F₂ · 251 shown as aₘₐₓ`, in a dark form of the class color. The emphasized markers sit on white disks, so a rare class stays easy to find.
-  A bad sample shows one violated requirement, so this count is not the count of all samples that violate that requirement. Nothing is removed.
+  The emphasized markers sit on white disks, so a rare class stays easy to find. Nothing is removed, and the class tables keep their counts.
 - `Ctrl+click` on a class row keeps its emphasis after the pointer leaves the legend. **Clear emphasis** on the hint line ends it, and so does hiding that class.
 
 Each projection holds two kinds of box lines:
@@ -535,7 +541,8 @@ The five shared sheets override their corresponding fields when reading that ext
 The caller always supplies the compiled evaluator ID and version explicitly.
 
 Supported populated workbook options are monitor, maximum plots per row, sample count, batch size,
-marker criterion, raw-measure retention, and native SSO options represented as JSON.
+marker criterion, raw-measure retention, projection view, sample reuse of equivalent pairs, and native SSO options represented as JSON.
+`Projection View` and `Reuse Samples Of Equivalent Pairs` are native options: the Python workbook reader rejects them, so a workbook shared with the Python package leaves them out.
 Unsupported nonempty options fail clearly.
 `read_xray_workbook` reads a blank `Color of points where violated` cell from its fill, including `rgb`, `indexed`, and tinted `theme` colors. A cell without a fill gives red, as in the Python package.
 The value-tree route `configuration_from_workbook` has no fills, so a blank color is red. The reader does not import Python literals or arbitrary plotting dictionaries.

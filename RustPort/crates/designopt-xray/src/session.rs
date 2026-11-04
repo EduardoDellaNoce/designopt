@@ -482,20 +482,20 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
         )?;
     }
     let stored = config.sample_data.is_some();
-    let expected_sampling_calls = if stored {
-        0
-    } else {
-        config.desired_pairs.len()
-    };
+    let pairs = config.projection_pairs();
+    let sources = config.sample_sources();
+    // A pair that reuses the samples of an equivalent pair adds no sampler call and no batch.
+    let drawn = sources.iter().filter(|source| source.is_none()).count();
+    let expected_sampling_calls = if stored { 0 } else { drawn };
     let expected_sampling_rows = if stored {
         0
     } else {
-        result.work_plan.sample_count
+        result.work_plan.evaluation_count
     };
     let expected_batches = if stored {
         0
     } else {
-        config.desired_pairs.len() * config.samples_per_pair.div_ceil(config.batch_size)
+        drawn * config.samples_per_pair.div_ceil(config.batch_size)
     };
     let source_evaluation = if stored {
         Some(crate::stored::stored_evaluation_for_config(config)?)
@@ -511,7 +511,7 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
             .prediction_work
             .is_some_and(|work| work.rows > 0 && work.batches == 0)
         || result.work_plan != expected_plan
-        || result.projections.len() != config.desired_pairs.len()
+        || result.projections.len() != pairs.len()
         || result.evaluation_batches != expected_batches
         || !result.elapsed_seconds.is_finite()
         || result.elapsed_seconds < 0.0
@@ -520,12 +520,21 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
             "projection record has inconsistent plan, count, or elapsed time".into(),
         ));
     }
-    for (panel, (p, &pair)) in result
-        .projections
-        .iter()
-        .zip(&config.desired_pairs)
-        .enumerate()
-    {
+    for (panel, (p, &pair)) in result.projections.iter().zip(&pairs).enumerate() {
+        // A reused projection holds the rows of its source, with its own axis order.
+        if let Some(source) = sources[panel] {
+            let original = &result.projections[source];
+            if p.pair != pair
+                || p.samples != original.samples
+                || p.performance_deficit != original.performance_deficit
+                || p.physical_deficit != original.physical_deficit
+                || p.violated_requirement != original.violated_requirement
+            {
+                return Err(XRayError::InvalidInput(
+                    "a projection that reuses samples differs from its equivalent pair".into(),
+                ));
+            }
+        }
         let n = if stored {
             expected_plan.per_pair_counts[panel]
         } else {
