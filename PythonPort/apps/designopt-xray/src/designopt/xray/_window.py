@@ -1526,6 +1526,7 @@ class XRayWindow(QMainWindow):
         self.tabs.setCornerWidget(hide_tabs, Qt.Corner.TopRightCorner)
         self.buttons["hide_tabs"] = hide_tabs
         QShortcut("T", self).activated.connect(self._toggle_tabs)
+        QShortcut("I", self).activated.connect(self._open_inspect)
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False)
         splitter.addWidget(self.tabs)
@@ -1585,7 +1586,7 @@ class XRayWindow(QMainWindow):
             pages.append((self._parameter_page(domain), "Parameters", "System parameters"))
         pages.append((self._quantity_page(domain), "Quantities", "Quantities of interest"))
         self.values_page = self._values_page(domain)
-        pages.append((self.values_page, "Inspect", f"Inspect a selected {self._noun}"))
+        pages.append((self.values_page, "Inspect (I)", f"Inspect a selected {self._noun}. Key: I."))
         pages.append((self._export_page, "Export", "Save figures and data"))
         for page, text, tooltip in pages:
             # New pages take the lock state of a running job; see set_controls_enabled.
@@ -2227,7 +2228,7 @@ class XRayWindow(QMainWindow):
         self.plot_size_box.setToolTip(self._layout_tooltip)
         header.addWidget(self.plot_size_box)
         header.addSpacing(6)
-        header.addWidget(_label("Markers:"))
+        header.addWidget(_label("Marker size:"))
         self.marker_size_box = QComboBox()
         for text, _ in MARKER_SCALES:
             self.marker_size_box.addItem(text)
@@ -2249,7 +2250,14 @@ class XRayWindow(QMainWindow):
         self.go_to_box.setToolTip("Show one projection large, or all projections.")
         for box in (self.plot_size_box, self.marker_size_box, self.go_to_box):
             box.setFixedHeight(_FIELD_HEIGHT)
-        header.addSpacing(6)
+        # A thin divider separates the display settings from the projection navigation.
+        header.addSpacing(4)
+        divider = QFrame()
+        divider.setFrameShape(QFrame.Shape.VLine)
+        divider.setStyleSheet("QFrame { color: #c9cdd2; }")
+        divider.setFixedHeight(_FIELD_HEIGHT - 6)
+        header.addWidget(divider)
+        header.addSpacing(4)
         header.addWidget(_label("Show:"))
         header.addWidget(self.go_to_box)
         for name, arrow, step, text in (
@@ -2386,6 +2394,28 @@ class XRayWindow(QMainWindow):
             and not isinstance(new, (QPushButton, QToolButton, RangeSlider, QTabBar))
         )
         self._focus_ring.follow(new if shown else None)
+
+    def _open_inspect(self) -> None:
+        """Show the Inspect tab, and the tab panel when it is hidden.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        The I key opens Inspect, where a click on a projection selects a sample. A text field
+        with the focus receives the letter instead, and a running job, which locks the tabs,
+        ignores the key.
+        """
+        if not self.tabs.tabBar().isEnabled():
+            return
+        if self.tabs.isHidden():
+            self.set_tabs_visible(True)
+        self.tabs.setCurrentWidget(self.values_page)
 
     def _toggle_tabs(self) -> None:
         """Show the tabs when they are hidden, and hide them when they are shown.
@@ -2868,7 +2898,7 @@ class XRayWindow(QMainWindow):
             text = f"Click a point to select the nearest {noun}; Ctrl+arrow keys step."
         elif not guidance:
             text = (
-                "Drag a dashed box edge to move a bound · Inspect tab: click a point · ◀ ▶: one "
+                "Drag a dashed box edge to move a bound · Inspect (I): click a point · ◀ ▶: one "
                 "projection at a time"
             )
         elif inspect:
@@ -2881,7 +2911,7 @@ class XRayWindow(QMainWindow):
             text = (
                 f"Each projection shows one {noun} per mark; its color and shape give its class, "
                 f"as the legend explains. {evidence} Drag a dashed box edge to move a bound; open "
-                f"Inspect to select a {noun}; ◀ ▶ show one projection at a time."
+                f"Inspect (I) to select a {noun}; ◀ ▶ show one projection at a time."
             )
         index = self.go_to_box.currentIndex() if hasattr(self, "go_to_box") else 0
         if index > 0:
