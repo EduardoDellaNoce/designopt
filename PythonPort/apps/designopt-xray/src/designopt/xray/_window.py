@@ -863,8 +863,17 @@ def _value_label(text: str) -> QLabel:
     -------
     QLabel
         New label. The user can select and copy its text.
+
+    Notes
+    -----
+    The exact values are long digit strings, so they use a text one point larger than the
+    window text. The Inspect cards have room for the wider column.
     """
     label = _label(text)
+    font = label.font()
+    if font.pointSizeF() > 0:
+        font.setPointSizeF(font.pointSizeF() + 1.0)
+        label.setFont(font)
     label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
     label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
@@ -1701,7 +1710,7 @@ class XRayWindow(QMainWindow):
         explanation = (
             "Model outputs with acceptance limits. A design is good when it meets the limits of "
             "every applied quantity. A sample that violates a limit is drawn in the violation "
-            "color and shape of that quantity."
+            "color and shape of that quantity. -Inf or Inf means no limit on that side."
         )
         if owns_limits:
             explanation += (
@@ -1979,9 +1988,11 @@ class XRayWindow(QMainWindow):
         self._save_folder_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
-        grid.addWidget(self.save_path_field, row, 0, 1, 2)
-        grid.addWidget(browse, row, 2)
-        grid.addWidget(self._save_folder_label, row + 1, 0, 1, 3)
+        # The path takes the full panel width, so most paths show completely; Browse… follows
+        # on the next row.
+        grid.addWidget(self.save_path_field, row, 0, 1, 3)
+        grid.addWidget(browse, row + 1, 2, Qt.AlignmentFlag.AlignRight)
+        grid.addWidget(self._save_folder_label, row + 1, 0, 1, 2)
         grid.setColumnStretch(1, 1)
         layout.addWidget(folder)
         self.show_save_folder(save_path)

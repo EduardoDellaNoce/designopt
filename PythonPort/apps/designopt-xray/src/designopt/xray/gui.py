@@ -3346,7 +3346,8 @@ class XRayController:
             # The arrow glyph is small at the text size, so it uses the size of the button glyph.
             message += (
                 ' The <span style="font-size:12pt; font-weight:700;">↶</span> button beside a '
-                "changed row reverts its bounds; right-click a changed field to revert one bound."
+                "changed row restores both bounds of that row; right-click a changed field to "
+                "revert one bound."
             )
         return message
 
