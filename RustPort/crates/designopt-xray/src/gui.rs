@@ -705,6 +705,8 @@ const CLASS_EMPHASIS: &str =
 /// Draw the class table of one projection: per legend class its marker, name, exact count,
 /// share of all `total` samples, and a bar of that share in the class color. Return the class
 /// whose row is under the pointer or has the focus, and the class of a Ctrl+click on a row.
+/// `focus_first` gives the keyboard focus to the first class row, so a table opened from the
+/// keyboard starts at its content.
 ///
 /// The count of a class is the number of samples that the plot shows as that class. A bad sample
 /// shows one violated requirement, so the counts add up to `total`. The share is a display of the
@@ -715,7 +717,9 @@ fn class_table(
     entries: &[LegendEntry],
     counts: &[usize],
     total: usize,
+    focus_first: bool,
 ) -> (Option<SampleClass>, Option<SampleClass>) {
+    let mut focus_first = focus_first;
     let width = number_column_width(
         entries
             .iter()
@@ -757,6 +761,9 @@ fn class_table(
                 let label = ui
                     .add(egui::Label::new(job).sense(Sense::click()))
                     .on_hover_text(CLASS_EMPHASIS);
+                if std::mem::take(&mut focus_first) {
+                    label.request_focus();
+                }
                 if label.hovered() || label.has_focus() {
                     pointed = Some(entry.class);
                 }
@@ -1111,8 +1118,8 @@ pub struct XRayApp {
     displayed_columns: usize,
     /// Column count of the grid in the last frame. The header of the next frame states it.
     shown_columns: usize,
-    /// The panel size and the tile count, legend included, of the last Fit all grid. The hover
-    /// text of Auto columns states the arrangement that they give.
+    /// The panel size and the projection count of the last Fit all grid. The hover text of Auto
+    /// columns and the gain of Fit input panel width state the arrangement that they give.
     grid_space: Option<(Vec2, usize)>,
     /// The scrolled content of the current tab was taller than its panel in the last frame.
     tab_overflow: bool,
@@ -1126,8 +1133,8 @@ pub struct XRayApp {
     auto_from_hide: bool,
     /// The user chose the column policy in this session, so Hide inputs keeps it.
     column_choice: bool,
-    /// A count line of the last frame did not fit its plot, so all count lines use the short form.
-    short_count_lines: bool,
+    /// The count-line form that the widest count line of the last frame needed. All plots use it.
+    count_form: u8,
     /// The user chose Auto columns or Larger plots in this session, so the notice line no longer
     /// suggests them.
     free_width_used: bool,
@@ -1140,7 +1147,7 @@ pub struct XRayApp {
     class_popup: Option<usize>,
     /// The class button that opened the table, which takes the focus back when it closes.
     class_popup_return: Option<Id>,
-    /// The table opened from the keyboard, so its Close button takes the focus once.
+    /// The table opened from the keyboard, so its first class row takes the focus once.
     class_popup_focus: bool,
     /// A double click on the side panel edge requested the default width of the current tab.
     reset_panel_width: bool,
@@ -1237,7 +1244,7 @@ impl XRayApp {
             emphasis: None,
             auto_from_hide: false,
             column_choice: false,
-            short_count_lines: false,
+            count_form: 0,
             free_width_used: false,
             card_emphasis: None,
             kept_emphasis: None,
@@ -2358,6 +2365,14 @@ impl XRayApp {
                     "Not converged: view the optimization result",
                 )
             });
+            // An underline marks the caption as a link, as the Details link of the notice.
+            ui.painter().line_segment(
+                [
+                    Pos2::new(slot.left() + 12.0, slot.top() + 21.0),
+                    Pos2::new(slot.left() + 93.0, slot.top() + 21.0),
+                ],
+                Stroke::new(1.0_f32, WARNING_COLOR),
+            );
             if response.hovered() || response.has_focus() {
                 ui.painter().rect_stroke(
                     caption_rect,
@@ -2946,41 +2961,54 @@ impl XRayApp {
         };
         Some((content + frame).max(360.0))
     }
-    /// Return the plot area width of the Fit all grid now and with `freed` more points of panel
-    /// width, or `None` when the plots grow by less than 4 points or no grid was drawn.
-    ///
-    /// The estimate takes the largest tile of the three legend places, as the grid does. Larger
-    /// plots and an enlarged projection draw no Fit all grid, so they give no estimate.
-    fn fitted_plot_gain(&self, freed: f32) -> Option<(f32, f32)> {
-        let (size, tiles) = self.grid_space?;
-        let count = tiles.saturating_sub(1);
-        let requested = if self.auto_columns {
-            16
-        } else {
-            self.session.domain.config().maximum_number_of_plots_per_row
-        };
+    /// Return the Fit all grid layout for a panel of `size` with at most `requested` columns, as
+    /// the drawn grid chooses it: with the three legend places while the legend shows, and with
+    /// the projections alone while it is hidden. `None` means that no grid was drawn.
+    fn fit_all_layout(&self, size: Vec2, requested: usize) -> Option<GridLayout> {
+        let (_, count) = self.grid_space?;
+        if self.legend_collapsed {
+            return projection_grid(size, requested, count.max(1)).ok();
+        }
         let band_height = legend_band_height(
             self.legend
                 .as_ref()
                 .map_or(4, |legend| legend.entries.len()),
             self.text_scale,
         );
-        let tile = |width: f32| {
-            let full = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, size.y));
-            let (_, chosen) = fit_layout(
-                full,
+        Some(
+            fit_layout(
+                Rect::from_min_size(Pos2::ZERO, size),
                 requested,
                 count,
                 LEGEND_COLUMN_WIDTH + 8.0,
                 band_height,
-            );
-            plot_rect(
-                Rect::from_min_size(Pos2::ZERO, Vec2::splat(chosen.tile)),
-                self.text_scale,
             )
-            .width()
+            .1,
+        )
+    }
+    /// Return the plot area width of the Fit all grid now and with `freed` more points of panel
+    /// width, or `None` when the plots grow by less than 4 points or no grid was drawn.
+    ///
+    /// The estimate takes the largest tile of the three legend places, as the grid does. Larger
+    /// plots and an enlarged projection draw no Fit all grid, so they give no estimate.
+    fn fitted_plot_gain(&self, freed: f32) -> Option<(f32, f32)> {
+        let (size, _) = self.grid_space?;
+        let requested = if self.auto_columns {
+            16
+        } else {
+            self.session.domain.config().maximum_number_of_plots_per_row
         };
-        let (before, after) = (tile(size.x), tile(size.x + freed.max(0.0)));
+        let tile = |width: f32| {
+            let chosen = self.fit_all_layout(Vec2::new(width, size.y), requested)?;
+            Some(
+                plot_rect(
+                    Rect::from_min_size(Pos2::ZERO, Vec2::splat(chosen.tile)),
+                    self.text_scale,
+                )
+                .width(),
+            )
+        };
+        let (before, after) = (tile(size.x)?, tile(size.x + freed.max(0.0))?);
         (after >= before + 4.0).then_some((before, after))
     }
     /// Draw Undo and Redo. They stay outside the scope that a running job disables, so a disabled
@@ -3811,8 +3839,14 @@ impl XRayApp {
                         &rule[1..]
                     ),
                 );
-                let (pointed, kept) =
-                    class_table(ui, "xray-values-classes", &legend.entries, counts, total);
+                let (pointed, kept) = class_table(
+                    ui,
+                    "xray-values-classes",
+                    &legend.entries,
+                    counts,
+                    total,
+                    false,
+                );
                 self.card_emphasis = pointed;
                 if let Some(class) = kept {
                     self.kept_emphasis = (self.kept_emphasis != Some(class)).then_some(class);
@@ -5216,24 +5250,9 @@ impl XRayApp {
                         label = label.strong().color(BOX_COLOR);
                     }
                     // The hover text states the arrangement that Auto columns gives in this panel.
-                    let band_height = legend_band_height(
-                        self.legend
-                            .as_ref()
-                            .map_or(4, |legend| legend.entries.len()),
-                        self.text_scale,
-                    );
                     let preview = self
                         .grid_space
-                        .map(|(size, tiles)| {
-                            fit_layout(
-                                Rect::from_min_size(Pos2::ZERO, size),
-                                16,
-                                tiles.saturating_sub(1),
-                                LEGEND_COLUMN_WIDTH + 8.0,
-                                band_height,
-                            )
-                            .1
-                        })
+                        .and_then(|(size, _)| self.fit_all_layout(size, 16))
                         .map_or_else(String::new, |layout| {
                             // The plot area is the tile without the margins of its labels.
                             let plot = plot_rect(
@@ -5871,8 +5890,7 @@ impl XRayApp {
             )
         };
         self.displayed_columns = columns;
-        self.grid_space =
-            (focused.is_none() && !self.larger_plots).then_some((full.size(), count + 1));
+        self.grid_space = (focused.is_none() && !self.larger_plots).then_some((full.size(), count));
         self.shown_columns = columns;
         // Fit all leaves a wide margin when the height limits square plots in a wide panel.
         self.wide_margin = focused.is_none()
@@ -5995,12 +6013,12 @@ impl XRayApp {
         let mut open_values = false;
         let mut warned = false;
         let mut toggle_focus = None;
-        // A plot whose count line needs the short form in this frame.
-        let mut short_count_lines = false;
+        // The shortest count-line form that every plot of this frame needs: 0 is the long form.
+        let mut count_form = 0_u8;
         let mut class_popup_toggle: Option<usize> = None;
-        // The screen point below the class button of the tile whose class table is open. A tile
-        // that this frame does not draw, or that the grid scrolled out of view, gives none.
-        let mut popup_anchor: Option<Pos2> = None;
+        // The tile whose class table is open, in screen points. A tile that this frame does not
+        // draw, or that the grid scrolled out of view, gives none.
+        let mut popup_anchor: Option<Rect> = None;
         let mut jump_focus = None;
         let mut scroll_to = None;
         let scroll_target = self.scroll_to_tile.take();
@@ -6214,22 +6232,22 @@ impl XRayApp {
                             .and_then(|counts| counts.get(class_slot(*class)?))
                             .copied()
                             .unwrap_or(0);
+                        // A darker form of the class color keeps the contrast of text; the number
+                        // is a little larger, so it leads the addition.
                         let strong = Color32::from_rgb(
-                            (f32::from(class_color.r()) * 0.6) as u8,
-                            (f32::from(class_color.g()) * 0.6) as u8,
-                            (f32::from(class_color.b()) * 0.6) as u8,
+                            (f32::from(class_color.r()) * 0.55) as u8,
+                            (f32::from(class_color.g()) * 0.55) as u8,
+                            (f32::from(class_color.b()) * 0.55) as u8,
                         );
                         let room = plot.width() - 56.0;
                         let base = title.clone();
                         for (size, short) in [(13.0, false), (12.0, false), (12.0, true)] {
                             let mut job = base.clone();
+                            append_text(&mut job, " · ", size * text, strong);
+                            append_text(&mut job, &count.to_string(), (size + 1.5) * text, strong);
                             append_text(
                                 &mut job,
-                                &if short {
-                                    format!(" · {count} ")
-                                } else {
-                                    format!(" · {count} shown as ")
-                                },
+                                if short { " " } else { " shown as " },
                                 size * text,
                                 strong,
                             );
@@ -6253,33 +6271,36 @@ impl XRayApp {
                     let title = painter.layout_job(title);
                     // The good or valid count of the whole plot, the same in every state. Stored
                     // rows give each plot its own row count, so the line adds the share, which
-                    // compares across plots. When the line of any plot is too wide, all plots
-                    // drop the "Whole plot" lead, so the lines keep one form.
-                    let count_text = |lead: bool| {
-                        let share = if stored && samples > 0 {
-                            format!(" ({:.1} %)", 100.0 * valid as f64 / samples as f64)
-                        } else {
-                            String::new()
+                    // compares across plots. The "Whole plot" lead always stays: it says that the
+                    // count is not a count inside the box. A line that is too wide first writes
+                    // the fraction with a slash, and then leaves the share to the hover text.
+                    // All plots use the form that the widest line needs, so the lines agree.
+                    let share = 100.0 * valid as f64 / samples.max(1) as f64;
+                    let count_text = |form: u8| {
+                        let body = match (stored, form) {
+                            (true, 0) => {
+                                format!("{valid} of {samples} {valid_word} ({share:.1} %)")
+                            }
+                            (true, 1) => format!("{valid}/{samples} {valid_word} · {share:.1} %"),
+                            _ => format!("{valid} of {samples} {valid_word}"),
                         };
-                        let lead = if lead { "Whole plot: " } else { "" };
                         let mut job = LayoutJob::default();
                         append_text(
                             &mut job,
-                            &format!("{lead}{valid} of {samples} {valid_word}{share}"),
+                            &format!("Whole plot: {body}"),
                             13.0 * text,
                             Color32::from_gray(45),
                         );
                         job
                     };
-                    // The long form is measured in every frame, so the choice cannot oscillate.
-                    let long = count_text(true);
-                    let too_wide = painter.layout_job(long.clone()).size().x > plot.width();
-                    short_count_lines |= too_wide;
-                    let mut count_line = if self.short_count_lines || too_wide {
-                        count_text(false)
-                    } else {
-                        long
-                    };
+                    // Every form is measured in every frame, so the choice cannot oscillate.
+                    let needed = (0..2)
+                        .find(|form| {
+                            painter.layout_job(count_text(*form)).size().x <= plot.width()
+                        })
+                        .unwrap_or(2);
+                    count_form = count_form.max(needed);
+                    let mut count_line = count_text(self.count_form.max(needed));
                     count_line.wrap.max_width = plot.width();
                     count_line.wrap.max_rows = 1;
                     let count_line = painter.layout_job(count_line);
@@ -6332,7 +6353,7 @@ impl XRayApp {
                     let title_response = ui
                         .interact(title_rect, ui.id().with(("xray-title", i)), Sense::click())
                         .on_hover_text(format!(
-                            "{valid} of the {samples} {points} of this whole projection are {valid_word}, inside and outside the box. A count is evidence; it does not certify the continuous box.{classes} Double-click to enlarge or reduce this projection."
+                            "{valid} of the {samples} {points} of this whole projection are {valid_word} ({share:.1} %), inside and outside the box. A count is evidence; it does not certify the continuous box.{classes} Double-click to enlarge or reduce this projection."
                         ));
                     if title_response.double_clicked() {
                         toggle_focus = Some(i);
@@ -6421,12 +6442,11 @@ impl XRayApp {
                             classes_icon.left() - label.size().x - 5.0,
                             icon.center().y - label.size().y / 2.0,
                         );
-                        // Over the title, the label shows only while an icon itself has the
-                        // pointer or the focus, so a hovered tile keeps its title readable.
+                        // A caption that would cover the title is not drawn; the hover text and
+                        // the accessible name of the icon still name its action.
                         let on_title = Rect::from_min_size(position, label.size())
                             .intersects(title_rect);
-                        let on_icon = active || classes_active;
-                        if on_icon || !on_title {
+                        if !on_title {
                             painter.rect_filled(
                                 Rect::from_min_size(position, label.size()).expand(2.0),
                                 3.0,
@@ -6437,7 +6457,7 @@ impl XRayApp {
                     }
                     if self.class_popup == Some(i) {
                         // The open class table follows its tile and marks it with a frame.
-                        popup_anchor = Some(classes_icon.right_bottom());
+                        popup_anchor = Some(tile);
                         painter.rect_stroke(
                             tile.shrink(3.0),
                             6.0,
@@ -6608,7 +6628,7 @@ impl XRayApp {
                             &[],
                         );
                     }
-                    if hide_legend_button(ui, area) {
+                    if hide_legend_button(ui, area, self.text_scale) {
                         collapse = Some(true);
                     }
                 }
@@ -6637,12 +6657,7 @@ impl XRayApp {
                     egui::StrokeKind::Inside,
                 )),
             );
-            // Hide stands beside the title, where the eye starts reading the band.
-            let beside_title = Rect::from_min_size(
-                strip.min + Vec2::new(12.0, 12.0),
-                Vec2::new(78.0 * self.text_scale + 66.0, 20.0),
-            );
-            if hide_legend_button(ui, beside_title) {
+            if hide_legend_button(ui, strip.shrink(12.0), self.text_scale) {
                 collapse = Some(true);
             }
         }
@@ -6674,7 +6689,7 @@ impl XRayApp {
                 )),
             );
             // The button comes after the frame, so the frame does not paint over it.
-            if hide_legend_button(ui, column.shrink(12.0)) {
+            if hide_legend_button(ui, column.shrink(12.0), self.text_scale) {
                 collapse = Some(true);
             }
             // Beside larger plots, the free column below the legend lists every projection, so
@@ -6693,8 +6708,8 @@ impl XRayApp {
         if let Some(index) = jump_focus {
             self.focused = Some(index);
         }
-        if short_count_lines != self.short_count_lines {
-            self.short_count_lines = short_count_lines;
+        if count_form != self.count_form {
+            self.count_form = count_form;
             ui.ctx().request_repaint();
         }
         if let Some(index) = class_popup_toggle {
@@ -6705,7 +6720,7 @@ impl XRayApp {
         // The pinned class table of one projection. Its rows emphasize their classes, as legend
         // rows do.
         if let Some(index) = self.class_popup.filter(|index| *index < count)
-            && let Some(anchor) = popup_anchor.filter(|anchor| grid_view.contains(*anchor))
+            && let Some(source) = popup_anchor.filter(|tile| grid_view.intersects(*tile))
             && let Some(legend) = self.legend.as_ref()
             && let Some(counts) = legend.class_counts.get(index)
         {
@@ -6714,11 +6729,26 @@ impl XRayApp {
             let mut close = false;
             let mut pointed = None;
             let mut kept = None;
-            // The table opens below its button and extends to the left, over its own tile.
+            // The table stands beside its tile, on the side with more room, so its own plot stays
+            // visible; the plot panel bounds it.
+            let right_room = grid_view.right() - source.right();
+            let left_room = source.left() - grid_view.left();
+            let (pivot, position) = if right_room >= left_room {
+                (
+                    egui::Align2::LEFT_TOP,
+                    source.right_top() + Vec2::new(4.0, 0.0),
+                )
+            } else {
+                (
+                    egui::Align2::RIGHT_TOP,
+                    source.left_top() - Vec2::new(4.0, 0.0),
+                )
+            };
             let shown = egui::Area::new(Id::new("xray-class-popup"))
                 .order(egui::Order::Foreground)
-                .pivot(egui::Align2::RIGHT_TOP)
-                .fixed_pos(anchor + Vec2::new(0.0, 4.0))
+                .pivot(pivot)
+                .fixed_pos(position)
+                .constrain_to(grid_view)
                 .show(ui.ctx(), |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
                         let mut heading = LayoutJob::default();
@@ -6750,19 +6780,20 @@ impl XRayApp {
                             );
                         }
                         ui.set_max_width(520.0);
+                        // The rows emphasize their classes; the line says so, because the rows
+                        // look like plain table text.
+                        ui.label(RichText::new(CLASS_EMPHASIS).color(WEAK_TEXT_COLOR));
                         (pointed, kept) = class_table(
                             ui,
                             "xray-class-popup-table",
                             &legend.entries,
                             counts,
                             total,
+                            std::mem::take(&mut self.class_popup_focus),
                         );
                         let close_button = ui
                             .button("Close")
                             .on_hover_text("Close this table. Escape or a click elsewhere also closes it.");
-                        if std::mem::take(&mut self.class_popup_focus) {
-                            close_button.request_focus();
-                        }
                         if close_button.clicked() {
                             close = true;
                         }
@@ -8490,10 +8521,11 @@ fn legend_entries(
 
 /// Draw the Hide button at the top right of a legend area and return whether it was clicked.
 /// A hidden legend frees its space; the notice line above the plots then offers Show legend.
-fn hide_legend_button(ui: &mut egui::Ui, area: Rect) -> bool {
+fn hide_legend_button(ui: &mut egui::Ui, area: Rect, t: f32) -> bool {
+    // The button stands right of the title "Legend", where every legend form starts.
     let rect = Rect::from_min_size(
-        Pos2::new(area.right() - 60.0, area.top() - 2.0),
-        Vec2::new(60.0, 22.0),
+        Pos2::new(area.left() + 62.0 * t, area.top() - 2.0),
+        Vec2::new(54.0, 22.0),
     );
     ui.put(rect, egui::Button::new("Hide").small())
         .on_hover_text("Hide the legend, so the plots get its space. The notice line above the plots then offers Show legend.")
@@ -9204,8 +9236,9 @@ fn draw_legend(
             format!("A bad {one} shows one violation, chosen at random.")
         }
     };
-    let caution =
-        format!("{caution} {rule} Point at a class to emphasize it; click it to hide it.");
+    let caution = format!(
+        "{caution} Counts cover the whole plot. {rule} Point at a class to emphasize it; click it to hide it."
+    );
     let mut caution_job = LayoutJob::default();
     append_text(&mut caution_job, &caution, 13.0 * t, Color32::from_gray(55));
     caution_job.wrap.max_width = area.width();

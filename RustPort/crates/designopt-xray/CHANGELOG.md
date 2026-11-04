@@ -33,7 +33,7 @@
 - Fit all can place the legend in a band below the grid when that gives larger plots. A bar icon on each tile opens a pinned class table, which follows its tile and closes with Escape or a click elsewhere. Stored-row plots state the share of good or valid rows beside their counts. The free-width suggestion ends once the user uses Auto columns or Larger plots.
 - While a plot update runs, the running banner names the requested samples per projection.
 - System Parameters and Quantities of Interest offer **Fit input panel width**, measured from their content, when it enlarges the plots, and then **Use shared panel width**. A narrow panel shows the tabs in two columns.
-- A limited search shows `Convergence was not established.` in the warning color and a `Not converged` mark; a click on the status caption opens the optimization result. The enlarged legend and the tile title hover text count the plotted classes.
+- A limited search shows `Convergence was not established.` in the warning color and a `Not converged` mark; a click on the status caption opens the optimization result. The tile title hover text counts the plotted classes.
 - Each tile title has a second line, `Whole plot: N of M good`, so nobody reads the count as a count inside the box. Large tiles draw markers up to a quarter larger.
 - The status field has a caption column, a **History** menu, and an outcome line above smaller details. An optimization outcome states what its stopping reason implies, for example `Convergence was not established.` Progress states the percentage of evaluated model rows.
 - The freshness notice is a button: a click or Enter keeps its explanation open. Stored data reads `Rows match the current inputs`.
