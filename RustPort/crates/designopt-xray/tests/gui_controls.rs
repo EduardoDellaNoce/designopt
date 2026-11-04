@@ -10,7 +10,7 @@
 use designopt_xray::gui::egui::{self, Event, PointerButton, Pos2, Rect, Vec2};
 use designopt_xray::gui::{
     Edit, Script, Tab, XRayApp, axis_ticks, exact_text, label_parts, move_range_handle,
-    projection_column_count,
+    projection_grid,
 };
 use designopt_xray::{
     JobControl, MeasuresEvaluator, XRayDomain, XRaySession, compute_projections, demo,
@@ -80,6 +80,74 @@ fn moving_the_lower_slider_handle_does_not_move_the_upper_handle() {
     assert_eq!(moved[1], handles[1]);
     assert!(!app.session.projections_current());
     assert!(app.freshness_text().contains("Press Update Plot"));
+}
+
+/// One slider drag is one undo step, Undo restores the earlier box, and Redo applies the drag again.
+/// This protects against an undo history with one step per frame of a drag, which would make Undo
+/// appear to do nothing, and against an Undo that leaves the samples marked as current.
+#[test]
+fn undo_reverses_one_drag_and_redo_applies_it_again() {
+    let mut app = app_with_current_samples();
+    let context = egui::Context::default();
+    frame(&mut app, &context, vec![]);
+    let before = app.session.domain.config().variables[0].clone();
+    let handles = app.slider_handles(0).unwrap();
+    let rect = app.slider_rect(0).unwrap();
+    let start = Pos2::new(handles[0], rect.top() + 10.0);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    frame(&mut app, &context, vec![Event::PointerMoved(start)]);
+    frame(&mut app, &context, vec![button(start, true)]);
+    for step in 1..=4 {
+        let to = start + Vec2::new(-8.0 * step as f32, 0.0);
+        frame(&mut app, &context, vec![Event::PointerMoved(to)]);
+    }
+    let end = start + Vec2::new(-32.0, 0.0);
+    frame(&mut app, &context, vec![button(end, false)]);
+    frame(&mut app, &context, vec![]);
+    let dragged = app.session.domain.config().variables[0].clone();
+    assert!(dragged.box_lower < before.box_lower);
+    assert!(app.undo());
+    assert_eq!(app.session.domain.config().variables[0], before);
+    assert!(!app.session.projections_current());
+    assert!(app.redo());
+    assert_eq!(app.session.domain.config().variables[0], dragged);
+    assert!(app.undo());
+    assert!(!app.undo());
+}
+
+/// Visiting every tab, with a selected sample, keeps the width of the side panel.
+/// This protects against tab content wider than the panel: the resizable panel then grows, so the
+/// plots and every slider move on the screen without a user action.
+#[test]
+fn visiting_every_tab_keeps_the_side_panel_width() {
+    let mut app = app_with_current_samples();
+    let context = egui::Context::default();
+    frame(&mut app, &context, vec![]);
+    frame(&mut app, &context, vec![]);
+    let width = app.slider_rect(0).unwrap().width();
+    let center = app.plot_rect(0).unwrap().center();
+    app.set_tab(Tab::ValuesFromPlot);
+    frame(&mut app, &context, vec![]);
+    click(&mut app, &context, center);
+    assert!(app.session.selected().is_some());
+    for tab in [
+        Tab::ValuesFromPlot,
+        Tab::SystemParameters,
+        Tab::QuantitiesOfInterest,
+        Tab::PostProcessing,
+        Tab::Settings,
+        Tab::DesignVariable,
+    ] {
+        app.set_tab(tab);
+        frame(&mut app, &context, vec![]);
+        frame(&mut app, &context, vec![]);
+    }
+    assert_eq!(app.slider_rect(0).unwrap().width(), width);
 }
 
 /// Press and release the left button at one point.
@@ -475,15 +543,22 @@ fn labels_render_scripts_only_where_they_read_as_scripts() {
     }
 }
 
-/// The grid uses the requested columns while tiles stay usable, and it never drops a tile.
-/// This protects against unreadably small plots in a narrow window.
+/// The grid uses at most the requested columns, fills the panel height when every tile fits, and
+/// otherwise scrolls with usable tiles. It never drops a tile.
+/// This protects against unreadably small plots in a narrow window, and against small plots that
+/// leave most of a tall panel empty.
 #[test]
-fn column_count_follows_the_request_and_the_width() {
-    assert_eq!(projection_column_count(1200.0, 4, 11).unwrap(), 4);
-    assert_eq!(projection_column_count(500.0, 4, 11).unwrap(), 2);
-    assert_eq!(projection_column_count(1200.0, 4, 2).unwrap(), 2);
-    assert_eq!(projection_column_count(100.0, 4, 11).unwrap(), 1);
-    assert!(projection_column_count(0.0, 4, 11).is_err());
+fn projection_grid_follows_the_request_and_the_panel_size() {
+    let grid = |width: f32, columns: usize, tiles: usize| {
+        projection_grid(Vec2::new(width, 900.0), columns, tiles).unwrap()
+    };
+    let fitted = grid(1200.0, 4, 11);
+    assert_eq!(fitted.columns, 4);
+    assert!(fitted.tile * 3.0 <= 900.0 && fitted.tile >= 290.0);
+    assert_eq!(grid(500.0, 4, 11).columns, 2);
+    assert_eq!(grid(1200.0, 4, 2).columns, 2);
+    assert_eq!(grid(100.0, 4, 11).columns, 1);
+    assert!(projection_grid(Vec2::new(0.0, 900.0), 4, 11).is_err());
 }
 
 /// The status row reports the source mode: a stored source has a row count and no model.
