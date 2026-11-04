@@ -226,7 +226,7 @@ def test_controller_drag_events_update_only_the_selected_box_bound(tmp_path: Pat
 
 
 def test_press_selects_only_on_the_values_tab_and_never_drags_there(tmp_path: Path) -> None:
-    """The Values from Plot tab turns every press into a selection, also on a bound line.
+    """The Inspect tab turns every press into a selection, also on a bound line.
 
     Parameters
     ----------

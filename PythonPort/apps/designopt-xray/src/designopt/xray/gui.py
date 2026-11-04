@@ -198,7 +198,7 @@ class XRayController:
     """Coordinate an X-Ray domain, session, and Qt graphical user interface (GUI).
 
     The window has three regions: configuration tabs on the left,
-    a grid of square projections and one legend tile on the right, and a status row below.
+    a legend strip and a grid of square projections on the right, and a status row below.
     Quantities of interest (QoIs) are model outputs with configured acceptance limits. A handle
     is a Python reference to a window, widget, or plotted object. The controller stores its window
     handle; the engine session stores the numeric evidence. Synchronous work finishes before its
@@ -3666,7 +3666,7 @@ class XRayController:
         return boundary if distance <= 1.0 else None
 
     def _on_mouse_press(self, event: MouseEvent) -> None:
-        """Select a sample on the Values from Plot tab, and otherwise start dragging a bound.
+        """Select a sample on the Inspect tab, and otherwise start dragging a bound.
 
         A separate tab for selection means that a press near a bound always has one meaning. An
         active job, another mouse button, or a press outside the projection axes is ignored.

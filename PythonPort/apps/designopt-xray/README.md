@@ -77,7 +77,8 @@ What the window shows in this mode:
 - It shows **Data points: N** instead of a sample-count setting.
 - Each panel shows the rows whose other coordinates lie inside the solution box.
   Panels can contain different numbers of rows.
-- The panel title states the number of shown rows, including **0 points** for an empty panel.
+- The panel title states the number of shown rows and the total, such as **615 of 5,000 points**, including **0 of 5,000 points** for an empty panel.
+- The window says "point" instead of "sample", for example **Selected point** and **Inspect a point**.
 - Selected rows use **Stored response**, and the legend uses **rejected row**.
 - A positive infinite measure marks an explicit rejection. NaN remains an input error.
 
@@ -175,9 +176,13 @@ A second evaluation would call that model from two threads.
 - Synchronous engine methods return their result or raise the model error.
 - Controller `refresh()`, `optimize()`, and `save_safely()` store a recoverable failure in `last_error` instead.
 - Every outcome appears in the status area.
-  Errors have an `Error:` prefix and red text.
-  Warnings have a `Warning:` prefix and dark orange text.
-  Ordinary outcomes use black text.
+  Errors have an `Error:` prefix, an error icon, a red border, and dark red text.
+  Warnings have a `Warning:` prefix, a warning icon, an orange border, and dark orange text.
+  The first sentence of an error or a warning is bold. Ordinary outcomes use black text and a gray border.
+  The status area grows from two to four lines when a message needs the space.
+- A model optimization that stops without convergence is a warning, for example at the iteration limit.
+  The status states the reason in plain words, the iteration count, the duration, and the box volume as a fraction of the design-space volume, before and after.
+  A following plot outcome stays in normal text on its own line.
 - The application opens no outcome dialogs, including when the window is hidden.
 - After a failed evaluation, the window keeps showing the earlier projections.
   The session also keeps them.
@@ -204,48 +209,79 @@ Use only a trusted workbook and evaluator module.
 
 ## The window
 
-The left side holds five tabs. The right side shows the projections. The lower row shows the outcome of the last operation and the commands.
+The window has three regions.
+A splitter separates the configuration tabs on the left from the projections on the right. Drag it to give the projections more width.
+The lower row shows the outcome of the last operation and the commands.
+
+Each tab page has a fixed header with a title, a short explanation, and, where fields form columns, the column headings.
+The panels below the header scroll, so the headings stay in view.
 
 | Tab | Content |
 | --- | --- |
-| Design Variable | One panel per variable: four fields and a range slider. From left to right, the fields are space lower, box lower, box upper, and space upper. Red text marks the design-space bounds. |
-| System Parameters | One row per constant parameter. The tab appears only for a function evaluator, which is the only evaluator that receives the parameters. |
-| Quantities of Interest | One panel per quantity of interest (QoI), a model output that describes or classifies a design: active status, lower and upper limits, and violation color. |
-| Values from Plot | The full design and the quantities of the selected sample, its model response, and its physical feasibility. |
-| PostProcessing | The save path, **Save Figure and Data**, and **Discard Optimization Result**. |
+| Variables | One panel per design variable: its name, unit, and description, a **Design space** row and a **Solution box** row with a lower and an upper field each, and a range slider. Design-space fields have a gray background, because they change less often. **Compact view** hides the page explanation, the descriptions, and the sliders. |
+| Parameters | One row per constant parameter. The tab appears only for a function evaluator, which is the only evaluator that receives the parameters. |
+| Quantities | One panel per quantity of interest (QoI), a model output that describes or classifies a design: **Apply limits**, the lower and upper limits, and a **Violation** row with the **Color…** button, the marker shape of the class, and the violation text. |
+| Inspect | The selected sample: the projection where it was selected, its class, its model response and physical feasibility, all design values, and all QoI values with their limit states. |
+| Export | The save folder with **Browse…** and the complete path, and the optimization result with **Discard Optimization Result**. |
+
+Tab tooltips hold the full names. Names and units render TeX-style subscripts and superscripts, as the axis labels do.
+
+The projection panel holds, from top to bottom:
+
+- **View** choices, which change no model input:
+  the layout (**Auto (scrolls)**, **All at once**, **2 per row**, **1 per row**), the marker size, and the projection selector with ◀ and ▶.
+  Choosing one pair opens a single-projection view with one large plot. **Show All Projections** returns to the grid.
+- A hint that states what the plots show and what a click does on the current tab.
+  Every tab states that samples are evidence and not a proof that every design in the box is good.
+- A colored notice: green when the plot shows the current inputs, amber after an input change, blue while a job runs, and gray without samples.
+  **Revert Box** appears beside an amber notice when bounds changed.
+- A legend strip, in as many columns as fit. It stays visible while the grid scrolls and in the single-projection view.
+  It lists only the classes that some projection shows.
+- The grid of square projections. **Auto (scrolls)** chooses the column count from the panel size and scrolls when a tile would get too small to read.
+  While a job runs, a pale layer covers the plots and states that they show the previous result.
 
 The lower row holds these controls:
 
-- The status field shows the outcome of the last operation. The application opens no outcome dialogs.
-- **Update Plot** evaluates the current inputs. **Optimize** optimizes the box.
-- **Cancel** requests that a running background job stops. It is available only during a job.
-- A notice states whether the inputs changed since the last plot update.
-- **Points per Figure** sets the samples of each projection. An empty field selects the automatic count.
+- The status area shows the outcome of the last operation, and during a job its progress. The application opens no outcome dialogs.
+- **Samples per plot** sets the samples of each projection. An empty field selects the automatic count. With stored data, **Data points: N** replaces it.
+- **Update Plot (U)** evaluates the current inputs. **Optimize (O)** optimizes the box. **Cancel (Esc)** requests that a running job stops.
+- **Save (S)** writes the exports. It is disabled, with the reason in its tooltip, while a save cannot succeed: during a job, while the plot does not show the current inputs, or while a stored optimization result is out of date.
 
-The projections use a grid of square tiles with a separate legend tile, so the legend covers no sample.
-The grid scrolls when its tiles do not fit the panel.
-The legend lists only the classes that some projection shows.
+After a plot update, the status states how many shown samples inside the solution box are valid, summed over all projections.
+This count is sampled evidence. It is not a proof that every design in the box is valid.
 
-Each projection holds two kinds of box lines:
+Each projection holds two box outlines:
 
-- The black dashed lines and the solid black box show the box of the shown samples.
-- The blue dashed lines show the current box. You can drag them.
+- The solid black box is the solution box at the last plot update. The shown samples describe this box.
+- The dashed box is the current solution box. Drag one of its edges to move that bound. The full-length line of a bound shows while you drag it.
 
-The two kinds separate when you move a bound. This shows that the samples do not describe the current box.
+The two outlines separate when you move a bound. This shows that the samples do not describe the current box.
+The black outline is wider, and the dashes have white gaps, so both outlines stay visible when the boxes match.
+A gray band outside the white design space shows where no sample can lie, so a bound at the edge of the design space stays visible.
+Large values use prefixes, such as `250k` and `1M`, on the axes and on the sliders, which share their tick positions.
+Each violated requirement has its own marker shape as well as its own color, so the classes stay distinct without color.
 
 ### Editing values
 
 - A field applies its value when you press Enter or leave the field.
-- Fields show the shortest decimal text that converts back to exactly the same number, so a field never rounds a value.
+- Fields show the shortest decimal text that converts back to exactly the same number, so a field never rounds a value. A field without the focus shows the start of its text.
 - A box bound outside its allowed interval moves to the nearest end of that interval. The status reports `Input adjusted` as a warning.
 - A design-space bound that excludes part of the box also moves the box bound.
-- Rejected text returns to the accepted value. The status reports `Invalid Input` as an error.
+- Rejected text returns to the accepted value. The status reports `Invalid input` as an error, names the field, and states the value that the field keeps.
+  A solid red border marks the field until the next accepted edit or plot update.
+- An accepted edit appears in the status, for example `Changed F₁ solution-box upper bound.`
+- A bound field that differs from the bounds of the shown samples has an amber background and a dashed border.
+  Its context menu offers **Revert to Value at Last Plot Update**. **Revert Box** reverts every bound at once.
 - A pointer that rests on a control shows its explanation.
 - Raw-measure callables and response methods permit quantity-limit edits.
   An `evaluate` method supplies normalized deficits and controls its own conversion limits, so the limit fields are then disabled.
 
-Dragging a blue line and moving a slider handle redraw only the box lines, so these actions stay fast with many samples.
-The pointer shape shows when a press would grab a line.
+A range slider also works with the keyboard.
+Tab moves the focus from the lower handle to the upper handle.
+The arrow keys move the focused handle by one hundredth of the track, Page Up and Page Down by one tenth, and Home and End to a limit.
+
+Dragging a box edge and moving a slider handle redraw only the box lines of the projections that show the moved variable, so these actions stay fast with many samples.
+The pointer shape shows when a press would grab a line. A press within 8 pixels grabs a line, even when its highlight is thinner.
 
 Main keyboard shortcuts:
 
@@ -255,19 +291,23 @@ Main keyboard shortcuts:
 | O | Optimize |
 | S | Save |
 | Escape | Cancel |
+| Ctrl+arrow keys | On Inspect, select the nearest sample in that direction |
 
 A text field that has the focus receives letter keys first, so typing never starts a command.
 
 ### Inspect a sample
 
-Open the **Values from Plot** tab, then click a projection to inspect the nearest sample.
+Open the **Inspect** tab, then click a projection to inspect the nearest sample.
 On the other tabs, a press on a projection can only start a bound drag, so one press has one meaning.
+A black ring marks the selected design in every projection. Saved images omit it.
+**Clear Selection** removes it. The arrow buttons and Ctrl+arrow keys select the nearest sample in one direction, so a sample can be selected without a mouse.
 
 The tab shows:
 
-- all design values, with units;
-- all quantity values, with units for raw measures;
-- the **Model response** of the selected design, separate from its **Physical feasibility**.
+- the projection where the sample was selected, and its class with the marker of that class;
+- all design values, with units, aligned on the decimal point;
+- all quantity values, with units for raw measures, and for each applied quantity whether the value meets its limits;
+- the **Model response** of the selected design, separate from its **Physical feasibility**, each with a short explanation.
 
 Rules for the displayed values:
 
@@ -295,7 +335,7 @@ Nearest-sample selection:
 
 - Before a replacement, an input edit makes both the retained projections and the selection historical.
 - `runtime.result_configuration_status("projection")` reports the input freshness of the projections.
-- A persistent notice states whether inputs changed since the last plot update.
+- A persistent notice above the projections states whether inputs changed since the last plot update.
   After a change, it directs the user to **Update Plot**.
   An unchanged opaque model carries a warning that hidden model changes cannot be checked.
   The notice stays separate from the outcome of the last operation.
@@ -313,10 +353,10 @@ Nearest-sample selection:
 - A window keeps the model or stored-data source mode that it opened with.
   Open a new controller to change the source mode.
   A rejected mode change leaves input edits unapplied.
-- After optimization, editing, and refresh, **Discard optimization result** removes obsolete optimization evidence.
+- After optimization, editing, and refresh, **Discard Optimization Result** removes obsolete optimization evidence.
   It keeps the edited box and the current projections.
-  Its tooltip explains this before use.
-  If no result exists, the status reports `Nothing discarded` as a warning.
+  Its tooltip explains this before use. The button is disabled while no result exists.
+  The method `discard_optimization()` reports `Nothing discarded` as a warning when no result exists.
 - Projection table exports require current projections.
   Combined archives also require any retained optimization result to be current.
 
@@ -342,7 +382,7 @@ With `marker_colors_criterion=None`, every bad sample has one common color.
 
 `XRayController.save` creates a timestamped folder containing:
 
-- `projections.png`, the combined projection figure with its legend tile.
+- `projections.png`, the combined projection figure. A save adds the legend as the first tile, so the image explains its marks.
 - One Portable Network Graphics (PNG) image per projection axes, at 300 dots per inch (dpi) by default.
 - `results.csv`, a comma-separated values (CSV) table with one row per sample.
   Its classification is `Valid`, `Bad`, `PhysicallyInfeasible`, or `Rejected`.
@@ -357,6 +397,7 @@ The application distribution does not include those scripts or workbooks.
 ### Controller structure
 
 - The controller keeps the `window`, the `figure`, the projection `axes`, and the `legend_axes`.
+  The window shows the legend in its own strip. The `legend_axes` hold the same legend for a save, which shows them as a tile.
   `window` and `figure` raise `RuntimeError` after `close()`. The other handles are then empty or `None`.
 - `XRayWindow` holds the Qt controls and reports each edit through a signal. It contains no model logic.
 - The controller validates each edit, installs accepted records, and chooses whether to submit new model work.
@@ -380,11 +421,13 @@ The application distribution does not include those scripts or workbooks.
 
 ## Window design and input limits
 
-- The window uses Qt controls and one Matplotlib canvas.
+- The window has configuration tabs, projections, and a status row.
+  This application uses Qt controls, one Matplotlib canvas for the projections, and one for the legend strip.
+  It offers the Inspect class and limit states, the single-projection view, the layout and marker-size choices, Revert Box, and field marks.
 - The application evaluates on a background worker, so the window stays responsive. **Cancel** and the keyboard shortcuts control the worker.
 - Fields show the shortest text that reads back as the exact stored number.
 - The slider and a dragged line update the box and its fields while they move.
-- The bound hit test uses the `patch_relative_width` option of the domain, with a minimum of 5 pixels, so a thin line stays usable on small axes.
+- The bound hit test uses the `patch_relative_width` option of the domain, with a minimum of 8 pixels, so a thin line stays usable on small axes.
   `patch_options` supplies Matplotlib properties for the bound highlight patches.
 - A save writes PNG images, a CSV table, and an NPZ archive.
   The table uses CSV because the application has no workbook writer.

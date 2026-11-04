@@ -7,13 +7,29 @@ This application displays and edits Box X-Ray projections in an interactive Qt w
 The `designopt.sso.xray` engine of `designopt-sso` performs the calculations. Import the application through `designopt.xray`.
 
 - Window: a Qt window replaces the Matplotlib widgets and the separate editor window.
-  Tabs hold design variables, system parameters, quantities of interest, selected values, and postprocessing.
-  The projections use square tiles and one separate legend tile. Moving a window no longer redraws the canvas.
-  A bound drag redraws only the box lines, so it stays fast with many samples.
+  Tabs (Variables, Parameters, Quantities, Inspect, Export) hold design variables, system parameters, quantities of interest, the selected sample, and the export settings.
+  Each tab has a fixed header with an explanation and the column headings. A splitter sets the width of the tabs and the projections.
+  The projections use square tiles. A legend strip above them stays visible while the grid scrolls; a saved figure holds the legend as a tile.
+  The grid chooses its columns from the panel size. View choices set the layout, the marker size, and a single-projection view.
+  Moving a window no longer redraws the canvas.
+  A bound drag redraws only the box lines of the projections that show the moved variable, so it stays fast with many samples.
+- Readability: labeled design-space and solution-box rows, rendered subscripts in the controls, descriptions on the pages,
+  SI tick prefixes shared by the axes and the sliders, a dashed current box over the wider black box of the last plot update,
+  a marker shape per violated requirement, a gray band outside the design space, and a compact view of the variables.
+- Feedback: a colored notice above the projections states whether the plot shows the current inputs, with Revert Box after bound edits.
+  Changed bound fields have an amber background and a dashed border. A rejected field has a red border, and the error names the field and its kept value.
+  Save is disabled, with the reason, while a save cannot succeed. A pale layer covers the plots during a job.
+  After a plot update, the status counts the valid samples inside the box. It reports durations.
+- Optimization outcome: the status states the termination reason in plain words, the iteration count, the duration, and the box volume before and after.
+  A model optimization that stops without convergence, for example at the iteration limit, is now a warning. Before, its status was neutral.
+- Inspect: the selected sample is circled in every projection. The tab shows its class, whether each quantity meets its limits,
+  and decimal-aligned values. Clear Selection and Ctrl+arrow keys select without a mouse.
+- Keyboard: the range sliders accept Tab, the arrow keys, Page Up, Page Down, Home, and End.
+  A bound field's context menu reverts that bound to its value at the last plot update.
   `XRayRenderPolicy.panel_inches` replaces the three earlier panel and control sizes.
   `XRayController.window` and `legend_axes` replace the widget attributes `sliders`, `buttons`, `qoi_checkboxes`, `editor_figure`, and `editors`, and `open_editor` is removed.
 - Axis labels: TeX-style subscripts and superscripts render. An underscore inside a word, as in `energy_balance`, stays literal.
-- Box lines: the black dashed lines and the solid black box show the box of the shown samples, and the blue dashed lines show the current box.
+- Box lines: the solid black box shows the solution box at the last plot update, and the dashed box shows the current box.
 - Stored-data sessions: show a read-only total row count, per-panel counts, stored-response labels,
   and truthful trimming outcomes without sampling or model calls. The window has no sample-count field then.
   Workbooks with stored rows need no `--evaluator` argument.
@@ -27,7 +43,7 @@ The `designopt.sso.xray` engine of `designopt-sso` performs the calculations. Im
 - Background jobs: one worker thread evaluates a copied session. The live session changes only when the controller commits the result.
   Projection jobs check cancellation and the job deadline between variable pairs and evaluation batches.
 - Controls: range sliders, text fields, checkboxes, color buttons, click-and-drag bound lines, and keyboard shortcuts.
-  On the Values from Plot tab, clicking a projection shows the full design and cached quantities of the nearest sample without a new evaluation.
+  On the Inspect tab, clicking a projection shows the full design and cached quantities of the nearest sample without a new evaluation.
   Model response and physical feasibility have separate labels. Model rejection leaves physical feasibility unavailable.
   Replacing samples clears the selected design and its displayed values.
 - Status: every outcome appears in the status area. Errors start with `Error:` and use red text.
