@@ -1,6 +1,6 @@
 # Quadrotor catalogue snapshots
 
-These files let the Python example evaluate catalogue compatibility on its own.
+These files let the quadrotor example evaluate catalogue compatibility on its own.
 A snapshot is a saved copy of data at a specific time.
 The snapshots preserve the physical feasibility scores of the quadrotor model.
 The example resolves this directory relative to its own module.
@@ -35,12 +35,11 @@ This text is the Python `repr` of the float.
 A reader that parses the text with a correctly rounded decimal conversion therefore gets the stored values exactly.
 The reader in `quadrotor_uav.py` checks the header names, the column count of each row, and that every value is a finite number.
 
-## Source and redistribution rights
+## Source and license
 
 Eduardo Rodrigues Della Noce compiled the catalogue in October and November 2025 from product specifications listed on getfpv.com and rotorriot.com.
 The files contain only numeric component properties and the convex-hull facets derived from them.
-
-The redistribution rights of the catalogue data are unresolved.
-The licenses of the Python code and of the repository do not grant rights in the imported catalogue data.
-These files serve local source-example evaluation only, and the Python runtime distributions exclude them.
-Before a public release, replace these files with data whose rights are clear, or obtain an authorized rights decision.
+They contain no product names, prices, descriptions, or images.
+The values are the retailers' listed values, not independent measurements, and listings change after collection.
+The data is licensed under the MIT OR Apache-2.0 license.
+A paper that uses this data is in preparation; cite it after publication.

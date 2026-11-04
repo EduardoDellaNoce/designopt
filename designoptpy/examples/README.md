@@ -67,7 +67,7 @@ print(box.lower, box.upper, validation.empirical_purity, validation.purity_inter
 
 Importing a module does not run its example.
 The installed `designoptpy` packages contain the numerical methods.
-These scripts demonstrate the public APIs.
+These scripts demonstrate the public APIs. They are licensed under the MIT OR Apache-2.0 license.
 For algorithm options, read the component guides listed in the
 [workspace README](../README.md#solve-and-check-a-design).
 
@@ -145,6 +145,6 @@ Or import the function and inspect its result.
 - Application inputs reside under `application_examples/data`.
     - Drone snapshots, saved copies of catalogue data, reside in its `quadrotor_catalogues` subdirectory.
     - Keep that directory when copying source examples.
-    - Read the [source and redistribution rights](application_examples/data/quadrotor_catalogues/README.md#source-and-redistribution-rights) of the snapshots.
+    - Read the [source and license](application_examples/data/quadrotor_catalogues/README.md#source-and-license) of the snapshots.
     - Runtime distributions exclude these source-example inputs.
 - For long studies, select an output directory explicitly. Importing the library creates no result folders.

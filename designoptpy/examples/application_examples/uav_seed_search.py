@@ -436,19 +436,17 @@ def repair_seed(
 
     The repair scales the coordinates to ``[0, 1]`` by the bounds, because the unscaled
     coordinates span four orders of magnitude. It uses SciPy SLSQP through
-    :func:`designoptpy.point.scipy_minimize`. SLSQP is a sequential
-    quadratic programming (SQP) algorithm. SQP can start on the constraint boundary and
-    follows the active constraints.
+    :func:`designoptpy.point.scipy_minimize`. SLSQP is a sequential quadratic programming
+    (SQP) algorithm. SQP can start on the constraint boundary and follows the active
+    constraints.
 
     SLSQP estimates the constraint derivatives by forward differences, so each iteration
     costs about ``d + 2`` model evaluations. It has no evaluation limit, so its iteration
     limit ``maxiter`` sets the work. The constraint callback reuses the last evaluation for
     an identical row. On the five stored starts of :func:`uav_problem`, the default 60
     iterations used 786 to 1079 model evaluations. The Racer and Spot-sprayer repairs reached
-    the iteration limit with qualified designs.
-
-    The independent check, not the solver status or the work limit, decides whether a
-    repaired design qualifies.
+    the iteration limit with qualified designs. The independent check, not the solver status
+    or the work limit, decides whether a repaired design qualifies.
 
     The repair is local. Its result can be unqualified, and the solver status never qualifies
     a design. The repaired design moves away from the start while its margin grows.

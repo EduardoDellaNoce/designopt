@@ -185,13 +185,11 @@ The default catalogues are snapshots, saved copies of data, stored in
 [data/quadrotor_catalogues](data/quadrotor_catalogues/README.md).
 Keep this data directory beside the example when copying its source.
 The model resolves it relative to its own file.
-The snapshots preserve the original catalogue values and the shared 13-variable model definition.
+Each component has one comma-separated file of hull facets; the catalogue README describes the [file format](data/quadrotor_catalogues/README.md#file-format).
 Python runtime distributions exclude these source-example inputs.
 
-The snapshots derive from imported commercial-component data whose redistribution rights remain unresolved.
-The catalogue README states their [source and redistribution rights](data/quadrotor_catalogues/README.md#source-and-redistribution-rights).
-Public release is blocked until the rights are resolved or an approved replacement is supplied.
-The license of the Python code does not grant rights in these data.
+The catalogue README states the [source and license](data/quadrotor_catalogues/README.md#source-and-license) of the data.
+The data is licensed under the MIT OR Apache-2.0 license, as the example code is.
 
 Use `feasibility_data_folder` to select another compatible catalogue directory.
 

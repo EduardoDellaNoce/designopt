@@ -491,9 +491,9 @@ def test_system_and_fleet_use_all_injected_component_catalogues(tmp_path: Path) 
         ]
     )
     for component, (_, properties) in _CATALOGUE_PROPERTIES.items():
-        width = len(properties)
-        points = two_dimensional_points if width == 2 else three_dimensional_points
-        normals = two_dimensional_normals if width == 2 else three_dimensional_normals
+        two_dimensional = len(properties) == 2
+        points = two_dimensional_points if two_dimensional else three_dimensional_points
+        normals = two_dimensional_normals if two_dimensional else three_dimensional_normals
         _write_catalogue(tmp_path, component, points, normals)
 
     designs = np.array([[2.0] * 13, [4.0] * 13])
@@ -556,8 +556,8 @@ def test_replaced_catalogue_file_takes_effect_at_the_next_call(tmp_path: Path) -
         _write_catalogue(
             file.parent,
             "frame",
-            np.array([[1.0, 0.0], [upper, 0.0], [0.0, 1.0], [0.0, upper]]),
-            np.array([[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]]),
+            [[1.0, 0.0], [upper, 0.0], [0.0, 1.0], [0.0, upper]],
+            [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]],
             file=file,
         )
 
@@ -571,6 +571,46 @@ def test_replaced_catalogue_file_takes_effect_at_the_next_call(tmp_path: Path) -
     after = component_physical_feasibility("frame", design, data_folder=tmp_path)
     np.testing.assert_allclose(before, [1.0], atol=1e-12)
     np.testing.assert_allclose(after, [-1.0], atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "text, message",
+    [
+        ("point_mass_g,point_size_in,normal_size_in,normal_mass_g\n1.0,0.0,1.0,0.0\n", "headers"),
+        ("point_size_in,point_mass_g,normal_size_in,normal_mass_g\n1.0,0.0,1.0\n", "4 values"),
+        ("point_size_in,point_mass_g,normal_size_in,normal_mass_g\n1.0,inf,1.0,0.0\n", "nonfinite"),
+        ("point_size_in,point_mass_g,normal_size_in,normal_mass_g\n", "no facet rows"),
+    ],
+    ids=["swapped-headers", "short-row", "infinite-value", "no-rows"],
+)
+def test_malformed_catalogue_file_is_rejected(tmp_path: Path, text: str, message: str) -> None:
+    """A frame catalogue with wrong headers, a short row, a nonfinite value, or no rows fails.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled file.
+    text : str
+        Complete content of the malformed ``frame_facets.csv`` file.
+    message : str
+        Part of the expected ``ValueError`` message.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The frame properties are ``size_in`` and ``mass_g``, so a valid file has the headers
+    ``point_size_in,point_mass_g,normal_size_in,normal_mass_g``. Swapped headers would
+    silently exchange the two property columns of every facet.
+
+    Regression: a malformed catalogue giving scores from misread or missing facets.
+    """
+    (tmp_path / "frame_facets.csv").write_text(text, encoding="utf-8", newline="\n")
+    with pytest.raises(ValueError, match=message):
+        component_physical_feasibility("frame", [[4.0, 4.0]], data_folder=tmp_path)
 
 
 def test_quadrotor_result_snapshot_is_owned_equal_and_pickle_readonly() -> None:

@@ -4,12 +4,12 @@
 """Evaluate quadrotor unmanned aerial vehicle (UAV) performance and component feasibility.
 
 The module evaluates every design row with a 13-variable model.
-Five Python-local catalogue convex hulls determine component feasibility scores.
+Five catalogue convex hulls determine component feasibility scores.
 Each evaluation checks the catalogue files and reads a file only when it is new or changed.
 An alternate data folder can replace them.
 Importing the module reads no catalogue files.
-Catalogue redistribution rights remain unresolved. The README in ``data/quadrotor_catalogues``
-states the data source and the release restrictions, which this code's license does not change.
+The README in ``data/quadrotor_catalogues`` states the data source, the file format, and the
+data license.
 
 A convex hull is the smallest convex region containing the catalogue points.
 Facet inequalities classify designs relative to its flat boundary faces.
@@ -359,7 +359,7 @@ def component_physical_feasibility(
         battery, and propeller and two for frame and electronic speed controller (ESC).
     data_folder : pathlib.Path, optional
         Directory that contains compatible ``<component>_facets.csv`` files.
-        By default the adjacent Python-local catalogue snapshots are used.
+        By default the adjacent catalogue snapshots are used.
 
     Returns
     -------
@@ -606,8 +606,8 @@ def drone_individual_design_model(
         lower effective unit costs at larger quantities; zero removes the
         economies-of-scale adjustment.
     feasibility_data_folder : pathlib.Path, optional
-        Alternate component-catalogue directory. By default the adjacent
-        Python-local snapshots are used.
+        Alternate component-catalogue directory. By default the adjacent catalogue
+        snapshots are used.
     battery_voltage : float, default=24.0
         Positive finite real scalar supply voltage in volts, forwarded to
         :func:`quadrotor_uav_model`. It bounds the motor speed and sets the battery energy.
@@ -691,7 +691,7 @@ def run(*, results_folder: str | Path | None = None) -> QuadrotorResult:
     """Evaluate the reference unmanned aerial vehicle (UAV) with a 200-gram payload.
 
     The function returns its performance and catalogue-hull scores. It uses the default
-    Python-local catalogue files.
+    catalogue files beside this module.
 
     Parameters
     ----------
