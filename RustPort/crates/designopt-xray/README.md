@@ -343,50 +343,91 @@ No partial, cancelled, or over-deadline candidate is committed.
 ## Native controls
 
 The left side holds the tabs. The right side shows the projections. The lower row holds the commands and shows the outcome of the last operation.
-The left side is resizable. It starts at about one third of the window width. Content that is wider than the side scrolls inside it, so a tab never widens the side.
+The left side is resizable. All tabs share one width of about one third of the window, so a tab change does not move the plots.
+A tab that you resize keeps its own width, which returns with that tab. A double click on the panel edge restores the shared width.
+Content that is wider than the side scrolls inside it, so a tab never widens the side.
 **Hide inputs** (`I`) hides the left side, so the plots can use the whole width. **Show inputs** shows it again.
 
 | Tab | Content |
 | --- | --- |
 | Design Variables | **Undo** and **Redo**, then one panel per variable: four fields and a range slider. One header row names the field columns: design-space lower, box lower, box upper, and design-space upper. The box fields are wider and hold blue text, the color of the box in the plots. |
-| System Parameters | One row per constant parameter. Stored data has no parameters, so this tab is disabled there. |
+| System Parameters | The model summary, then one row per constant parameter. Stored data has no parameters, so this tab is disabled there. |
 | Quantities of Interest | One panel per performance quantity: its violation text, active status, limits, and violation color. One header row names the columns. Physical feasibility quantities follow; they always apply. |
-| Values from Plot | The classification of the selected sample, **Copy sample**, its full design, each response with its configured limits and requirement state, its response, and its physical feasibility. The decimal points of each column line up. A click on a value copies its exact text. |
-| Post-processing | The optimization result first: its stopping reason, with an explanation on hover, its work counts, the box before the optimization beside the box that it found, **Discard optimization result**, and the diagnostic archive. Then the results folder with **Save figures and data**, the configuration file to open, and a separate new workbook file for **Save inputs as workbook**. |
+| Values from Plot | The classification of the selected sample, **Copy sample**, its full design, each response with its configured limits and requirement state, its response, and its physical feasibility. The decimal points of each column line up. A click on a value copies its exact text, and `Copied` shows beside it. **Classes in this projection** counts the samples that the plot of the selected projection shows as each legend class. |
+| Post-processing | The optimization result first: its stopping reason with a visible explanation of what the reason implies, its work counts, the box before the optimization beside the box that it found, **Discard optimization result**, and the diagnostic archive. The box table rounds to four significant digits; a click on an interval copies its exact bounds. Then the results folder with **Save figures and data**, the configuration file to open, and a separate new workbook file for **Save inputs as workbook**. |
 | Settings | The run options of the native application: model, sampler, batch size, time limit, monitor, projection pairs, and optimization work. The projection pairs form a check matrix of the variables, with **All pairs** and **None**. **Plot order and axes** moves a pair in the plot order and swaps its axes. **Apply** validates the settings together, and **Apply and update plot** also starts an update. A marker shows unapplied changes, and **Revert** discards them. These controls stay above the scrolled settings. |
 
 The tabs form a fixed grid of equal buttons. Every tab keeps its position, so all tab names stay visible at every panel width and in every mode.
+A long tab shows **Go to** links when its content is taller than the panel. A link opens its section and scrolls it into view.
 Each path field has a **Browse…** button. It opens a file browser inside the window, which lists one folder at a time.
+The browser has breadcrumb buttons, a folder field, and named places. It lists folders first, in natural order, so `run-9` comes before `run-10`. Typed letters select a matching entry, Up and Down select an entry, Enter opens or chooses it, Backspace opens the parent folder, and Escape closes the browser.
+A long folder path shows its start and its end around an ellipsis while the folder field has no focus. The focused field holds the whole path.
 A save never overwrites a file: an existing name makes the save fail, and the status field says so.
+
+A field with a long exact value also states its four-digit form on hover.
+While a job runs, the tab fields, sliders, and check boxes are locked. They keep their values readable, have a gray fill, and say on hover why they are locked.
+A note with a lock icon at the top of the tab says how to stop the job.
 
 The lower row holds these controls:
 
 - **Update Plot** evaluates the current inputs. It has the accent color when no samples are shown or when the inputs changed.
 - **Optimize** runs native box SSO, or the trim of stored rows for a stored source, and then updates the projections of its new box.
-- **Cancel** requests that a running job stops.
+- **Cancel** requests that a running job stops. It has the accent color while a job runs.
 - The status field shows the outcome of the last operation. The application opens no outcome dialogs.
+  A caption beside the message names its kind: `Last operation`, `Running`, `Warning`, `Invalid input`, or `Error`.
   The status text of an error starts with `Error:`, and the text of a warning starts with `Warning:`. A rejected input also carries `Invalid Input:`.
-  The field shows these prefixes as a caption beside the message, in red for an error and in dark orange for a warning.
-  While a job runs, the field shows its progress: completed projections and evaluated model rows for a plot update, with an estimate of the remaining time, and the completed iterations out of the most iterations for an optimization.
+  The field shows these prefixes as the caption, in red for an error and in dark orange for a warning.
+  An outcome with details has two parts: the outcome line, and smaller gray details below it.
+  For an optimization, the outcome line states the stopping reason and what it implies, for example `Convergence was not established.`
+  While a job runs, the field shows its progress: evaluated model rows with their percentage and completed projections for a plot update, with an estimate of the remaining time, and the completed iterations out of the most iterations for an optimization.
   **History** lists the earlier status messages with their age, and its label counts them.
-- A short notice states whether the shown samples match the current inputs. Its hover text holds the complete notice.
+- A short notice states whether the shown samples match the current inputs. Stored data says `Rows match the current inputs`.
+  Its hover text holds the complete notice. A click on the notice or on **Details**, or Enter while it has the focus, keeps that explanation open until **Close**.
 - **Samples per projection** sets the samples of each projection. While a job runs, its label says that it holds the requested count. A stored source shows `Stored rows: N` instead.
 
-Above the projections, a header names the source of the shown samples. It holds **Markers**, which sets the display size and opacity of the sample markers, and **Plots per row**.
-Both change only the display, so they also apply while a job runs.
-Below the header, one line shows a hint for the plot gestures of the current tab and names the sample classes that the plots hide.
-While a job runs, or while the samples describe earlier inputs, that line holds a banner instead.
+Above the projections, a header names the source of the shown samples. It holds the display controls.
+They change only the display, so they also apply while a job runs, and every sample stays drawn and counted:
+
+- **Fit all** and **Larger plots** (`L`) choose the plot size. Fit all fits every plot in the panel.
+  Larger plots shows two whole rows in the visible height, with as many columns as fit, and the grid scrolls by rows.
+- **Max per row** sets the maximum column count. When a narrow panel shows fewer columns, `(N shown)` follows the field.
+- **Auto columns** chooses the column count that gives the largest plots and ignores the maximum. The header then shows the chosen count in place of the field. A second click restores the maximum.
+- **Dense markers** draws smaller and lighter markers, so dense regions show their mixture.
+- **Display** sets the plot text size, the marker size and opacity, and the white outline of good dots.
+  The outline is automatic by default: it is on for at most 5000 samples per projection, because it adds drawing work for every dot.
+
+Below the header, one line shows a hint for the plot gestures of the current tab.
+It names the sample classes that the plots hide, and the class that the legend emphasizes.
+When the height limits the plots and a wide margin stays free, the line names **Auto columns** and **Larger plots**, and the header outlines those two controls with gray dashes. Solid blue stays the mark of a selection or the keyboard focus.
+While a job runs, or while the samples describe earlier inputs, that line holds a banner instead. The banner of historical samples holds an **Update Plot** button.
 
 The projections use a grid of square tiles with a separate legend, so the legend covers no sample.
 When all tiles fit the panel, the grid uses the column count that gives the largest tiles.
 Otherwise the grid scrolls, and it draws every sample without subsampling.
 `maximum_number_of_plots_per_row` sets the maximum column count. Narrow windows reduce the column count.
-The legend uses the free cells of the last grid row.
-The title of each projection names its two variables and counts its good samples, or its valid samples when physical feasibility requirements exist, over the whole projection.
+The legend uses the free cells of the last grid row. When the free width beside the grid holds the legend and no plot becomes smaller, the legend goes beside the grid.
+Larger plots keep the legend in a fixed column beside the scrolled grid. Below the legend, **All projections** lists every projection with its count; a click scrolls that projection into view, and gray rows mark the projections in view.
+The title of each projection names its two variables. A second, quieter line counts the good samples, or the valid samples when physical feasibility requirements exist, over the whole projection.
+Larger tiles draw markers up to a quarter larger, and small tiles draw them slightly smaller.
+
 The corner icon of a tile, or a double click on its title, enlarges that projection. An enlarged projection has larger markers and labels and light grid lines.
 **Previous** and **Next**, or the left and right arrow keys, step through the projections. The same icon or **Show all projections** returns to the grid.
-The legend lists only the classes that some projection shows, each with a check box, then the box lines, the selection marks, and how to read the plots.
-A click on a class in the legend hides or shows its markers. The counts and the labels do not change.
+Below its legend, the enlarged view lists **All projections** with their counts; a click on a row enlarges that projection.
+
+The legend lists only the classes that some projection shows, each with a check box and the marker shape of the class.
+Good or valid designs are filled dots, physically infeasible designs are rings, and rejected evaluations are crosses in their own color.
+Each violated requirement has its own color and one of five open shapes: cross, plus, triangle, square, and diamond. An open shape leaves a dot under it visible.
+A bad sample with several violated requirements shows one marker: by default the requirement with the largest deficit, or a random one when `marker_criterion` is `Random`.
+The legend then shows the box lines, the selection marks, and an explanation in labelled lines: axes, counts, markers, evidence, and classes.
+When the explanation does not fit, the legend keeps the evidence caution and shows **How to read these plots**, which opens the explanation.
+**Hide** collapses the legend, and **Show legend** on the hint line shows it again.
+
+- A click on a class in the legend hides or shows its markers. The counts and the labels do not change.
+- A class row under the pointer or with the keyboard focus emphasizes that class.
+  A white veil fades the other samples in every plot, the box tint stays, and the emphasized class is drawn again above the veil.
+  The count line of each plot keeps its good count and adds how many samples the plot shows as that class, for example `187 good · 251 shown as aₘₐₓ (of 1000)`.
+  A bad sample shows one violated requirement, so this count is not the count of all samples that violate that requirement. Nothing is removed.
+- `Ctrl+click` on a class row keeps its emphasis after the pointer leaves the legend. **Clear emphasis** on the hint line ends it, and so does hiding that class.
 
 Each projection holds two kinds of box lines:
 
@@ -404,25 +445,28 @@ Editing rules:
 - A box bound outside its allowed interval moves to the nearest end of that interval. The status reports `Input adjusted` as a warning.
 - A design-space bound that excludes part of the box also moves the box bound.
 - Rejected text returns to the accepted value. The status reports `Invalid Input` as an error, names the field, and states the value that stays.
-  A red frame and a note below the row mark the field until it takes the focus or another status replaces the error.
+  A red frame marks the field, and a one-line note in the title row of its panel states the reason. The hover text of the note and the status field hold the whole message.
+  The mark stays until the field takes the focus or another status replaces the error.
 - Each slider track spans the design space of its variable, so moving one handle does not move the other handle.
   The slider ticks are those of the plot axes.
 - Field edits, moved sliders, dragged lines, and requirement toggles do not evaluate the model. They leave the retained samples historical until **Update Plot**.
-- A violation color, the markers, and the plots per row change the display only, so current samples stay current.
+- A violation color, the display controls, and the plots per row change the display only, so current samples stay current.
 - **Undo** (`Ctrl+Z`) restores the bounds before the last bound edit or optimization. One slider or line drag is one step. **Redo** (`Ctrl+Y` or `Ctrl+Shift+Z`) applies the step again. Undo evaluates no model, so the samples become historical until **Update Plot**.
 
 Open **Values from Plot**, then click a projection to inspect the nearest sample.
 On the other tabs, `Ctrl+click` selects a sample and opens **Values from Plot**. A plain press can only start a line drag, so one gesture has one meaning.
-A black ring and ticks on both axes mark the selected sample in its projection, and a frame marks that projection. A hollow diamond marks the position of the same design in the other projections; those projections did not evaluate it.
+A black ring with a white halo and ticks on both axes mark the selected sample in its projection. A frame and a `Selected` badge mark that projection. A hollow diamond marks the position of the same design in the other projections; those projections did not evaluate it.
 Selection requires samples that describe the current inputs. After an input edit, a click shows a warning in the status field until **Update Plot** replaces the samples.
 The pointer shape shows when a press would grab a line, and the line under the pointer becomes thicker.
 
-Keyboard shortcuts are `U` for update, `O` for optimization, `S` for export, and `I` for the input tabs, without modifier keys.
+Keyboard shortcuts are `U` for update, `O` for optimization, `S` for export, `I` for the input tabs, and `L` for the plot size, without modifier keys.
 `Escape` requests cancellation. The buttons show their keys.
 A text field that has the focus receives letter keys first, so typing never starts a command.
 
 Hovering and dragging stay fast with many samples, because the window converts the sample markers to triangles once.
 It repeats this only when the evidence, the plot size, a color, the markers, or the hidden classes change.
+The emphasized class has its own kept triangles, so the first frame of an emphasis builds them and later frames reuse them.
+A tab change that changes the panel width moves the kept triangles of every plot once. With 10 projections of 20,000 samples, such a frame takes about 4 ms longer.
 
 `monitor` is a one-based native monitor ordinal.
 The interactive launcher orders monitors by primary status, desktop position, and native identifier.

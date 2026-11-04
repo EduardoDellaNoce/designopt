@@ -23,6 +23,22 @@
 - The valid category uses a darker green in the GUI and the SVG export, because the light background needs more contrast.
 - Add `SelectedSample::response_states`.
 
+### Native window layout and legibility
+
+- The plot header holds **Fit all** and **Larger plots** (`L`), **Max per row** with the shown column count, **Auto columns**, **Dense markers**, and **Display**. Display sets the plot text size, the marker size and opacity, and the white outline of good dots. The outline is automatic: on for at most 5000 samples per projection. All of these change only the display.
+- Larger plots show two whole rows, scroll by rows, and keep the legend in a fixed column. An **All projections** list below that legend, and below the legend of an enlarged projection, opens or scrolls to a projection.
+- The legend has check boxes, a marker shape per class (dots, rings, crosses, and five open violation shapes), labelled explanation lines, and **Hide**. A legend row under the pointer or the keyboard focus fades the other samples in every plot; `Ctrl+click` keeps that emphasis until **Clear emphasis**. The plot count lines keep the good count and add the samples shown as the emphasized class. Nothing is removed, and no count changes.
+- Values from Plot counts the samples of the selected projection per legend class.
+- Each tile title has a second line, `Whole plot: N of M good`, so nobody reads the count as a count inside the box. Large tiles draw markers up to a quarter larger.
+- The status field has a caption column, a **History** menu, and an outcome line above smaller details. An optimization outcome states what its stopping reason implies, for example `Convergence was not established.` Progress states the percentage of evaluated model rows.
+- The freshness notice is a button: a click or Enter keeps its explanation open. Stored data reads `Rows match the current inputs`.
+- During a job, the tab fields have a gray fill, state on hover why they are locked, and a lock note says how to stop the job. **Cancel** has the accent color.
+- Post-processing shows the meaning of the stopping reason, rounds the box table to four significant digits, and copies the exact interval on a click. Long tabs show **Go to** section links.
+- A rejected field shows a one-line note in its panel title; the hover text and the status field hold the whole message.
+- All tabs share one side panel width; a tab that the user resizes keeps its own width. A double click on the panel edge restores the shared width. A tab change to a tab with its own width moves the kept plot triangles once: about 4 ms more for that frame with 10 projections of 20,000 samples. Hover and drag frames keep their time.
+- The file browser has breadcrumbs, named places, typed-name selection, natural name order, and keyboard keys. A long folder path shows its start and end while its field has no focus.
+- A field with a long exact value states its four-digit form on hover.
+
 ### Agreement across Python and Rust
 
 - The default violation color is red. `read_xray_workbook` reads a blank color cell from its fill, including `rgb`, `indexed`, and tinted `theme` colors.

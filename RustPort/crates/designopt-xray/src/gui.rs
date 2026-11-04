@@ -900,10 +900,46 @@ impl FileBrowser {
                 self.entries.push((name, folder));
             }
         }
-        self.entries.sort_by(|a, b| {
-            b.1.cmp(&a.1)
-                .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
-        });
+        self.entries
+            .sort_by(|a, b| b.1.cmp(&a.1).then_with(|| natural_order(&a.0, &b.0)));
+    }
+}
+
+/// Compare two names as a person reads them: runs of digits compare as numbers, so `run-9`
+/// comes before `run-10`, and other characters compare without case. Equal names under this
+/// order fall back to their exact text, so the order is total.
+fn natural_order(a: &str, b: &str) -> std::cmp::Ordering {
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return a.cmp(b),
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(p), Some(q)) if p.is_ascii_digit() && q.is_ascii_digit() => {
+                let run = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| {
+                    let mut digits = String::new();
+                    while let Some(c) = it.peek().copied().filter(char::is_ascii_digit) {
+                        digits.push(c);
+                        it.next();
+                    }
+                    digits
+                };
+                let (m, n) = (run(&mut x), run(&mut y));
+                let (m, n) = (m.trim_start_matches('0'), n.trim_start_matches('0'));
+                let order = m.len().cmp(&n.len()).then_with(|| m.cmp(n));
+                if order != std::cmp::Ordering::Equal {
+                    return order;
+                }
+            }
+            (Some(p), Some(q)) => {
+                let order = p.to_lowercase().cmp(q.to_lowercase());
+                if order != std::cmp::Ordering::Equal {
+                    return order;
+                }
+                x.next();
+                y.next();
+            }
+        }
     }
 }
 
@@ -965,6 +1001,10 @@ pub struct XRayApp {
     /// The legend class under the pointer or keyboard focus in the last frame. The plots then fade
     /// the other samples, so one class can be traced across all plots.
     emphasis: Option<SampleClass>,
+    /// The legend class that a Ctrl+click keeps emphasized after the pointer leaves the legend.
+    kept_emphasis: Option<SampleClass>,
+    /// A double click on the side panel edge requested the default width of the current tab.
+    reset_panel_width: bool,
     /// The notice line named the toolbar buttons that use the free width in the last frame, so
     /// the toolbar outlines them.
     free_width_hint: bool,
@@ -981,10 +1021,12 @@ pub struct XRayApp {
     status_row_rects: Vec<Rect>,
     /// The input tabs are hidden, so the plots use the whole width.
     inputs_hidden: bool,
-    /// The side panel width of each tab that was shown, in GUI points, and the tab whose width
-    /// the panel holds now.
+    /// The side panel width of each tab that the user resized, in GUI points, and the tab whose
+    /// width the panel holds now. The other tabs share the default width.
     tab_widths: std::collections::HashMap<Tab, f32>,
     panel_tab: Option<Tab>,
+    /// The panel width when the current tab was shown, which tells whether the user resized it.
+    panel_entry_width: f32,
     /// The plots fill the width and the grid scrolls, instead of fitting all plots in the panel.
     larger_plots: bool,
     /// Factor on the size of the plot text: titles, tick labels, and axis labels.
@@ -1051,6 +1093,8 @@ impl XRayApp {
             placed_monitor: None,
             panel_caches: Vec::new(),
             emphasis: None,
+            kept_emphasis: None,
+            reset_panel_width: false,
             free_width_hint: false,
             scroll_to_tile: None,
             emphasis_caches: Vec::new(),
@@ -1063,6 +1107,7 @@ impl XRayApp {
             inputs_hidden: false,
             tab_widths: std::collections::HashMap::new(),
             panel_tab: None,
+            panel_entry_width: 0.0,
             larger_plots: false,
             text_scale: 1.0,
             dot_outline: None,
@@ -1379,45 +1424,67 @@ impl XRayApp {
         let width = ctx.input(|i| i.content_rect().width());
         let mut edits = Vec::new();
         if !self.inputs_hidden {
-            // Each tab keeps its own panel width, so a resize of one tab does not widen the
-            // others. The tabs with short rows of few fields start narrower; the other tabs keep
-            // room for exact values in four bound fields or in long value columns. One panel
-            // serves all tabs: at a tab change, it stores the width of the old tab and takes the
-            // width of the new tab for one frame. A panel per tab would change the identifiers
-            // of all tab widgets at each change, which costs layout time.
+            // All tabs share one panel width, so a tab change does not move the plots. A tab
+            // that the user resizes keeps its own width, which returns with that tab. One panel
+            // serves all tabs: at a tab change, it stores the width of the old tab only when the
+            // user changed it there, and it takes the width of the new tab for one frame. A panel
+            // per tab would change the identifiers of all tab widgets at each change, which costs
+            // layout time.
             let range = 360.0..=(width * 0.6).max(360.0);
-            let tab_default = |tab: Tab| {
-                let fraction = match tab {
-                    Tab::SystemParameters | Tab::QuantitiesOfInterest => 0.28,
-                    _ => 0.34,
-                };
-                (width * fraction).max(440.0).min(width * 0.6)
-            };
+            let shared = (width * 0.34).max(440.0).min(width * 0.6);
             let panel_id = Id::new("xray-tabs");
             let mut panel = egui::SidePanel::left(panel_id)
                 .resizable(true)
-                .default_width(tab_default(self.tab))
+                .default_width(shared)
                 .width_range(range.clone());
-            if self.panel_tab != Some(self.tab) {
-                if let (Some(old), Some(state)) = (
-                    self.panel_tab,
-                    egui::containers::panel::PanelState::load(ctx, panel_id),
-                ) {
-                    self.tab_widths.insert(old, state.rect.width());
+            if std::mem::take(&mut self.reset_panel_width) {
+                self.tab_widths.remove(&self.tab);
+                self.panel_tab = None;
+            }
+            let entering = self.panel_tab != Some(self.tab);
+            if entering {
+                let drawn = egui::containers::panel::PanelState::load(ctx, panel_id)
+                    .map(|state| state.rect.width());
+                if let (Some(old), Some(drawn)) = (self.panel_tab, drawn)
+                    && (drawn - self.panel_entry_width).abs() > 1.0
+                {
+                    self.tab_widths.insert(old, drawn);
                 }
                 let new = self
                     .tab_widths
                     .get(&self.tab)
                     .copied()
-                    .unwrap_or_else(|| tab_default(self.tab))
+                    .unwrap_or(shared)
                     .clamp(*range.start(), *range.end());
-                panel = panel.exact_width(new);
+                // A width that is already drawn is not set again, so a change between tabs
+                // of one width does not move the plots by a fraction of a point.
+                if drawn.is_none_or(|drawn| (drawn - new).abs() > 1.0) {
+                    panel = panel.exact_width(new);
+                }
                 self.panel_tab = Some(self.tab);
             }
-            panel.show(ctx, |ui| {
+            let shown = panel.show(ctx, |ui| {
                 self.tabs(ui, busy, &mut edits);
                 resize_grip(ui);
             });
+            // The drawn width can differ a little from the requested width, so the comparison at
+            // the next tab change uses the drawn width.
+            if entering {
+                self.panel_entry_width = shown.response.rect.width();
+            }
+            // A double click on the panel edge restores the shared width for the current tab.
+            let edge = shown.response.rect.right();
+            let reset = ctx.input(|i| {
+                i.pointer
+                    .button_double_clicked(egui::PointerButton::Primary)
+                    && i.pointer
+                        .interact_pos()
+                        .is_some_and(|pos| (pos.x - edge).abs() <= 6.0)
+            });
+            if reset {
+                self.reset_panel_width = true;
+                ctx.request_repaint();
+            }
         }
         egui::CentralPanel::default().show(ctx, |ui| self.projection_panel(ui, &mut edits));
         self.file_browser(ctx);
@@ -2327,7 +2394,7 @@ impl XRayApp {
         let galley = egui::WidgetText::from(text).into_galley(
             ui,
             Some(egui::TextWrapMode::Wrap),
-            slot.width() - 44.0,
+            slot.width() - 92.0,
             TextStyle::Body,
         );
         let position = Pos2::new(slot.left() + 20.0, slot.center().y - galley.size().y / 2.0);
@@ -2335,6 +2402,13 @@ impl XRayApp {
         painter.galley(position, galley, color);
         // An information mark tells that the hover text holds more than the short form.
         info_mark(painter, Pos2::new(end.x + 14.0, slot.center().y), color);
+        painter.text(
+            Pos2::new(end.x + 26.0, slot.center().y),
+            egui::Align2::LEFT_CENTER,
+            "Details",
+            FontId::proportional(13.0),
+            BOX_COLOR,
+        );
         response.on_hover_text(format!("{hover}\nClick to keep this explanation open."));
     }
     /// Finish the unfinished field when it lost the focus, also when its tab is no longer shown.
@@ -3075,6 +3149,8 @@ impl XRayApp {
     /// the marker of that sample. Each requirement row compares the sample's deficit with zero: a
     /// nonpositive deficit meets the requirement, a positive deficit violates it, and positive infinity
     /// means that the model rejected the design. The limit column shows the configured limits.
+    /// Below the values, the class counts of the selected projection state how many of its samples
+    /// the plot shows as each legend class.
     fn values_tab(&mut self, ui: &mut egui::Ui) {
         let Some(selected) = self.session.selected().cloned() else {
             hint(
@@ -3202,7 +3278,6 @@ impl XRayApp {
             text
         });
         section_heading(ui, "Design");
-        let mut value_copied = false;
         let variable_count = config.variables.len();
         // Padding aligns the decimal points of each column; the values keep every digit.
         let design_values = aligned_numbers(
@@ -3236,7 +3311,7 @@ impl XRayApp {
                     .show(ui, |ui| {
                         for (i, v) in config.variables.iter().enumerate() {
                             ui.label(label_layout(&v.label(), 14.0, TEXT_COLOR));
-                            value_copied |= number_cell(ui, &design_values[i], design_width);
+                            number_cell(ui, &design_values[i], design_width);
                             ui.end_row();
                         }
                     });
@@ -3281,7 +3356,7 @@ impl XRayApp {
                             ));
                             let value = response_values.get(row).map_or("N/A", String::as_str);
                             row += 1;
-                            value_copied |= number_cell(ui, value, response_width);
+                            number_cell(ui, value, response_width);
                             ui.label(RichText::new(limits_text(q.lower, q.upper)).color(WEAK_TEXT_COLOR))
                                 .on_hover_text("Configured limits. The requirement column comes from the model deficit: a nonpositive deficit meets the requirement.");
                             let is_active =
@@ -3322,16 +3397,71 @@ impl XRayApp {
                     });
             });
         });
+        // Dense markers can hide a small class, so the counts of the inspected projection stand
+        // beside its samples. They come from the legend scan of the same evidence.
+        let identity = evidence_identity(&self.session, result);
+        if let Some(legend) = self
+            .legend
+            .as_ref()
+            .filter(|legend| legend.evidence == identity)
+            && let Some(counts) = legend.class_counts.get(selected.projection_index)
+        {
+            section_heading(ui, "Classes in this projection");
+            group(ui, |ui| {
+                hint(
+                    ui,
+                    &format!(
+                        "How many of the {} samples of this projection its plot shows as each class. A bad sample shows one violated requirement.",
+                        projection.samples.nrows()
+                    ),
+                );
+                let width = number_column_width(
+                    legend
+                        .entries
+                        .iter()
+                        .filter_map(|entry| counts.get(class_slot(entry.class)?))
+                        .map(|count| count.to_string())
+                        .collect::<Vec<_>>()
+                        .iter()
+                        .map(String::as_str),
+                );
+                egui::Grid::new("xray-values-classes")
+                    .num_columns(3)
+                    .spacing([10.0, 6.0])
+                    .show(ui, |ui| {
+                        for entry in &legend.entries {
+                            let Some(count) = class_slot(entry.class).and_then(|k| counts.get(k))
+                            else {
+                                continue;
+                            };
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                            let mut shapes = Vec::new();
+                            push_marker(&mut shapes, rect.center(), entry.marker, entry.color, 1.3);
+                            ui.painter().extend(shapes);
+                            let mut job = LayoutJob::default();
+                            if !entry.name.is_empty() {
+                                append_label(&mut job, &entry.name, 14.0, TEXT_COLOR);
+                                append_text(&mut job, ": ", 14.0, TEXT_COLOR);
+                            }
+                            append_text(&mut job, &entry.label, 14.0, TEXT_COLOR);
+                            ui.label(job);
+                            number_cell(ui, &count.to_string(), width);
+                            ui.end_row();
+                        }
+                    });
+            });
+        }
         if let Some(text) = copied {
             ui.ctx().copy_text(text);
         }
-        let _ = value_copied;
     }
     /// Draw the optimization result first, then the save commands, then the configuration files.
     ///
-    /// The result shows its stopping reason, with an explanation on hover, its work counts, and the
-    /// box before the optimization beside the box that it found. Numbers there have four significant
-    /// digits; the exact values appear on hover. Each path field has a Browse button.
+    /// The result shows its stopping reason with a visible explanation of what it implies, its work
+    /// counts, and the box before the optimization beside the box that it found. Numbers there have
+    /// four significant digits; the exact values appear on hover, and a click copies them. Each path
+    /// field has a Browse button.
     fn postprocessing_tab(&mut self, ui: &mut egui::Ui) {
         let mut browse = None;
         section(ui, "Optimization result", |ui| {
@@ -4847,7 +4977,12 @@ impl XRayApp {
             (WARNING_FILL, WARNING_COLOR, WARNING_COLOR)
         } else {
             let text = if selecting {
-                "Click a sample to inspect it. The box lines cannot move on this tab.".to_owned()
+                if stored {
+                    "Click a row to inspect it. The box lines cannot move on this tab.".to_owned()
+                } else {
+                    "Click a sample to inspect it. The box lines cannot move on this tab."
+                        .to_owned()
+                }
             } else {
                 let stored_note = if stored {
                     " Optimize trims the box to the stored rows."
@@ -4855,7 +4990,8 @@ impl XRayApp {
                     ""
                 };
                 format!(
-                    "Drag a blue box line to move a box bound. Ctrl+click a sample to inspect it.{stored_note}"
+                    "Drag a blue box line to move a box bound. Ctrl+click a {noun} to inspect it.{stored_note}",
+                    noun = if stored { "row" } else { "sample" },
                 )
             };
             append_text(&mut job, &text, 14.0, WEAK_TEXT_COLOR);
@@ -4872,18 +5008,23 @@ impl XRayApp {
             })
         {
             let color = Color32::from_gray(40);
-            append_text(&mut job, "   Emphasized: ", 14.0, color);
+            let lead = if self.kept_emphasis == Some(entry.class) {
+                "   Kept emphasis: "
+            } else {
+                "   Emphasized: "
+            };
+            append_text(&mut job, lead, 14.0, color);
             if entry.name.is_empty() {
                 append_text(&mut job, &entry.label, 14.0, color);
             } else {
                 append_label(&mut job, &entry.name, 14.0, color);
             }
-            append_text(
-                &mut job,
-                " (other samples faded, none removed)",
-                14.0,
-                color,
-            );
+            let ending = if self.kept_emphasis == Some(entry.class) {
+                " (others faded, none removed; Clear emphasis ends it)"
+            } else {
+                " (others faded, none removed; leave the row to end it)"
+            };
+            append_text(&mut job, ending, 14.0, color);
         }
         if !hidden_names.is_empty() {
             append_text(&mut job, "   Hidden in the plots: ", 14.0, ERROR_COLOR);
@@ -4917,6 +5058,20 @@ impl XRayApp {
         let mut right = banner.right() - 4.0;
         let mut update = false;
         let mut show_legend = false;
+        let mut clear_emphasis = false;
+        if self.kept_emphasis.is_some() {
+            let button = Rect::from_min_max(
+                Pos2::new(right - 128.0, banner.top() + 2.0),
+                Pos2::new(right, banner.bottom() - 2.0),
+            );
+            clear_emphasis = ui
+                .put(button, egui::Button::new("Clear emphasis"))
+                .on_hover_text(
+                    "Stop the kept emphasis, so the plots draw every class at full strength.",
+                )
+                .clicked();
+            right = button.left() - 8.0;
+        }
         if self.legend_collapsed && self.session.projection_result().is_some() {
             let button = Rect::from_min_max(
                 Pos2::new(banner.right() - 120.0, banner.top() + 2.0),
@@ -4972,6 +5127,9 @@ impl XRayApp {
         }
         if show_legend {
             self.legend_collapsed = false;
+        }
+        if clear_emphasis {
+            self.kept_emphasis = None;
         }
     }
     /// Draw the Display menu: the plot text size, the marker size and opacity, and a preset for dense plots.
@@ -5098,7 +5256,7 @@ impl XRayApp {
             .stroke(Stroke::new(1.0_f32, Color32::from_gray(165)))
             .corner_radius(5.0)
             .inner_margin(1.0);
-        frame.show(ui, |ui| {
+        let control = frame.show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             for (larger, text, tip) in options {
                 let selected = self.larger_plots == larger;
@@ -5115,14 +5273,15 @@ impl XRayApp {
                 let response = ui.add(button).on_hover_text(format!(
                     "Plot size: {tip} Shortcut: L switches the plot size."
                 ));
-                if larger && self.free_width_hint {
-                    hint_outline(ui, response.rect);
-                }
                 if response.clicked() {
                     self.larger_plots = larger;
                 }
             }
         });
+        // The suggestion outlines the whole choice, so it never reads as a second selection.
+        if self.free_width_hint {
+            hint_outline(ui, control.response.rect);
+        }
     }
 
     /// Draw the Solution Space panel: square projection tiles and one legend tile on a white ground.
@@ -5341,6 +5500,7 @@ impl XRayApp {
                 })
             });
         let mut emphasized = None;
+        let mut keep_class = None;
         // The class, quantity name, and label of the emphasized legend row, for the tile titles.
         let emphasis_entry: Option<(SampleClass, String, String)> = emphasis_hidden
             .as_ref()
@@ -5361,18 +5521,21 @@ impl XRayApp {
         let mut toggle_focus = None;
         let mut jump_focus = None;
         let mut scroll_to = None;
+        let scroll_target = self.scroll_to_tile.take();
+        // The projections that the grid shows now, for the list beside larger plots.
+        let mut in_view = Vec::new();
+        // The enlarged view lists every projection below its legend, so another plot is one
+        // click away. Each entry holds the two shown variable names and the good count.
         let valid_counts: Vec<usize> = self
             .legend
             .as_ref()
             .map(|legend| legend.valid_counts.clone())
             .unwrap_or_default();
-        let scroll_target = self.scroll_to_tile.take();
-        // The enlarged view lists every projection below its legend, so another plot is one
-        // click away. Each entry holds the two shown variable names.
-        let pair_names: Vec<(String, String)> = result
+        let list_rows: Vec<(String, String, String)> = result
             .projections
             .iter()
-            .map(|p| {
+            .enumerate()
+            .map(|(k, p)| {
                 let name = |index: usize| {
                     shown_name(
                         &display.variables[index].display_name,
@@ -5380,7 +5543,10 @@ impl XRayApp {
                     )
                     .to_owned()
                 };
-                (name(p.pair[0]), name(p.pair[1]))
+                let count = valid_counts
+                    .get(k)
+                    .map_or_else(String::new, |count| format!("{count} {valid_word}"));
+                (name(p.pair[0]), name(p.pair[1]), count)
             })
             .collect();
         let mut toggle_class = None;
@@ -5400,6 +5566,7 @@ impl XRayApp {
             hidden: &hidden,
             valid_word,
             text: self.text_scale,
+            marker_criterion: display.marker_criterion,
         };
         let mut grid_ui = ui.new_child(egui::UiBuilder::new().max_rect(grid_area));
         egui::ScrollArea::vertical()
@@ -5423,6 +5590,9 @@ impl XRayApp {
                     let (i, tile) = (*i, tile.translate(origin));
                     if scroll_target == Some(i) {
                         ui.scroll_to_rect(tile, Some(Align::TOP));
+                    }
+                    if ui.clip_rect().intersects(tile.shrink(tile.height() * 0.25)) {
+                        in_view.push(i);
                     }
                     let p = &result.projections[i];
                     self.displayed_panels += 1;
@@ -5496,9 +5666,14 @@ impl XRayApp {
                             0.0,
                             Color32::from_white_alpha(190),
                         );
-                        // The veil covers only the samples: the box tint and the grid lines are
-                        // drawn again at full strength below the emphasized class.
-                        samples_painter.rect_filled(current, 0.0, BOX_FILL);
+                        // The veil covers only the samples: half of the box tint and the grid
+                        // lines are drawn again below the emphasized class, so together with the
+                        // faded tint below the veil the box keeps about its normal strength.
+                        samples_painter.rect_filled(
+                            current,
+                            0.0,
+                            Color32::from_rgba_premultiplied(3, 8, 24, 11),
+                        );
                         if focused.is_some() {
                             draw_grid_lines(&samples_painter, plot, &producing[a], &producing[b]);
                         }
@@ -5538,11 +5713,24 @@ impl XRayApp {
                     title.wrap.max_width = plot.width() - 28.0;
                     title.wrap.max_rows = 1;
                     let title = painter.layout_job(title);
-                    // While a legend row has the pointer or the focus, the line counts that class.
+                    // The good or valid count always leads the line. While a class is emphasized,
+                    // the line adds how many samples the plot shows as that class. A bad sample
+                    // shows only one violated requirement, so the second count is the count of
+                    // samples shown as that class, not of all samples that violate it.
                     let mut count_line = LayoutJob::default();
-                    let size = 13.0 * text;
+                    let quiet = Color32::from_gray(45);
+                    // The longer line of an emphasis uses a slightly smaller font, so it stays
+                    // within the plot width and clear of the axis exponent.
+                    let size = if emphasis_entry
+                        .as_ref()
+                        .is_some_and(|(class, _, _)| *class != SampleClass::Valid)
+                    {
+                        12.0 * text
+                    } else {
+                        13.0 * text
+                    };
                     match emphasis_entry.as_ref() {
-                        Some((class, name, label)) if *class != SampleClass::Valid => {
+                        Some((class, name, _)) if *class != SampleClass::Valid => {
                             let count = self
                                 .legend
                                 .as_ref()
@@ -5550,30 +5738,43 @@ impl XRayApp {
                                 .and_then(|counts| counts.get(class_slot(*class)?))
                                 .copied()
                                 .unwrap_or(0);
-                            let color = Color32::from_gray(20);
                             append_text(
                                 &mut count_line,
-                                &format!("Whole plot: {count} of {samples} "),
+                                &format!("{valid} {valid_word} · "),
                                 size,
-                                color,
+                                quiet,
                             );
-                            if name.is_empty() {
-                                append_text(&mut count_line, &label.to_lowercase(), size, color);
-                            } else {
-                                append_text(&mut count_line, "violate ", size, color);
-                                append_label(&mut count_line, name, size, color);
+                            let strong = Color32::from_gray(15);
+                            append_text(
+                                &mut count_line,
+                                &format!("{count} shown as "),
+                                size,
+                                strong,
+                            );
+                            match class {
+                                SampleClass::Infeasible => {
+                                    append_text(&mut count_line, "infeasible", size, strong)
+                                }
+                                SampleClass::Rejected => {
+                                    append_text(&mut count_line, "rejected", size, strong)
+                                }
+                                _ => append_label(&mut count_line, name, size, strong),
                             }
+                            append_text(
+                                &mut count_line,
+                                &format!(" (of {samples})"),
+                                size,
+                                quiet,
+                            );
                         }
                         _ => append_text(
                             &mut count_line,
                             &format!("Whole plot: {valid} of {samples} {valid_word}"),
                             size,
-                            Color32::from_gray(45),
+                            quiet,
                         ),
                     }
-                    // The count line may pass the plot edges a little, so a class count keeps
-                    // its quantity name; it stays inside the tile margins.
-                    count_line.wrap.max_width = plot.width() + 36.0;
+                    count_line.wrap.max_width = plot.width();
                     count_line.wrap.max_rows = 1;
                     let count_line = painter.layout_job(count_line);
                     let count_top = plot.top() - 3.0 - count_line.size().y;
@@ -5627,9 +5828,11 @@ impl XRayApp {
                         toggle_focus = Some(i);
                     }
                     // The enlarge control is a real button, so the keyboard can focus it and Enter presses it.
+                    // The icon sits a little above the title middle, so it stays clear of the
+                    // count line below.
                     let icon = Rect::from_center_size(
-                        Pos2::new(plot.right() - 11.0, title_middle),
-                        Vec2::splat(22.0),
+                        Pos2::new(plot.right() - 10.0, title_middle - 2.0),
+                        Vec2::splat(20.0),
                     );
                     let action = if focused.is_some() {
                         "Show all"
@@ -5801,10 +6004,11 @@ impl XRayApp {
                     let area = legend_tile.translate(origin).shrink(10.0);
                     // The enlarged view frames its legend, as the side column does.
                     let frame = painter.add(Shape::Noop);
-                    let (clicked, pointed, bottom) =
+                    let (clicked, pointed, kept, bottom) =
                         legend_area(ui, &painter, area, cached, &legend_state);
                     toggle_class = clicked;
                     emphasized = pointed;
+                    keep_class = kept;
                     if focused.is_some() {
                         let framed = Rect::from_min_max(
                             area.min - Vec2::splat(8.0),
@@ -5830,10 +6034,9 @@ impl XRayApp {
                             ui,
                             &painter,
                             list,
-                            &pair_names,
-                            &valid_counts,
-                            valid_word,
+                            &list_rows,
                             Some(current),
+                            &[],
                         );
                     }
                     if hide_legend_button(ui, area) {
@@ -5849,10 +6052,11 @@ impl XRayApp {
             let painter = ui.painter_at(column);
             // The frame fits the legend content, so the column does not look empty below it.
             let frame = painter.add(Shape::Noop);
-            let (clicked, pointed, bottom) =
+            let (clicked, pointed, kept, bottom) =
                 legend_area(ui, &painter, column.shrink(12.0), cached, &legend_state);
             toggle_class = clicked;
             emphasized = pointed;
+            keep_class = kept;
             let framed = Rect::from_min_max(
                 column.min,
                 Pos2::new(column.right(), (bottom + 12.0).min(column.bottom())),
@@ -5875,15 +6079,7 @@ impl XRayApp {
             // a plot below the visible rows is one click away.
             let list =
                 Rect::from_min_max(Pos2::new(column.left(), framed.bottom() + 12.0), column.max);
-            scroll_to = projection_list(
-                ui,
-                &painter,
-                list,
-                &pair_names,
-                &valid_counts,
-                valid_word,
-                None,
-            );
+            scroll_to = projection_list(ui, &painter, list, &list_rows, None, &in_view);
         }
         ui.advance_cursor_after_rect(full);
         if let Some(collapsed) = collapse {
@@ -5900,11 +6096,19 @@ impl XRayApp {
             ui.ctx().request_repaint();
         }
         // The tiles come before the legend in each frame, so a new emphasis needs one more frame.
+        if let Some(class) = keep_class {
+            self.kept_emphasis = (self.kept_emphasis != Some(class)).then_some(class);
+        }
+        // A row under the pointer or the focus wins; otherwise a kept emphasis stays.
+        let emphasized = emphasized.or(self.kept_emphasis);
         if emphasized != self.emphasis {
             self.emphasis = emphasized;
             ui.ctx().request_repaint();
         }
         if let Some(class) = toggle_class {
+            if self.kept_emphasis == Some(class) {
+                self.kept_emphasis = None;
+            }
             match self.hidden.iter().position(|c| *c == class) {
                 Some(k) => {
                     self.hidden.remove(k);
@@ -6577,14 +6781,22 @@ fn info_mark(painter: &egui::Painter, center: Pos2, color: Color32) {
     );
 }
 
-/// Draw an accent outline around a toolbar button that the notice line names.
+/// Draw a gray dashed outline around a toolbar control that the notice line names.
+/// Solid blue marks the keyboard focus and a selection, so a suggestion never looks like either.
 fn hint_outline(ui: &egui::Ui, rect: Rect) {
-    ui.painter().rect_stroke(
-        rect.expand(2.0),
-        5.0,
-        Stroke::new(1.5_f32, BOX_COLOR),
-        egui::StrokeKind::Outside,
-    );
+    let r = rect.expand(3.0);
+    let stroke = Stroke::new(1.2_f32, Color32::from_gray(115));
+    let corners = [
+        r.left_top(),
+        r.right_top(),
+        r.right_bottom(),
+        r.left_bottom(),
+        r.left_top(),
+    ];
+    for edge in corners.windows(2) {
+        ui.painter()
+            .extend(Shape::dashed_line(&[edge[0], edge[1]], stroke, 4.0, 3.0));
+    }
 }
 
 /// Draw a small closed padlock, which marks controls that a running job locks.
@@ -6608,6 +6820,15 @@ fn lock_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
 fn resize_grip(ui: &mut egui::Ui) {
     let rect = ui.clip_rect();
     let x = rect.right() - 3.0;
+    // The hover area senses no press, so the panel resize keeps its drag.
+    ui.interact(
+        Rect::from_center_size(Pos2::new(x, rect.center().y), Vec2::new(8.0, 28.0)),
+        ui.id().with("xray-resize-grip"),
+        Sense::hover(),
+    )
+    .on_hover_text(
+        "Drag to resize the inputs of this tab. Double-click to restore the shared width.",
+    );
     for dy in [-8.0, 0.0, 8.0] {
         ui.painter().circle_filled(
             Pos2::new(x, rect.center().y + dy),
@@ -6768,9 +6989,16 @@ fn number_field(
     }
     let rejected = fields.rejected.as_ref().filter(|r| r.id == id);
     // Only a running job disables a field, so the disabled hover text names that reason.
+    // A long exact value also states its four-digit form, as the box table does.
+    let rounded = shown
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite() && shown.trim().len() > 10)
+        .map(|value| format!("{tooltip}\nAbout {}.", compact_number(value)));
     let mut response = ui
         .add(field)
-        .on_hover_text(tooltip)
+        .on_hover_text(rounded.as_deref().unwrap_or(tooltip))
         .on_disabled_hover_text("Locked while a job runs. Press Escape or Cancel to stop the job.");
     if let Some(rejected) = rejected {
         ui.painter().rect_stroke(
@@ -7396,7 +7624,7 @@ fn draw_axes(
         ));
         painter.galley(
             Pos2::new(
-                plot.left() - galley.size().x - 3.0,
+                plot.left() - galley.size().x - 8.0,
                 plot.top() - galley.size().y - 8.0,
             ),
             galley,
@@ -7579,16 +7807,23 @@ fn fit_layout(
 /// the explanation, because each is an interactive egui response with a label.
 ///
 /// The second output is the shown class whose row is under the pointer or has the keyboard focus.
-/// The plots fade the other samples for it; the row gets a light gray fill.
+/// The plots fade the other samples for it; the row gets a light gray fill. The third output is
+/// the class of a Ctrl+click, which keeps or releases its emphasis; a plain click hides or shows.
 fn legend_area(
     ui: &egui::Ui,
     painter: &egui::Painter,
     area: Rect,
     cached: &LegendCache,
     state: &LegendState<'_>,
-) -> (Option<SampleClass>, Option<SampleClass>, f32) {
+) -> (
+    Option<SampleClass>,
+    Option<SampleClass>,
+    Option<SampleClass>,
+    f32,
+) {
     let mut clicked = None;
     let mut pointed = None;
+    let mut kept = None;
     let pinned = Id::new("xray-legend-note-pinned");
     let (rows, bottom) = draw_legend(painter, area, &cached.entries, state);
     for (class, rect) in rows {
@@ -7638,7 +7873,7 @@ fn legend_area(
         let response = ui
             .interact(rect, ui.id().with(("xray-legend", class)), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("The plots fade the other samples while the pointer or the focus is here. Click to hide or show these samples. The counts stay unchanged.");
+            .on_hover_text("The plots fade the other samples while the pointer or the focus is here. Ctrl+click keeps that emphasis. Click to hide or show these samples. The counts stay unchanged.");
         let shown = !state.hidden.contains(&class);
         if shown && (response.hovered() || response.has_focus()) {
             pointed = Some(class);
@@ -7677,37 +7912,41 @@ fn legend_area(
             );
         }
         if response.clicked() {
-            clicked = Some(class);
+            if ui.input(|i| i.modifiers.command) {
+                kept = Some(class);
+            } else {
+                clicked = Some(class);
+            }
         }
     }
-    (clicked, pointed, bottom)
+    (clicked, pointed, kept, bottom)
 }
 
 /// Draw the list of all projections in `area`, and return the projection that the user clicked.
 ///
 /// Each row shows the projection number, its pair of shown variable names, and its count of
-/// good or valid samples from `counts`, followed by `word` (`good` or `valid`). The row of
+/// good or valid samples. Each entry of `rows` holds the two names and the count text. The row of
 /// `current` has the selection fill; `None` marks no row. In the enlarged view a click or Enter
 /// on another row enlarges that projection, as Previous and Next do; beside larger plots it
 /// scrolls that plot into view. Rows that do not fit the area are not drawn; Previous, Next, and
-/// the scroll bar still reach them.
+/// the scroll bar still reach them. The rows of `in_view`, the projections that the scrolled
+/// grid shows now, have a light gray fill.
 fn projection_list(
     ui: &egui::Ui,
     painter: &egui::Painter,
     area: Rect,
-    names: &[(String, String)],
-    counts: &[usize],
-    word: &str,
+    rows: &[(String, String, String)],
     current: Option<usize>,
+    in_view: &[usize],
 ) -> Option<usize> {
     let row_height = 24.0;
     if area.height() < 40.0 + 2.0 * row_height {
         return None;
     }
-    let fitting = (((area.height() - 44.0) / row_height).floor() as usize).min(names.len());
+    let fitting = (((area.height() - 62.0) / row_height).floor() as usize).min(rows.len());
     let framed = Rect::from_min_size(
         area.min,
-        Vec2::new(area.width(), 40.0 + fitting as f32 * row_height),
+        Vec2::new(area.width(), 58.0 + fitting as f32 * row_height),
     );
     painter.rect(
         framed,
@@ -7724,10 +7963,21 @@ fn projection_list(
         FontId::proportional(15.0),
         TEXT_COLOR,
     );
+    painter.text(
+        inner.left_top() + Vec2::new(0.0, 20.0),
+        egui::Align2::LEFT_TOP,
+        if current.is_some() {
+            "Click a row to enlarge that projection."
+        } else {
+            "Click a row to scroll to it. Gray rows are in view."
+        },
+        FontId::proportional(12.5),
+        Color32::from_gray(80),
+    );
     let mut clicked = None;
-    for (index, (x, y)) in names.iter().enumerate().take(fitting) {
+    for (index, (x, y, count)) in rows.iter().enumerate().take(fitting) {
         let row = Rect::from_min_size(
-            Pos2::new(inner.left(), inner.top() + 26.0 + index as f32 * row_height),
+            Pos2::new(inner.left(), inner.top() + 44.0 + index as f32 * row_height),
             Vec2::new(inner.width(), row_height - 2.0),
         );
         let is_current = current == Some(index);
@@ -7757,7 +8007,11 @@ fn projection_list(
         });
         if is_current {
             painter.rect_filled(row, 3.0, ui.visuals().selection.bg_fill);
-        } else if response.hovered() || response.has_focus() {
+        } else if in_view.contains(&index) {
+            // A light tint marks the projections that the scrolled grid shows now.
+            painter.rect_filled(row, 3.0, Color32::from_gray(238));
+        }
+        if !is_current && (response.hovered() || response.has_focus()) {
             painter.rect_filled(row, 3.0, Color32::from_black_alpha(14));
         }
         if response.has_focus() {
@@ -7773,11 +8027,11 @@ fn projection_list(
         } else {
             Color32::from_gray(30)
         };
-        if let Some(count) = counts.get(index) {
+        if !count.is_empty() {
             painter.text(
                 Pos2::new(row.right() - 6.0, row.center().y),
                 egui::Align2::RIGHT_CENTER,
-                format!("{count} {word}"),
+                count,
                 FontId::proportional(12.5),
                 Color32::from_gray(90),
             );
@@ -7824,11 +8078,13 @@ fn legend_note(state: &LegendState<'_>) -> String {
         )
     };
     format!(
-        "Axes: {axes}
-Counts: the {valid} {word} of the whole plot.
-Evidence: {word} do not certify every design in the box.
-Classes: point at or focus a class to emphasize it; click it to hide or show it.",
+        "Axes: {axes}\nCounts: the {valid} {word} of the whole plot, then those shown as an emphasized class.\nMarkers: a bad {one} shows {rule}\nEvidence: {word} do not certify every design in the box.\nClasses: point at or focus a class to emphasize it, Ctrl+click to keep it, click to hide or show it.",
         valid = state.valid_word,
+        one = if state.stored { "row" } else { "sample" },
+        rule = match state.marker_criterion {
+            crate::MarkerCriterion::Worst => "only its worst violation, the largest deficit.",
+            crate::MarkerCriterion::Random => "one violated requirement, chosen at random.",
+        },
     )
 }
 
@@ -7862,6 +8118,8 @@ struct LegendState<'a> {
     valid_word: &'a str,
     /// Factor on the legend text, the same as on the plot text.
     text: f32,
+    /// How a bad sample with several violated requirements chooses its one marker.
+    marker_criterion: crate::MarkerCriterion,
 }
 
 /// Draw the legend in its own area, so it covers no sample, and return the area of each interactive
@@ -7976,7 +8234,14 @@ fn draw_legend(
     // the full width.
     let line_keys: Vec<(u8, &str)> = vec![
         (0, current),
-        (1, "Box of the shown samples"),
+        (
+            1,
+            if state.stored {
+                "Box of the shown rows"
+            } else {
+                "Box of the shown samples"
+            },
+        ),
         (2, "Coincident bounds: blue over black"),
         (3, "Blue tint: inside the current box"),
     ];
@@ -8080,7 +8345,7 @@ fn draw_legend(
     };
     let below = painter.layout_job(note_job(area.width().min(760.0 * t)));
     let beside_width = area.width() - row_width - 24.0;
-    if y + below.size().y <= area.bottom() + 10.0 {
+    if y + below.size().y <= area.bottom() - 2.0 {
         let bottom = y + below.size().y;
         painter.galley(Pos2::new(tile.left(), y), below, Color32::from_gray(55));
         return (rows, bottom);
