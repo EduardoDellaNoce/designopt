@@ -270,6 +270,7 @@ Each run keeps its reports in a new `.artifacts/YYYY-MM-DD-HH-MM-SS_<lane>/` fol
 [CONTRIBUTING.md](CONTRIBUTING.md) explains component ownership, test rules, local checks, security checks, and the release process.
 
 DesignOptPy is licensed under the MIT OR Apache-2.0 license.
-Each library, the application, and `examples/` identify MIT OR Apache-2.0 in their own `LICENSE-MIT`, `LICENSE-APACHE`, and project metadata.
+Each library and the application identify MIT OR Apache-2.0 in their own `LICENSE-MIT`, `LICENSE-APACHE`, and project metadata.
+`examples/` identifies MIT OR Apache-2.0 in its `LICENSE-MIT`, `LICENSE-APACHE`, and project metadata.
 The examples include the quadrotor catalogue data in `examples/application_examples/data/quadrotor_catalogues/`.
 Consult the license files shipped with the component or artifact that you use.
