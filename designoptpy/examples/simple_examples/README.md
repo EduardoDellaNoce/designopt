@@ -20,7 +20,7 @@ The benchmark studies use more advanced methods than the small examples.
 | [product_family_design.py](product_family_design.py) | When can several products share a component value? | Heuristic and optimal sharing assignments, a common design, and cost for three abstract good intervals. Shared interval intersections determine compatible values. The cost combines variant count and squared design magnitude. |
 | [data_to_model_to_solution_space.py](data_to_model_to_solution_space.py) | Can we learn from noisy measurements and use the learned model to find acceptable designs? | Cross-validation metrics, box bounds, and validation against the noise-free synthetic system, with a 95 percent Wilson interval; the returned result also retains the good seed design. Read tutorials 02–03 first. |
 
-From `PythonPort`, after [environment setup](../../README.md#installation-and-availability):
+From `designoptpy`, after [environment setup](../../README.md#installation-and-availability):
 
 ```shell
 uv run python examples/simple_examples/solution_space_sphere.py

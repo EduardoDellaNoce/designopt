@@ -30,7 +30,7 @@ Install Python 3.12–3.14 and `uv` as described in the
 From the repository root, run:
 
 ```shell
-cd PythonPort
+cd designoptpy
 uv sync --locked --all-packages --group dev
 uv run python examples/tutorials/tutorial_01_system_mapping.py
 uv run python examples/simple_examples/solution_space_sphere.py
@@ -56,7 +56,7 @@ Each folder guide describes the remaining scripts, required data, and figure opt
    NumPy design arrays contain one design per row and one variable per column.
 4. Inspect the returned result for details beyond the printed summary.
 
-You can also import examples from a Python session started in `PythonPort`:
+You can also import examples from a Python session started in `designoptpy`:
 
 ```python
 from examples.simple_examples.solution_space_sphere import run
@@ -108,7 +108,7 @@ Or import the function and inspect its result.
 ## If the first run fails
 
 - **Import or setup failure.**
-    - Run source examples from `PythonPort` after the [source installation](../README.md#installation-and-availability).
+    - Run source examples from `designoptpy` after the [source installation](../README.md#installation-and-availability).
     - Example modules are development assets under `examples/`, not installed runtime modules.
     - If a required dependency is missing, repair the environment. Do not substitute an unrelated model.
 - **Shape or real-value diagnostic.**

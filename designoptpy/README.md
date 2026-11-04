@@ -1,6 +1,7 @@
 # DesignOptPy workspace
 
-This directory contains DesignOptPy, the Python implementation of solution space optimization (SSO).
+This directory contains DesignOptPy, a Python implementation of point optimization and
+Solution Space Optimization (SSO).
 DesignOptPy selects design variables that meet requirements.
 **Point optimization** searches for one best design.
 **Solution space optimization** searches for a region of acceptable designs.
@@ -108,7 +109,7 @@ python -m pip install designoptpy        # all components, X-Ray, workbook, colo
 python -m pip install designoptpy-point  # point optimization and its dependencies only
 ```
 
-For source development, run from `PythonPort`:
+For source development, run from `designoptpy`:
 
 ```shell
 uv sync --locked --all-packages --group dev
@@ -201,26 +202,24 @@ from designoptpy.sso import BoxSsoOptions, optimize_box
 
 ## Module map
 
-The library implements the mathematics and the workflows with Python data layouts and names.
-Options are keyword arguments or typed option dataclasses.
-Stochastic functions take an explicit `numpy.random.Generator` instead of global random state.
+This table names the module that owns each responsibility.
 
 | Responsibility | Module |
 | --- | --- |
 | Bottom-up mappings and design evaluation | `designoptpy.core.mapping`, `designoptpy.core.evaluation`, `designoptpy.sso.evaluation` |
-| Sampling, region distances, and validation | `designoptpy.core.sampling`, `designoptpy.core.regions`, `designoptpy.core.validation` |
-| Convex hulls and ellipses | `designoptpy.core.geometry` |
-| Numerical differentiation, numerical integration, and signal filtering | `designoptpy.core.numdiff`, `designoptpy.core.integrate`, `designoptpy.core.signal` |
+| Sampling, region distances, and input validation | `designoptpy.core.sampling`, `designoptpy.core.regions`, `designoptpy.core.validation` |
+| Convex hulls, boxes, and ellipsoids | `designoptpy.core.geometry` |
+| Numerical differentiation, integration, and signal filtering | `designoptpy.core.numdiff`, `designoptpy.core.integrate`, `designoptpy.core.signal` |
 | Classification metrics | `designoptpy.core.metrics` |
 | Colors and figure handling | `designoptpy.core.plotting` |
-| Logging and spreadsheet parsing | `designoptpy.core.io` |
-| Point-based optimization and linear-quadratic coefficient extraction | `designoptpy.point` |
-| Surrogate modeling and support vector machine (SVM) visualization | `designoptpy.surrogate` |
-| Solution spaces, including batch analysis | `designoptpy.sso` |
-| Product family design | `designoptpy.sso.family` |
-| Box X-Ray engine and workbook parser | `designoptpy.sso.xray` |
-| Box X-Ray interactive window | `designoptpy.xray` |
-| Trusses | `designoptpy.truss` |
+| Run logging and spreadsheet parsing | `designoptpy.core.io` |
+| Point optimization and linear-quadratic coefficient extraction | `designoptpy.point` |
+| Surrogate models, active learning, and classifier plots | `designoptpy.surrogate` |
+| Solution spaces and batch studies | `designoptpy.sso` |
+| Product-family design | `designoptpy.sso.family` |
+| X-Ray engine and workbook reader | `designoptpy.sso.xray` |
+| X-Ray interactive window | `designoptpy.xray` |
+| Truss analysis | `designoptpy.truss` |
 
 Matplotlib supplies the plotting primitives, including arrows.
 Results keep the normalized solver data in typed records.
@@ -260,7 +259,7 @@ A sandbox restricts the access of code to the computer.
 
 The workspace runs all quality assurance (QA) checks locally.
 It uses no hosted continuous integration (CI) service.
-Before review, run both commands from `PythonPort` against the same source:
+Before review, run both commands from `designoptpy` against the same source:
 
 ```shell
 uv run python run_local_quality_checks.py
@@ -270,6 +269,7 @@ uv run python run_all_tests.py --fail-on-skips
 Each run keeps its reports in a new `.artifacts/YYYY-MM-DD-HH-MM-SS_<lane>/` folder.
 [CONTRIBUTING.md](CONTRIBUTING.md) explains component ownership, test rules, local checks, security checks, and the release process.
 
-The library, the application, and the examples are licensed under MIT OR Apache-2.0.
-Each component carries its own `LICENSE-MIT`, `LICENSE-APACHE`, and `NOTICE` files.
+DesignOptPy is licensed under the MIT OR Apache-2.0 license.
+Each library, the application, and `examples/` identify MIT OR Apache-2.0 in their own `LICENSE-MIT`, `LICENSE-APACHE`, and project metadata.
+The examples include the quadrotor catalogue data in `examples/application_examples/data/quadrotor_catalogues/`.
 Consult the license files shipped with the component or artifact that you use.

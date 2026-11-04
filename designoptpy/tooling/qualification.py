@@ -90,7 +90,7 @@ UNTRUSTED_STAGE_ENVIRONMENT_KEYS = frozenset(
     }
 )
 
-# Require the release metadata files of each Python distribution.
+# Release metadata files that the workspace root must hold before a candidate is built.
 REQUIRED_METADATA_FILES: tuple[str, ...] = (
     "README.md",
     "LICENSE-MIT",
@@ -308,7 +308,7 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         help=(
             "Report and tested-package directory. It must not hold a pre-release-report.json "
-            "(default: a new PythonPort/.artifacts/YYYY-MM-DD-HH-MM-SS_pre-release directory)."
+            "(default: a new designoptpy/.artifacts/YYYY-MM-DD-HH-MM-SS_pre-release directory)."
         ),
     )
     parser.add_argument(
@@ -466,7 +466,7 @@ def release_metadata_errors(python_root: Path) -> list[str]:
     Parameters
     ----------
     python_root : pathlib.Path
-        Root of the PythonPort workspace.
+        Root of the DesignOptPy workspace.
 
     Returns
     -------

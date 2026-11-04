@@ -27,7 +27,7 @@ Each module has a callable `run()` entry point with inspectable return values.
 | [quadrotor_uav.py](quadrotor_uav.py) | Calculate payload-carrying drone performance and catalogue compatibility. | Prints performance and physical feasibility responses for a reference design using adjacent catalogue snapshots. |
 | [uav_seed_search.py](uav_seed_search.py) | Find a starting design (seed) that meets every requirement of a drone product. | Checks the stored starting design of five drone products, repairs the ones that fail, and prints whether each one qualifies. |
 
-From `PythonPort`, after [environment setup](../../README.md#installation-and-availability):
+From `designoptpy`, after [environment setup](../../README.md#installation-and-availability):
 
 ```shell
 uv run python examples/application_examples/truss_analysis.py
@@ -96,7 +96,7 @@ Direct execution saves the combined projection figure and one Portable Network G
 It also saves `results.csv` and `data.npz` under `RESULTS/XRay/`, relative to the current working directory.
 With an interactive plotting backend, it opens the graphical user interface (GUI).
 A backend is the plotting implementation that draws windows or image files.
-To evaluate without a display or files, import the function from a Python session in `PythonPort`:
+To evaluate without a display or files, import the function from a Python session in `designoptpy`:
 
 ```python
 from examples.application_examples.xray_session import run

@@ -3,7 +3,7 @@
 
 """Solve known point-optimization problems and print selected decisions from nine methods.
 
-Run from PythonPort with ``python examples/simple_examples/inspect_optimization_decisions.py``.
+Run from designoptpy with ``python examples/simple_examples/inspect_optimization_decisions.py``.
 The bounded quadratic has minimum [0.25, -0.5]. An equality fixes the constrained design at one.
 The one-variable Forrester function ``(6x - 2)**2 * sin(12x - 4)`` on ``[0, 1]`` has its
 global minimum near x = 0.7572 with value -6.0207. It has a second, local minimum near

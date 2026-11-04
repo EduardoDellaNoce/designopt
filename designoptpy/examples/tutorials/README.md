@@ -291,7 +291,7 @@ For a physical model, state the coordinate, force, mass, and response units befo
 
 ## Run the tutorials
 
-From `PythonPort`, follow [dependency setup](../../README.md), then run:
+From `designoptpy`, follow [dependency setup](../../README.md), then run:
 
 ```shell
 uv run python examples/tutorials/tutorial_01_system_mapping.py

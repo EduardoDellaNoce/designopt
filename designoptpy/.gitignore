@@ -1,4 +1,4 @@
-# Outputs and local state of the PythonPort workspace.
+# Outputs and local state of the DesignOptPy workspace.
 # A leading slash anchors each rule to this folder, so authored source in a subfolder with the
 # same name, such as a package named build, lib, or site, stays visible to Git.
 # The repository-root .gitignore covers caches at every depth, such as __pycache__ and .pytest_cache.

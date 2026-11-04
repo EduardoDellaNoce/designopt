@@ -13,7 +13,7 @@ Division of work:
 
 ## Install
 
-From `PythonPort`, run `uv sync --locked --package designoptpy-xray --no-dev`.
+From `designoptpy`, run `uv sync --locked --package designoptpy-xray --no-dev`.
 This installs the application, workbook support, and the Solution Space Optimization (SSO) engine.
 Before these projects are published to an index, install all three local projects together with pip:
 `./packages/designoptpy-core`, `./packages/designoptpy-sso`, and `./apps/designoptpy-xray`.
@@ -424,7 +424,7 @@ With `marker_colors_criterion=None`, every bad sample has one common color.
 - `data.npz`, a NumPy archive with bounds, projection samples, labels, deficits, and any retained box-optimization result.
 
 Use `designoptpy.sso.xray.XRaySession.export_npz` and `export_results_table` for numeric exports without the graphical user interface (GUI).
-A full repository checkout includes `PythonPort/examples/application_examples/xray_session.py` with workbook and export examples.
+A full repository checkout includes `designoptpy/examples/application_examples/xray_session.py` with workbook and export examples.
 The application distribution does not include those scripts or workbooks.
 
 ### Controller structure

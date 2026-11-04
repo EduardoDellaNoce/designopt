@@ -263,7 +263,7 @@ def parse_xray_workbook(
     Examples
     --------
     The source checkout includes a complete development workbook at
-    ``PythonPort/examples/application_examples/data/XRayInputCarCrash.xlsx``.
+    ``designoptpy/examples/application_examples/data/XRayInputCarCrash.xlsx``.
     Its five worksheets illustrate this schema. Development workbooks are excluded from
     installable package archives.
     """

@@ -1565,7 +1565,7 @@ The A-space holds early-decision variables. The B-space holds late-decision vari
 
 ## Local verification
 
-From `PythonPort`, run the behavioral tests and executable method examples:
+From `designoptpy`, run the behavioral tests and executable method examples:
 
 ```powershell
 python run_all_tests.py packages/designoptpy-point/tests --fail-on-skips --junit-file .artifacts/point-tests.xml

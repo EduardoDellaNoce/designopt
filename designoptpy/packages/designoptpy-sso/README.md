@@ -1479,7 +1479,7 @@ Quantity colors use this precedence:
 3. The color cell's fill, including its theme and tint. Excel theme colors 0 to 3 are light 1, dark 1, light 2, and dark 2, in that order.
 4. Red when no usable color is available.
 
-The source checkout includes `PythonPort/examples/application_examples/data/XRayInputCarCrash.xlsx` as a complete example.
+The source checkout includes `designoptpy/examples/application_examples/data/XRayInputCarCrash.xlsx` as a complete example.
 Installable package archives exclude it.
 
 ### Sessions, freshness, and exports

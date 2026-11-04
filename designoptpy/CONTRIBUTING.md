@@ -1,6 +1,6 @@
 # Contributing
 
-Run every command below from the `PythonPort` directory.
+Run every command below from the `designoptpy` directory.
 Commands use single-line syntax for PowerShell and common Unix shells.
 
 ## Components and ownership
@@ -167,7 +167,7 @@ Record these items:
 
 Add `Notes`, `Examples`, `References`, and `See Also` when they help a caller use the API correctly.
 Nontrivial private helpers and executable example entry points need the same practical explanations.
-Verify every statement against the Python implementation.
+Verify every statement against the implementation.
 
 Each component README explains its method first: equations, a worked example, options grouped by scientific choice,
 result signals, and the supported numeric domain. State each contract once and link to it.

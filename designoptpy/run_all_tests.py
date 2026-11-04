@@ -60,7 +60,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "test_paths",
         nargs="*",
-        help="Optional PythonPort-relative test files or directories.",
+        help="Optional designoptpy-relative test files or directories.",
     )
     parser.add_argument(
         "--junit-file",
