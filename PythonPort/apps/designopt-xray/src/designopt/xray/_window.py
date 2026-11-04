@@ -64,6 +64,7 @@ from PySide6.QtWidgets import (
     QSplitter,
     QStyle,
     QStyleOptionFrame,
+    QTabBar,
     QTabWidget,
     QToolButton,
     QToolTip,
@@ -77,7 +78,14 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 
 from designopt.sso.xray import XRayDomain
 
-from ._widgets import ColorSwatch, FocusRing, LegendStrip, RangeSlider, marker_icon
+from ._widgets import (
+    ColorSwatch,
+    FocusRing,
+    LegendStrip,
+    RangeSlider,
+    TabFocusMark,
+    marker_icon,
+)
 
 __all__ = [
     "ERROR_COLOR",
@@ -171,7 +179,13 @@ PLOT_SIZES: tuple[tuple[str, str | int, str], ...] = (
     ("1 per row", 1, "Show one projection per row at the full panel width. The grid scrolls."),
 )
 # Marker size choices: the label and the factor on the configured marker areas.
-MARKER_SCALES: tuple[tuple[str, float], ...] = (("Small", 0.6), ("Normal", 1.0), ("Large", 1.8))
+# None selects Auto, which the controller resolves per projection from the marker coverage.
+MARKER_SCALES: tuple[tuple[str, float | None], ...] = (
+    ("Auto", None),
+    ("Small", 0.6),
+    ("Normal", 1.0),
+    ("Large", 1.8),
+)
 # Marker shapes of the violated-requirement classes, in requirement order. Shapes separate the
 # classes also for a reader who cannot separate their colors.
 _REQUIREMENT_MARKERS = ("x", "+", "1", "2", "3", "4")
@@ -198,7 +212,8 @@ QToolButton:focus { padding: 0px 4px; }
 QPushButton:disabled, QToolButton:disabled {
     color: #9ba1a8; background-color: #f2f3f5; border-color: #d2d6db;
 }
-QTabBar:disabled { color: #6f747a; }
+QTabBar:disabled { color: #55595e; }
+QLineEdit:disabled { color: #4a4f55; }
 QPushButton#primary {
     background-color: #1f5fbf; color: white; border: 1px solid #174a96;
     border-radius: 4px; padding: 4px 14px; font-weight: 600;
@@ -1317,7 +1332,7 @@ class XRayWindow(QMainWindow):
     samples_edited = Signal(str)
     save_path_edited = Signal(str)
     grid_changed = Signal(int, int)
-    marker_scale_changed = Signal(float)
+    marker_scale_changed = Signal(object)
     revert_requested = Signal()
     bound_revert_requested = Signal(int, bool, int)
     row_revert_requested = Signal(int, bool)
@@ -1362,6 +1377,8 @@ class XRayWindow(QMainWindow):
         self._discard_available = False
         self._save_available = True
         self._controls_enabled = True
+        # Control that had the focus when a job started, or None.
+        self._focus_before_job: QWidget | None = None
         self._changed_fields: set[QLineEdit] = set()
         self._row_reverts: dict[tuple[int, bool], QToolButton] = {}
         self._error_actions: dict[QLineEdit, QAction] = {}
@@ -1408,6 +1425,7 @@ class XRayWindow(QMainWindow):
         self._show_hint()
         self._focus_ring = FocusRing(self)
         self._focus_ring.follow(None)
+        self._tab_focus = TabFocusMark(self.tabs.tabBar())
         cast(QApplication, QApplication.instance()).focusChanged.connect(self._follow_focus)
 
     def build_tabs(self) -> None:
@@ -2093,8 +2111,12 @@ class XRayWindow(QMainWindow):
         self.marker_size_box = QComboBox()
         for text, _ in MARKER_SCALES:
             self.marker_size_box.addItem(text)
-        self.marker_size_box.setCurrentIndex(1)
-        self.marker_size_box.setToolTip("Draw the sample markers smaller or larger.")
+        self.marker_size_box.setCurrentIndex(0)
+        self.marker_size_box.setToolTip(
+            "Draw the sample markers smaller or larger. Auto draws small markers in a projection "
+            "whose markers would together cover more than its plot area, and normal markers "
+            "otherwise."
+        )
         self.marker_size_box.currentIndexChanged.connect(
             lambda index: self.marker_scale_changed.emit(MARKER_SCALES[index][1])
         )
@@ -2227,14 +2249,21 @@ class XRayWindow(QMainWindow):
 
         Notes
         -----
-        Push buttons and tool buttons draw a focus border through the window style sheet, and a
-        slider draws a ring around its focused handle, so the ring skips them. A check box gets
-        the ring. A control of another window hides the ring.
+        The ring shows only after the focus moved by the keyboard, because a mouse user does
+        not need it. Push buttons and tool buttons draw a focus border through the window style
+        sheet, and a slider draws a ring around its focused handle, so the ring skips them. A
+        check box gets the ring. The tab bar gets a mark around its current tab instead; see
+        :class:`TabFocusMark`. A control of another window hides the ring.
         """
+        # Qt marks a window after a focus change by the keyboard. A mouse user then sees no ring.
+        keyboard = self.testAttribute(Qt.WidgetAttribute.WA_KeyboardFocusChange)
+        bar = self.tabs.tabBar()
+        self._tab_focus.show_on(keyboard and new is bar)
         shown = (
-            new is not None
+            keyboard
+            and new is not None
             and self.isAncestorOf(new)
-            and not isinstance(new, (QPushButton, QToolButton, RangeSlider))
+            and not isinstance(new, (QPushButton, QToolButton, RangeSlider, QTabBar))
         )
         self._focus_ring.follow(new if shown else None)
 
@@ -2798,6 +2827,11 @@ class XRayWindow(QMainWindow):
         None
             No return value.
         """
+        focus = QApplication.focusWidget()
+        if not enabled and self._controls_enabled:
+            self._focus_before_job = (
+                focus if focus is not None and self.isAncestorOf(focus) else None
+            )
         self._controls_enabled = enabled
         # The pages and the tab bar lock, but « Hide Tabs in the tab-bar corner stays available,
         # because it changes only the view.
@@ -2818,6 +2852,19 @@ class XRayWindow(QMainWindow):
             else:
                 button.setEnabled(enabled)
         self._show_projection_controls()
+        # During a job the focus waits on Cancel, the one command that the job leaves available.
+        # After the job it returns to the control that had it, such as Update Plot, so a key
+        # press never reaches an unrelated control.
+        if not enabled:
+            self.buttons["cancel"].setFocus(Qt.FocusReason.OtherFocusReason)
+        elif self._focus_before_job is not None:
+            previous, self._focus_before_job = self._focus_before_job, None
+            try:
+                if previous.isEnabled() and previous.isVisible():
+                    previous.setFocus(Qt.FocusReason.OtherFocusReason)
+            except RuntimeError:
+                # Qt deleted the control during the job, for example with rebuilt tabs.
+                pass
 
     def show_status(
         self, text: str, color: str | None, *, rich: bool = False, detail: str = ""

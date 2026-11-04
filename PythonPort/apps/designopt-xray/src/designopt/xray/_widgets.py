@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QSizePolicy,
+    QTabBar,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -50,6 +51,9 @@ _TRACK_HEIGHT = 6.0
 _HANDLE_WIDTH = 20.0
 _HANDLE_HEIGHT = 28.0
 _TICK_LENGTH = 5.0
+# Gap in pixels between a tick mark and its label. It keeps the focus ring around a handle clear of
+# the label below it.
+_TICK_LABEL_GAP = 5.0
 # Keyboard focus color of every control: buttons in the window style sheet, the ring of
 # FocusRing, and the ring around a slider handle. It has a contrast of about 6:1 against white.
 FOCUS_COLOR = "#1f5fbf"
@@ -507,7 +511,10 @@ class RangeSlider(QWidget):
             Preferred width and height in device-independent pixels.
         """
         return QSize(
-            240, int(_TRACK_TOP + _TRACK_HEIGHT + _TICK_LENGTH) + self.fontMetrics().height() + 10
+            240,
+            int(_TRACK_TOP + _TRACK_HEIGHT + _TICK_LENGTH + _TICK_LABEL_GAP)
+            + self.fontMetrics().height()
+            + 10,
         )
 
     def values(self) -> tuple[float, float]:
@@ -847,7 +854,7 @@ class RangeSlider(QWidget):
             painter.drawText(
                 QPointF(
                     position - metrics.horizontalAdvance(label) / 2.0,
-                    tick_top + _TICK_LENGTH + metrics.ascent() + 1.0,
+                    tick_top + _TICK_LENGTH + _TICK_LABEL_GAP + metrics.ascent(),
                 ),
                 label,
             )
@@ -933,6 +940,89 @@ class FocusRing(QFocusFrame):
         painter.setBrush(Qt.BrushStyle.NoBrush)
         half = _FOCUS_WIDTH / 2.0
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(half, half, -half, -half), 4.0, 4.0)
+
+
+class TabFocusMark(QWidget):
+    """Draw the focus ring around the current tab of a tab bar.
+
+    Parameters
+    ----------
+    bar : QTabBar
+        Tab bar whose current tab gets the ring.
+
+    Notes
+    -----
+    A tab bar takes the keyboard focus as one control, and the arrow keys then change the current
+    tab. A ring around the whole bar would not show which tab the arrow keys move from, so the mark
+    surrounds only the current tab. It uses the color and the width of :class:`FocusRing`.
+    """
+
+    def __init__(self, bar: QTabBar) -> None:
+        """Create the hidden mark on the tab bar.
+
+        The input is documented by the class, and the method returns None.
+        """
+        super().__init__(bar)
+        self._bar = bar
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        bar.currentChanged.connect(self._place)
+        self.hide()
+
+    def show_on(self, shown: bool) -> None:
+        """Show the mark on the current tab, or hide it.
+
+        Parameters
+        ----------
+        shown : bool
+            True shows the mark.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        if shown:
+            self._place()
+            self.raise_()
+        self.setVisible(shown)
+
+    def _place(self, _index: int = -1) -> None:
+        """Move the mark over the current tab.
+
+        Parameters
+        ----------
+        _index : int, default=-1
+            Unused index that the tab bar passes when the current tab changes.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        self.setGeometry(self._bar.tabRect(self._bar.currentIndex()))
+
+    @override
+    def paintEvent(self, event: QPaintEvent) -> None:
+        """Draw the rounded ring just inside the tab.
+
+        Parameters
+        ----------
+        event : QPaintEvent
+            Paint event, which holds no needed value.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(FOCUS_COLOR), _FOCUS_WIDTH))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        inset = _FOCUS_WIDTH / 2.0 + 1.0
+        painter.drawRoundedRect(
+            QRectF(self.rect()).adjusted(inset, inset, -inset, -inset), 3.0, 3.0
+        )
 
 
 def _relative_luminance(color: QColor) -> float:

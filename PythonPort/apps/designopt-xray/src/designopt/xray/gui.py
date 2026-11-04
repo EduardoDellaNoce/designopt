@@ -34,7 +34,7 @@ import matplotlib.image as mpimg
 import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import Event, MouseButton, MouseEvent
-from matplotlib.collections import Collection
+from matplotlib.collections import Collection, PathCollection
 from matplotlib.colors import to_hex
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
@@ -82,6 +82,7 @@ from ._widgets import (
 )
 from ._window import (
     ERROR_COLOR,
+    MARKER_SCALES,
     SCRIPT_MARK,
     WARNING_COLOR,
     FigureCanvasQTAgg,
@@ -340,8 +341,11 @@ class XRayController:
     _pending_optimization_outcome: tuple[str, bool] | None = field(
         init=False, default=None, repr=False
     )
-    # Factor on the marker areas, from the marker size choice of the window.
-    _marker_scale: float = field(init=False, default=1.0, repr=False)
+    # Factor on the marker areas, from the marker size choice of the window. None selects Auto;
+    # see _auto_marker_scale.
+    _marker_scale: float | None = field(init=False, default=None, repr=False)
+    # Factor that each projection's markers currently use, so a new tile size can rescale them.
+    _applied_marker_scale: dict[Axes, float] = field(init=False, default_factory=dict, repr=False)
     # Reason why Save is unavailable, or the empty text while a save can succeed.
     _save_reason: str = field(init=False, default="", repr=False)
     # Rich-text note about the field whose last entry was rejected, or the empty text. Every
@@ -790,9 +794,10 @@ class XRayController:
         scope = f"summed over {count} projection{'' if count == 1 else 's'}"
         if self._stored_source:
             scope += "; a point counts once per projection"
+        # Non-breaking spaces keep "N of M samples" on one line when the status wraps.
         return (
-            f"Inside the box ({scope}): {valid:,} of {total:,} {noun} are {word} "
-            f"({100 * valid / total:.3g} %)."
+            f"Inside the box ({scope}): {valid:,}\u00a0of\u00a0{total:,}\u00a0{noun} are {word} "
+            f"({100 * valid / total:.3g}\u00a0%)."
         )
 
     def _optimization_outcome(
@@ -1429,13 +1434,14 @@ class XRayController:
 
         self._apply_user_edit(edit, f"the {name} {part}")
 
-    def _on_marker_scale_changed(self, scale: float) -> None:
+    def _on_marker_scale_changed(self, scale: float | None) -> None:
         """Draw the sample markers with a new size factor, without model evaluation.
 
         Parameters
         ----------
-        scale : float
-            Positive factor on the marker areas.
+        scale : float or None
+            Positive factor on the marker areas, or None for Auto; see
+            :meth:`_auto_marker_scale`.
 
         Returns
         -------
@@ -2463,6 +2469,73 @@ class XRayController:
         self._on_canvas_resized(None)
         cast(Any, self.figure.canvas).draw_idle()
 
+    def _auto_marker_scale(self, axes: Axes, applied: float) -> float:
+        """Return the marker-size factor that the Auto choice gives one projection.
+
+        Parameters
+        ----------
+        axes : matplotlib.axes.Axes
+            Projection axes with its sample markers, at its current size on the canvas.
+        applied : float
+            Positive factor that the markers of the axes use now. Their areas divided by it
+            give the normal areas.
+
+        Returns
+        -------
+        float
+            The Small factor when the normal markers would together cover more than the plot
+            area, else 1.0 (Normal).
+
+        Notes
+        -----
+        The coverage is the sum of the normal marker areas, in square points, divided by the
+        plot area in square points. Above 1, the markers must overlap heavily, so small markers
+        show more single shapes; below 1, normal markers stay readable. The rule depends on the
+        tile size and on the number of samples, so a large tile or a small sample keeps normal
+        markers. Only the display changes: every sample stays drawn.
+        """
+        points = 72.0 / self.figure.dpi
+        area = axes.bbox.width * axes.bbox.height * points * points
+        covered = sum(
+            float(np.asarray(collection.get_offsets()).shape[0])
+            * float(np.mean(collection.get_sizes()))
+            / applied
+            for collection in axes.collections
+            if isinstance(collection, PathCollection) and np.size(collection.get_sizes())
+        )
+        small = cast(float, dict(MARKER_SCALES)["Small"])
+        return small if area <= 0 or covered > area else 1.0
+
+    def _rescale_auto_markers(self, axes: Axes) -> None:
+        """Resize the markers of one projection after its tile size changed, for Auto.
+
+        Parameters
+        ----------
+        axes : matplotlib.axes.Axes
+            Projection axes at its new size.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        A new tile size changes the coverage, so Auto can choose another factor. The method
+        multiplies the marker areas by the ratio of the new factor to the applied one, so the
+        projection needs no new plot. A fixed size choice keeps its factor.
+        """
+        applied = self._applied_marker_scale.get(axes)
+        if self._marker_scale is not None or applied is None:
+            return
+        scale = self._auto_marker_scale(axes, applied)
+        if scale == applied:
+            return
+        for collection in axes.collections:
+            if isinstance(collection, PathCollection):
+                collection.set_sizes(np.asarray(collection.get_sizes()) * (scale / applied))
+        self._applied_marker_scale[axes] = scale
+
     def _plot_projection(self, axes: Axes, projection: ProjectionEvaluation) -> None:
         """Draw one projection with the sample categories of ``plot_projection``.
 
@@ -2558,9 +2631,13 @@ class XRayController:
                 artist.set_paths([marker.get_path().transformed(marker.get_transform())])
             if not configured & {"linewidth", "linewidths", "lw"}:
                 artist.set_linewidth(_REQUIREMENT_LINE_WIDTH)
-        if self._marker_scale != 1.0:
+        scale = self._marker_scale
+        if scale is None:
+            scale = self._auto_marker_scale(axes, 1.0)
+        self._applied_marker_scale[axes] = scale
+        if scale != 1.0:
             for artist in artists:
-                artist.set_sizes(np.asarray(artist.get_sizes()) * self._marker_scale)
+                artist.set_sizes(np.asarray(artist.get_sizes()) * scale)
         x, y = projection.dimensions
         box = projection.solution_box
         cast(Any, axes).plot(
@@ -3207,6 +3284,7 @@ class XRayController:
         self._place_axes()
         for pair, axes in self.axes.items():
             self._set_ticks(axes, pair)
+            self._rescale_auto_markers(axes)
 
     def _move_boundaries(self) -> None:
         """Move registered lines and patches to the current domain bounds without sampling.
@@ -3330,9 +3408,9 @@ class XRayController:
         Returns
         -------
         str
-            Rich-text message. It names Update Plot and the Save condition only while the plot
-            does not show the current inputs, and the revert button only while a bound differs
-            from the last plot update.
+            Rich-text message. It names the Save condition only while the plot does not show the
+            current inputs, and the revert button only while a bound differs from the last plot
+            update. The notice above the projections asks for Update Plot.
 
         Notes
         -----
@@ -3341,7 +3419,9 @@ class XRayController:
         """
         message = f"Changed {target}."
         if self.runtime.result_configuration_status("projection")["inputs_changed"]:
-            message += " Press Update Plot to evaluate the new inputs; Save needs this update."
+            # The notice above the projections already asks for Update Plot, so the status
+            # names only the consequence for Save.
+            message += " Save needs a plot update first."
         if any(any(flags) for flags in self._changed_bounds()):
             # The arrow glyph is small at the text size, so it uses the size of the button glyph.
             message += (
