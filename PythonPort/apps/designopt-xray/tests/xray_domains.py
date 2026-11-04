@@ -16,6 +16,7 @@ from pathlib import Path
 
 import numpy as np
 from matplotlib.backend_bases import MouseEvent
+from PySide6.QtGui import QTextDocumentFragment
 from PySide6.QtWidgets import QLineEdit
 
 from designopt.core import DesignEvaluation
@@ -363,7 +364,9 @@ def displayed_text(controller: XRayController) -> str:
     The helper reads what the user reads, so the tests do not depend on the widget layout.
     """
     window = controller.window
-    texts = [window.status_field.toPlainText(), window.freshness_label.text()]
+    # The status holds rich text, for example with rendered subscripts. Read its plain text.
+    status = QTextDocumentFragment.fromHtml(window.status_field.text()).toPlainText()
+    texts = [status, window.freshness_label.text()]
     if window.data_points_label is not None:
         texts.append(window.data_points_label.text())
     return " ".join(texts)

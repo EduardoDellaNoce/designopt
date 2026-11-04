@@ -5,26 +5,172 @@
 
 A range slider has two handles on one track, so it edits a lower and an upper value together.
 The Qt library has only a single-value slider. The color swatch is a button that shows one color
-and opens the color dialog of the operating system.
+and opens the color dialog of the operating system. The module also holds the tick formatter that
+the sliders and the projections share, so one value has one tick text everywhere.
 """
 
 from __future__ import annotations
 
 from typing import override
 
-from matplotlib.ticker import MaxNLocator
+import numpy as np
+from matplotlib.path import Path
+from matplotlib.ticker import EngFormatter, Formatter, MaxNLocator
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent, QPalette, QPen
+from PySide6.QtGui import (
+    QColor,
+    QFocusEvent,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QPainterPath,
+    QPaintEvent,
+    QPalette,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import QColorDialog, QSizePolicy, QToolButton, QWidget
 
 # All sizes are device-independent pixels.
 _HORIZONTAL_MARGIN = 22.0
-_TRACK_TOP = 10.0
-_TRACK_HEIGHT = 5.0
-_HANDLE_WIDTH = 11.0
-_HANDLE_HEIGHT = 16.0
+_TRACK_TOP = 12.0
+_TRACK_HEIGHT = 6.0
+_HANDLE_WIDTH = 16.0
+_HANDLE_HEIGHT = 24.0
 _TICK_LENGTH = 5.0
 _MINIMUM_PIXELS_PER_TICK = 58.0
+_TICK_STEPS = (1.0, 2.0, 2.5, 5.0, 10.0)
+# An arrow key moves a handle by this fraction of the track; Page Up and Page Down move ten times
+# as far.
+_KEY_STEP = 0.01
+# Values at or above this magnitude use prefixes such as k and M instead of a power-of-ten factor.
+_PREFIX_MAGNITUDE = 1e4
+# Largest number of tick intervals on a slider or a projection axis. Four round intervals keep the
+# labels of a small projection apart, and one count gives a slider and its axis the same ticks.
+TICK_INTERVALS = 4
+
+
+def tick_formatter(lower: float, upper: float) -> Formatter | None:
+    """Return the tick formatter that the sliders and the projections share for one interval.
+
+    Parameters
+    ----------
+    lower, upper : float
+        Finite interval limits.
+
+    Returns
+    -------
+    matplotlib.ticker.Formatter or None
+        An engineering formatter when the larger magnitude is at least 10,000. It writes 250000
+        as ``250k`` and 1000000 as ``1M``. None keeps the default formatter of the caller.
+
+    Notes
+    -----
+    Without a prefix, Matplotlib writes large values with one shared power-of-ten factor, such
+    as x10^6, beside the axis. On a small projection, that factor collides with the axis label.
+    An International System of Units (SI) prefix keeps the scale inside every tick label.
+    Small values keep the default format, because the prefix ``m`` (milli) could be read as the
+    unit metre.
+    """
+    if max(abs(lower), abs(upper)) >= _PREFIX_MAGNITUDE:
+        return EngFormatter(sep="")
+    return None
+
+
+def tick_values(lower: float, upper: float, count: int) -> list[float]:
+    """Return round tick values, and include both limits when a round step allows it.
+
+    Parameters
+    ----------
+    lower, upper : float
+        Finite track limits with ``lower < upper``.
+    count : int
+        Positive largest number of tick intervals that fit the track.
+
+    Returns
+    -------
+    list of float
+        Tick values inside the limits, in increasing order.
+
+    Notes
+    -----
+    A tick at each end shows the full range of the interval. The function therefore tries the
+    interval counts from ``count`` down to one. It keeps the first set of round ticks that starts
+    and ends at the limits. Limits that no round step reaches keep the ticks of ``count``
+    intervals. The sliders and the projection axes use this function, so one bound shows the same
+    ticks on both.
+    """
+    tolerance = 1e-9 * (upper - lower)
+
+    def inside(intervals: int) -> list[float]:
+        """Return the round ticks of one interval count that lie inside the limits.
+
+        Parameters
+        ----------
+        intervals : int
+            Positive largest number of tick intervals.
+
+        Returns
+        -------
+        list of float
+            Tick values inside the limits. Rounding can place a tick just outside a limit.
+        """
+        ticks = MaxNLocator(nbins=intervals, steps=list(_TICK_STEPS)).tick_values(lower, upper)
+        return [float(tick) for tick in ticks if lower - tolerance <= tick <= upper + tolerance]
+
+    for intervals in range(count, 0, -1):
+        ticks = inside(intervals)
+        if ticks and abs(ticks[0] - lower) <= tolerance and abs(ticks[-1] - upper) <= tolerance:
+            return ticks
+    return inside(count)
+
+
+def marker_icon(path: Path, color: str, filled: bool, size: int = 16) -> QPixmap:
+    """Draw one Matplotlib marker shape as a small icon, for labels outside the plots.
+
+    Parameters
+    ----------
+    path : matplotlib.path.Path
+        Marker outline in marker units, centered on the origin, as a scatter collection holds it.
+    color : str
+        Qt color name of the marker.
+    filled : bool
+        True fills the outline, as for a dot. False strokes it, as for a cross.
+    size : int, default=16
+        Width and height of the icon in pixels.
+
+    Returns
+    -------
+    QPixmap
+        Transparent icon with the marker centered and scaled to fit.
+
+    Notes
+    -----
+    The icon uses the path of the drawn marker, so a label shows the same shape as the plot. A
+    shape that only a color separates from another shape would not help a reader who cannot
+    separate the two colors.
+    """
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    extent = max(float(np.abs(path.vertices).max(initial=0.0)), 1e-9)
+    scale = (size / 2.0 - 2.0) / extent
+    outline = QPainterPath()
+    for vertices, code in path.iter_segments(simplify=False, curves=False):
+        x, y = float(vertices[-2]) * scale, -float(vertices[-1]) * scale
+        if code == Path.MOVETO:
+            outline.moveTo(x, y)
+        elif code == Path.CLOSEPOLY:
+            outline.closeSubpath()
+        else:
+            outline.lineTo(x, y)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.translate(size / 2.0, size / 2.0)
+    painter.setPen(QPen(QColor(color), 1.8))
+    painter.setBrush(QColor(color) if filled else Qt.BrushStyle.NoBrush)
+    painter.drawPath(outline)
+    painter.end()
+    return pixmap
 
 
 class RangeSlider(QWidget):
@@ -36,19 +182,29 @@ class RangeSlider(QWidget):
     value. The values are floating-point numbers. The slider has no steps, because a step would
     round a bound.
 
+    The keyboard also moves the handles, so the slider works without a mouse. Tab moves the
+    focus from the lower handle to the upper handle before it leaves the slider, and Shift+Tab
+    moves it back. The arrow keys move the focused handle by one hundredth of the track, Page Up
+    and Page Down by one tenth, and Home and End move it to the limit on its side.
+
     Parameters
     ----------
     lower_limit, upper_limit : float
         Finite track limits with ``lower_limit < upper_limit``.
     lower, upper : float
         Initial finite values inside the limits with ``lower <= upper``.
+    accent : str, default="#1f5fbf"
+        Qt color name of the band between the handles and of the handle borders. The window
+        passes the color of the draggable box lines, so the slider and the projections show the
+        solution box in one color.
     parent : QWidget or None, default=None
         Qt parent widget.
 
     Notes
     -----
-    A method call changes the values without a signal. Only a pointer gesture emits
-    ``values_changed``. The owner can therefore show an accepted value without repeating the edit.
+    A method call changes the values without a signal. Only a pointer gesture or a key press
+    emits ``values_changed``. The owner can therefore show an accepted value without repeating the
+    edit.
     """
 
     values_changed = Signal(float, float)
@@ -59,17 +215,22 @@ class RangeSlider(QWidget):
         upper_limit: float,
         lower: float,
         upper: float,
+        accent: str = "#1f5fbf",
         parent: QWidget | None = None,
     ) -> None:
-        """Store the limits and values, and fix the slider height.
+        """Store the limits, the values, and the accent color, and fix the slider height.
 
         The inputs are documented by the class, and the method returns None.
         """
         super().__init__(parent)
         self._limits = (float(lower_limit), float(upper_limit))
         self._values = (float(lower), float(upper))
+        self._accent = QColor(accent)
         self._active_handle: int | None = None
+        # The handle that the keyboard moves: 0 for the lower handle, 1 for the upper handle.
+        self._focus_handle = 0
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
     @override
     def sizeHint(self) -> QSize:
@@ -83,7 +244,7 @@ class RangeSlider(QWidget):
             Preferred width and height in device-independent pixels.
         """
         return QSize(
-            240, int(_TRACK_TOP + _TRACK_HEIGHT + _TICK_LENGTH) + self.fontMetrics().height() + 8
+            240, int(_TRACK_TOP + _TRACK_HEIGHT + _TICK_LENGTH) + self.fontMetrics().height() + 10
         )
 
     def values(self) -> tuple[float, float]:
@@ -195,6 +356,7 @@ class RangeSlider(QWidget):
             self._active_handle = 0 if position < self._position_of(self._values[0]) else 1
         else:
             self._active_handle = 0 if lower_distance < upper_distance else 1
+        self._focus_handle = self._active_handle
         self._move_active_handle(position)
 
     @override
@@ -243,16 +405,130 @@ class RangeSlider(QWidget):
         None
             No return value.
         """
+        if self._active_handle is not None:
+            self._set_handle(self._active_handle, self._value_at(position))
+
+    def _set_handle(self, handle: int, value: float) -> None:
+        """Move one handle to a value, stop it at its limit and at the other handle, and report.
+
+        Parameters
+        ----------
+        handle : int
+            0 for the lower handle, 1 for the upper handle.
+        value : float
+            Proposed value. A value beyond the limit or the other handle stops there.
+
+        Returns
+        -------
+        None
+            No return value. Changed values emit ``values_changed``.
+        """
         lower, upper = self._values
-        value = self._value_at(position)
-        if self._active_handle == 0:
-            lower = min(value, upper)
+        if handle == 0:
+            lower = min(max(value, self._limits[0]), upper)
         else:
-            upper = max(value, lower)
+            upper = max(min(value, self._limits[1]), lower)
         if (lower, upper) != self._values:
             self._values = (lower, upper)
             self.update()
             self.values_changed.emit(lower, upper)
+
+    @override
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        """Move the focused handle with the arrow, page, Home, and End keys.
+
+        Parameters
+        ----------
+        event : QKeyEvent
+            Key event. Other keys pass to the parent widget.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        key = event.keyCombination().key()
+        span = self._limits[1] - self._limits[0]
+        steps = {
+            Qt.Key.Key_Left: -_KEY_STEP,
+            Qt.Key.Key_Down: -_KEY_STEP,
+            Qt.Key.Key_Right: _KEY_STEP,
+            Qt.Key.Key_Up: _KEY_STEP,
+            Qt.Key.Key_PageDown: -10 * _KEY_STEP,
+            Qt.Key.Key_PageUp: 10 * _KEY_STEP,
+        }
+        if key in steps:
+            value = self._values[self._focus_handle] + steps[key] * span
+            self._set_handle(self._focus_handle, value)
+        elif key == Qt.Key.Key_Home:
+            self._set_handle(self._focus_handle, self._limits[0])
+        elif key == Qt.Key.Key_End:
+            self._set_handle(self._focus_handle, self._limits[1])
+        else:
+            super().keyPressEvent(event)
+            return
+        event.accept()
+
+    @override
+    def focusNextPrevChild(self, next: bool) -> bool:
+        """Give each handle its own Tab stop before the focus leaves the slider.
+
+        Parameters
+        ----------
+        next : bool
+            True for Tab, False for Shift+Tab.
+
+        Returns
+        -------
+        bool
+            True when the focus moved to the other handle of this slider.
+        """
+        if next and self._focus_handle == 0:
+            self._focus_handle = 1
+        elif not next and self._focus_handle == 1:
+            self._focus_handle = 0
+        else:
+            return super().focusNextPrevChild(next)
+        self.update()
+        return True
+
+    @override
+    def focusInEvent(self, event: QFocusEvent) -> None:
+        """Focus the lower handle after Tab and the upper handle after Shift+Tab.
+
+        Parameters
+        ----------
+        event : QFocusEvent
+            Focus event with the reason of the focus change.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        if event.reason() == Qt.FocusReason.TabFocusReason:
+            self._focus_handle = 0
+        elif event.reason() == Qt.FocusReason.BacktabFocusReason:
+            self._focus_handle = 1
+        super().focusInEvent(event)
+        self.update()
+
+    @override
+    def focusOutEvent(self, event: QFocusEvent) -> None:
+        """Redraw the handles without the focus mark.
+
+        Parameters
+        ----------
+        event : QFocusEvent
+            Focus event.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        super().focusOutEvent(event)
+        self.update()
 
     @override
     def paintEvent(self, event: QPaintEvent) -> None:
@@ -267,36 +543,44 @@ class RangeSlider(QWidget):
         -------
         None
             No return value.
+
+        Notes
+        -----
+        The band uses the accent color, the color of the draggable box lines. The tick texts use
+        the formatter of the projections, so a bound reads the same on the slider and on the
+        axis. A disabled slider draws the band and the handles in gray, as Qt draws other
+        disabled controls.
         """
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        palette = self.palette()
-        text_color = palette.color(QPalette.ColorRole.WindowText)
-        if not self.isEnabled():
-            text_color = palette.color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText)
+        enabled = self.isEnabled()
+        text_color = self.palette().color(
+            QPalette.ColorGroup.Normal if enabled else QPalette.ColorGroup.Disabled,
+            QPalette.ColorRole.WindowText,
+        )
+        accent = QColor(self._accent) if enabled else QColor(185, 185, 185)
         left, right = self._position_of(self._limits[0]), self._position_of(self._limits[1])
         lower, upper = (self._position_of(value) for value in self._values)
-        painter.setPen(QPen(QColor(150, 150, 150), 1.0))
-        painter.setBrush(QColor(238, 238, 238))
-        painter.drawRoundedRect(QRectF(left, _TRACK_TOP, right - left, _TRACK_HEIGHT), 2.0, 2.0)
-        painter.setBrush(QColor(150, 150, 150) if self.isEnabled() else QColor(205, 205, 205))
+        painter.setPen(QPen(QColor(170, 170, 170), 1.0))
+        painter.setBrush(QColor(236, 236, 236))
+        painter.drawRoundedRect(QRectF(left, _TRACK_TOP, right - left, _TRACK_HEIGHT), 3.0, 3.0)
+        band = QColor(accent)
+        band.setAlphaF(0.6)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(band)
         painter.drawRect(QRectF(lower, _TRACK_TOP, upper - lower, _TRACK_HEIGHT))
 
-        tick_count = max(int((right - left) / _MINIMUM_PIXELS_PER_TICK), 1)
-        locator = MaxNLocator(nbins=tick_count, steps=[1, 2, 2.5, 3, 5, 10])
-        tick_top = _TRACK_TOP + _TRACK_HEIGHT + 1.0
+        tick_count = min(max(int((right - left) / _MINIMUM_PIXELS_PER_TICK), 1), TICK_INTERVALS)
+        formatter = tick_formatter(*self._limits)
+        tick_top = _TRACK_TOP + _TRACK_HEIGHT + 2.0
         metrics = self.fontMetrics()
-        for tick in locator.tick_values(*self._limits):
-            # Rounding can place the tick at a limit just outside the track.
-            margin = 1e-9 * (self._limits[1] - self._limits[0])
-            if tick < self._limits[0] - margin or tick > self._limits[1] + margin:
-                continue
-            position = self._position_of(float(tick))
-            painter.setPen(QPen(text_color, 1.0))
+        painter.setPen(QPen(text_color, 1.0))
+        for tick in tick_values(*self._limits, tick_count):
+            position = self._position_of(tick)
             painter.drawLine(
                 QPointF(position, tick_top), QPointF(position, tick_top + _TICK_LENGTH)
             )
-            label = f"{tick:.4g}"
+            label = f"{tick:.4g}" if formatter is None else formatter(tick)
             painter.drawText(
                 QPointF(
                     position - metrics.horizontalAdvance(label) / 2.0,
@@ -305,14 +589,17 @@ class RangeSlider(QWidget):
                 label,
             )
 
-        painter.setPen(QPen(QColor(90, 90, 90), 1.0))
-        painter.setBrush(QColor(250, 250, 250))
         top = _TRACK_TOP + _TRACK_HEIGHT / 2.0 - _HANDLE_HEIGHT / 2.0
-        for position in (lower, upper):
+        for handle, position in enumerate((lower, upper)):
+            focused = self.hasFocus() and handle == self._focus_handle
+            # The keyboard-focused handle has a thick dark border, so the user sees which handle
+            # the arrow keys move.
+            painter.setPen(QPen(accent.darker(170 if focused else 130), 3.0 if focused else 1.5))
+            painter.setBrush(QColor(255, 255, 255))
             painter.drawRoundedRect(
                 QRectF(position - _HANDLE_WIDTH / 2.0, top, _HANDLE_WIDTH, _HANDLE_HEIGHT),
-                2.0,
-                2.0,
+                3.0,
+                3.0,
             )
 
 

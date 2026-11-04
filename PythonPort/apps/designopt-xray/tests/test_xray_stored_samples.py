@@ -54,9 +54,9 @@ def test_stored_controls_and_empty_panels_show_actual_row_counts() -> None:
         assert controller.last_error is None
         assert controller.ready
         assert {pair: axes.get_title() for pair, axes in controller.axes.items()} == {
-            (0, 1): "2 points",
-            (0, 2): "1 point",
-            (1, 2): "0 points",
+            (0, 1): "2 of 3 points",
+            (0, 2): "1 of 3 points",
+            (1, 2): "0 of 3 points",
         }
         assert "Data points: 3" in displayed_text(controller)
         assert controller.window.samples_field is None
@@ -69,7 +69,7 @@ def test_stored_controls_and_empty_panels_show_actual_row_counts() -> None:
         assert controller.runtime.projection_result is retained
         assert not controller.ready
         controller.refresh()
-        assert controller.axes[(0, 2)].get_title() == "3 points"
+        assert controller.axes[(0, 2)].get_title() == "3 of 3 points"
     finally:
         controller.close()
 

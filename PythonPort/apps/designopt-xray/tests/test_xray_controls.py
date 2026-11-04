@@ -299,7 +299,10 @@ def test_boundary_patches_honor_domain_patch_configuration(tmp_path: Path) -> No
     try:
         axes = next(iter(controller.axes.values()))
         pair = next(iter(controller.axes))
-        patch_artists = [item for item in axes.patches if isinstance(item, Rectangle)]
+        # The draggable highlights are animated; the white design-space background is not.
+        patch_artists = [
+            item for item in axes.patches if isinstance(item, Rectangle) and item.get_animated()
+        ]
         assert patch_artists
         for patch_artist in patch_artists:
             assert patch_artist.get_alpha() == pytest.approx(0.4)
@@ -317,7 +320,10 @@ def test_boundary_patches_honor_domain_patch_configuration(tmp_path: Path) -> No
         press_mouse_sequence(
             controller, pair, [(lower + 0.1 * span, 0.0), (lower + 0.2 * span, 0.0)]
         )
-        assert domain.variables[pair[0]].box_lower == pytest.approx(lower + 0.2 * span)
+        # A Matplotlib mouse event holds whole pixels, so the drag lands within one pixel.
+        transform = controller.axes[pair].transData.inverted()
+        pixel = abs(transform.transform((1.0, 0.0))[0] - transform.transform((0.0, 0.0))[0])
+        assert domain.variables[pair[0]].box_lower == pytest.approx(lower + 0.2 * span, abs=pixel)
     finally:
         controller.close()
 
@@ -384,8 +390,11 @@ def test_render_failure_preserves_valid_drag_controls_and_recovers() -> None:
         controller.refresh()
         assert controller.ready
         press_mouse_sequence(controller, (0, 1), [(-0.5, 150), (-0.4, 150)])
+        # A Matplotlib mouse event holds whole pixels, so the drag lands within one pixel.
+        transform = controller.axes[(0, 1)].transData.inverted()
+        pixel = abs(transform.transform((1.0, 0.0))[0] - transform.transform((0.0, 0.0))[0])
         np.testing.assert_allclose(
-            controller.domain.solution_box.as_array()[:, 0], [-0.4, 0.5], atol=1e-12
+            controller.domain.solution_box.as_array()[:, 0], [-0.4, 0.5], atol=pixel
         )
     finally:
         controller.close()
@@ -712,7 +721,7 @@ def test_space_field_moves_a_box_bound_that_the_new_space_excludes() -> None:
         finish_field_edit(window.space_fields[0][1], "-5")
         assert controller.domain.variables[0].upper == 0.0
         assert window.space_fields[0][1].text() == "0"
-        assert "Error: Invalid Input" in displayed_text(controller)
+        assert "Error: Invalid input" in displayed_text(controller)
     finally:
         controller.close()
 
@@ -1026,7 +1035,7 @@ def test_evaluator_change_updates_the_meaning_of_limit_fields() -> None:
         before = domain.quantities_of_interest[0].upper
         controller.window.limit_edited.emit(0, 1, "123")
         assert domain.quantities_of_interest[0].upper == before
-        assert "Error: Invalid Input" in displayed_text(controller)
+        assert "Error: Invalid input" in displayed_text(controller)
     finally:
         controller.close()
 
@@ -1167,5 +1176,39 @@ def test_record_change_rebuilds_tabs_without_old_selected_values() -> None:
         window = controller.window
         assert len(window.limit_fields) == 2
         assert {field.text() for field in window.selected_fields} == {"N/A"}
+    finally:
+        controller.close()
+
+
+def test_bound_moves_redraw_the_same_pixels_as_a_full_redraw(tmp_path: Path) -> None:
+    """A bound move redraws only the changed projections and still matches a full redraw.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A slider move redraws only the overlays of the projections that show the moved variable.
+    It restores the kept pixels of those projections and draws their box lines again.
+
+    Regression: a partial pixel restore at the wrong rows or offset, which leaves old box lines
+    or copies another part of the canvas into a projection.
+    """
+    controller = editing_controller(tmp_path)
+    try:
+        canvas = controller.figure.canvas
+        canvas.draw()
+        for upper in (7.5, 7.0, 6.0):
+            controller.window.sliders[0].values_changed.emit(2.0, upper)
+        moved = np.asarray(canvas.buffer_rgba()).copy()
+        canvas.draw()
+        np.testing.assert_array_equal(moved, np.asarray(canvas.buffer_rgba()))
     finally:
         controller.close()
