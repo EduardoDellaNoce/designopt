@@ -308,7 +308,7 @@ Main keyboard shortcuts:
 | Escape | Cancel |
 | T | Hide or show the tabs |
 | I | Open the Inspect tab |
-| Ctrl+arrow keys | On Inspect, select the nearest sample in that direction |
+| Ctrl+arrow keys | On Inspect, select the nearest sample in that direction; without a selection, select the sample nearest to the box center |
 
 A text field that has the focus receives letter keys first, so typing never starts a command.
 After the focus moves by the keyboard, the focused control has a 2-pixel blue ring; a mouse click hides it.
