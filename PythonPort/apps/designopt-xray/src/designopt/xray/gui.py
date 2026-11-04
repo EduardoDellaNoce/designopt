@@ -1739,7 +1739,7 @@ class XRayController:
         its own legend. The method adds one tile for the legend, grows the figure by the rows that
         this tile needs, so every tile keeps its size, and places the axes again. In the matrix
         view, the legend takes the whole first row, so row ``i + 1`` still holds variable ``i``
-        on every vertical axis. At the end it
+        on every vertical axis, also when the window shows one projection. At the end it
         restores the size and the layout of the window and redraws the canvas, so the kept pixels
         of the window match the window again.
         """
@@ -1748,9 +1748,18 @@ class XRayController:
             yield
             return
         width, height = figure.get_size_inches()
-        rows, columns = self._grid_shape
+        grid = self._grid_shape
+        rows, columns = grid
+        export_width = width
+        matrix_grid = self._default_grid(len(self.axes))
+        if self._matrix_view and grid != matrix_grid:
+            # The single-projection view reports one column, but a matrix export keeps one row
+            # per variable, with square tiles of the current tile height.
+            columns = matrix_grid[1]
+            self._grid_shape = matrix_grid
+            export_width = height * columns / rows
         export_rows = ceil((len(self.axes) + self._legend_tiles()) / columns)
-        figure.set_size_inches(width, height * export_rows / rows, forward=False)
+        figure.set_size_inches(export_width, height * export_rows / rows, forward=False)
         legend_axes.set_visible(True)
         try:
             self._place_axes(legend_tile=True)
@@ -1758,6 +1767,7 @@ class XRayController:
             yield
         finally:
             legend_axes.set_visible(False)
+            self._grid_shape = grid
             figure.set_size_inches(width, height, forward=False)
             self._place_axes()
             self._background = None

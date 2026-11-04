@@ -953,7 +953,9 @@ class XRaySession:
         result : XRayProjectionResult
             Result of this domain.
         pairs : Sequence[tuple[int, int]]
-            Ordered pairs of the new arrangement, validated as ``desired_pairs`` are.
+            Ordered pairs of the new arrangement, validated as ``desired_pairs`` are. An
+            empty sequence gives a result without projections, as in
+            :meth:`compute_projections`.
 
         Returns
         -------
@@ -970,7 +972,8 @@ class XRaySession:
         pairs and keeps the sample count per pair, the array layout, and the source mode.
         No model runs, so the arrangement is as current as ``result``.
         """
-        normalized = _normalize_pairs(tuple(pairs), self.domain.variables)
+        # An empty request holds no pairs, as in compute_projections.
+        normalized = _normalize_pairs(tuple(pairs), self.domain.variables) if pairs else ()
         lookup = {item.dimensions: item for item in result.projections}
         reuse = self.domain.reuse_transposed_pair_samples
         projections: list[ProjectionEvaluation] = []
