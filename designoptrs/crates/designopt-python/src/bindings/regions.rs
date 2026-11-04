@@ -369,12 +369,7 @@ fn corner_cuts(values: &Bound<'_, PyAny>) -> PyResult<Vec<CornerCut>> {
 /// Use box_region(), fit_box(), fit_hull(), planar(), or corner_removal() to construct concrete geometry.
 /// Membership labels are authoritative. Scores rank points and need not be physical distances.
 /// Dynamic geometry can accept points outside its domain metadata and retains an optional containment certificate.
-#[pyclass(
-    name = "CandidateRegion",
-    frozen,
-    unsendable,
-    module = "designoptrs"
-)]
+#[pyclass(name = "CandidateRegion", frozen, unsendable, module = "designoptrs")]
 #[derive(Clone)]
 pub(super) struct PyCandidateRegion {
     pub(super) inner: Region,

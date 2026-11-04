@@ -372,35 +372,90 @@ fn checked_inputs_and_numeric_failures_never_become_fake_feasibility() {
     assert!(empty.can_hover().is_empty());
 }
 
-/// Protects the catalogue file format: the stored catalogue folder loads with its facet counts and widths.
-/// The regression is a wrong file name, a wrong column name, or a swapped point/normal half.
+/// Write one facet file in the catalogue CSV format: the exact header, then one row per facet.
+/// Values use Rust's shortest round-trip text, which a reader turns back into the same binary64 value.
 #[cfg(feature = "catalogue-io")]
-#[test]
-fn stored_catalogue_folder_loads_the_five_facet_files() {
-    use designopt_applications::load_quadrotor_catalogues;
-    use designopt_io::csv::CsvOptions;
-    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/quadrotor_catalogues");
-    let loaded = load_quadrotor_catalogues(&folder, &CsvOptions::default()).unwrap();
-    let facets: Vec<usize> = loaded.files.iter().map(|file| file.facets).collect();
-    assert_eq!(facets, [40, 6, 10, 26, 32]);
-    for component in QuadrotorComponent::all() {
-        assert_eq!(
-            loaded.catalogues.hull(component).dimension(),
-            component.dimension()
-        );
+fn write_facet_file(folder: &std::path::Path, component: QuadrotorComponent, hull: &CatalogueHull) {
+    let mut text = designopt_applications::catalogue_csv_header(component).join(",");
+    text.push('\n');
+    for (point, normal) in hull
+        .facet_points()
+        .rows()
+        .into_iter()
+        .zip(hull.inward_normals().rows())
+    {
+        let fields: Vec<String> = point
+            .iter()
+            .chain(normal.iter())
+            .map(|value| format!("{value:?}"))
+            .collect();
+        text.push_str(&fields.join(","));
+        text.push('\n');
     }
-    assert!(matches!(
-        load_quadrotor_catalogues(folder.join("missing"), &CsvOptions::default()),
-        Err(DesignOptError::Io(_))
-    ));
+    std::fs::write(folder.join(component.catalogue_filename()), text).unwrap();
 }
 
-/// Protects the format checks: a wrong header, a bad value, or a zero normal fails with a typed error.
+/// Protects the catalogue file format: a folder of five facet files loads with exact values and per-file counts.
+/// The regression is a lost or rounded value, a swapped point/normal half, or a wrong file or column name.
+#[cfg(feature = "catalogue-io")]
+#[test]
+fn catalogue_folder_loads_exact_facets_from_the_five_files() {
+    use designopt_applications::load_quadrotor_catalogues;
+    use designopt_io::csv::CsvOptions;
+    let folder = tempfile::tempdir().unwrap();
+    for component in QuadrotorComponent::all() {
+        write_facet_file(
+            folder.path(),
+            component,
+            &analytic_boundary(component.dimension(), 1.0, 3.0),
+        );
+    }
+    // Shortest round-trip decimals that need exact parsing, as a Python writer produces them.
+    let motor = "point_kv,point_peak_current_a,point_mass_g,normal_kv,normal_peak_current_a,normal_mass_g\n\
+                 7540.0,38.300000000000004,240.83333333333334,-0.0018868672857012198,0.9768158477872296,1e-05\n";
+    std::fs::write(folder.path().join("motor_facets.csv"), motor).unwrap();
+    let loaded = load_quadrotor_catalogues(folder.path(), &CsvOptions::default()).unwrap();
+    let motor = loaded.catalogues.hull(QuadrotorComponent::Motor);
+    assert_eq!(
+        motor.facet_points(),
+        &array![[7540.0, 38.300000000000004, 240.83333333333334]]
+    );
+    assert_eq!(
+        motor.inward_normals(),
+        &array![[-0.0018868672857012198, 0.9768158477872296, 1e-05]]
+    );
+    let frame = analytic_boundary(2, 1.0, 3.0);
+    assert_eq!(
+        loaded
+            .catalogues
+            .hull(QuadrotorComponent::Frame)
+            .facet_points(),
+        frame.facet_points()
+    );
+    assert_eq!(
+        loaded
+            .catalogues
+            .hull(QuadrotorComponent::Frame)
+            .inward_normals(),
+        frame.inward_normals()
+    );
+    let facets: Vec<usize> = loaded.files.iter().map(|file| file.facets).collect();
+    assert_eq!(facets, [1, 4, 4, 6, 6]);
+    assert_eq!(
+        loaded.files[0].input_bytes,
+        std::fs::metadata(folder.path().join("motor_facets.csv"))
+            .unwrap()
+            .len() as usize
+    );
+}
+
+/// Protects the format checks: a wrong header, a bad value, a zero normal, or a missing file fails with a typed error.
 /// The regression is a file that loads with columns in the wrong place or with a silent default value.
 #[cfg(feature = "catalogue-io")]
 #[test]
-fn catalogue_records_reject_wrong_headers_and_values() {
-    use designopt_applications::catalogue_hull_from_csv_records;
+fn catalogue_files_reject_wrong_headers_values_and_missing_files() {
+    use designopt_applications::{catalogue_hull_from_csv_records, load_quadrotor_catalogues};
+    use designopt_io::csv::CsvOptions;
     let records = |rows: &[&str]| -> Vec<Vec<String>> {
         rows.iter()
             .map(|row| row.split(',').map(str::to_owned).collect())
@@ -408,18 +463,21 @@ fn catalogue_records_reject_wrong_headers_and_values() {
     };
     let header = "point_size_in,point_mass_g,normal_size_in,normal_mass_g";
     let good = records(&[header, "3.0,38.5,-1.0,0.0"]);
-    let hull = catalogue_hull_from_csv_records(QuadrotorComponent::Frame, &good).unwrap();
-    assert_eq!(hull.facet_points(), &array![[3.0, 38.5]]);
-    assert_eq!(hull.inward_normals(), &array![[-1.0, 0.0]]);
+    assert!(catalogue_hull_from_csv_records(QuadrotorComponent::Frame, &good).is_ok());
     assert!(catalogue_hull_from_csv_records(QuadrotorComponent::Esc, &good).is_err());
     for bad in [
         records(&[
             "point_mass_g,point_size_in,normal_size_in,normal_mass_g",
             "3.0,38.5,-1.0,0.0",
         ]),
+        records(&[
+            "Point_size_in,point_mass_g,normal_size_in,normal_mass_g",
+            "3.0,38.5,-1.0,0.0",
+        ]),
         records(&[header]),
         records(&[header, "3.0,,-1.0,0.0"]),
         records(&[header, "3.0,NaN,-1.0,0.0"]),
+        records(&[header, "3.0,inf,-1.0,0.0"]),
         records(&[header, "3.0, 38.5,-1.0,0.0"]),
         records(&[header, "3.0,38.5,0.0,0.0"]),
         records(&[header, "3.0,38.5,-1.0"]),
@@ -429,6 +487,11 @@ fn catalogue_records_reject_wrong_headers_and_values() {
             Err(DesignOptError::InvalidInput(_))
         ));
     }
+    let folder = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        load_quadrotor_catalogues(folder.path(), &CsvOptions::default()),
+        Err(DesignOptError::Io(_))
+    ));
 }
 
 /// Voltage caps low-Kv thrust and scales battery energy, while diagnostics explain the active speed bound.

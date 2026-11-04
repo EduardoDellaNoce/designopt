@@ -972,12 +972,7 @@ fn dynamic(region: &PyCandidateRegion) -> PyResult<&DynamicRegion> {
 }
 
 /// Immutable detached native cut tied to its exact frozen provider origin.
-#[pyclass(
-    name = "DynamicRegionCut",
-    frozen,
-    unsendable,
-    module = "designoptrs"
-)]
+#[pyclass(name = "DynamicRegionCut", frozen, unsendable, module = "designoptrs")]
 struct PyDynamicRegionCut {
     inner: DynamicRegionCut,
 }

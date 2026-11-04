@@ -475,6 +475,7 @@ dependencies = [
  "designopt-regions",
  "ndarray",
  "serde",
+ "tempfile",
 ]
 
 [[package]]

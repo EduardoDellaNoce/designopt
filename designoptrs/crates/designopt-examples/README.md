@@ -288,7 +288,7 @@ Solver success alone never qualifies a seed. Signed-infinite rejection is conver
 The native SQP method differs in detail from the SciPy SLSQP solver of DesignOptPy, so equal iteration limits do not imply equal work or repair quality.
 This example implements seed qualification and repair only.
 `application_uav_product_family` adds box search for each product and a search for shared designs. It needs the same catalogue arguments.
-With the catalogue in `designopt-applications/data/quadrotor_catalogues`, the native repair qualifies all five stored starts. The solver usually stops with `no_feasible_step` or `stalled`. The independent check, not the solver status, qualifies each seed.
+With the DesignOptPy quadrotor catalogue (`designoptpy/examples/application_examples/data/quadrotor_catalogues`), the native repair qualifies all five stored starts. The solver usually stops with `no_feasible_step` or `stalled`. The independent check, not the solver status, qualifies each seed.
 See [engineering_applications.md](engineering_applications.md) for units, interfaces, and remaining data-dependent qualification.
 
 ## Read numerical result signals

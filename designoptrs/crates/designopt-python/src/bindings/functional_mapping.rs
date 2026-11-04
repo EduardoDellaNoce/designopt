@@ -249,11 +249,7 @@ enum FunctionalMapping {
 
 /// Reconstruct native functional variables and optionally evaluate a Python system model with owned curve handles.
 /// Free values concatenate in variable order. Fixed support points replace coincident free nodes before reconstruction.
-#[pyclass(
-    name = "ContinuousVariableMapping",
-    unsendable,
-    module = "designoptrs"
-)]
+#[pyclass(name = "ContinuousVariableMapping", unsendable, module = "designoptrs")]
 struct PyContinuousVariableMapping {
     inner: FunctionalMapping,
     mapping: Option<Py<PyAny>>,
