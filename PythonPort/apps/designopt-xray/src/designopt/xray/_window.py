@@ -30,7 +30,17 @@ from typing import cast, override
 from matplotlib.colors import to_hex
 from matplotlib.markers import MarkerStyle
 from matplotlib.path import Path
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import (
+    QCoreApplication,
+    QDir,
+    QEvent,
+    QPoint,
+    QRect,
+    Qt,
+    QThread,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -58,11 +68,13 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QProgressBar,
+    QProxyStyle,
     QPushButton,
     QScrollArea,
     QSizePolicy,
     QSplitter,
     QStyle,
+    QStyleOption,
     QStyleOptionFrame,
     QTabBar,
     QTabWidget,
@@ -191,7 +203,9 @@ MARKER_SCALES: tuple[tuple[str, float | None], ...] = (
 _REQUIREMENT_MARKERS = ("x", "+", "1", "2", "3", "4")
 
 # Buttons share one flat style, so keyboard focus can show as a 2-pixel blue border. The Fusion
-# style marks focus only faintly, and it does not mark a focused tool button at all.
+# style marks focus only faintly, and it does not mark a focused tool button at all. "outline:
+# none" removes the faint Fusion focus box, so each control has one focus mark: the border or the
+# ring of FocusRing.
 _WINDOW_STYLE = """
 QFrame#recordPanel { background: #fbfbfc; border: 1px solid #d9dce0; border-radius: 5px; }
 QFrame#plotPanel { background: white; border: 1px solid #d9dce0; border-radius: 5px; }
@@ -213,6 +227,7 @@ QPushButton:disabled, QToolButton:disabled {
     color: #9ba1a8; background-color: #f2f3f5; border-color: #d2d6db;
 }
 QTabBar:disabled { color: #55595e; }
+QPushButton, QToolButton, QCheckBox, QTabBar { outline: none; }
 QLineEdit:disabled { color: #4a4f55; }
 QPushButton#primary {
     background-color: #1f5fbf; color: white; border: 1px solid #174a96;
@@ -239,6 +254,48 @@ SCRIPT_MARK = re.compile(r"[_^](\{[^{}]*\}|[^\W_](?![^\W_]))")
 _RETIRED_WINDOWS: set[XRayWindow] = set()
 
 
+class _FocusFrameFreeStyle(QProxyStyle):
+    """Draw every control as the base style does, but without its faint focus frame.
+
+    Notes
+    -----
+    The window marks keyboard focus itself: a blue border on buttons and the ring of
+    :class:`FocusRing` on other controls. The Fusion style adds a pale focus box inside a focused
+    check box or tab, which would give such a control two focus marks. This style skips only that
+    primitive element (``PE_FrameFocusRect``).
+    """
+
+    @override
+    def drawPrimitive(
+        self,
+        element: QStyle.PrimitiveElement,
+        option: QStyleOption,
+        painter: QPainter,
+        widget: QWidget | None = None,
+    ) -> None:
+        """Draw one primitive element, except the focus frame.
+
+        Parameters
+        ----------
+        element : QStyle.PrimitiveElement
+            Element to draw.
+        option : QStyleOption
+            State and geometry of the element.
+        painter : QPainter
+            Painter of the widget.
+        widget : QWidget or None, default=None
+            Widget that draws the element.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        if element == QStyle.PrimitiveElement.PE_FrameFocusRect:
+            return
+        super().drawPrimitive(element, option, painter, widget)
+
+
 def qt_application() -> QApplication:
     """Return the running Qt application, or create one.
 
@@ -252,7 +309,8 @@ def qt_application() -> QApplication:
     Notes
     -----
     An application that another program created keeps its style. A new application uses the
-    Fusion style, which looks the same on every operating system, and the light color scheme,
+    Fusion style without its faint focus frame (see :class:`_FocusFrameFreeStyle`), which looks
+    the same on every operating system, and the light color scheme,
     which matches the white projection canvas. On Linux without a display, Qt would fail to start.
     The function then selects Qt's ``offscreen`` platform, which draws into memory. A hidden
     window therefore works in batch rendering.
@@ -265,7 +323,7 @@ def qt_application() -> QApplication:
     ):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     application = QApplication(sys.argv[:1] or ["designopt-xray"])
-    application.setStyle("Fusion")
+    application.setStyle(_FocusFrameFreeStyle("Fusion"))
     application.styleHints().setColorScheme(Qt.ColorScheme.Light)
     return application
 
@@ -707,17 +765,34 @@ def _record_panel(
     return panel, grid, row, description_label
 
 
-class _NumberField(QLineEdit):
-    """Edit one exact number, and mark a text that is longer than the field.
+class _ShortenedField(QLineEdit):
+    """Edit one text, and show a shortened form while the text is longer than the field.
+
+    Parameters
+    ----------
+    text : str
+        Initial text.
+    keep_end : bool, default=False
+        False keeps the start of the text, as a number needs. True keeps the end, as a folder
+        path needs, because its last folder names it.
 
     Notes
     -----
-    A field that is too narrow for its text shows the start of the text, because the leading
-    digits carry the most weight. The hidden end can hold an exponent, such as ``e-05``, so the
-    visible part alone could read as another number. While the field has no focus, it therefore
-    covers its right end with an ellipsis (…), and its tooltip adds the full value. With the
-    focus, the field shows the text as usual, so the user can move through all of it.
+    While the field has no focus and its text does not fit, the field draws a shortened text
+    with an ellipsis (…), and its tooltip adds the full text. A number keeps its sign and its
+    leading digits, and it always keeps its exponent, such as ``e-05``: only digits of the
+    mantissa give way to the ellipsis, so the shown text never reads as another magnitude. A
+    path keeps its end after a leading ellipsis. With the focus, the field shows the whole text
+    as usual, so the user can move through all of it.
     """
+
+    def __init__(self, text: str, *, keep_end: bool = False) -> None:
+        """Create the field.
+
+        The inputs are documented by the class, and the method returns None.
+        """
+        super().__init__(text)
+        self._keep_end = keep_end
 
     def _text_is_cut(self) -> bool:
         """Return whether the text is wider than the text area of the field.
@@ -747,9 +822,47 @@ class _NumberField(QLineEdit):
         area = self.style().subElementRect(QStyle.SubElement.SE_LineEditContents, option, self)
         return area.marginsRemoved(self.textMargins()).adjusted(2, 0, -2, 0)
 
+    def _shortened(self, width: int) -> str:
+        """Return the longest shortened text that fits a width.
+
+        Parameters
+        ----------
+        width : int
+            Available width in pixels.
+
+        Returns
+        -------
+        str
+            Text with one ellipsis: the start and the exponent of a number, or the end of a path,
+            cut at a folder separator when one fits.
+            A width too small for any digit gives the ellipsis and the exponent alone.
+        """
+        metrics = self.fontMetrics()
+        text = self.text()
+        if self._keep_end:
+            # A cut at a folder separator keeps whole folder names; a cut inside a name is the
+            # fallback for a last folder that is too long alone.
+            separators = [index for index, character in enumerate(text) if character in "\\/"]
+            for index in separators:
+                candidate = f"…{text[index:]}"
+                if metrics.horizontalAdvance(candidate) <= width:
+                    return candidate
+            for count in range(len(text) - 1, 0, -1):
+                candidate = f"…{text[-count:]}"
+                if metrics.horizontalAdvance(candidate) <= width:
+                    return candidate
+            return "…"
+        marker = max(text.rfind("e"), text.rfind("E"))
+        body, exponent = (text[:marker], text[marker:]) if marker > 0 else (text, "")
+        for count in range(len(body) - 1, 0, -1):
+            candidate = f"{body[:count]}…{exponent}"
+            if metrics.horizontalAdvance(candidate) <= width:
+                return candidate
+        return f"…{exponent}"
+
     @override
     def paintEvent(self, event: QPaintEvent) -> None:
-        """Draw the field, then cover the right end of a cut text with an ellipsis.
+        """Draw the field, then replace a text that does not fit by its shortened form.
 
         Parameters
         ----------
@@ -766,22 +879,23 @@ class _NumberField(QLineEdit):
             return
         group = QPalette.ColorGroup.Active if self.isEnabled() else QPalette.ColorGroup.Disabled
         area = self._text_area()
-        mark = "…"
-        width = self.fontMetrics().horizontalAdvance(mark) + 4
-        cover = QRect(area.right() - width + 3, area.top(), width, area.height())
         painter = QPainter(self)
-        painter.fillRect(cover, self.palette().color(group, QPalette.ColorRole.Base))
+        # The cover includes the two-pixel margins beside the text area, where the line edit can
+        # also draw the start or the end of a glyph.
+        painter.fillRect(
+            area.adjusted(-2, 0, 2, 0), self.palette().color(group, QPalette.ColorRole.Base)
+        )
         painter.setPen(self.palette().color(group, QPalette.ColorRole.Text))
-        painter.drawText(cover, int(Qt.AlignmentFlag.AlignCenter), mark)
+        painter.drawText(area, int(self.alignment()), self._shortened(area.width()))
 
     @override
     def event(self, event: QEvent) -> bool:
-        """Add the full value to the tooltip of a cut text.
+        """Add the full text to the tooltip of a shortened text.
 
         Parameters
         ----------
         event : QEvent
-            Qt event. A tooltip request of a cut text shows the full value.
+            Qt event. A tooltip request of a shortened text shows the full text.
 
         Returns
         -------
@@ -822,7 +936,7 @@ def _number_field(text: str, *, tooltip: str, tone: str = "normal") -> QLineEdit
     fits the shortest exact text of most doubles. A longer text shows its start, so a field
     never shows trailing digits without their leading digits.
     """
-    field = _NumberField(text)
+    field = _ShortenedField(text)
     field.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
     field.setFixedHeight(_FIELD_HEIGHT)
     field.setMinimumWidth(field.fontMetrics().horizontalAdvance("0" * _FIELD_DIGITS) + 14)
@@ -1125,7 +1239,8 @@ class _ProjectionArea(QScrollArea):
         Notes
         -----
         The single-projection view uses one column, and a tile is never taller than the panel,
-        so the chosen projection shows completely. The rule of the grid stays stored.
+        so the chosen projection shows completely. The tile takes the full panel width, so the
+        projection is wider than tall. The rule of the grid stays stored.
         """
         self._focus = tile
         if self._sized:
@@ -1236,7 +1351,11 @@ class _ProjectionArea(QScrollArea):
         )
         self._columns, self._side = columns, side
         self._report_grid(rows, columns)
-        self._canvas.setFixedSize(max(int(side * columns), 1), max(int(side * rows), 1))
+        canvas_width = side * columns
+        if self._focus is not None:
+            # The single-projection view fills the panel width, so its tile is wider than tall.
+            canvas_width = max(width, side)
+        self._canvas.setFixedSize(max(int(canvas_width), 1), max(int(side * rows), 1))
         if self._focus is not None:
             self.verticalScrollBar().setValue(int(self._focus // max(columns, 1) * side))
 
@@ -1992,7 +2111,7 @@ class XRayWindow(QMainWindow):
             "plot that shows the current inputs.",
         )
         folder, grid, row, _ = _record_panel("Save folder", rich=False)
-        self.save_path_field = QLineEdit(save_path)
+        self.save_path_field = _ShortenedField(QDir.toNativeSeparators(save_path), keep_end=True)
         self.save_path_field.setFixedHeight(_FIELD_HEIGHT)
         self.save_path_field.setToolTip("Set the parent folder of saved results.")
         self._report_text(self.save_path_field, self.save_path_edited.emit)
@@ -2084,13 +2203,14 @@ class XRayWindow(QMainWindow):
         header.addWidget(show_tabs)
         header.addWidget(_label("Projections", name="pageTitle"))
         header.addSpacing(8)
-        # The label names the scope, because the box also hides the explanations of the tabs.
-        self.hints_box = QCheckBox("Guidance (all panels)")
+        # The label names what the box shows; its tooltip names the scope, because the box also
+        # hides the explanations at the top of every tab.
+        self.hints_box = QCheckBox("Show explanations")
         self.hints_box.setChecked(True)
         self.hints_box.setToolTip(
             "Show or hide the explanations in the whole window: above the projections and at the "
-            "top of every tab. Without guidance, one short line above the projections names the "
-            "main actions. A short window starts without guidance."
+            "top of every tab. Without explanations, one short line above the projections names "
+            "the main actions. A short window starts without explanations."
         )
         self.hints_box.toggled.connect(self._on_hints_toggled)
         header.addWidget(self.hints_box)
@@ -2695,9 +2815,10 @@ class XRayWindow(QMainWindow):
         self._save_folder_label.setText(
             "Each save creates a new folder named XRay-<date>-<time> in this folder."
         )
-        # A path longer than the field shows its end, because the last folder names it.
-        if not self.save_path_field.hasFocus():
-            self.save_path_field.setCursorPosition(len(self.save_path_field.text()))
+        # The field shows Windows separators on Windows, also for a path from the folder dialog.
+        native = QDir.toNativeSeparators(path)
+        if not self.save_path_field.hasFocus() and self.save_path_field.text() != native:
+            self.save_path_field.setText(native)
         self.save_path_field.setToolTip(f"Set the parent folder of saved results.\n{path}")
 
     def _show_hint(self) -> None:
@@ -2799,6 +2920,18 @@ class XRayWindow(QMainWindow):
         """
         for key, command in shortcuts.items():
             QShortcut(key, self).activated.connect(command)
+
+    def single_projection_view(self) -> bool:
+        """Return whether the window shows one projection large instead of the grid.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        bool
+            True in the single-projection view.
+        """
+        return self.go_to_box.currentIndex() > 0
 
     def values_tab_active(self) -> bool:
         """Return whether the Inspect tab is the current tab.

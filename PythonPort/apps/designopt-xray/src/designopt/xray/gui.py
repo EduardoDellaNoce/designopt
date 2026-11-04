@@ -2390,7 +2390,7 @@ class XRayController:
         return self.last_render_plan
 
     def _place_axes(self, *, legend_tile: bool = False) -> None:
-        """Place each projection, and optionally the legend tile, on the grid as squares.
+        """Place each projection, and optionally the legend tile, on the grid.
 
         Parameters
         ----------
@@ -2405,6 +2405,10 @@ class XRayController:
 
         Notes
         -----
+        Each projection is a square, so the grid compares the projections at one scale. The
+        single-projection view is the exception: its one projection takes the full width of its
+        wide tile.
+
         The margins have fixed physical sizes, because tick labels and axis labels keep their font
         size when the canvas changes. A proportional margin would crop the labels on a small
         canvas. An automatic layout would measure every text at each resize, which costs time.
@@ -2422,6 +2426,11 @@ class XRayController:
         horizontal = tile_width - _MARGIN_LEFT - _MARGIN_RIGHT
         vertical = tile_height - _MARGIN_BOTTOM - top
         side = max(min(horizontal, vertical), 0.1)
+        # The single-projection view shows one large projection in a wide tile, so its plot
+        # takes the full tile width instead of a square. An export keeps square plots.
+        wide = not legend_tile and self._wide_projection()
+        plot_width = max(horizontal, 0.1) if wide else side
+        plot_height = max(vertical, 0.1) if wide else side
         tiles = list(self.axes.values())
         if legend_tile and self.legend_axes is not None:
             tiles.insert(0, self.legend_axes)
@@ -2439,9 +2448,26 @@ class XRayController:
                     )
                 )
                 continue
-            left = column * tile_width + _MARGIN_LEFT + (horizontal - side) / 2.0
-            bottom = height - (row + 1) * tile_height + _MARGIN_BOTTOM + (vertical - side) / 2.0
-            axes.set_position((left / width, bottom / height, side / width, side / height))
+            left = column * tile_width + _MARGIN_LEFT + (horizontal - plot_width) / 2.0
+            bottom = (
+                height - (row + 1) * tile_height + _MARGIN_BOTTOM + (vertical - plot_height) / 2.0
+            )
+            axes.set_box_aspect(None if wide else 1)
+            axes.set_position(
+                (left / width, bottom / height, plot_width / width, plot_height / height)
+            )
+
+    def _wide_projection(self) -> bool:
+        """Return whether the window shows one wide projection instead of square tiles.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        bool
+            True in the single-projection view of an open window.
+        """
+        return self._window is not None and self._window.single_projection_view()
 
     def _on_grid_changed(self, rows: int, columns: int) -> None:
         """Place the tiles on the grid that a shown window chose for its panel size.
@@ -2881,7 +2907,7 @@ class XRayController:
             _axis_label(variables[y].display_name, variables[y].unit),
             **cast(dict[str, Any], label_options),
         )
-        axes.set_box_aspect(1)
+        axes.set_box_aspect(None if self._wide_projection() else 1)
         for spine in axes.spines.values():
             spine.set_visible(False)
         axes.tick_params(direction="out", length=3, labelsize=9, pad=3, color="0.5")
@@ -3424,10 +3450,11 @@ class XRayController:
             message += " Save needs a plot update first."
         if any(any(flags) for flags in self._changed_bounds()):
             # The arrow glyph is small at the text size, so it uses the size of the button glyph.
+            # A non-breaking hyphen and non-breaking spaces keep the right-click phrase on one line.
             message += (
                 ' The <span style="font-size:12pt; font-weight:700;">↶</span> button beside a '
-                "changed row restores both bounds of that row; right-click a changed field to "
-                "revert one bound."
+                "changed row restores both bounds of that row; "
+                "right\u2011click\u00a0a\u00a0changed\u00a0field to revert one bound."
             )
         return message
 

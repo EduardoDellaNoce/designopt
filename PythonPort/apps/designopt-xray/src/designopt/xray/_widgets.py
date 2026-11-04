@@ -53,7 +53,7 @@ _HANDLE_HEIGHT = 28.0
 _TICK_LENGTH = 5.0
 # Gap in pixels between a tick mark and its label. It keeps the focus ring around a handle clear of
 # the label below it.
-_TICK_LABEL_GAP = 5.0
+_TICK_LABEL_GAP = 7.0
 # Keyboard focus color of every control: buttons in the window style sheet, the ring of
 # FocusRing, and the ring around a slider handle. It has a contrast of about 6:1 against white.
 FOCUS_COLOR = "#1f5fbf"
@@ -514,7 +514,7 @@ class RangeSlider(QWidget):
             240,
             int(_TRACK_TOP + _TRACK_HEIGHT + _TICK_LENGTH + _TICK_LABEL_GAP)
             + self.fontMetrics().height()
-            + 10,
+            + 8,
         )
 
     def values(self) -> tuple[float, float]:
