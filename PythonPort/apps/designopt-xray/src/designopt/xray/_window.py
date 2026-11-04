@@ -3641,7 +3641,10 @@ class XRayWindow(QMainWindow):
                 label.setText("")
                 continue
             text, meets = states[index]
-            color = _MUTED_COLOR if meets is None else _MEETS_COLOR if meets else ERROR_COLOR
+            # The violation text uses the dark shade of the error color, which reads as clearly
+            # as the nearby black text (about 8:1 against white).
+            violates = _STATUS_TEXT[ERROR_COLOR]
+            color = _MUTED_COLOR if meets is None else _MEETS_COLOR if meets else violates
             label.setText(f'<span style="color:{color};">{html.escape(text)}</span>')
 
     def clear_selection(self) -> None:
