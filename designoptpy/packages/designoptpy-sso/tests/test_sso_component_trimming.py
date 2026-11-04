@@ -499,7 +499,7 @@ def test_pass_chooser_default_ranks_residual_exclusions_before_nonexcluded_rows(
         (PlanarRegion(Box([0], [1])),),
         ComponentLayout(([0],), 1),
     )
-    batch_options = sso_stochastic_options("component", {}, TrimmingOptimalChoiceOptions={})
+    batch_options = sso_stochastic_options("component", {}, optimal_choice_options={})
     assert isinstance(batch_options, ComponentSsoOptions)
     default = trim_components(*arguments)
     batch = trim_components(*arguments, optimal_choice=batch_options.optimal_choice)

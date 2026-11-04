@@ -46,7 +46,7 @@ def test_workbook_stored_rows_follow_names_and_direct_physical_columns(tmp_path:
         sheet.append(["q", "y", "physical", "x"])
         sheet.append(["+Inf", 0.1, -1, 3])
         sheet.append([0.5, 0.2, 1, 4])
-        workbook["Other Options"].append(["Physical Feasibility Columns", "'physical'"])
+        workbook["Other Options"].append(["physical_feasibility_columns", "'physical'"])
         workbook.save(path)
     finally:
         workbook.close()
@@ -68,7 +68,7 @@ def test_stored_override_ignores_invalid_sheet_and_its_physical_option(tmp_path:
     workbook = load_workbook(path)
     try:
         workbook.create_sheet("Stored Samples").append(["unusable"])
-        workbook["Other Options"].append(["Physical Feasibility Columns", "{broken"])
+        workbook["Other Options"].append(["physical_feasibility_columns", "{broken"])
         workbook.save(path)
     finally:
         workbook.close()
@@ -116,7 +116,7 @@ def test_physical_stored_option_names_its_error_or_accepts_blank(
     _write_xray_workbook(path)
     workbook = load_workbook(path)
     try:
-        workbook["Other Options"].append(["Physical Feasibility Columns", value])
+        workbook["Other Options"].append(["physical_feasibility_columns", value])
         workbook.save(path)
     finally:
         workbook.close()
@@ -124,7 +124,7 @@ def test_physical_stored_option_names_its_error_or_accepts_blank(
         domain, _ = parse_xray_workbook(path)
         assert domain.sample_data is None
     else:
-        with pytest.raises(ValueError, match="Physical Feasibility Columns"):
+        with pytest.raises(ValueError, match="physical_feasibility_columns"):
             parse_xray_workbook(path)
 
 
@@ -291,8 +291,8 @@ def _write_xray_workbook(
         "Desired Plots": [["Design Variable x-axis", "Design Variable y-axis"], ["x", "y"]],
         "Other Options": [
             ["Description", "Value"],
-            ["Number Of Samples Per Plot", number_samples],
-            ["Monitor", monitor],
+            ["number_samples_per_plot", number_samples],
+            ["monitor", monitor],
         ],
     }
     workbook = Workbook()
@@ -398,7 +398,7 @@ def _book(
             ["q", "", "", "", None, qoi_upper, "", "red"],
         ],
         "Desired Plots": [["Design Variable x-axis", "Design Variable y-axis"], ["x", "y"]],
-        "Other Options": [["Description", "Value"], ["Number Of Samples Per Plot", 2]],
+        "Other Options": [["Description", "Value"], ["number_samples_per_plot", 2]],
     }
     if design_bounds is not None:
         tables["Design Variables"][1][4:] = list(design_bounds)
@@ -510,6 +510,75 @@ def test_excel_parser_reads_the_workbook_schema_and_reuses_objects(tmp_path: Pat
     assert domain.monitor == 2
     assert parsed_runtime.projections == ()
     assert parsed_runtime.save_directory == tmp_path
+
+
+@pytest.mark.parametrize(
+    "name", ["Number Of Samples Per Plot", "NumberOfSamplesPerPlot", " monitor", "evaluator"]
+)
+@pytest.mark.parametrize("value", ["2", None])
+def test_workbook_option_names_are_exact_file_option_names(
+    tmp_path: Path, name: str, value: str | None
+) -> None:
+    """An Other Options name that is not an exact file option fails, blank value or not.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the workbook.
+    name : str
+        Option name that is not a file option: a spaced or CamelCase spelling, a name with
+        surrounding white space, or the code-only field ``evaluator``.
+    value : str | None
+        Option value; None is a blank cell.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents a misspelled option row from being ignored or silently translated.
+    """
+    path = tmp_path / "names.xlsx"
+    _write_xray_workbook(path)
+    workbook = load_workbook(path)
+    try:
+        workbook["Other Options"].append([name, value])
+        workbook.save(path)
+    finally:
+        workbook.close()
+    with pytest.raises(ValueError, match="workbook option"):
+        parse_xray_workbook(path)
+
+
+def test_workbook_ignores_an_option_row_whose_name_is_white_space(tmp_path: Path) -> None:
+    """An Other Options row with a white-space name is a blank row, as an empty name is.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the workbook.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents a visually empty option row from failing as an unknown name.
+    """
+    path = tmp_path / "blank-name.xlsx"
+    _write_xray_workbook(path)
+    workbook = load_workbook(path)
+    try:
+        workbook["Other Options"].append(["   ", "5"])
+        workbook.save(path)
+    finally:
+        workbook.close()
+    domain, _ = parse_xray_workbook(path)
+    assert domain.number_samples_per_plot == 11
 
 
 def test_excel_parser_validates_all_mutable_targets_before_io(tmp_path: Path) -> None:
@@ -628,7 +697,7 @@ def test_workbook_validates_the_final_small_workload_once(tmp_path: Path) -> Non
             ]
         ],
         "Desired Plots": [["Design Variable x-axis", "Design Variable y-axis"], ["x0", "x1"]],
-        "Other Options": [["Description", "Value"], ["Number Of Samples Per Plot", 1]],
+        "Other Options": [["Description", "Value"], ["number_samples_per_plot", 1]],
     }
     for title, rows in tables.items():
         sheet = workbook.create_sheet(title)
@@ -698,7 +767,7 @@ def test_workbook_rejects_duplicate_desired_plot_rows(tmp_path: Path) -> None:
             ["x", "y"],
             ["x", "y"],
         ],
-        "Other Options": [["Description", "Value"], ["Number Of Samples Per Plot", 2]],
+        "Other Options": [["Description", "Value"], ["number_samples_per_plot", 2]],
     }
     path = tmp_path / "duplicate.xlsx"
     workbook = Workbook()

@@ -246,17 +246,17 @@ The projection panel holds, from top to bottom:
 - The grid of square projections. **Auto (scrolls)** chooses the column count from the panel size and scrolls when a tile would get too small to read.
   **All at once** shows every projection without scrolling. When every projection fits at a readable size, the two choose the same grid.
   A fixed count, such as **3 per row**, places exactly that many projections per row.
-  All these layouts use at most `maximum_number_of_plots_per_row` columns (`MaximumNumberOfPlotsPerRow` in the workbook),
+  All these layouts use at most `maximum_number_of_plots_per_row` columns (the workbook uses the same name),
   so N is the smaller of this maximum and the number of projections. A session with many projections therefore does not get a long list of narrow layouts.
 - **Matrix view** shows every ordered pair of design variables. Row i holds variable i on the vertical axis against each other variable,
   so each row holds one projection less than the number of variables, whatever the configured maximum.
   When the view opens, a background job evaluates the pairs that the shown projections lack. With `reuse_transposed_pair_samples`
-  (`ReuseTransposedPairSamples` in the workbook, on by default), a pair (b, a) shows the samples of the pair (a, b) with the axes swapped, so each unordered pair is evaluated once.
+  (on by default; the workbook uses the same name), a pair (b, a) shows the samples of the pair (a, b) with the axes swapped, so each unordered pair is evaluated once.
   When the shown projections hold every pair or its transpose, the view opens without new samples.
   Another layout returns to the earlier projections: the same samples while they are current, or else the matrix samples of the same pairs.
   Outdated samples stay outdated and the notice says so; a view change evaluates only pairs that no retained result holds.
   While a job runs, the change between the two views waits. A save exports what is shown: the matrix figure, with the legend in its own first row, and every shown pair in the table and the archive.
-  `initial_view` (`InitialView` in the workbook: `normal`, the default, or `matrix`) selects the first view, so a session that starts in the matrix view evaluates its pairs once.
+  `initial_view` (`normal`, the default, or `matrix`; the workbook uses the same name) selects the first view, so a session that starts in the matrix view evaluates its pairs once.
   While a job runs, a pale layer dims the plots; the notice states that they show the previous result.
 
 The lower row holds these controls:
@@ -455,15 +455,14 @@ The application distribution does not include those scripts or workbooks.
 ## Window design and input limits
 
 - The window has configuration tabs, projections, and a status row.
-  This application uses Qt controls, including the legend strip, and one Matplotlib canvas for the projections.
+  It uses Qt controls, including the legend strip, and one Matplotlib canvas for the projections.
   It offers the Inspect class and limit states, the single-projection view, the layout and marker-size choices, Revert Box, and field marks.
 - The application evaluates on a background worker, so the window stays responsive. **Cancel** and the keyboard shortcuts control the worker.
 - Fields show the shortest text that reads back as the exact stored number.
 - The slider and a dragged line update the box and its fields while they move.
 - The bound hit test uses the `patch_relative_width` option of the domain, with a minimum of 8 pixels, so a thin line stays usable on small axes.
-  `patch_options` supplies Matplotlib properties for the bound highlight patches.
+  `patch_options` supplies Matplotlib `Patch` keywords for the bound highlight patches.
 - A save writes PNG images, a CSV table, and an NPZ archive.
-  The table uses CSV because the application has no workbook writer.
 - The workbook reader limits untrusted input files.
   The limits are `XRayResourceLimits.maximum_sheets` (16), `maximum_theme_bytes` (1 MiB), and the shared `designoptpy.core.InputLimits`.
   The reader applies them before it reads worksheet data.

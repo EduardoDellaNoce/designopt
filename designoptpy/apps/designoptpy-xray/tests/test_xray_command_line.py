@@ -81,7 +81,7 @@ def _write_workbook(path: Path) -> None:
             ["q", "Q", "response", "N", None, 1, "too high", "red"],
         ],
         "Desired Plots": [["Design Variable x-axis", "Design Variable y-axis"], ["x", "y"]],
-        "Other Options": [["Description", "Value"], ["Number Of Samples Per Plot", 11]],
+        "Other Options": [["Description", "Value"], ["number_samples_per_plot", 11]],
     }
     workbook = Workbook()
     try:

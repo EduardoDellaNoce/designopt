@@ -558,9 +558,8 @@ def requirement_marker(index: int, domain: XRayDomain) -> str:
         it, each requirement has its own shape, so the plots and the Quantities tab show the
         same shape for one requirement. One requirement, or one common bad class, uses ``x``.
     """
-    configured = {str(key).lower(): value for key, value in domain.plot_options_bad.items()}
-    if "marker" in configured:
-        return str(configured["marker"])
+    if "marker" in domain.plot_options_bad:
+        return str(domain.plot_options_bad["marker"])
     if domain.marker_colors_criterion is None or len(domain.quantities_of_interest) <= 1:
         return "x"
     return _REQUIREMENT_MARKERS[index % len(_REQUIREMENT_MARKERS)]

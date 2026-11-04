@@ -290,7 +290,7 @@ def test_boundary_patches_honor_domain_patch_configuration(tmp_path: Path) -> No
         number_samples_per_plot=8,
         patch_relative_width=0.2,
         patch_alpha=0.4,
-        patch_options={"EdgeColor": "red", "FaceColor": "yellow"},
+        patch_options={"edgecolor": "red", "facecolor": "yellow"},
     )
     runtime = XRaySession(domain, save_directory=tmp_path)
     controller = create_xray_gui(

@@ -11,7 +11,6 @@ unavailable.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -87,4 +86,3 @@ class ComponentLayout(ImmutableArrayRecord):
         object.__setattr__(self, "dimension", normalized_dimension)
         object.__setattr__(self, "require_complete", require_complete)
         ImmutableArrayRecord.__post_init__(self)
-

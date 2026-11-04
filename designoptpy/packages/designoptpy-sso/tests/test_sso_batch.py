@@ -4,7 +4,8 @@
 """Test batch case tables, batch execution, and the SSO batch option facade.
 
 A batch runs one case per table row. A reference case identifies the comparison baseline for each
-case. The option facade translates CamelCase option names into SSO options before any model work.
+case. The option facade checks the option field names and builds SSO options before any model
+work.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ from designoptpy.sso import (
     PlanarCut,
     PlanarRegion,
     TrimmingOrderMode,
+    TrimmingPasses,
     optimize_box,
     optimize_components,
     read_batch_cases,
@@ -839,7 +841,7 @@ def test_csv_parser_uses_safe_spreadsheet_literals(tmp_path: Path) -> None:
     expression = f"__import__('pathlib').Path({str(marker)!r}).write_text('executed')"
     with path.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.writer(stream)
-        writer.writerow(["ID", "ReferenceID", "Vector", "Choice", "Enabled", "Expression"])
+        writer.writerow(["id", "reference_id", "Vector", "Choice", "Enabled", "Expression"])
         writer.writerow(["case", "base", "[1 2;3 4]", "alpha", "true", expression])
     (case,) = read_batch_cases(path)
     assert not marker.exists()
@@ -852,7 +854,7 @@ def test_csv_parser_uses_safe_spreadsheet_literals(tmp_path: Path) -> None:
 
 
 def test_batch_csv_exact_id_columns(tmp_path: Path) -> None:
-    """Read exact ID and Reference ID headers while retaining only real runner options.
+    """Read exact id and reference_id headers while retaining only real runner options.
 
     Parameters
     ----------
@@ -867,13 +869,13 @@ def test_batch_csv_exact_id_columns(tmp_path: Path) -> None:
 
     Notes
     -----
-    Regression: Prevents exact ID and Reference ID columns from leaking into runner options.
+    Regression: Prevents exact id and reference_id columns from leaking into runner options.
 
     The identifier columns describe comparison relationships. They are not runner keyword
     arguments.
     """
     path = tmp_path / "batch.csv"
-    path.write_text("ID,ReferenceID,seed,grid\na,r,3,true\n", encoding="utf-8")
+    path.write_text("id,reference_id,seed,grid\na,r,3,true\n", encoding="utf-8")
     cases = read_batch_cases(path)
     assert cases == (BatchCase("a", "r", {"seed": 3, "grid": True}, from_table=True),)
 
@@ -897,7 +899,7 @@ def test_batch_csv_resource_limits(tmp_path: Path) -> None:
     Regression: Prevents row or cell-text limits from being ignored during batch parsing.
     """
     path = tmp_path / "batch.csv"
-    path.write_text("ID,ReferenceID\na,r\nb,r\n", encoding="utf-8")
+    path.write_text("id,reference_id\na,r\nb,r\n", encoding="utf-8")
     with pytest.raises(ValueError, match="1-row limit"):
         read_batch_cases(path, limits=InputLimits(maximum_rows=1))
     with pytest.raises(ValueError, match="character"):
@@ -941,7 +943,7 @@ def test_batch_forwards_literal_limits(
     -----
     Regression: Prevents CSV and workbook parsing from bypassing literal depth or size limits.
     """
-    path = _table(tmp_path, suffix, [["ID", "ReferenceID", "Vector"], ["case", "", literal]])
+    path = _table(tmp_path, suffix, [["id", "reference_id", "Vector"], ["case", "", literal]])
     with pytest.raises(ValueError, match=token):
         read_batch_cases(path, limits=limits)
 
@@ -972,8 +974,8 @@ def test_blank_case_ids_reject_with_source_row(
     -----
     Regression: Prevents blank IDs from becoming valid string identifiers without row diagnostics.
     """
-    path = _table(tmp_path, suffix, [["ID", "ReferenceID"], [identifier, ""]])
-    with pytest.raises(ValueError, match=r"row 2.*ID"):
+    path = _table(tmp_path, suffix, [["id", "reference_id"], [identifier, ""]])
+    with pytest.raises(ValueError, match=r"row 2.*id"):
         read_batch_cases(path)
 
 
@@ -998,7 +1000,7 @@ def test_numeric_ids_and_text_ids_normalize_predictably(tmp_path: Path, suffix: 
     -----
     Regression: Prevents numeric and padded text IDs from normalizing inconsistently.
     """
-    path = _table(tmp_path, suffix, [["ID", "ReferenceID"], [12, ""], [" case ", " 12 "]])
+    path = _table(tmp_path, suffix, [["id", "reference_id"], [12, ""], [" case ", " 12 "]])
     cases = read_batch_cases(path)
     assert cases[0].id == "12" and cases[1].id == "case" and cases[1].reference_id == "12"
 
@@ -1046,7 +1048,7 @@ def test_csv_and_workbook_share_header_inclusive_caps(
     Regression: Prevents CSV and workbook formats from counting table caps differently.
     """
     path = _table(
-        tmp_path, suffix, [["ID", "ReferenceID"]] + [[str(index), ""] for index in range(rows)]
+        tmp_path, suffix, [["id", "reference_id"]] + [[str(index), ""] for index in range(rows)]
     )
     limits = InputLimits(maximum_rows=maximum_rows, maximum_cells=maximum_cells)
     if allowed:
@@ -1831,10 +1833,11 @@ def test_option_facade_binds_callback_payloads_and_independent_save_flags() -> N
     options = sso_stochastic_options(
         "box",
         {
-            "MeasureFunction": measure,
-            "MeasureOptions": {"scale": 3.0},
-            "SaveIterationData": ("DesignScore", "candidateboxbeforetrim"),
-            "LoggingLevel": "debug",
+            "measure": measure,
+            "measure_options": {"scale": 3.0},
+            "save_design_score": True,
+            "save_candidate_box_before_trim": True,
+            "logging_level": "debug",
         },
     )
     assert isinstance(options, BoxSsoOptions)
@@ -1868,10 +1871,10 @@ def test_option_facade_applies_payloads_to_default_callbacks() -> None:
     box_options = sso_stochastic_options(
         "box",
         {
-            "MeasureOptions": {"Weight": [2.0, 1.0]},
-            "TrimmingOperationOptions": {
-                "Slack": 0.0,
-                "PassesCriterion": "single",
+            "measure_options": {"weight": [2.0, 1.0]},
+            "trimmer_options": {
+                "slack": 0.0,
+                "passes": "single",
             },
         },
     )
@@ -1896,8 +1899,8 @@ def test_option_facade_applies_payloads_to_default_callbacks() -> None:
     component_options = sso_stochastic_options(
         "component",
         {
-            "TrimmingCostOptions": {"SelectionCriteria": ["NumberExclude", "NumberInsideViable"]},
-            "CandidateSpaceFactories": partial(
+            "cut_cost_options": {"selection_criteria": ["NumberExclude", "NumberInsideViable"]},
+            "candidate_factories": partial(
                 PlanarRegion,
                 measure_samples=32,
                 normalize_growth_direction=False,
@@ -1932,33 +1935,33 @@ def test_option_facade_applies_payloads_to_default_callbacks() -> None:
 @pytest.mark.parametrize(
     ("solution_space_type", "options_name", "options", "key"),
     [
-        ("box", "TrimmingOperationOptions", {"MaximumPasses": 3}, "maximum_passes"),
+        ("box", "trimmer_options", {"maximum_passes": 3}, "maximum_trimming_passes"),
         (
             "component",
-            "CandidateSpaceSamplingOptions",
-            {"MaxFunctionEvaluations": 5},
-            "MaxFunctionEvaluations",
+            "candidate_sampler_options",
+            {"maximum_evaluations": 5},
+            "maximum_sampler_evaluations",
         ),
         (
             "component",
-            "CandidateSpaceSamplingOptions",
-            {"MaxNumberPaddingSamples": 2},
-            "MaxNumberPaddingSamples",
+            "candidate_sampler_options",
+            {"maximum_padding": 2},
+            "maximum_padding",
         ),
         (
             "component",
-            "TrimmingOperationOptions",
+            "trimmer_options",
             {"geometry_work": GeometryWorkPolicy(maximum_cells=30)},
             "geometry_work",
         ),
         (
             "component",
-            "TrimmingOperationOptions",
+            "trimmer_options",
             {"retain_diagnostics": True},
-            "retain_diagnostics",
+            "save_trimming_diagnostics",
         ),
-        ("component", "TrimmingOperationOptions", {"controls": None}, "controls"),
-        ("box", "SamplingMethodOptions", {"RandomStream": 3}, "RandomStream"),
+        ("component", "trimmer_options", {"controls": None}, "controls"),
+        ("box", "sampler_options", {"rng": 3}, "rng"),
     ],
 )
 def test_batch_callback_options_reject_values_that_the_workflow_passes(
@@ -1975,7 +1978,7 @@ def test_batch_callback_options_reject_values_that_the_workflow_passes(
     options : dict
         Keyword options forwarded to the selected controlled collaborator.
     key : str
-        Keyword name that the public configuration error must identify.
+        Name that the configuration error must identify: the keyword or the SSO option to set.
 
     Returns
     -------
@@ -1990,8 +1993,8 @@ def test_batch_callback_options_reject_values_that_the_workflow_passes(
         sso_stochastic_options(solution_space_type, {options_name: options})
 
 
-def test_trimming_order_options_translate_order_preference_key() -> None:
-    """A name/value option list selects the requested trimming-order preference.
+def test_trimming_orderer_options_select_the_order_mode() -> None:
+    """A name/value option list selects the requested trimming-order mode.
 
     No call-time inputs.
 
@@ -2004,12 +2007,12 @@ def test_trimming_order_options_translate_order_preference_key() -> None:
 
     Notes
     -----
-    Regression: Prevents translated order preferences from choosing the wrong trimming direction.
+    Regression: Prevents a bound order mode from choosing the wrong trimming direction.
     """
 
     options = sso_stochastic_options(
         "box",
-        {"TrimmingOrderOptions": ("OrderPreference", "score-ascending")},
+        {"trimming_orderer_options": ("mode", "score-ascending")},
     )
     assert isinstance(options, BoxSsoOptions)
     assert options.trimming_orderer is not None
@@ -2018,7 +2021,7 @@ def test_trimming_order_options_translate_order_preference_key() -> None:
 
     both_options = sso_stochastic_options(
         "box",
-        {"TrimmingOrderOptions": ("OrderPreference", "score-ascending-then-descending")},
+        {"trimming_orderer_options": ("mode", "score-ascending-then-descending")},
     )
     assert isinstance(both_options, BoxSsoOptions)
     assert both_options.trimming_orderer is not None
@@ -2055,14 +2058,14 @@ def test_batch_options_read_the_score_order_names(
     -----
     Regression: Prevents a batch setting from losing its order, or from accepting a removed name.
     """
-    translated = sso_stochastic_options("box", {"TrimmingOrderOptions": {"mode": spelling}})
+    translated = sso_stochastic_options("box", {"trimming_orderer_options": {"mode": spelling}})
     assert translated.trimming_orderer is not None
     order = translated.trimming_orderer(np.array([True, True]), np.array([1.0, 2.0]))
     np.testing.assert_array_equal(
         order, trimming_order(np.array([True, True]), np.array([1.0, 2.0]), mode=expected)
     )
     with pytest.raises(ValueError, match="both"):
-        sso_stochastic_options("box", {"TrimmingOrderOptions": {"mode": "both"}})
+        sso_stochastic_options("box", {"trimming_orderer_options": {"mode": "both"}})
 
 
 def test_box_iteration_retains_only_requested_trace_fields() -> None:
@@ -2113,16 +2116,14 @@ def test_box_iteration_retains_only_requested_trace_fields() -> None:
     options = sso_stochastic_options(
         "box",
         {
-            "NumberSamplesPerIteration": 4,
-            "MaxIterExploration": 1,
-            "MaxIterConsolidation": 0,
-            "UseAdaptiveGrowthRate": False,
-            "SaveIterationData": (
-                "EvaluationMetadata",
-                "DesignScore",
-                "IsPhysicallyFeasible",
-                "CandidateBoxBeforeTrim",
-            ),
+            "number_samples": 4,
+            "maximum_exploration_iterations": 1,
+            "maximum_consolidation_iterations": 0,
+            "adaptive_growth": False,
+            "save_evaluation_metadata": True,
+            "save_design_score": True,
+            "save_is_physically_feasible": True,
+            "save_candidate_box_before_trim": True,
         },
     )
     assert isinstance(options, BoxSsoOptions)
@@ -2166,16 +2167,14 @@ def test_component_iteration_retains_each_geometry_field_independently() -> None
     options = sso_stochastic_options(
         "component",
         {
-            "NumberSamplesPerIteration": 8,
-            "MaxIterExploration": 1,
-            "MaxIterConsolidation": 0,
-            "UseAdaptiveGrowthRate": False,
-            "UsePaddingSamplesInTrimming": False,
-            "SaveIterationData": (
-                "PaddingSamplesUsed",
-                "SamplingBoxBeforeTrim",
-                "CandidateSpacesAfterTrim",
-            ),
+            "number_samples": 8,
+            "maximum_exploration_iterations": 1,
+            "maximum_consolidation_iterations": 0,
+            "adaptive_growth": False,
+            "use_padding": False,
+            "save_padding_samples": True,
+            "save_sampling_box_before_trim": True,
+            "save_candidate_regions_after_trim": True,
         },
     )
     assert isinstance(options, ComponentSsoOptions)
@@ -2257,9 +2256,9 @@ def test_component_factory_sequence_initializes_each_local_region() -> None:
     options = sso_stochastic_options(
         "component",
         {
-            "CandidateSpaceFactories": (LowerSeedRegion, UpperSeedRegion),
-            "MaxIterExploration": 0,
-            "MaxIterConsolidation": 0,
+            "candidate_factories": (LowerSeedRegion, UpperSeedRegion),
+            "maximum_exploration_iterations": 0,
+            "maximum_consolidation_iterations": 0,
         },
     )
     assert isinstance(options, ComponentSsoOptions)
@@ -2279,8 +2278,8 @@ def test_component_factory_sequence_initializes_each_local_region() -> None:
     )
 
 
-def test_component_save_all_and_common_sampler_are_consumed() -> None:
-    """Component interface routes the common sampler through padding and candidates.
+def test_component_padding_sampler_also_drives_the_candidate_sampler() -> None:
+    """Component interface routes the padding sampler through padding and candidates.
 
     No call-time inputs.
 
@@ -2293,7 +2292,7 @@ def test_component_save_all_and_common_sampler_are_consumed() -> None:
 
     Notes
     -----
-    Regression: Prevents common sampler options or save-all controls from being dropped.
+    Regression: Prevents padding sampler options from being dropped by either sampler.
     """
 
     def sampler(
@@ -2330,9 +2329,8 @@ def test_component_save_all_and_common_sampler_are_consumed() -> None:
     options = sso_stochastic_options(
         "component",
         {
-            "SamplingMethodFunction": sampler,
-            "SamplingMethodOptions": {"offset": 0.25},
-            "SaveIterationData": "all",
+            "padding_sampler": sampler,
+            "padding_sampler_options": {"offset": 0.25},
         },
     )
     assert isinstance(options, ComponentSsoOptions)
@@ -2347,25 +2345,13 @@ def test_component_save_all_and_common_sampler_are_consumed() -> None:
         [[0.25], [0.25]],
     )
     assert options.candidate_sampler is not None
-    assert options.save_padding_samples
-    assert options.save_evaluated_samples
-    assert options.save_evaluation_metadata
-    assert options.save_design_score
-    assert options.save_is_good_performance
-    assert options.save_is_physically_feasible
-    assert options.save_is_acceptable
-    assert options.save_is_useful
-    assert options.save_sampling_box_before_trim
-    assert options.save_sampling_box_after_trim
-    assert options.save_candidate_regions_before_trim
-    assert options.save_candidate_regions_after_trim
 
     reversed_options = sso_stochastic_options(
         "component",
         {
-            "CandidateSpaceSamplingOptions": {},
-            "SamplingMethodOptions": {"offset": 0.4},
-            "SamplingMethodFunction": sampler,
+            "candidate_sampler_options": {},
+            "padding_sampler_options": {"offset": 0.4},
+            "padding_sampler": sampler,
         },
     )
     assert isinstance(reversed_options, ComponentSsoOptions)
@@ -2380,7 +2366,7 @@ def test_component_save_all_and_common_sampler_are_consumed() -> None:
 
 
 def test_hit_and_run_options_reach_the_sampler_parameters() -> None:
-    """A one-element RegionLimitLineSearchOptions sequence sets boundary_refinement_steps.
+    """Candidate sampler options set the keywords of the hit-and-run sampler.
 
     No call-time inputs.
 
@@ -2393,7 +2379,7 @@ def test_hit_and_run_options_reach_the_sampler_parameters() -> None:
 
     Notes
     -----
-    Regression: Prevents translated line-search settings from missing hit-and-run parameters.
+    Regression: Prevents bound line-search settings from missing hit-and-run parameters.
 
     A zero refinement count is invalid, so the error that names boundary_refinement_steps
     shows that the value arrived.
@@ -2402,55 +2388,61 @@ def test_hit_and_run_options_reach_the_sampler_parameters() -> None:
     regions = (PlanarRegion(Box(np.zeros(1), np.ones(1))).generated([[0.2], [0.8]]),)
     layout = ComponentLayout((np.array([0]),), 1)
 
-    def configured(steps: list[int]) -> ComponentSsoOptions:
-        """Translate table hit-and-run options with the supplied line-search refinement steps.
+    def configured(steps: int) -> ComponentSsoOptions:
+        """Bind hit-and-run options with the supplied line-search refinement steps.
 
         Parameters
         ----------
-        steps : list
-            One-element list containing the hit-and-run boundary-refinement count.
+        steps : int
+            Hit-and-run boundary-refinement count.
 
         Returns
         -------
         ComponentSsoOptions
-            Typed component options containing the translated hit-and-run controls.
+            Typed component options containing the bound hit-and-run controls.
         """
         options = sso_stochastic_options(
             "component",
             {
-                "CandidateSpaceSamplingFunction": sample_set_hit_and_run,
-                "CandidateSpaceSamplingOptions": {
-                    "NumberGeneratedCandidateSamples": 4,
-                    "LineWalkSteps": 2,
-                    "RegionLimitLineSearchOptions": steps,
+                "candidate_sampler": sample_set_hit_and_run,
+                "candidate_sampler_options": {
+                    "number_candidate_samples": 4,
+                    "steps_per_sample": 2,
+                    "boundary_refinement_steps": steps,
                 },
             },
         )
         assert isinstance(options, ComponentSsoOptions)
         return options
 
-    sampler = configured([4]).candidate_sampler
+    sampler = configured(4).candidate_sampler
     assert sampler is not None
     sampled = sampler(regions, layout, 2, np.random.default_rng(5))
     assert regions[0].classify(sampled.samples).is_inside.all()
-    invalid = configured([0]).candidate_sampler
+    invalid = configured(0).candidate_sampler
     assert invalid is not None
     with pytest.raises(ValueError, match="boundary_refinement_steps"):
         invalid(regions, layout, 2, np.random.default_rng(5))
 
 
-@pytest.mark.parametrize("column", ["number_samples", "MaxFunctionEvaluations", "maxiter"])
-def test_batch_table_rejects_a_column_outside_the_public_schema(
-    tmp_path: Path, column: str
+@pytest.mark.parametrize(
+    "column", ["NumberSamplesPerIteration", "MaxEvaluations", "Number_Samples", "use_padding"]
+)
+@pytest.mark.parametrize("cell", ["3", ""])
+def test_batch_table_rejects_a_column_that_names_no_option(
+    tmp_path: Path, column: str, cell: str
 ) -> None:
-    """A snake-case, earlier, or differently spelled column raises an error.
+    """A column that is not an exact option field name raises an error, blank cell or not.
 
     Parameters
     ----------
     tmp_path : pathlib.Path
         Temporary folder of the table.
     column : str
-        Column name that the public table schema does not contain.
+        Column name that the box option record does not define: a CamelCase name, a name in
+        another letter case, or a field of the component record.
+    cell : str
+        Cell text of the case; the empty text is a blank cell.
 
     Returns
     -------
@@ -2459,18 +2451,19 @@ def test_batch_table_rejects_a_column_outside_the_public_schema(
 
     Notes
     -----
-    Regression: Prevents acceptance of a column outside the public table schema.
+    Regression: Prevents a misspelled or foreign column from being ignored instead of failing,
+    for example because its cell is blank.
     """
     path = tmp_path / "batch.csv"
-    path.write_text(f"ID,ReferenceID,{column}\ncase,,3\n", encoding="utf-8")
+    path.write_text(f"id,reference_id,{column}\ncase,,{cell}\n", encoding="utf-8")
     with pytest.raises(ValueError, match=column):
         batch_sso_stochastic_analysis(
             path, BatchEvaluator(), np.zeros(2), -np.ones(2), np.ones(2), rng=1
         )
 
 
-def test_batch_table_runs_with_the_public_column_names(tmp_path: Path) -> None:
-    """Public column names reach the option fields of the executed run.
+def test_batch_table_cells_reach_the_option_fields_of_the_executed_run(tmp_path: Path) -> None:
+    """Field-name columns and the table cell rules set the options that a case executes.
 
     Parameters
     ----------
@@ -2484,25 +2477,106 @@ def test_batch_table_runs_with_the_public_column_names(tmp_path: Path) -> None:
 
     Notes
     -----
-    Regression: Prevents a loss of the one translation from table columns to option fields.
+    Regression: Prevents a table cell from losing its meaning between the file and the run.
+
+    The cells cover each cell rule. ``4`` is a whole number, so it becomes the integer count.
+    ``[4 6]`` is a one-row matrix, so it becomes the schedule ``(4, 6)``. ``[]`` replaces the
+    fixed evaluation cap 7 with ``None`` ("no limit"), unlike a blank cell, which inherits 7.
+    ``true`` sets one save flag. ``{'mode','score-ascending'}`` is a one-row name-value cell
+    that binds the keyword ``mode`` of the trimming orderer. With scores 1 and 2, the ascending
+    order visits row 0 first.
     """
     path = tmp_path / "batch.csv"
-    path.write_text(
-        "ID,ReferenceID,NumberSamplesPerIteration,MaxIterExploration,MaxIterConsolidation,"
-        "ApplyLeanness,SaveIterationData\n"
-        "case,,4,1,0,end-only,DesignScore\n",
-        encoding="utf-8",
-    )
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(
+            [
+                "id",
+                "reference_id",
+                "number_samples",
+                "exploration_samples",
+                "maximum_exploration_iterations",
+                "maximum_consolidation_iterations",
+                "maximum_function_evaluations",
+                "apply_leanness",
+                "trimming_passes",
+                "save_design_score",
+                "trimming_orderer_options",
+            ]
+        )
+        writer.writerow(
+            [
+                "case",
+                "",
+                "4",
+                "[4 6]",
+                "1",
+                "0",
+                "[]",
+                "end-only",
+                "single",
+                "true",
+                "{'mode','score-ascending'}",
+            ]
+        )
+        writer.writerow(["inherits", "case", "4", "", "1", "0", "", "", "", "", ""])
     runs = list(
         iter_batch_sso_stochastic_analysis(
-            path, BatchEvaluator(), np.zeros(2), -np.ones(2), np.ones(2), rng=1
+            path,
+            BatchEvaluator(),
+            np.zeros(2),
+            -np.ones(2),
+            np.ones(2),
+            fixed_options={"maximum_function_evaluations": 7},
+            rng=1,
         )
     )
     options = runs[0].executed_options
     assert isinstance(options, BoxSsoOptions)
     assert options.number_samples == 4
+    assert options.exploration_samples == (4, 6)
+    assert options.maximum_function_evaluations is None
+    assert runs[1].executed_options.maximum_function_evaluations == 7
     assert options.apply_leanness is LeannessPolicy.END_ONLY
+    assert options.trimming_passes is TrimmingPasses.SINGLE
     assert options.save_design_score
+    assert not options.save_is_useful
+    assert options.trimming_orderer is not None
+    order = options.trimming_orderer(np.array([True, True]), np.array([1.0, 2.0]))
+    np.testing.assert_array_equal(order, np.array([[0], [1]]))
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("requirement_space", "omega2"),
+        ("apply_leanness", "End-Only"),
+        ("growth_rate", np.empty((0, 0))),
+    ],
+)
+def test_batch_option_values_must_name_an_exact_setting(name: str, value: object) -> None:
+    """An enumerated text in another letter case, or ``[]`` for a required value, fails.
+
+    Parameters
+    ----------
+    name : str
+        Option field name.
+    value : object
+        Parsed cell value: lowercase or mixed-case enumeration text, or the empty matrix ``[]``
+        for a field that has no ``None`` setting.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents a case-folded or empty cell from selecting a setting that the table
+    does not state.
+    """
+    with pytest.raises(ValueError, match=name if name == "growth_rate" else "not a valid"):
+        sso_stochastic_options("box", {name: value})
 
 
 def test_workbook_table_reads_its_first_sheet_not_the_saved_active_sheet(tmp_path: Path) -> None:
@@ -2523,10 +2597,10 @@ def test_workbook_table_reads_its_first_sheet_not_the_saved_active_sheet(tmp_pat
     Regression: Prevents a saved window state from choosing the study cases.
     """
     workbook = openpyxl.Workbook()
-    workbook.active.append(["ID", "ReferenceID"])
+    workbook.active.append(["id", "reference_id"])
     workbook.active.append(["first", ""])
     other = workbook.create_sheet("Other")
-    other.append(["ID", "ReferenceID"])
+    other.append(["id", "reference_id"])
     other.append(["second", ""])
     workbook.active = 1
     path = tmp_path / "batch.xlsx"
@@ -2535,7 +2609,7 @@ def test_workbook_table_reads_its_first_sheet_not_the_saved_active_sheet(tmp_pat
 
 
 def test_parsed_table_cases_run_like_a_table_path(tmp_path: Path) -> None:
-    """Cases from ``read_batch_cases`` run with the table column names, as a table path does.
+    """Cases from ``read_batch_cases`` run with the table cell rules, as a table path does.
 
     Parameters
     ----------
@@ -2549,13 +2623,13 @@ def test_parsed_table_cases_run_like_a_table_path(tmp_path: Path) -> None:
 
     Notes
     -----
-    Regression: Prevents parsed cases from losing the column translation of a table path.
+    Regression: Prevents parsed cases from losing the cell rules of a table path.
     """
     path = _table(
         tmp_path,
         ".csv",
         [
-            ["ID", "ReferenceID", "NumberSamplesPerIteration", "MaxIterExploration"],
+            ["id", "reference_id", "number_samples", "maximum_exploration_iterations"],
             ["only", "", 4, 1],
         ],
     )

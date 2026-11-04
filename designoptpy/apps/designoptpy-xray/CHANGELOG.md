@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Breaking:** the console command is `designoptpy-xray` and the import namespace is `designoptpy.xray`.
+- **Breaking:** plot option keys reach Matplotlib unchanged, so the window uses the exact Matplotlib keyword names of the
+  domain plot options, such as `s`, `facecolors`, `markersize`, and `fontsize`. Before, the engine converted CamelCase keys
+  and squared a `MarkerSize` diameter into a scatter area. The window also tests `marker` and the edge and width keys of
+  `plot_options_valid` and `plot_options_bad` by their exact names.
+- **Breaking:** the workbook option names are the exact `XRayDomain` field names, such as `initial_view` and
+  `reuse_transposed_pair_samples`. The [SSO changelog](../../packages/designoptpy-sso/CHANGELOG.md) states the workbook rules.
+
 First-release summary. No version of `designoptpy-xray` has been released yet.
 This application displays and edits Box X-Ray projections in an interactive Qt window with Matplotlib projections.
 The `designoptpy.sso.xray` engine of `designoptpy-sso` performs the calculations. Import the application through `designoptpy.xray`.
@@ -19,7 +27,7 @@ The `designoptpy.sso.xray` engine of `designoptpy-sso` performs the calculations
 - Matrix view: a **Matrix view** layout shows every ordered pair of design variables, with variable i on the vertical axis of row i.
   It evaluates the missing pairs in a background job, or opens without new samples when the shown projections hold every pair or its transpose.
   Another layout returns to the earlier projections. A save exports the matrix figure, with the legend in its own first row.
-  The domain option `initial_view` (`InitialView` in the workbook) can start the window in the matrix view.
+  The domain option `initial_view`, with the same name in the workbook, can start the window in the matrix view.
   The status counts the projections that show the samples of their transposed pair.
 - Readability: labeled design-space and solution-box rows, rendered subscripts in the controls, descriptions on the pages,
   SI tick prefixes shared by the axes and the sliders, a dashed current box over the wider black box of the last plot update,

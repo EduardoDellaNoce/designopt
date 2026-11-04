@@ -1185,9 +1185,10 @@ class XRaySession:
         -------
         BoxSsoOptions
             ``options`` when given. Otherwise the domain ``BoxSsoOptions``, the domain
-            mapping with public batch-table names or Python field names, or the
-            defaults. Stored searches use reduced passes and a 200-pass cap when no explicit
-            typed options set another policy. Mapping values replace these stored defaults.
+            mapping with batch-table names (the ``BoxSsoOptions`` field names and
+            ``<field>_options``), or the defaults. Stored searches use reduced passes and a
+            200-pass cap when no explicit typed options set another policy. Mapping values
+            replace these stored defaults.
 
         Raises
         ------
@@ -1209,9 +1210,8 @@ class XRaySession:
                 if self.domain.sample_data is not None
                 else {}
             )
-            # A workbook mapping has the public column names. An in-code mapping can have
-            # Python field names.
-            translated = _options_from_table(configured, BoxSsoOptions, accept_python_names=True)
+            # The mapping uses the batch-table names and the batch-table cell rules.
+            translated = _options_from_table(configured, BoxSsoOptions)
             return _build_options(BoxSsoOptions, defaults, translated)
         if self.domain.sample_data is not None:
             return BoxSsoOptions(

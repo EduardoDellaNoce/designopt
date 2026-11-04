@@ -51,7 +51,7 @@ def test_wrap_text_to_limit_preserves_word_boundaries() -> None:
 
 
 def test_color_and_label_options_reach_rendered_artists() -> None:
-    """Color aliases and label formatting are applied through the public factory.
+    """Matplotlib color and font keys are applied through the public factory.
 
     No inputs.
 
@@ -67,7 +67,7 @@ def test_color_and_label_options_reach_rendered_artists() -> None:
     Regression: public plotting options failing to reach colors or axis labels.
     """
     domain = zero_measure_domain()
-    domain.configure(plot_options_valid={"Color": "red"}, axis_labels_options={"FontSize": 28})
+    domain.configure(plot_options_valid={"color": "red"}, axis_labels_options={"fontsize": 28})
     controller = create_xray_gui(domain, show=False)
     try:
         axis = next(iter(controller.axes.values()))
@@ -83,7 +83,7 @@ def test_color_and_label_options_reach_rendered_artists() -> None:
 
 
 def test_marker_size_keys_reach_the_box_outline_and_sample_markers() -> None:
-    """MarkerSize 4 is a marker diameter in points.
+    """The line key markersize and the scatter key s reach their artists unchanged.
 
     No inputs.
 
@@ -94,13 +94,14 @@ def test_marker_size_keys_reach_the_box_outline_and_sample_markers() -> None:
 
     Notes
     -----
-    The solid box outline keeps the diameter 4. The sample scatter markers get the area
-    4**2 = 16, because a scatter marker size is an area. The controller builds with both options.
+    ``markersize`` is a line marker diameter in points, so the solid box outline gets the
+    diameter 4. ``s`` is a scatter marker area in points squared, so the sample markers get the
+    area 16, the area of a marker with diameter 4. No unit conversion takes place.
 
-    Regression: A marker diameter being passed as scatter area without squaring.
+    Regression: A plot option key or value being changed between the domain and Matplotlib.
     """
     domain = zero_measure_domain()
-    domain.configure(plot_options_box={"MarkerSize": 4}, plot_options_valid={"MarkerSize": 4})
+    domain.configure(plot_options_box={"markersize": 4}, plot_options_valid={"s": 16})
     controller = create_xray_gui(domain, show=False)
     try:
         axes = controller.axes[(0, 1)]

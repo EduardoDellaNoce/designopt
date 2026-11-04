@@ -818,7 +818,7 @@ def test_replacing_variables_discards_pairs_that_no_longer_exist() -> None:
         ("patch_alpha", np.nan, ValueError, "patch_alpha"),
         ("plot_options_valid", ["Color"], TypeError, "plot_options_valid"),
         ("unknown_option", 1, ValueError, "unknown_option"),
-        # Workbook option names belong to the workbook reader, not to configure.
+        # Option names are exact field names; another spelling names no option.
         ("NumberOfSamplesPerPlot", 5, ValueError, "NumberOfSamplesPerPlot"),
     ],
 )

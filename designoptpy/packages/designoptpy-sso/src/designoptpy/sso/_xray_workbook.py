@@ -9,9 +9,8 @@ Notes
 -----
 A workbook is untrusted input. The shared ``InputLimits`` (file, archive, worksheet, text,
 and literal limits) and the X-Ray sheet and theme limits apply before any model update.
-Defensive parsers read the workbook metadata and the theme. The workbook names its options
-with its own option names, so this reader keeps the table that translates them to
-``XRayDomain`` field names.
+Defensive parsers read the workbook metadata and the theme. The ``Other Options`` sheet names
+each option with its exact ``XRayDomain`` field name, such as ``number_samples_per_plot``.
 """
 
 from __future__ import annotations
@@ -49,7 +48,6 @@ from designoptpy.core.plotting.colors import (
 
 from ._xray_data import XRaySampleData
 from ._xray_domain import (
-    _VALIDATED_OPTIONS,
     XRayDomain,
     _optional_text,
     _text,
@@ -63,71 +61,69 @@ from ._xray_types import (
     XRayResourceLimits,
 )
 
-# Box X-Ray workbook option names of the "Other Options" sheet, normalized to lowercase
-# letters and digits, and the XRayDomain field that each one sets.
-_OPTION_ALIASES = {
-    "systemevaluation": "evaluator",
-    "monitor": "monitor",
-    "optimizationoptions": "optimization_options",
-    "maximumnumberofplotsperrow": "maximum_number_of_plots_per_row",
-    "samplingmethod": "sampling_method",
-    "samplingoptions": "sampling_options",
-    "numberofsamplesperplot": "number_samples_per_plot",
-    "markercolorscriterion": "marker_colors_criterion",
-    "plotoptionsvalid": "plot_options_valid",
-    "plotoptionsbad": "plot_options_bad",
-    "plotoptionsphysicallyinfeasible": "plot_options_physically_infeasible",
-    "plotoptionsintervals": "plot_options_intervals",
-    "plotoptionsbox": "plot_options_box",
-    "axislabelsoptions": "axis_labels_options",
-    "legendoptions": "legend_options",
-    "draggablelinescolor": "draggable_lines_color",
-    "draggablelineoptions": "draggable_line_options",
-    "patchrelativewidth": "patch_relative_width",
-    "patchalpha": "patch_alpha",
-    "patchoptions": "patch_options",
-    "performancedeficitoptions": "performance_deficit_options",
-    "physicaldeficitoptions": "physical_deficit_options",
-    "physicallower": "physical_lower",
-    "physicalupper": "physical_upper",
-    "initialview": "initial_view",
-    "reusetransposedpairsamples": "reuse_transposed_pair_samples",
-}
+# The workbook row that names extra stored physical measure columns. It is a reader keyword,
+# not an XRayDomain field.
+_PHYSICAL_FEASIBILITY_COLUMNS = "physical_feasibility_columns"
+
+# XRayDomain fields that an "Other Options" row can set. A model, a callable sampler, stored
+# samples, and deficit-option objects are code, not cell values, so their fields are absent.
+_FILE_OPTIONS = frozenset(
+    {
+        "number_samples_per_plot",
+        "monitor",
+        "maximum_number_of_plots_per_row",
+        "marker_colors_criterion",
+        "initial_view",
+        "reuse_transposed_pair_samples",
+        "optimization_options",
+        "sampling_options",
+        "plot_options_valid",
+        "plot_options_bad",
+        "plot_options_physically_infeasible",
+        "plot_options_intervals",
+        "plot_options_box",
+        "axis_labels_options",
+        "legend_options",
+        "draggable_lines_color",
+        "draggable_line_options",
+        "patch_relative_width",
+        "patch_alpha",
+        "patch_options",
+        "physical_lower",
+        "physical_upper",
+    }
+)
 
 
 def _option_name(name: str) -> str:
-    """Return the XRayDomain field name of one workbook option description.
+    """Return one workbook option name after an exact check against the file options.
 
     Parameters
     ----------
     name : str
-        Text of the ``Description`` cell. It is an ``XRayDomain`` option field name, such as
-        ``number_samples_per_plot``. It can also be a workbook option name, such as
-        ``Number of samples per plot``.
+        Text of the ``Description`` cell of an ``Other Options`` row.
 
     Returns
     -------
     str
-        The option field name.
+        ``name`` unchanged.
 
     Raises
     ------
     ValueError
-        If the name is neither a settable option field nor a known workbook option name.
+        If ``name`` is neither ``physical_feasibility_columns`` nor a field in
+        :data:`_FILE_OPTIONS`.
 
     Notes
     -----
-    A workbook option name matches after removing every character except lowercase letters and
-    digits, so capitalization, spaces, and punctuation do not matter. Only the workbook
-    reader accepts workbook option names; ``XRayDomain.configure`` accepts field names only.
+    The comparison is exact: letter case, spaces, and punctuation count, and no name has an
+    alias. ``XRayDomain.configure`` also accepts ``evaluator``, ``sample_data``,
+    ``sampling_method``, ``performance_deficit_options``, and ``physical_deficit_options``.
+    No cell value can express these objects, so the workbook rejects their names.
     """
-    if name in _VALIDATED_OPTIONS:
+    if name == _PHYSICAL_FEASIBILITY_COLUMNS or name in _FILE_OPTIONS:
         return name
-    normalized = re.sub(r"[^a-z0-9]", "", name.casefold())
-    try:
-        return _OPTION_ALIASES[normalized]
-    except KeyError as error:
-        raise ValueError(f"unknown or non-settable Box X-Ray option {name!r}") from error
+    raise ValueError(f"unknown or non-settable Box X-Ray workbook option {name!r}")
 
 
 def parse_xray_workbook(
@@ -161,7 +157,7 @@ def parse_xray_workbook(
         Optional evaluator override that accepts one design per row.
     sample_data : XRaySampleData | None
         Optional stored-data override. It replaces the optional ``Stored Samples`` sheet
-        and ignores its ``Physical Feasibility Columns`` option, even when malformed.
+        and ignores its ``physical_feasibility_columns`` option, even when malformed.
         A model and stored data together raise ``ValueError``.
     input_limits : designoptpy.core.InputLimits | None
         File, ZIP archive, worksheet, text, and literal limits of the reader. ``None`` uses
@@ -217,14 +213,17 @@ def parse_xray_workbook(
 
         An optional ``Stored Samples`` sheet holds one numeric column per declared
         variable and quantity, in any order. These column names match record names
-        exactly, including punctuation and case. The Other Options row ``Physical Feasibility
-        Columns`` names additional direct physical measures. A blank option means none.
+        exactly, including punctuation and case. The Other Options row
+        ``physical_feasibility_columns`` names additional direct physical measures: one quoted
+        name, such as ``'mass'``, or a one-row or one-column cell of names, such as
+        ``{'mass','cost'}``. A blank option means none.
         Those names require the stored sheet. Other stored columns are ignored. Numeric
         text ``Inf`` or ``+Inf`` explicitly marks rejection; missing measures raise the
         same NaN error as direct stored arrays. Reading this sheet requires no model.
 
-        Header matching ignores capitalization, spaces, and punctuation. It retains only
-        lowercase ASCII letters and digits. Normalized headers must be unique.
+        Sheet names are exact. Column heading matching ignores capitalization, spaces, and
+        punctuation. It retains only lowercase ASCII letters and digits. Normalized headings
+        must be unique.
         The reader ignores fully blank rows and retains the order of other rows. Variable
         rows define
         design columns. Parameter rows define the constant parameter vector. Quantity rows
@@ -248,10 +247,21 @@ def parse_xray_workbook(
         orientation.
         Reversed pairs remain distinct. With no pair rows, select every two-variable combination.
 
-        Option descriptions use XRayDomain field names or accepted CamelCase option names.
-        Nonempty values use bounded literal parsing. A blank value selects that field's domain
-        default. The reader ignores rows with blank descriptions. Repeated normalized option
-        names raise ``ValueError``.
+        Each ``Description`` cell of ``Other Options`` holds the exact name of one option:
+        ``physical_feasibility_columns`` or one of the ``XRayDomain`` fields
+        ``number_samples_per_plot``, ``monitor``, ``maximum_number_of_plots_per_row``,
+        ``marker_colors_criterion``, ``initial_view``, ``reuse_transposed_pair_samples``,
+        ``optimization_options``, ``sampling_options``, ``plot_options_valid``,
+        ``plot_options_bad``, ``plot_options_physically_infeasible``,
+        ``plot_options_intervals``, ``plot_options_box``, ``axis_labels_options``,
+        ``legend_options``, ``draggable_lines_color``, ``draggable_line_options``,
+        ``patch_relative_width``, ``patch_alpha``, ``patch_options``, ``physical_lower``, and
+        ``physical_upper``. Names are exact: letter case, spaces, and punctuation count, and no
+        name has an alias. The reader checks the name before the value, so an unknown name
+        raises ``ValueError`` also when its value is blank. A repeated name raises
+        ``ValueError``. The reader ignores rows whose name is empty or holds only white space.
+        Nonempty values use bounded literal parsing. A blank value or ``[]`` selects that
+        field's domain default.
         Omitted options use new-domain defaults or retain supplied-domain configuration.
 
         Quantity colors prefer explicit color text or a three-component red-green-blue (RGB)
@@ -289,9 +299,9 @@ def parse_xray_workbook(
     options = _options_from_rows(
         sheets["Other Options"], limits, read_stored_samples=sample_data is None
     )
-    physical_columns = cast(tuple[str, ...], options.pop("PhysicalFeasibilityColumns", ()))
+    physical_columns = cast(tuple[str, ...], options.pop(_PHYSICAL_FEASIBILITY_COLUMNS, ()))
     if physical_columns and "Stored Samples" not in sheets:
-        raise ValueError("Physical Feasibility Columns requires the Stored Samples sheet")
+        raise ValueError("physical_feasibility_columns requires the Stored Samples sheet")
 
     # Start from the supplied domain, apply the workbook, and validate a temporary domain.
     values = (
@@ -303,7 +313,7 @@ def parse_xray_workbook(
             if item.init
         }
     )
-    values.update({_option_name(name): value for name, value in options.items()})
+    values.update(options)
     values.update(
         variables=variables,
         quantities_of_interest=quantities,
@@ -1076,10 +1086,12 @@ def _options_from_rows(
     *,
     read_stored_samples: bool = True,
 ) -> dict[str, object]:
-    """Read workbook options with bounded literal parsing and domain defaults.
+    """Read workbook options with exact names, bounded literal parsing, and domain defaults.
 
-    The function requires description and value columns. It ignores rows without
-    descriptions and rejects duplicate normalized option names.
+    The function requires description and value columns. Each description cell holds the exact
+    name of one option. The function checks every name before it parses any value, so an
+    unknown name fails also when its value is blank. It ignores rows whose name is empty or
+    holds only white space, and it rejects repeated names.
     A literal is text representing a stored value, such as a number, list, or dictionary.
     Literal parsing reads that value without executing arbitrary Python expressions.
 
@@ -1089,70 +1101,84 @@ def _options_from_rows(
         Rows of the ``Other Options`` worksheet.
     limits : InputLimits
         Text, nesting, and element limits of literal parsing.
+    read_stored_samples : bool, default=True
+        True parses the ``physical_feasibility_columns`` row. False skips its value, because a
+        supplied ``sample_data`` replaces the stored sheet.
 
     Returns
     -------
     dict[str, object]
-        Option values keyed by their workbook descriptions.
+        Values keyed by ``XRayDomain`` field name, plus ``physical_feasibility_columns`` when
+        that row is read.
 
     Raises
     ------
     ValueError
-        If a column is missing, two descriptions name the same option, a literal is
-        invalid, or an empty option has no default.
+        If a column is missing, a name is unknown or repeated, a literal is invalid, or an
+        empty option has no default.
 
     Notes
     -----
-    The function parses nonempty values under text, nesting, and element limits. Empty values
-    use the corresponding ``XRayDomain`` field default or default factory.
-    The result keeps the original option names for later canonicalization and domain
-    validation.
+    The function parses nonempty values under text, nesting, and element limits. A blank value
+    and the empty matrix ``[]`` both use the corresponding ``XRayDomain`` field default or
+    default factory.
     """
     required = ("description", "value")
     _require_headers(data, required, "Other Options")
-    names = [
-        (
-            "PhysicalFeasibilityColumns"
-            if _canonical_header(row.get("description")) == "physicalfeasibilitycolumns"
-            else _option_name(_text(row.get("description")))
-        )
+    named_rows = [
+        (_option_name(_text(row.get("description"))), row)
         for row, _ in data.rows
-        if _text(row.get("description"))
+        if _text(row.get("description")).strip()
     ]
-    if len(set(names)) != len(names):
-        raise ValueError("workbook canonical option names must be unique")
+    names = [name for name, _ in named_rows]
+    repeated = sorted({name for name in names if names.count(name) > 1})
+    if repeated:
+        raise ValueError(f"workbook option names must be unique; repeated: {repeated}")
     output: dict[str, object] = {}
     defaults = {item.name: item for item in fields(XRayDomain) if item.init}
-    for row, _ in data.rows:
-        description = _text(row.get("description"))
-        if not description:
-            continue
+    for name, row in named_rows:
         raw_value = row.get("value")
-        if _canonical_header(description) == "physicalfeasibilitycolumns":
+        if name == _PHYSICAL_FEASIBILITY_COLUMNS:
             if read_stored_samples:
-                output["PhysicalFeasibilityColumns"] = _stored_physical_columns(raw_value, limits)
+                output[name] = _stored_physical_columns(raw_value, limits)
             continue
         value = None if _is_empty(raw_value) else parse_spreadsheet_value(raw_value, limits=limits)
         if _is_empty(value) or (isinstance(value, np.ndarray) and value.size == 0):
-            item = defaults[_option_name(description)]
+            item = defaults[name]
             if item.default is not MISSING:
                 value = item.default
             elif item.default_factory is not MISSING:
                 value = item.default_factory()
             else:
-                raise ValueError(f"optional workbook option {description!r} has no default")
-        output[description] = value
+                raise ValueError(f"optional workbook option {name!r} has no default")
+        output[name] = value
     return output
 
 
 def _stored_physical_columns(value: object, limits: InputLimits) -> tuple[str, ...]:
     """Read the optional stored-sheet physical column names from one workbook cell.
 
-    A blank cell means no physical measures. The function returns unique text names.
-    Malformed literals and nontext values raise ``ValueError`` with the workbook row's
-    purpose.
+    Parameters
+    ----------
+    value : object
+        Raw ``physical_feasibility_columns`` cell value.
+    limits : InputLimits
+        Text, nesting, and element limits of literal parsing.
+
+    Returns
+    -------
+    tuple of str
+        Unique nonblank column names. A blank cell or ``[]`` gives no names. A quoted text
+        gives one name. A cell with one row or one column, such as ``{'a','b'}`` or
+        ``{'a';'b'}``, gives its names in order.
+
+    Raises
+    ------
+    ValueError
+        If the literal is malformed, holds a nontext or blank name, repeats a name, or is a
+        cell with several rows and several columns. The message names the workbook row.
     """
-    message = "Physical Feasibility Columns must name columns of the Stored Samples sheet"
+    message = "physical_feasibility_columns must name columns of the Stored Samples sheet"
     if _is_empty(value):
         return ()
     try:
@@ -1160,9 +1186,12 @@ def _stored_physical_columns(value: object, limits: InputLimits) -> tuple[str, .
     except (TypeError, ValueError) as error:
         raise ValueError(message) from error
     if isinstance(parsed, str):
-        names = (parsed,)
-    elif isinstance(parsed, (list, tuple)):
-        names = tuple(parsed)
+        names: tuple[object, ...] = (parsed,)
+    elif isinstance(parsed, list) and all(isinstance(row, list) for row in parsed):
+        rows = cast(list[list[object]], parsed)
+        if len(rows) > 1 and any(len(row) != 1 for row in rows):
+            raise ValueError(message)
+        names = tuple(item for row in rows for item in row)
     elif isinstance(parsed, np.ndarray) and parsed.size == 0:
         return ()
     else:

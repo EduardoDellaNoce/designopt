@@ -542,7 +542,7 @@ Default component cut ranking:
 3. most nonexcluded rows inside.
 
 An excluded row is a row listed in any removal order, so passes with different orders are compared on the same rows.
-`trim_components` uses it when `optimal_choice` is `None`. Batch `TrimmingOptimalChoiceOptions` configure it, so both routes select the same pass.
+`trim_components` uses it when `optimal_choice` is `None`. Batch `optimal_choice_options` configure it, so both routes select the same pass.
 `designoptpy.sso` exports `choose_component_trim_result`, `balanced_component_choice`, and `preserve_viable_cut_cost`.
 It also exports the protocols `CutCostStrategy`, `ComponentChoiceStrategy`, and `OptimalComponentChoiceStrategy` that a custom strategy implements.
 
@@ -1015,8 +1015,10 @@ A built-in strategy, a wrapped built-in such as a `functools.partial` or a `lamb
 The built-ins accept these caps only through `controls`. A custom strategy must honor every field.
 With a pass cap, a trimmer must also report `passes_completed` and `search_complete`.
 The orchestrator replaces a `controls` value bound with `functools.partial`, so set caps through the SSO options.
-Batch callback options, such as `CandidateSpaceSamplingOptions`, cannot set `controls`, a cap, `geometry_work`, `retain_diagnostics`, or `rng`.
-They raise `ValueError` that names the key and the SSO option or call argument to set. These options have no batch-table column, so set them with `fixed_options` in Python.
+Batch callback options, such as `candidate_sampler_options`, cannot set `controls`, a cap, `geometry_work`, `retain_diagnostics`, or `rng`.
+They raise `ValueError` that names the key and the SSO option or call argument to set.
+Set the caps and `save_trimming_diagnostics` with their own batch-table columns, such as `maximum_trimming_passes` and `maximum_sampler_evaluations`, or with `fixed_options`.
+`geometry_work` holds a `GeometryWorkPolicy` object, which no cell can express, so set it with `fixed_options` in Python.
 Because the call does not depend on how a strategy is wrapped, the same configuration gives the same work limits.
 
 Before each candidate-sampler call, component SSO stops with `work-limit` when `number_samples * n_components` exceeds `maximum_evaluations`.
@@ -1077,18 +1079,48 @@ A reduced study is cheaper and can give lower-quality regions than the declared 
 
 `read_batch_cases` reads cases from comma-separated values (CSV), `XLSX`, or macro-enabled `XLSM` tables. Reading `XLSM` runs no macros.
 Workbook formats require the `io` extra.
-The table needs the exact headers `ID` and `ReferenceID`; other columns name options.
+The table needs the exact headers `id` and `reference_id`; other columns name options.
+Headers must be unique and nonblank. The `id` and `reference_id` cells are trimmed.
+A blank or repeated `id` fails when the batch starts. A nonblank `reference_id` must name an `id` of the same table.
 A workbook without a named sheet uses its first sheet, because a saved window state must not choose the study cases.
-An SSO batch study has one table schema: the public CamelCase option names, compared exactly, such as `NumberSamplesPerIteration`, `MaxEvaluations`, and `TrimmingOperationOptions`. The same table runs in Python and Rust. An unknown column raises `ValueError`.
-`SaveIterationData` holds `all` or a list of array names, such as `DesignScore`, and it sets the `save_*` fields. `all` omits `GeometryChange`, which requests extra comparison work.
-Names inside a `...Options` cell follow the configured function: its CamelCase name or its Python keyword.
-`GeometryChangeOptions` needs `GeometryChangeFunction` in Python, because the built-in comparison takes its limits from `geometry_work`.
-Cases and `fixed_options` that Python code constructs use the Python field names.
-An empty option cell inherits the fixed run option. An `Inf` cell selects no cap for an evaluation limit.
+
+An SSO batch table names its options with the field names of the selected option record, `BoxSsoOptions` or `ComponentSsoOptions`.
+`<field>_options` holds the keywords of a configured function, such as `trimmer_options` for `trimmer`.
+Names are exact: letter case, spaces, and punctuation count, and no name has an alias.
+A column that names no option of the selected record raises `ValueError` before any model work, also when its cells are blank.
+For example, a box table rejects the component field `use_padding`.
+Column order does not change the result.
+Cases and `fixed_options` that Python code constructs use the same names.
+
+The cells use the spreadsheet literal grammar of the [core README](../designoptpy-core/README.md#records-files-and-plots).
+The batch runner then applies these cell rules:
+
+- A blank cell inherits the fixed run option.
+- `[]` sets an optional field to `None` and replaces the fixed value. `maximum_iterations` `[]` selects the automatic allocation, and `exploration_samples` `[]` removes the phase schedule. `[]` fails for a field that has no `None` setting.
+- A finite whole number becomes an integer, so `40` sets an iteration limit.
+- A matrix with one row or one column is a vector, so `[100 200]` sets the schedule `(100, 200)`. A one-row cell, such as `{2,4}`, is the flat list `[2, 4]`.
+- `Inf` means no limit only for `maximum_function_evaluations`, `maximum_exploration_evaluations`, `maximum_consolidation_evaluations`, `maximum_trimming_passes`, and `maximum_sampler_evaluations`. `Inf` fails for every other option. `-Inf` and `NaN` fail for every option.
+- Enumerated text is exact: `requirement_space` is `Omega0` to `Omega3`; `apply_leanness` is `always`, `end-only`, or `never`; `trimming_passes` is `single`, `reduced`, or `full`; `trimming_order` is `score-ascending`, `score-descending`, `score-ascending-then-descending`, or `random`; the shape types are `advanced` or `simple`.
+- A Boolean is `true` or `false` in any letter case. A number is not a Boolean.
+- Each `save_*` column is one Boolean retention flag, such as `save_design_score`.
+
+A `<field>_options` cell is a name-value cell in one of two forms: one row of alternating names and values, `{'mode','score-ascending'}`, or rows of one name and one value, `{'passes','full';'slack',0.1}`.
+A later repeated name replaces the earlier one.
+The names are the exact keywords of the configured function, such as `slack` and `passes` for `trim_box`, or `maximum_batches` for `sample_individual_feasible`.
+A nested configured function takes its keywords from `<keyword>_options` inside the cell, such as `cut_cost_options` inside `trimmer_options`. The sampler options are named `sampling_method_options`, the native keyword of the samplers.
+`geometry_change_options` needs a configured `geometry_change`, because the built-in comparison takes its limits from `geometry_work`.
+A text cell cannot name a function, so a configured-function column, such as `trimmer`, works only through the Python API.
 `read_batch_cases(..., limits=...)` and the study functions' `input_limits=` take a core `InputLimits` object.
 The [core README](../designoptpy-core/README.md) describes these untrusted-input limits.
-`sso_stochastic_options("box" | "component", options)`, exported from `designoptpy.sso`, accepts the same table names.
-It returns a validated `BoxSsoOptions` or `ComponentSsoOptions`. Python code can construct these classes directly, with their field names.
+`sso_stochastic_options("box" | "component", options)`, exported from `designoptpy.sso`, accepts the same names and applies the same value rules.
+It returns a validated `BoxSsoOptions` or `ComponentSsoOptions`. Python code can also construct these classes directly.
+
+This table runs one box case with a two-entry exploration schedule, an unlimited evaluation cap, and a bound order mode:
+
+```text
+id,reference_id,number_samples,exploration_samples,maximum_function_evaluations,save_design_score,trimming_orderer_options
+base,,100,[100 200],Inf,true,"{'mode','score-ascending'}"
+```
 
 Sensitivity plots group cases by their `reference_id` and require the reference case to be present.
 Only finite numeric option values are plotted.
@@ -1106,7 +1138,7 @@ An assignment gives each variant a group label. The variants of one group share 
 A shared design must lie in the solution space of every member.
 Each accepted group therefore needs a witness: one design verified inside every member region.
 For boxes, the shared space is the exact box intersection, so no search is necessary.
-`group_boxes` reports that exact intersection for every greedy group. Greedy endpoints used as lower bounds can understate the shared box.
+`group_boxes` reports that exact intersection for every greedy group. The greedy endpoints alone can understate the shared box, so they are not reported as its bounds.
 For general regions, `find_common_design` searches for a witness.
 It intersects the declared bounds and the membership boxes of the regions (`common_bounds`), verifies known designs and retained inside samples, and then runs one score search inside that box.
 A product's solution space lies inside its declared design space, and every accepted design lies in its region's membership box, so an empty intersection proves that no admissible witness exists.
@@ -1407,7 +1439,7 @@ The source example [xray_stored_data.py](../../examples/application_examples/xra
 `XRayDomain` holds design variables (`DesignVariable`), quantities of interest (`QuantityOfInterest`), constant parameters (`DesignParameter`),
 the design space, the solution box, and the evaluator.
 `configure(**options)` accepts option field names, such as `number_samples_per_plot`, and validates the complete proposal before it stores anything.
-A CamelCase option name, such as `NumberOfSamplesPerPlot`, raises `ValueError`; only the workbook reader translates CamelCase names.
+Names are exact. Another spelling, such as `NumberOfSamplesPerPlot`, raises `ValueError`.
 Read the records directly: `variables`, `quantities_of_interest`, `parameters`, and `desired_pairs`.
 `design_space` and `solution_box` give them as boxes.
 `limit_evaluator()` returns the evaluator that applies the declared limits of every quantity.
@@ -1426,8 +1458,15 @@ domain.set_quantities_of_interest([replace(first, active=False), *others])
 `with_solution_box` returns a modified copy.
 Option mappings are stored as read-only copies. Replace them with `configure(sampling_options=...)` or `configure(optimization_options=...)`.
 A direct assignment to an option field, such as `domain.patch_alpha = 0.5`, runs the same value checks as `configure`; a rejected value raises and changes nothing.
-Plot option names are converted for the Matplotlib object that draws them.
-The plot option `MarkerSize` is a marker diameter in points: the sample classes (drawn with `scatter`) store the marker area `s = MarkerSize**2`, and the line groups (intervals, box, draggable lines) keep the diameter as `markersize`.
+Plot option keys are the exact keyword names of the Matplotlib object that draws them, and they reach Matplotlib unchanged.
+The sample classes (`plot_options_valid`, `plot_options_bad`, `plot_options_physically_infeasible`) are drawn with `Axes.scatter`.
+Their keys include `s`, the marker area in points squared, `facecolors`, `edgecolors`, `linewidths`, `color`, `marker`, `alpha`, and `label`.
+A marker of diameter `d` points has the area `s = d**2`.
+The line groups (`plot_options_intervals`, `plot_options_box`, `draggable_line_options`) are `Line2D` lines.
+Their keys include `markersize`, the marker diameter in points, `markerfacecolor`, `markeredgecolor`, `linewidth`, `linestyle`, and `color`.
+`axis_labels_options` takes `Text` keys, such as `fontsize`, `fontweight`, `fontfamily`, and `fontstyle`.
+`legend_options` takes `Axes.legend` keys, and `patch_options` takes `Patch` keys, such as `facecolor`, `edgecolor`, and `linewidth`.
+Matplotlib checks the keys when it draws, so an unknown key raises then. It also accepts its own short aliases, such as `lw`.
 `marker_colors_criterion` selects the violated requirement that colors each bad sample:
 
 - `"worst"` (default) selects the largest deficit.
@@ -1460,15 +1499,28 @@ It needs the `io` extra and no Excel installation. Put column headers in the fir
 | Other Options | Description; Value |
 | Stored Samples (optional) | Named design-variable and quantity columns; optional physical measure columns |
 
-Header matching ignores capitalization, spaces, and punctuation. Fully blank rows are skipped.
+Sheet names are exact. Column heading matching ignores capitalization, spaces, and punctuation, because headings are layout labels. Fully blank rows are skipped.
 At least one variable is required. The other sheets can contain only headers.
 Numbers can be literals or numeric text with comma decimal separators. Formula cells need cached results, so recalculate and save first.
 Design-space bounds must be finite and ordered.
 A blank solution lower or upper bound selects the one-quarter or three-quarter point of the design interval.
 A blank quantity limit removes that side of the inclusive requirement.
 Each desired plot row names the horizontal and then the vertical variable. Without rows, every pair is plotted.
-Option descriptions accept `XRayDomain` field names or public CamelCase option names. Values use bounded literal parsing, which executes nothing.
-The optional Stored Samples sheet opens a stored-data session. A `Physical Feasibility Columns` row in Other Options names its physical columns.
+Each `Description` cell of Other Options holds the exact name of one option. The names are:
+
+- `number_samples_per_plot`, `monitor`, `maximum_number_of_plots_per_row`, `marker_colors_criterion`, `initial_view`, and `reuse_transposed_pair_samples`;
+- `optimization_options`, a name-value cell with the box batch-table names, and `sampling_options`, a name-value cell with the keywords of the projection sampler;
+- the plot option groups above, `draggable_lines_color`, `patch_relative_width`, `patch_alpha`, `physical_lower`, and `physical_upper`;
+- `physical_feasibility_columns`, described below.
+
+Names are exact, and no name has an alias. An unknown name raises `ValueError`, also when its value is blank.
+A repeated name raises `ValueError`. A row whose name is empty or holds only white space is ignored.
+`evaluator`, `sample_data`, `sampling_method`, `performance_deficit_options`, and `physical_deficit_options` hold code objects, so the workbook cannot set them. Pass them to `parse_xray_workbook` or `configure` instead.
+Values use bounded literal parsing, which executes nothing. A blank value or `[]` keeps the field default.
+A name-value cell has one of two forms: one row of alternating names and values, such as `{'color','red','linewidth',2}`, or rows of one name and one value, such as `{'color','red';'linewidth',2}`.
+A Boolean value is a Boolean cell, `true` or `false` in any letter case, or the number 1 or 0.
+`marker_colors_criterion` (`worst` or `random`) and `initial_view` (`normal` or `matrix`) ignore letter case.
+The optional Stored Samples sheet opens a stored-data session. A `physical_feasibility_columns` row in Other Options names its physical columns: one quoted name, such as `'mass'`, or a one-row or one-column cell of names, such as `{'mass','cost'}`.
 A blank physical-column row means none; a malformed row raises a clear error.
 Passing `sample_data=` replaces the sheet and ignores the sheet's physical-column declaration. Supplying a model together with stored rows raises an error.
 

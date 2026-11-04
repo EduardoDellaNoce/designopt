@@ -2970,14 +2970,14 @@ class XRayController:
             fix_navigation=False,
         )
         edge_keys = {"edgecolor", "edgecolors", "ec"}
-        if not edge_keys & {str(key).lower() for key in self.domain.plot_options_valid}:
+        if not edge_keys & set(self.domain.plot_options_valid):
             for artist in artists:
                 faces = np.atleast_2d(artist.get_facecolor())
                 # Unfilled valid markers have no face color to shade, so they keep their edge.
                 if artist.get_label() in ("Valid design", "Good design") and faces.size:
                     shade = (*(np.asarray(faces[0][:3]) * _VALID_EDGE_SHADE), 1.0)
                     artist.set_edgecolor([shade])
-        configured = {str(key).lower() for key in self.domain.plot_options_bad}
+        configured = set(self.domain.plot_options_bad)
         # The collections after the physically infeasible one hold the requirement classes, in
         # requirement order, so each requirement keeps its shape in every projection.
         for index, artist in enumerate(artists[1 : 1 + len(labels)]):

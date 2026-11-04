@@ -25,7 +25,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
 from itertools import combinations
 from numbers import Real
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -108,19 +108,23 @@ _VALIDATED_OPTIONS = (
 # of every ordered pair.
 _INITIAL_VIEWS = ("normal", "matrix")
 
-# The Matplotlib object that draws each plotting option group. A scatter collection and a
-# line take different marker keywords, so the target selects the marker option names.
-_PLOT_OPTION_TARGETS: dict[str, Literal["scatter", "line", "other"]] = {
-    "plot_options_valid": "scatter",
-    "plot_options_bad": "scatter",
-    "plot_options_physically_infeasible": "scatter",
-    "plot_options_intervals": "line",
-    "plot_options_box": "line",
-    "draggable_line_options": "line",
-    "axis_labels_options": "other",
-    "legend_options": "other",
-    "patch_options": "other",
-}
+# Plotting option groups. Their keys are Matplotlib keyword names, passed unchanged to the
+# drawing call: Axes.scatter for the three sample classes, Line2D for the interval, box, and
+# draggable lines, Text for the axis labels, Axes.legend for the legends, and Patch for the
+# selection patches.
+_PLOT_OPTION_NAMES = frozenset(
+    {
+        "plot_options_valid",
+        "plot_options_bad",
+        "plot_options_physically_infeasible",
+        "plot_options_intervals",
+        "plot_options_box",
+        "draggable_line_options",
+        "axis_labels_options",
+        "legend_options",
+        "patch_options",
+    }
+)
 
 # The automatic projection sample count when number_samples_per_plot is None.
 _DEFAULT_SAMPLES_PER_PLOT = 3_000
@@ -178,7 +182,7 @@ class XRayDomain:
         in :func:`designoptpy.sso.plotting.evaluate_selective_projection`. ``None`` samples
         uniformly.
     sampling_options : Mapping[str, object]
-        Keyword arguments of the sampler.
+        Keyword arguments of the sampler. The keys are its exact keyword names.
     number_samples_per_plot : int | None
         Samples of each model projection. ``None`` uses 3,000. Stored projections use every
         eligible observation and ignore this configuration value.
@@ -190,25 +194,30 @@ class XRayDomain:
         The session applies the rule when it evaluates projections, so a later change
         takes effect at the next evaluation.
     plot_options_valid, plot_options_bad, plot_options_physically_infeasible : PlotOptions
-        Matplotlib ``scatter`` options of the sample classes. Model-rejected samples use
-        ``plot_options_bad``. The option ``MarkerSize`` is a marker diameter in points; a
-        scatter marker size is an area, so these groups store ``s = MarkerSize**2``.
+        Matplotlib ``Axes.scatter`` keywords of the sample classes, such as ``s``,
+        ``facecolors``, ``edgecolors``, ``linewidths``, and ``marker``. ``s`` is the marker
+        area in points squared (one point is 1/72 inch), so a marker of diameter ``d`` points
+        has ``s = d**2``. Model-rejected samples use ``plot_options_bad``.
     plot_options_intervals, plot_options_box : PlotOptions
-        Matplotlib line options of the solution interval and box lines. The option
-        ``MarkerSize`` keeps its diameter as the line keyword ``markersize``.
+        Matplotlib ``Line2D`` keywords of the solution interval and box lines, such as
+        ``linewidth``, ``linestyle``, ``color``, and ``markersize``. ``markersize`` is the
+        marker diameter in points.
     axis_labels_options, legend_options : PlotOptions
-        Matplotlib options of the axis labels and the legends.
+        Matplotlib ``Text`` keywords of the axis labels, such as ``fontsize``, and
+        ``Axes.legend`` keywords of the legends.
     draggable_lines_color : object
         Matplotlib color of the draggable bound lines.
     draggable_line_options : PlotOptions
-        Matplotlib line options of the draggable bound lines.
+        Matplotlib ``Line2D`` keywords of the draggable bound lines. A ``color`` key here
+        replaces ``draggable_lines_color``.
     patch_relative_width : float
         Half-width of the selection patch around a bound line, as a fraction of the axis
         span. It is also the hit tolerance of a bound drag.
     patch_alpha : float
         Opacity of the selection patches, in ``[0, 1]``.
     patch_options : PlotOptions
-        Additional Matplotlib options of the selection patches.
+        Additional Matplotlib ``Patch`` keywords of the selection patches, such as
+        ``facecolor``, ``edgecolor``, and ``linewidth``.
     resource_limits : XRayResourceLimits
         Background-job deadline and workbook-structure limits. Projection work has one
         fixed admission rule instead: a model projection request admits at most 2,000,000
@@ -647,9 +656,9 @@ class XRayDomain:
         Every value and the physical interval are validated before the first assignment, so
         a rejected call changes nothing. The total sample count is not checked here: the
         projection request checks it, so that the samples and the pairs can change in any
-        order. Workbook option names, such as ``NumberOfSamplesPerPlot``, are rejected here.
-        Only the workbook reader translates them, because the workbook stores its options
-        under those names.
+        order. Names are exact field names; another spelling, such as
+        ``NumberOfSamplesPerPlot``, raises ``ValueError``. Plotting option keys are exact
+        Matplotlib keyword names and reach Matplotlib unchanged.
         """
         proposed: dict[str, object] = {}
         for source in (() if options is None else options.items(), kwargs.items()):
@@ -1076,9 +1085,8 @@ class XRayDomain:
         Returns
         -------
         object
-            The normalized value. Mapping options become read-only copies with the Matplotlib
-            keyword names of their drawing target. Names without a rule return their value
-            unchanged.
+            The normalized value. Mapping options become read-only copies with unchanged keys
+            and values. Names without a rule return their value unchanged.
 
         Raises
         ------
@@ -1131,13 +1139,8 @@ class XRayDomain:
             if value is None or isinstance(value, BoxSsoOptions):
                 return value
             return _name_value_mapping(value, name)
-        if name == "sampling_options":
-            options = _name_value_mapping(value, name)
-            return snapshot_value({_python_keyword(key): item for key, item in options.items()})
-        if name in _PLOT_OPTION_TARGETS:
-            return snapshot_value(
-                _matplotlib_options(_name_value_mapping(value, name), _PLOT_OPTION_TARGETS[name])
-            )
+        if name == "sampling_options" or name in _PLOT_OPTION_NAMES:
+            return _name_value_mapping(value, name)
         if name == "patch_relative_width":
             number = _finite_float(value, name)
             if number <= 0:
@@ -1546,9 +1549,8 @@ def _boolean(value: object, name: str) -> bool:
     Parameters
     ----------
     value : object
-        Option value, for example from a workbook cell.
-    name : str
-        Option name for the error message.
+        Option value, for example from a workbook cell. Text is ``true`` or ``false`` in any
+        letter case, with optional surrounding white space.
 
     Returns
     -------
@@ -1558,28 +1560,22 @@ def _boolean(value: object, name: str) -> bool:
     Raises
     ------
     ValueError
-        If the value is not a recognized Boolean.
+        If the value is not a recognized Boolean. Other words, such as ``yes`` or ``on``, are
+        not Booleans.
     """
     if isinstance(value, (bool, np.bool_)):
         return bool(value)
     if isinstance(value, Real) and float(value) in (0.0, 1.0):
         return bool(float(value))
-    if isinstance(value, str) and value.strip().casefold() in {
-        "true",
-        "false",
-        "yes",
-        "no",
-        "on",
-        "off",
-    }:
-        return value.strip().casefold() in {"true", "yes", "on"}
+    if isinstance(value, str) and value.strip().casefold() in {"true", "false"}:
+        return value.strip().casefold() == "true"
     raise ValueError(f"{name} must be true or false")
 
 
 def _positive_integer(value: object, name: str) -> int:
     """Return a positive integer from an integer or an integer-valued real scalar.
 
-    Workbook cells store every number as a float, so ``5000.0`` is a
+    The spreadsheet literal parser reads every workbook number as a float, so ``5000.0`` is a
     valid count here. A whole-number real becomes the equal ``int``; every other value goes
     to :func:`designoptpy.core.validation.validate_integer` with a minimum of one.
 
@@ -1702,8 +1698,11 @@ def _optional_text(value: object) -> str | None:
 def _name_value_mapping(value: object, name: str) -> Mapping[str, object]:
     """Return options as a read-only mapping copy with text keys.
 
-    The function accepts a mapping, a sequence of two-element name-value rows, or an
-    alternating name-value sequence. A later duplicate name replaces an earlier one.
+    The function accepts a mapping, a sequence of two-element name-value rows, an
+    alternating name-value sequence, or a sequence with one alternating name-value row. A
+    workbook cell ``{'color','red';'linewidth',2}`` gives the row form, and
+    ``{'color','red','linewidth',2}`` gives the one-row form. A later duplicate name replaces
+    an earlier one. Keys and values are not changed.
 
     Parameters
     ----------
@@ -1734,6 +1733,15 @@ def _name_value_mapping(value: object, name: str) -> Mapping[str, object]:
             for row in sequence
         ):
             pairs = [(row[0], row[1]) for row in cast(tuple[Sequence[object], ...], sequence)]
+        elif (
+            len(sequence) == 1
+            and isinstance(sequence[0], Sequence)
+            and not isinstance(sequence[0], (str, bytes))
+            and len(sequence[0]) % 2 == 0
+            and all(isinstance(key, str) for key in sequence[0][::2])
+        ):
+            row = tuple(sequence[0])
+            pairs = list(zip(row[::2], row[1::2], strict=True))
         elif len(sequence) % 2 == 0 and all(isinstance(key, str) for key in sequence[::2]):
             pairs = list(zip(sequence[::2], sequence[1::2], strict=True))
         else:
@@ -1741,116 +1749,3 @@ def _name_value_mapping(value: object, name: str) -> Mapping[str, object]:
     else:
         raise TypeError(f"{name} must be a mapping or a sequence of name/value pairs")
     return cast(Mapping[str, object], snapshot_value({str(key): item for key, item in pairs}))
-
-
-def _python_keyword(name: str) -> str:
-    """Convert an option name to lowercase words joined by underscores.
-
-    A capital letter starts a new word; spaces and hyphens become underscores.
-
-    Parameters
-    ----------
-    name : str
-        Option name in mixed case, with optional spaces or hyphens.
-
-    Returns
-    -------
-    str
-        Case-folded name with word boundaries represented by single underscores.
-        Each noninitial capital starts a word; adjacent separators collapse.
-    """
-    text = re.sub(r"(?<!^)(?=[A-Z])", "_", name).replace("-", "_").replace(" ", "_")
-    return re.sub(r"_+", "_", text).casefold()
-
-
-# CamelCase plotting names whose Matplotlib keyword differs from the plain conversion, for every
-# drawing target.
-_MATPLOTLIB_OPTION_ALIASES = {
-    "fontsize": "fontsize",
-    "fontweight": "fontweight",
-    "fontfamily": "fontfamily",
-    "fontstyle": "fontstyle",
-    "color": "color",
-    "edgecolor": "edgecolor",
-    "facecolor": "facecolor",
-    "linestyle": "linestyle",
-    "linewidth": "linewidth",
-    "marker": "marker",
-    "alpha": "alpha",
-    "label": "label",
-}
-
-# Marker color names of a scatter collection, which colors whole markers.
-_SCATTER_MARKER_ALIASES = {
-    "markerfacecolor": "facecolors",
-    "markeredgecolor": "edgecolors",
-}
-
-# Marker names of a line, which keeps their meanings.
-_LINE_MARKER_ALIASES = {
-    "markersize": "markersize",
-    "markerfacecolor": "markerfacecolor",
-    "markeredgecolor": "markeredgecolor",
-}
-
-
-def _matplotlib_options(
-    options: Mapping[str, object],
-    target: Literal["scatter", "line", "other"],
-) -> dict[str, object]:
-    """Return plotting options with the Matplotlib keyword names of one drawing target.
-
-    Parameters
-    ----------
-    options : Mapping[str, object]
-        Option values keyed by CamelCase or Python names.
-    target : {"scatter", "line", "other"}
-        Matplotlib object that draws the option group. ``"scatter"`` means ``Axes.scatter``
-        for the sample classes. ``"line"`` means ``Line2D`` for bound and box lines.
-        ``"other"`` means text, legends, and patches.
-
-    Returns
-    -------
-    dict[str, object]
-        Options with Matplotlib keyword names. Values are unchanged, except the scatter
-        marker size.
-
-    Raises
-    ------
-    ValueError
-        If a scatter group has a ``MarkerSize`` that is not a positive finite real scalar.
-
-    Notes
-    -----
-    A name matches after removing every character except lowercase letters and digits.
-    Known CamelCase names use their alias, such as ``LineWidth`` to ``linewidth``. Other names
-    use the plain lowercase-with-underscores conversion.
-
-    The option ``MarkerSize`` is a marker diameter in points. A line takes the same diameter as
-    ``markersize``. A scatter collection has no diameter keyword: its ``s`` is the marker
-    area in points squared, so a scatter group stores ``s = MarkerSize**2``. For the same
-    reason the scatter marker colors are ``facecolors`` and ``edgecolors``, while a line
-    uses ``markerfacecolor`` and ``markeredgecolor``. Other targets have no marker
-    aliases, so Matplotlib rejects a marker option there when it draws.
-    """
-    marker_aliases = (
-        _SCATTER_MARKER_ALIASES
-        if target == "scatter"
-        else _LINE_MARKER_ALIASES
-        if target == "line"
-        else {}
-    )
-    output: dict[str, object] = {}
-    for name, value in options.items():
-        key = re.sub(r"[^a-z0-9]", "", name.casefold())
-        if target == "scatter" and key == "markersize":
-            diameter = _finite_float(value, "MarkerSize")
-            if diameter <= 0.0:
-                raise ValueError("MarkerSize must be a positive finite real scalar")
-            output["s"] = diameter**2
-            continue
-        keyword = marker_aliases.get(
-            key, _MATPLOTLIB_OPTION_ALIASES.get(key, _python_keyword(name))
-        )
-        output[keyword] = value
-    return output
