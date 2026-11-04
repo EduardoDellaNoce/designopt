@@ -35,8 +35,8 @@ from PySide6.QtWidgets import QColorDialog, QSizePolicy, QToolButton, QWidget
 _HORIZONTAL_MARGIN = 22.0
 _TRACK_TOP = 12.0
 _TRACK_HEIGHT = 6.0
-_HANDLE_WIDTH = 16.0
-_HANDLE_HEIGHT = 24.0
+_HANDLE_WIDTH = 18.0
+_HANDLE_HEIGHT = 26.0
 _TICK_LENGTH = 5.0
 _MINIMUM_PIXELS_PER_TICK = 58.0
 _TICK_STEPS = (1.0, 2.0, 2.5, 5.0, 10.0)
@@ -166,7 +166,7 @@ def marker_icon(path: Path, color: str, filled: bool, size: int = 16) -> QPixmap
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.translate(size / 2.0, size / 2.0)
-    painter.setPen(QPen(QColor(color), 1.8))
+    painter.setPen(QPen(QColor(color), 2.4))
     painter.setBrush(QColor(color) if filled else Qt.BrushStyle.NoBrush)
     painter.drawPath(outline)
     painter.end()
@@ -604,7 +604,7 @@ class RangeSlider(QWidget):
 
 
 class ColorSwatch(QToolButton):
-    """Show one color on a button, and report a color that the user selects in a dialog.
+    """Show one color on a button labeled Color…, and report a color selected in a dialog.
 
     Parameters
     ----------
@@ -627,7 +627,8 @@ class ColorSwatch(QToolButton):
         The inputs are documented by the class, and the method returns None.
         """
         super().__init__(parent)
-        self.setFixedSize(38, 26)
+        self.setText("Color…")
+        self.setFixedSize(76, 30)
         self._color = (0.0, 0.0, 0.0)
         self.set_color(color)
         self.clicked.connect(self._choose_color)
@@ -661,10 +662,13 @@ class ColorSwatch(QToolButton):
         if new_color == self._color and self.styleSheet():
             return
         self._color = new_color
-        name = QColor.fromRgbF(*self._color).name()
+        shown = QColor.fromRgbF(*self._color)
+        # Relative luminance with the sRGB weights; dark colors get white text.
+        luminance = 0.2126 * shown.redF() + 0.7152 * shown.greenF() + 0.0722 * shown.blueF()
+        text = "black" if luminance > 0.45 else "white"
         self.setStyleSheet(
-            f"QToolButton {{ background-color: {name}; "
-            "border: 1px solid #777; border-radius: 3px; }"
+            f"QToolButton {{ background-color: {shown.name()}; color: {text}; "
+            "border: 1px solid #555; border-radius: 4px; font-weight: 600; }"
         )
 
     def _choose_color(self) -> None:

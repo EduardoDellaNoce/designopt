@@ -18,7 +18,8 @@ import html
 import io
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
@@ -96,8 +97,13 @@ _MARGIN_TOP_WITH_TITLE = 0.34
 _LEGEND_INSET = 0.12
 # Legend labels wrap at this many characters, so the legend fits one tile.
 _LEGEND_CHARACTERS = 28
-# A tile at least this wide, in inches, holds the legend at its full font size.
-_LEGEND_FULL_SIZE_INCHES = 2.6
+# Smallest and largest legend font sizes, in points. The legend takes the largest size in this
+# range that fits its tile, so it fills a large tile and stays inside a small one.
+_LEGEND_FONT_RANGE = (7.0, 13.0)
+# Line widths, in points, of the solution box at the last plot update and of the current box. The
+# solid box is wider, so it stays visible on both sides of the dashed box when the two match.
+_SAMPLE_BOX_WIDTH = 3.2
+_CURRENT_BOX_WIDTH = 1.6
 # Each axis extends this fraction of its design-space length beyond the design space. A bound at
 # the edge of the design space then stays visible beside the axes frame.
 _AXIS_PADDING = 0.02
@@ -105,21 +111,29 @@ _AXIS_PADDING = 0.02
 _OUTSIDE_COLOR = "#ececec"
 # Line width of the line-shaped requirement markers, such as + and the three-armed shapes. The
 # default width makes them hard to see on a small tile.
-_REQUIREMENT_LINE_WIDTH = 1.4
-# Plain-language meaning of each termination reason of a box optimization. The reason states why
-# the stochastic search stopped. It is not a proof that every design in the box is good.
+_REQUIREMENT_LINE_WIDTH = 1.8
+# Plain-language meaning of each termination reason of a box optimization, and whether the stop
+# is a convergence. The reason states why the stochastic search stopped. It is not a proof that
+# every design in the box is good. Every other stop is reported as a warning, because the box is
+# then the state of an unfinished search.
 _TERMINATION_TEXT = {
-    "not-run": "did not run (no batch evaluated)",
-    "no-valid-sample": "stopped: no valid sample supports the box",
-    "consolidation-complete": "finished: consolidation met its purity target",
-    "exploration-converged": "finished: exploration converged",
-    "work-limit": "stopped at a work limit (not converged)",
-    "geometry-unavailable": "stopped: box geometry unavailable",
-    "evaluation-limit": "stopped at the evaluation limit (not converged)",
-    "consolidation-evaluation-limit": "stopped at the consolidation evaluation limit",
-    "exploration-evaluation-limit": "stopped at the exploration evaluation limit (not converged)",
-    "geometry-incomplete": "stopped: last convergence check unavailable",
-    "iteration-limit": "stopped at the iteration limit (not converged)",
+    "not-run": ("did not run (no batch evaluated)", False),
+    "no-valid-sample": ("stopped: no valid sample supports the box", False),
+    "consolidation-complete": ("finished: consolidation met its purity target", True),
+    "exploration-converged": ("finished: exploration converged", True),
+    "work-limit": ("stopped at a work limit (not converged)", False),
+    "geometry-unavailable": ("stopped: box geometry unavailable", False),
+    "evaluation-limit": ("stopped at the evaluation limit (not converged)", False),
+    "consolidation-evaluation-limit": (
+        "stopped at the consolidation evaluation limit (purity not reached)",
+        False,
+    ),
+    "exploration-evaluation-limit": (
+        "stopped at the exploration evaluation limit (not converged)",
+        False,
+    ),
+    "geometry-incomplete": ("stopped: last convergence check unavailable", False),
+    "iteration-limit": ("stopped at the iteration limit (not converged)", False),
 }
 # A bound line accepts a press at least this close, even when its patch is thinner.
 _MINIMUM_GRAB_PIXELS = 8.0
@@ -227,8 +241,9 @@ class XRayController:
     axes : dict[tuple[int, int], matplotlib.axes.Axes]
         Projection axes keyed by zero-based design-variable pairs. Empty after ``close``.
     legend_axes : matplotlib.axes.Axes or None
-        Tile that holds the one legend of all projections, so the legend covers no sample.
-        None without projection pairs and after ``close``.
+        Hidden axes that hold the one legend of all projections. A save shows them as an extra
+        tile of the exported figure. The window shows the same legend in a fixed strip above the
+        projections. None without projection pairs and after ``close``.
     last_error : Exception or None
         Most recent recoverable evaluation, rendering, optimization, input, or save failure.
     last_render_plan : XRayRenderPlan or None
@@ -290,6 +305,12 @@ class XRayController:
     _window: XRayWindow | None = field(init=False, default=None, repr=False)
     _figure: Figure | None = field(init=False, default=None, repr=False)
     _grid_shape: tuple[int, int] = field(init=False, default=(1, 1), repr=False)
+    # The legend strip above the projections: its own small figure, so it stays visible while the
+    # projection grid scrolls. ``legend_axes`` holds the same legend for exports.
+    _legend_figure: Figure | None = field(init=False, default=None, repr=False)
+    _legend_entries: tuple[list[Any], list[str]] = field(
+        init=False, default_factory=lambda: ([], []), repr=False
+    )
     _boundary_lines: dict[Line2D, _Boundary] = field(init=False, default_factory=dict, repr=False)
     _boundary_patches: dict[Rectangle, _Boundary] = field(
         init=False, default_factory=dict, repr=False
@@ -306,7 +327,9 @@ class XRayController:
     _job_seconds: float | None = field(init=False, default=None, repr=False)
     _job_started: float = field(init=False, default=0.0, repr=False)
     # Outcome of a committed model optimization, shown with the plot update that follows it.
-    _pending_optimization_outcome: str | None = field(init=False, default=None, repr=False)
+    _pending_optimization_outcome: tuple[str, bool] | None = field(
+        init=False, default=None, repr=False
+    )
     # Factor on the marker areas, from the marker size choice of the window.
     _marker_scale: float = field(init=False, default=1.0, repr=False)
     # Projection pair and row of the selected sample, for keyboard steps to a neighbor.
@@ -629,13 +652,13 @@ class XRayController:
             if projections and not self.runtime.is_current("projection"):
                 self._set_status("Plot update required before saving", warning=True)
             else:
-                self._set_status(
-                    self._completion_message(
-                        len(projections),
-                        seconds,
-                        new_samples=evaluate or self._job_seconds is not None,
-                    )
+                outcome, message, warning = self._completion_message(
+                    len(projections), seconds, new_samples=evaluate or self._job_seconds is not None
                 )
+                if outcome is None:
+                    self._set_status(message)
+                else:
+                    self._set_status(outcome, warning=warning, detail=message)
         else:
             self._pending_optimization_outcome = None
             self._set_status(str(self.last_error), error=True)
@@ -653,8 +676,10 @@ class XRayController:
         self._update_save_state()
         return projections
 
-    def _completion_message(self, count: int, seconds: float | None, *, new_samples: bool) -> str:
-        """Return the status text of a completed plot update.
+    def _completion_message(
+        self, count: int, seconds: float | None, *, new_samples: bool
+    ) -> tuple[str | None, str, bool]:
+        """Return the status texts of a completed plot update and whether the first is a warning.
 
         Parameters
         ----------
@@ -668,20 +693,91 @@ class XRayController:
 
         Returns
         -------
-        str
-            Text such as ``Plot completed in 1.2 s: 10 projections ready.`` After a model
-            optimization, the optimization outcome comes first, on its own line. The method then
-            consumes that outcome, so a later update does not repeat it.
+        tuple[str or None, str, bool]
+            The optimization outcome or None, the plot text, such as ``Plot completed in 1.2 s:
+            10 projections ready. Inside the box: 982 of 1,000 samples are valid (98.2 %).``, and
+            whether the outcome is a warning. An outcome exists only for the first plot update
+            after a model optimization. It is a warning when the optimization stopped without
+            convergence. The method then consumes the outcome, so a later update does not repeat
+            it.
         """
         duration = "" if seconds is None else f" in {_duration(seconds)}"
-        message = f"Plot completed{duration}: {count} projections ready."
+        message = (
+            f"Plot completed{duration}: {count} projections ready. {self._inside_box_summary()}"
+        )
         outcome = self._pending_optimization_outcome
         if outcome is None or not new_samples:
-            return message
+            return None, message, False
         self._pending_optimization_outcome = None
-        return f"{outcome}\n{message}"
+        text, converged = outcome
+        return text, message, not converged
 
-    def _optimization_outcome(self, seconds: float | None, before: float) -> str | None:
+    def _inside_box_summary(self) -> str:
+        """Return how many shown samples inside the solution box are valid.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        str
+            Text such as ``Inside the box (all 10 projections): 982 of 1,000 samples are valid
+            (98.2 %).``
+
+        Notes
+        -----
+        A sample lies inside the box when its two plotted coordinates lie inside the box. Its
+        other coordinates lie inside the box already, because they were sampled there, or, for
+        stored data, because the projection shows only such rows. The count adds the samples of
+        all projections, so the text names that scope. A stored point can appear in several
+        projections, so with stored data the text says that it counts once per projection. It is
+        a sampled estimate: it is evidence, not a proof that every design in the box is valid.
+        The class word follows the legend: valid when physical feasibility requirements exist,
+        good otherwise.
+        """
+        total = valid = 0
+        physical = False
+        for projection in self.runtime.projections:
+            x, y = projection.dimensions
+            sample_x, sample_y = (0, 1) if projection.samples_are_projected else (x, y)
+            box = projection.solution_box
+            points = projection.samples
+            inside = (
+                (points[:, sample_x] >= box.lower[x])
+                & (points[:, sample_x] <= box.upper[x])
+                & (points[:, sample_y] >= box.lower[y])
+                & (points[:, sample_y] <= box.upper[y])
+            )
+            rejected = (
+                np.zeros(len(points), dtype=bool)
+                if projection.model_rejected is None
+                else projection.model_rejected
+            )
+            accepted = projection.is_good & projection.is_feasible & ~rejected
+            total += int(np.count_nonzero(inside))
+            valid += int(np.count_nonzero(inside & accepted))
+            required = projection.physical_feasibility_required
+            if required is None:
+                deficit = projection.physical_feasibility_deficit
+                required = deficit is None or deficit.shape[1] > 0
+            physical = physical or bool(required)
+        noun = "points" if self._stored_source else "samples"
+        if total == 0:
+            return f"No {noun[:-1]} lies inside the box."
+        word = "valid" if physical else "good"
+        count = len(self.runtime.projections)
+        scope = (
+            f"summed over {count} projections; a point counts once per projection"
+            if self._stored_source
+            else f"all {count} projections"
+        )
+        return (
+            f"Inside the box ({scope}): {valid:,} of {total:,} {noun} are {word} "
+            f"({100 * valid / total:.3g} %)."
+        )
+
+    def _optimization_outcome(
+        self, seconds: float | None, before: float
+    ) -> tuple[str, bool] | None:
         """Return the outcome text of the stored model optimization result.
 
         Parameters
@@ -693,18 +789,19 @@ class XRayController:
 
         Returns
         -------
-        str or None
+        tuple[str, bool] or None
             Text that states, in plain words, why the optimization stopped, with its iteration
-            count, its duration, and the box coverage before and after. None for a stored-row
-            result, which ``_show_stored_optimization_outcome`` reports instead. The Export tab
-            shows the reason code.
+            count, its duration, and the box volume before and after; and whether the stop is a
+            convergence. None for a stored-row result, which ``_show_stored_optimization_outcome``
+            reports instead. The Export tab shows the reason code.
 
         Notes
         -----
         The termination reason states why the stochastic search stopped. It is not a proof
-        that every design in the box is good, so the text adds no verdict. The coverage is the
-        product of the box widths divided by the design-space widths. It shows how much the box
-        grew or shrank, independent of the units of the variables.
+        that every design in the box is good, so the text adds no verdict. A stop without
+        convergence, such as the iteration limit, makes the status a warning. The volume
+        fraction is the product of the box widths divided by the design-space widths. It shows
+        how much the box grew or shrank, independent of the units of the variables.
         """
         result = self.runtime.optimization
         reason = getattr(result, "termination_reason", None)
@@ -712,12 +809,13 @@ class XRayController:
             return None
         count = len(getattr(result, "iterations", ()))
         duration = "" if seconds is None else f" in {_duration(seconds)}"
-        meaning = _TERMINATION_TEXT.get(str(reason), f"stopped ({reason})")
-        return (
+        meaning, converged = _TERMINATION_TEXT.get(str(reason), (f"stopped ({reason})", False))
+        text = (
             f"Optimization {meaning} after {count} {'iteration' if count == 1 else 'iterations'}"
-            f"{duration}. Box: {100 * self._box_coverage():.3g} % of the design space (was "
-            f"{100 * before:.3g} %)."
+            f"{duration}. Box volume: {100 * self._box_coverage():.3g} % of the design-space "
+            f"volume (was {100 * before:.3g} %)."
         )
+        return text, converged
 
     def _box_coverage(self) -> float:
         """Return the fraction of the design space that the current solution box covers.
@@ -1214,6 +1312,39 @@ class XRayController:
 
         self._apply_user_edit(edit, "the reverted bounds")
 
+    def _on_bound_revert(self, variable: int, box: bool, bound: int) -> None:
+        """Return one bound to its value at the last plot update.
+
+        Parameters
+        ----------
+        variable : int
+            Zero-based design-variable index.
+        box : bool
+            True for a solution-box bound, False for a design-space bound.
+        bound : int
+            0 for the lower bound, 1 for the upper bound.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        The revert passes the exact text of the plotted value through the edit of the field, so
+        it uses the same checks and messages as a typed value. Python's ``repr`` writes the
+        shortest text that converts back to the same number, so no digit is lost.
+        """
+        projections = self.runtime.projections
+        if self._closed or not projections:
+            return
+        source = projections[0].solution_box if box else projections[0].design_space
+        value = float((source.lower if bound == 0 else source.upper)[variable])
+        if box:
+            self._on_box_bound_edited(variable, bound, repr(value))
+        else:
+            self._on_space_bound_edited(variable, bound, repr(value))
+
     def _on_marker_scale_changed(self, scale: float) -> None:
         """Draw the sample markers with a new size factor, without model evaluation.
 
@@ -1330,16 +1461,17 @@ class XRayController:
             if deficit == np.inf:
                 states.append(("rejected", False))
                 continue
-            if dimensionless:
-                limits = "deficit ≤ 0"
-            elif quantity.lower == -np.inf:
-                limits = f"≤ {exact_text(quantity.upper)}"
-            elif quantity.upper == np.inf:
-                limits = f"≥ {exact_text(quantity.lower)}"
-            else:
-                limits = f"in [{exact_text(quantity.lower)}, {exact_text(quantity.upper)}]"
             meets = bool(deficit <= 0)
-            states.append((f"{'meets' if meets else 'violates'} {limits}", meets))
+            verb = "meets" if meets else "violates"
+            if dimensionless:
+                text = f"{verb} deficit ≤ 0"
+            elif quantity.lower == -np.inf:
+                text = f"{verb} limit ≤ {exact_text(quantity.upper)}"
+            elif quantity.upper == np.inf:
+                text = f"{verb} limit ≥ {exact_text(quantity.lower)}"
+            else:
+                text = f"{verb} limits [{exact_text(quantity.lower)}, {exact_text(quantity.upper)}]"
+            states.append((text, meets))
         return states
 
     def save(self, directory: str | Path | None = None) -> Path:
@@ -1402,7 +1534,65 @@ class XRayController:
         folder = root / f"XRay-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}"
         if folder.exists():
             raise FileExistsError(f"X-Ray save destination already exists: {folder}")
-        self._admit_save_canvases()
+        with self._export_layout():
+            self._admit_save_canvases()
+            self._write_export(folder)
+        self.runtime.save_directory = root
+        self._set_status(f"Saved to {folder}")
+        return folder
+
+    @contextmanager
+    def _export_layout(self) -> Iterator[None]:
+        """Show the legend as the first tile of the figure while a save writes it.
+
+        No explicit inputs.
+
+        Yields
+        ------
+        None
+            The figure holds the export layout until the block ends.
+
+        Notes
+        -----
+        The window shows the legend in a strip outside the figure, but a saved figure must hold
+        its own legend. The method adds one tile for the legend, grows the figure by the rows that
+        this tile needs, so every tile keeps its size, and places the axes again. At the end it
+        restores the size and the layout of the window and redraws the canvas, so the kept pixels
+        of the window match the window again.
+        """
+        figure, legend_axes = self.figure, self.legend_axes
+        if legend_axes is None:
+            yield
+            return
+        width, height = figure.get_size_inches()
+        rows, columns = self._grid_shape
+        export_rows = ceil((len(self.axes) + 1) / columns)
+        figure.set_size_inches(width, height * export_rows / rows, forward=False)
+        legend_axes.set_visible(True)
+        try:
+            self._place_axes(legend_tile=True)
+            self._fit_legend_tile()
+            yield
+        finally:
+            legend_axes.set_visible(False)
+            figure.set_size_inches(width, height, forward=False)
+            self._place_axes()
+            self._background = None
+            cast(Any, figure.canvas).draw()
+
+    def _write_export(self, folder: Path) -> None:
+        """Write the images, the results table, and the archive into a new export folder.
+
+        Parameters
+        ----------
+        folder : pathlib.Path
+            New timestamped destination. A staged folder receives the files first.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
         with _staged_export(folder) as staging:
             # The selection ring marks an interactive choice, not a result, so images omit it.
             markers = [ring for pair in self._selection_markers.values() for ring in pair]
@@ -1414,13 +1604,9 @@ class XRayController:
             finally:
                 for ring, visible in zip(markers, shown, strict=True):
                     ring.set_visible(visible)
-                self._blit_overlays()
             if self.runtime.projections:
                 self.runtime.export_results_table(staging / "results.csv")
             self.runtime.export_npz(staging / "data.npz")
-        self.runtime.save_directory = root
-        self._set_status(f"Saved to {folder}")
-        return folder
 
     def save_safely(self, directory: str | Path | None = None) -> Path | None:
         """Save outputs while retaining write failures as controller state.
@@ -1685,6 +1871,7 @@ class XRayController:
         self._active_job = None
         window, self._window = self._window, None
         self._figure = None
+        self._legend_figure = None
         self.axes.clear()
         self.legend_axes = None
         self._boundary_lines.clear()
@@ -1867,7 +2054,10 @@ class XRayController:
                     self._set_status("Optimizing…")
                     self.window.show_progress(0, 0, elapsed)
                 else:
-                    self._set_status(f"Updating projection {event.completed} of {event.total}…")
+                    self._set_status(
+                        f"Updating projection {event.completed} of {event.total}… The plots show "
+                        "the previous result until the update ends."
+                    )
                     self.window.show_progress(event.completed, event.total, elapsed)
                 continue
             self._active_job = None
@@ -1999,9 +2189,10 @@ class XRayController:
 
         No explicit inputs.
 
-        The method sizes the grid from ``domain.desired_pairs`` and the maximum plots per row, plus
-        one tile for the legend. A shown window later chooses its own column count for the panel
-        size; see ``_on_grid_changed``. The method validates the render plan before it creates the
+        The method sizes the grid from ``domain.desired_pairs`` and the maximum plots per row. The
+        legend has its own small canvas, a strip above the grid, so it stays visible while the
+        grid scrolls. A shown window later chooses its own column count for the panel size; see
+        ``_on_grid_changed``. The method validates the render plan before it creates the
         figure. The figure is not registered with ``matplotlib.pyplot``, so no global plotting
         state changes. A callback is a function that Matplotlib or Qt calls when an input event
         occurs.
@@ -2017,7 +2208,7 @@ class XRayController:
             If the planned canvas size or resolution is not a positive finite number.
         """
         pairs = self.domain.desired_pairs
-        tiles = len(pairs) + 1 if pairs else 1
+        tiles = max(len(pairs), 1)
         columns = min(self.domain.maximum_number_of_plots_per_row, tiles)
         rows = ceil(tiles / columns)
         self._grid_shape = (rows, columns)
@@ -2032,11 +2223,16 @@ class XRayController:
         self.axes = {pair: figure.add_axes((0.1, 0.1, 0.8, 0.8)) for pair in pairs}
         if pairs:
             self.legend_axes = figure.add_axes((0.1, 0.1, 0.8, 0.8))
+            # Only an export shows these axes; the window shows the legend strip.
+            self.legend_axes.set_visible(False)
         else:
             figure.text(0.5, 0.5, "At least two variables are needed for projections", ha="center")
         self._place_axes()
+        self._legend_figure = Figure(figsize=(6.0, 0.6), dpi=self.render_policy.render_dpi)
+        legend_canvas: Any = cast(Any, FigureCanvasQTAgg)(self._legend_figure)
+        legend_canvas.mpl_connect("resize_event", self._on_legend_resized)
         save_root = self.runtime.save_directory or Path.cwd() / "RESULTS" / "XRay"
-        window = XRayWindow(self.domain, canvas, tiles, str(save_root))
+        window = XRayWindow(self.domain, canvas, tiles, str(save_root), legend_canvas)
         self._window = window
         window.grid_changed.connect(self._on_grid_changed)
         self._job_timer = QTimer(window)
@@ -2060,6 +2256,7 @@ class XRayController:
         window.buttons["discard_optimization"].clicked.connect(self._on_discard)
         window.marker_scale_changed.connect(self._on_marker_scale_changed)
         window.revert_requested.connect(self._on_revert_box)
+        window.bound_revert_requested.connect(self._on_bound_revert)
         window.clear_selection_requested.connect(self._on_clear_selection)
         window.selection_step_requested.connect(self._on_selection_step)
         window.connect_shortcuts(
@@ -2107,10 +2304,14 @@ class XRayController:
         )
         return self.last_render_plan
 
-    def _place_axes(self) -> None:
-        """Place each projection and the legend tile on the grid as squares with fixed margins.
+    def _place_axes(self, *, legend_tile: bool = False) -> None:
+        """Place each projection, and optionally the legend tile, on the grid as squares.
 
-        No explicit inputs.
+        Parameters
+        ----------
+        legend_tile : bool, default=False
+            True places the legend axes in the first tile, as an export shows them. False lays out
+            the projections only, as the window shows them.
 
         Returns
         -------
@@ -2123,12 +2324,13 @@ class XRayController:
         size when the canvas changes. A proportional margin would crop the labels on a small
         canvas. An automatic layout would measure every text at each resize, which costs time.
 
-        The legend takes the first tile. A grid that scrolls in a small window then still shows
-        the legend beside the first projections, so every marker can be read without scrolling.
-        The legend has no tick labels, so it uses the whole tile, with a small inset, instead of
-        the square plot area.
+        In an export, the legend takes the first tile. It has no tick labels, so it uses the
+        whole tile, with a small inset, instead of the square plot area. The grid then has one
+        more tile; see :meth:`_export_layout`.
         """
         rows, columns = self._grid_shape
+        if legend_tile:
+            rows = ceil((len(self.axes) + 1) / columns)
         width, height = self.figure.get_size_inches()
         top = _MARGIN_TOP_WITH_TITLE if self._stored_source else _MARGIN_TOP
         tile_width, tile_height = width / columns, height / rows
@@ -2136,7 +2338,7 @@ class XRayController:
         vertical = tile_height - _MARGIN_BOTTOM - top
         side = max(min(horizontal, vertical), 0.1)
         tiles = list(self.axes.values())
-        if self.legend_axes is not None:
+        if legend_tile and self.legend_axes is not None:
             tiles.insert(0, self.legend_axes)
         for index, axes in enumerate(tiles):
             row, column = divmod(index, columns)
@@ -2162,7 +2364,7 @@ class XRayController:
         Parameters
         ----------
         rows, columns : int
-            Positive grid shape. The grid holds every projection and the legend tile.
+            Positive grid shape. The grid holds every projection.
 
         Returns
         -------
@@ -2244,7 +2446,7 @@ class XRayController:
             plot_solution_box=False,
             valid_options={
                 "marker": "o",
-                "s": 10,
+                "s": 13,
                 "linewidths": 0,
                 **dict(self.domain.plot_options_valid),
             },
@@ -2277,7 +2479,11 @@ class XRayController:
         cast(Any, axes).plot(
             [box.lower[x], box.upper[x], box.upper[x], box.lower[x], box.lower[x]],
             [box.lower[y], box.lower[y], box.upper[y], box.upper[y], box.lower[y]],
-            **{"color": "black", "linewidth": 2.0, **dict(self.domain.plot_options_box)},
+            **{
+                "color": "black",
+                "linewidth": _SAMPLE_BOX_WIDTH,
+                **dict(self.domain.plot_options_box),
+            },
         )
         if self.domain.sample_data is not None:
             count = projection.samples.shape[0]
@@ -2290,7 +2496,7 @@ class XRayController:
                     collection.set_label("rejected row")
 
     def _draw_legend(self) -> None:
-        """Draw one legend in its own tile with the first drawn entry of each sample class.
+        """Draw one legend with the first drawn entry of each sample class, in the strip.
 
         No explicit inputs.
 
@@ -2309,12 +2515,18 @@ class XRayController:
         box. Both entries are needed, because the two boxes separate after an edit, and the reader
         must know which one the samples describe. The texts name what a mark means, not what a
         click does, because a click on a projection has another meaning on each tab.
+
+        The window shows the legend in a strip above the projections, with as many columns as fit
+        the strip; see :meth:`_fit_legend_strip`. The hidden ``legend_axes`` hold the same legend
+        for an export, which shows it as a tile; see :meth:`_fit_legend_tile`. Measuring the strip
+        lays out every label, so an invalid label fails here, before the window shows it.
         """
         legend_axes = self.legend_axes
         if legend_axes is None:
             return
         legend_axes.clear()
         legend_axes.set_axis_off()
+        self._legend_entries = ([], [])
         entries: dict[str, Any] = {}
         for axes in self.axes.values():
             for artist in axes.collections:
@@ -2332,12 +2544,16 @@ class XRayController:
                 [],
                 **cast(
                     dict[str, Any],
-                    {"color": "black", "linewidth": 2.0, **dict(self.domain.plot_options_box)},
+                    {
+                        "color": "black",
+                        "linewidth": _SAMPLE_BOX_WIDTH,
+                        **dict(self.domain.plot_options_box),
+                    },
                 ),
             )
         )
         labels.append("Solution box at last plot update")
-        handles.append(Line2D([], [], **self._draggable_style(2.0)))
+        handles.append(Line2D([], [], **self._draggable_style(_CURRENT_BOX_WIDTH)))
         labels.append("Current solution box")
         handles.append(
             Line2D(
@@ -2351,19 +2567,155 @@ class XRayController:
                 markeredgewidth=2.0,
             )
         )
-        labels.append("Selected sample")
+        labels.append("Selected point" if self._stored_source else "Selected sample")
         handles.append(Patch(facecolor=_OUTSIDE_COLOR, edgecolor="0.7"))
         labels.append("Outside the design space")
-        # A tile narrower than this many inches gets the smaller legend font, so the legend
-        # stays inside its tile.
-        tile_inches = self.figure.get_size_inches()[0] / self._grid_shape[1]
-        options = {
-            "loc": "upper left",
-            "borderaxespad": 0.0,
-            "fontsize": 9 if tile_inches >= _LEGEND_FULL_SIZE_INCHES else 8,
-            **dict(self.domain.legend_options),
-        }
-        cast(Any, legend_axes).legend(handles, labels, **options)
+        self._legend_entries = (handles, labels)
+        cast(Any, legend_axes).legend(
+            handles,
+            labels,
+            **{"loc": "upper left", "borderaxespad": 0.0, **dict(self.domain.legend_options)},
+        )
+        self._fit_legend_strip()
+
+    def _legend_options(self) -> dict[str, Any]:
+        """Return the legend options of the domain over the window defaults.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        dict[str, Any]
+            Matplotlib legend keywords.
+        """
+        return {"loc": "upper left", "borderaxespad": 0.0, **dict(self.domain.legend_options)}
+
+    def _fit_legend_strip(self) -> None:
+        """Draw the strip legend with as many columns as fit, and size the strip to the legend.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        A legend with one column has the width of its widest entry. The number of such widths
+        that fit the strip is an upper bound of the column count, because a column of a wider
+        legend is never wider than the widest entry. The method draws that many columns and
+        removes one column at a time until the legend fits. The strip height then follows the
+        rows of the legend. The strip has its own canvas, so its draw costs little and never
+        redraws the projections.
+        """
+        figure, (handles, labels) = self._legend_figure, self._legend_entries
+        if figure is None or self._closed:
+            return
+        figure.clear()
+        if not handles:
+            return
+        # The strip is wide, so its labels need not wrap as in a tile.
+        labels = [label.replace("\n", " ") for label in labels]
+        options = self._legend_options()
+        options.update(loc="upper left", frameon=False, borderaxespad=0.3)
+        options.setdefault("fontsize", 9)
+        canvas = cast(Any, figure.canvas)
+        renderer = canvas.get_renderer()
+        room = figure.bbox.width - 4.0
+        legend = figure.legend(handles, labels, ncols=1, **options)
+        widest = legend.get_window_extent(renderer).width
+        legend.remove()
+        columns = max(min(int(room // max(widest, 1.0)) + 1, len(labels)), 1)
+        while True:
+            legend = figure.legend(handles, labels, ncols=columns, **options)
+            extent = legend.get_window_extent(renderer)
+            if extent.width <= room or columns == 1:
+                break
+            legend.remove()
+            columns -= 1
+        height = int(np.ceil(extent.height)) + 6
+        widget = cast(Any, canvas)
+        if widget.height() != height:
+            widget.setFixedHeight(height)
+        canvas.draw_idle()
+
+    def _on_legend_resized(self, _event: Event) -> None:
+        """Fit the strip legend again after the strip width changed.
+
+        Parameters
+        ----------
+        _event : Event
+            Unused Matplotlib resize event. The strip figure already holds the new size.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        try:
+            self._fit_legend_strip()
+        except Exception as error:  # The last legend stays; keep the window usable.
+            self.last_error = error
+
+    def _fit_legend_tile(self) -> None:
+        """Draw the export legend with the largest font size that fits its tile.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        Without a configured font size, the legend uses the largest size in
+        ``_LEGEND_FONT_RANGE`` that fits the tile, so it fills a large tile and never covers the
+        labels of the next projection. The legend size grows in proportion to its font size,
+        because its spacing is defined in font units. One measurement at a reference size
+        therefore gives the fitting size, and a second measurement confirms it. Saved images omit
+        the selection ring, so the export legend omits its entry.
+        """
+        legend_axes, (all_handles, all_labels) = self.legend_axes, self._legend_entries
+        if legend_axes is None or not all_handles:
+            return
+        kept = [
+            (handle, label)
+            for handle, label in zip(all_handles, all_labels, strict=True)
+            if label not in ("Selected sample", "Selected point")
+        ]
+        handles, labels = [handle for handle, _ in kept], [label for _, label in kept]
+        options = self._legend_options()
+        if "fontsize" in options or "prop" in options:
+            cast(Any, legend_axes).legend(handles, labels, **options)
+            return
+        # A legend wider than its tile would cover the labels of the next projection.
+        renderer = cast(Any, self.figure.canvas).get_renderer()
+        room = legend_axes.get_window_extent(renderer)
+        smallest, largest = _LEGEND_FONT_RANGE
+        size = 10.0
+        for _ in range(4):
+            legend = cast(Any, legend_axes).legend(
+                handles, labels, fontsize=size, markerscale=size / 9.0, **options
+            )
+            extent = legend.get_window_extent(renderer)
+            fits = extent.width <= room.width and extent.height <= room.height
+            if fits and size == largest:
+                return
+            scale = min(room.width / max(extent.width, 1.0), room.height / max(extent.height, 1.0))
+            # Round down to half points, so the scaled legend fits despite rounding of the text.
+            proposal = min(max(np.floor(2.0 * size * scale * 0.98) / 2.0, smallest), largest)
+            if fits and proposal <= size:
+                return
+            if proposal == size:
+                if fits or size == smallest:
+                    return
+                proposal = max(size - 0.5, smallest)
+            size = proposal
+        cast(Any, legend_axes).legend(
+            handles, labels, fontsize=size, markerscale=size / 9.0, **options
+        )
 
     def _format_axes(self, axes: Axes, pair: tuple[int, int]) -> None:
         """Apply variable limits, labels, units, tick format, and a square axes aspect.
@@ -2496,7 +2848,7 @@ class XRayController:
             self._boundary_lines[line] = boundary
         (outline,) = cast(Any, axes).plot(
             *_outline(box.lower[x], box.upper[x], box.lower[y], box.upper[y]),
-            **self._draggable_style(2.2),
+            **self._draggable_style(_CURRENT_BOX_WIDTH),
         )
         outline.set_label("_nolegend_")
         outline.set_animated(True)
@@ -2513,14 +2865,16 @@ class XRayController:
         Returns
         -------
         dict[str, Any]
-            Matplotlib line keywords: the draggable-lines color, a dashed style, the width, and
-            the domain options.
+            Matplotlib line keywords: the draggable-lines color, a dashed style with white gaps,
+            the width, and the domain options. The white gaps keep the dashes distinct where the
+            current box lies on the black box of the last plot update.
         """
         return cast(
             dict[str, Any],
             {
                 "color": self.domain.draggable_lines_color,
                 "linestyle": "--",
+                "gapcolor": "white",
                 "linewidth": linewidth,
                 **dict(self.domain.draggable_line_options),
             },
@@ -2759,13 +3113,6 @@ class XRayController:
             self._resized_stamp, self._render_stamp = self._render_stamp, None
         self._background = None
         self._place_axes()
-        if self._closed or self.legend_axes is None:
-            return
-        try:
-            # The legend font depends on the tile size.
-            self._draw_legend()
-        except Exception as error:  # The legend of the last redraw drew; keep the window usable.
-            self.last_error = error
 
     def _move_boundaries(self) -> None:
         """Move registered lines and patches to the current domain bounds without sampling.
@@ -2841,12 +3188,15 @@ class XRayController:
         -----
         A closed controller ignores the edit. An edit during a job restores the accepted value,
         because a job evaluates a copy of the earlier inputs. Input edits do not evaluate the
-        model. The samples stay historical until Update Plot, and the notice states this. After a
-        rejection, the field shows the value in use again, and the message says so.
+        model. The samples stay historical until Update Plot, and the notice states this. An
+        accepted change is also reported in the status, unless the edit reported an adjustment
+        itself. After a rejection, the field shows the value in use again, and the message says
+        so.
         """
         if self._closed:
             return
         if self._active_job is None:
+            revision, shown = self.domain.revision, self.window.status_field.text()
             try:
                 self._require_source_mode()
                 edit()
@@ -2862,6 +3212,11 @@ class XRayController:
                 self.window.mark_invalid(field)
             else:
                 self.window.mark_invalid(None)
+                if self.domain.revision != revision and self.window.status_field.text() == shown:
+                    self._set_status(
+                        f"Changed {target}. Press Update Plot to evaluate the new inputs.",
+                        rich=True,
+                    )
         self.window.show_domain(self.domain)
         self._update_optimization_state()
         self._move_boundaries()
@@ -3522,7 +3877,8 @@ class XRayController:
         elif status["inputs_changed"]:
             message = (
                 "Inputs changed since the last plot update, so the samples belong to the earlier "
-                "inputs. Press Update Plot to evaluate them. Save needs an updated plot."
+                "inputs. Press Update Plot to evaluate the new inputs. Save needs an updated "
+                "plot."
             )
             state = "changed"
         elif not status["inputs_match"]:
@@ -3534,7 +3890,7 @@ class XRayController:
                 message += " Hidden changes inside the model code cannot be detected."
         if stored:
             message = message.replace("evaluate the inputs", "select and label the stored rows")
-            message = message.replace("evaluate them", "select and label the stored rows")
+            message = message.replace("evaluate the new inputs", "select and label the stored rows")
         self.window.show_freshness(message, state, revert=any(any(flags) for flags in changed))
         self._update_save_state(bool(status["inputs_match"]))
 
@@ -3614,7 +3970,13 @@ class XRayController:
         self.window.set_save_available(available, reason)
 
     def _set_status(
-        self, message: str, *, error: bool = False, warning: bool = False, rich: bool = False
+        self,
+        message: str,
+        *,
+        error: bool = False,
+        warning: bool = False,
+        rich: bool = False,
+        detail: str = "",
     ) -> None:
         """Show the last outcome, using red for errors and dark orange for warnings.
 
@@ -3630,8 +3992,11 @@ class XRayController:
         warning : bool, optional
             True adds a Warning prefix and uses dark orange text when error is False.
         rich : bool, optional
-            True when ``message`` is Qt rich text, for example with rendered subscripts in a
-            variable name. The caller then escapes every other part of the text.
+            True when ``message`` and ``detail`` are Qt rich text, for example with rendered
+            subscripts in a variable name. The caller then escapes every other part of the text.
+        detail : str, optional
+            Second part in the normal text color, on its own line, such as the plot outcome
+            after an optimization warning.
 
         Returns
         -------
@@ -3641,7 +4006,7 @@ class XRayController:
 
         prefix = "Error: " if error else "Warning: " if warning else ""
         color = ERROR_COLOR if error else WARNING_COLOR if warning else None
-        self.window.show_status(prefix + message, color, rich=rich)
+        self.window.show_status(prefix + message, color, rich=rich, detail=detail)
 
 
 def create_xray_gui(

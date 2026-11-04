@@ -103,7 +103,7 @@ def test_slider_edit_requires_refresh_before_sample_selection(tmp_path: Path) ->
         assert_allclose(controller.domain.solution_box.as_array()[:, 0], [3, 7], atol=1e-12)
         displayed = displayed_text(controller)
         assert "Inputs changed since the last plot update" in displayed
-        assert "Press Update Plot to evaluate them" in displayed
+        assert "Press Update Plot to evaluate the new inputs" in displayed
         assert controller.select_nearest((0, 1), 0, 0) is None
         controller.refresh()
         displayed = displayed_text(controller)

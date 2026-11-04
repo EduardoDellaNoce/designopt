@@ -30,8 +30,17 @@ from typing import cast, override
 from matplotlib.colors import to_hex
 from matplotlib.markers import MarkerStyle
 from matplotlib.path import Path
-from PySide6.QtCore import QCoreApplication, QEvent, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QCloseEvent, QColor, QPalette, QResizeEvent, QShortcut
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import (
+    QCloseEvent,
+    QColor,
+    QFont,
+    QFontMetrics,
+    QPalette,
+    QResizeEvent,
+    QShortcut,
+    QTextDocumentFragment,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -46,7 +55,9 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSplitter,
+    QStyle,
     QTabWidget,
     QToolButton,
     QVBoxLayout,
@@ -81,12 +92,10 @@ _BUTTON_HEIGHT = 34
 _RESIZE_DELAY_MILLISECONDS = 120
 # A projection tile below this width scrolls instead of shrinking further, unless the user asks
 # to fit all projections.
-_MINIMUM_TILE_PIXELS = 240
+_MINIMUM_TILE_PIXELS = 220
 # Numeric fields fit this many digits, so a shortest exact double such as 0.44999999999999996
 # shows completely.
 _FIELD_DIGITS = 19
-# Width of the row-label column of a record panel. One width aligns the fields of every panel.
-_LABEL_COLUMN = 104
 # Width of the value column on the Inspect page, so the values of all panels align.
 _VALUE_COLUMN = 180
 # The window text is this many points larger than the application text, because the window
@@ -94,7 +103,7 @@ _VALUE_COLUMN = 180
 _FONT_INCREASE_POINTS = 1.0
 ERROR_COLOR = "#cc0000"
 WARNING_COLOR = "#bf4000"
-_MUTED_COLOR = "#5f6368"
+_MUTED_COLOR = "#4a4f55"
 _MEETS_COLOR = "#1e7b34"
 _NEUTRAL_BORDER = "#9aa0a6"
 
@@ -106,23 +115,44 @@ _NOTICE_COLORS = {
     "neutral": ("#f1f3f4", "#d0d4d8", "#303438"),
 }
 
-# Field background of each tone. A secondary field holds a value that the user edits less often.
-# A changed field differs from the inputs of the shown plot. An invalid field holds the value that
-# the last rejected edit named.
-_FIELD_TONES = {
-    "normal": None,
-    "secondary": "#f1f3f4",
-    "changed": "#ffe9bf",
-    "invalid": "#fcd7d7",
+# Field background and border of each tone. A secondary field holds a value that the user edits
+# less often. A changed field differs from the inputs of the shown plot; its dashed border repeats
+# the dashed line of the current box, so the cue does not depend on color alone. The last edit of
+# an invalid field was rejected; the field shows the value in use again, so only its border, solid,
+# red, and two pixels wide, marks it.
+_FIELD_BACKGROUNDS = {"normal": None, "secondary": "#f1f3f4"}
+_FIELD_STYLES = {
+    "normal": "",
+    "secondary": "",
+    "changed": (
+        "QLineEdit { background: #ffe9bf; border: 1px dashed #8a5a00; border-radius: 3px; "
+        "padding: 0 3px; }"
+    ),
+    "invalid": "QLineEdit { border: 2px solid #cc0000; border-radius: 3px; padding: 0 2px; }",
 }
+# Text color of disabled controls. It is darker than the style default, so a running job leaves
+# the inputs readable while they cannot change.
+_DISABLED_TEXT = "#6f747a"
+# Darker text shades of the error and warning colors. The accent colors mark borders and
+# icons; the text uses these shades, so a status message keeps a high contrast.
+_STATUS_TEXT = {ERROR_COLOR: "#a30000", WARNING_COLOR: "#8a3b00"}
 
-# Plot size choices: the label and the grid rule. "auto" keeps tiles readable and scrolls when
-# needed, "all" shows every tile without scrolling, and a number fixes the columns.
-PLOT_SIZES: tuple[tuple[str, str | int], ...] = (
-    ("Fit panel", "auto"),
-    ("Fit all", "all"),
-    ("2 per row", 2),
-    ("1 per row", 1),
+# Layout choices: the label, the grid rule, and the tooltip. "auto" keeps tiles readable and
+# scrolls when needed, "all" shows every tile without scrolling, and a number fixes the columns.
+PLOT_SIZES: tuple[tuple[str, str | int, str], ...] = (
+    (
+        "Auto (scrolls)",
+        "auto",
+        "Show the largest plots that fit the panel. Plots never get smaller than a readable "
+        "size; the grid scrolls instead.",
+    ),
+    (
+        "All at once",
+        "all",
+        "Show every plot at once, without scrolling, even when the plots get small.",
+    ),
+    ("2 per row", 2, "Show two large plots per row. The grid scrolls."),
+    ("1 per row", 1, "Show one plot per row at the full panel width. The grid scrolls."),
 )
 # Marker size choices: the label and the factor on the configured marker areas.
 MARKER_SCALES: tuple[tuple[str, float], ...] = (("Small", 0.6), ("Normal", 1.0), ("Large", 1.8))
@@ -135,8 +165,8 @@ QFrame#recordPanel { background: #fbfbfc; border: 1px solid #d9dce0; border-radi
 QFrame#plotPanel { background: white; border: 1px solid #d9dce0; border-radius: 5px; }
 QLabel#pageTitle { font-size: 12pt; font-weight: 600; }
 QLabel#recordTitle { font-size: 10.5pt; font-weight: 600; }
-QLabel#muted { color: #5f6368; }
-QLabel#muted:disabled { color: #a3a7ab; }
+QLabel#muted { color: #4a4f55; }
+QLabel#muted:disabled { color: #6f747a; }
 QPushButton#primary {
     background-color: #1f5fbf; color: white; border: 1px solid #174a96;
     border-radius: 4px; padding: 4px 14px; font-weight: 600;
@@ -291,7 +321,57 @@ def rich_label(name: str | None, unit: str) -> str:
         Rich text with rendered subscripts and superscripts.
     """
     label = rich_text("" if name is None else name)
-    return f"{label} [{rich_text(unit)}]" if unit else label
+    if not unit:
+        return label
+    return f"{label} [{rich_text(unit)}]"
+
+
+_SUBSCRIPTS = str.maketrans("0123456789+-=()aehijklmnoprstuvx", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ")
+_SUPERSCRIPTS = str.maketrans("0123456789+-=()in", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁱⁿ")
+
+
+def unicode_text(text: str) -> str:
+    """Return a name with TeX-style marks as Unicode subscripts and superscripts, where possible.
+
+    Parameters
+    ----------
+    text : str
+        Name such as ``F_1``, ``a_{max}``, or ``d_{1c}``.
+
+    Returns
+    -------
+    str
+        Text such as ``F₁`` or ``aₘₐₓ``. Unicode has no subscript for some letters, such as ``c``,
+        so such a mark keeps its underscore without braces, as in ``d_1c``.
+
+    Notes
+    -----
+    A list box shows plain text only, so it cannot render rich text. The rule for a mark is that
+    of :func:`rich_text`.
+    """
+    remainder = SCRIPT_MARK.sub("", text)
+    if (
+        ("_" not in text and "^" not in text)
+        or "$" in text
+        or "_" in remainder
+        or "^" in remainder
+        or text.startswith(("_", "^"))
+    ):
+        return text
+    parts: list[str] = []
+    end = 0
+    for match in SCRIPT_MARK.finditer(text):
+        mark = match.group(0)[0]
+        body = match.group(1).removeprefix("{").removesuffix("}")
+        table = _SUBSCRIPTS if mark == "_" else _SUPERSCRIPTS
+        parts.append(text[end : match.start()])
+        if all(ord(character) in table for character in body):
+            parts.append(body.translate(table))
+        else:
+            parts.append(mark + body)
+        end = match.end()
+    parts.append(text[end:])
+    return "".join(parts)
 
 
 def requirement_marker(index: int, domain: XRayDomain) -> str:
@@ -389,18 +469,67 @@ def _label(text: str, *, name: str = "", rich: bool = False, wrap: bool = False)
     return label
 
 
-def _scrolling_page(content: QWidget) -> QScrollArea:
-    """Wrap a tab page in a frameless scroll area that never hides the right part of the page.
+def _split_page(
+    title: str, explanation: str
+) -> tuple[QWidget, QVBoxLayout, QVBoxLayout, QScrollArea]:
+    """Create a tab page: a fixed header over a scrolling list of panels.
 
     Parameters
     ----------
-    content : QWidget
-        Page content. A long list of records scrolls instead of overflowing the window.
+    title : str
+        Full name of the page content, such as ``Design variables``.
+    explanation : str
+        One to three sentences that state what the page shows and how to use it.
 
     Returns
     -------
-    QScrollArea
-        Scroll area that shows the content.
+    tuple[QWidget, QVBoxLayout, QVBoxLayout, QScrollArea]
+        The page, the layout of its header, which already holds the title and the explanation,
+        the layout of the scrolling content, and the scroll area.
+
+    Notes
+    -----
+    The header stays visible while the panels scroll, so the explanation and the column headings
+    remain in view. Call :func:`_finish_page` after the content is complete.
+    """
+    page = QWidget()
+    outer = QVBoxLayout(page)
+    outer.setContentsMargins(0, 0, 0, 0)
+    outer.setSpacing(0)
+    header = QWidget()
+    header_layout = QVBoxLayout(header)
+    header_layout.setContentsMargins(10, 10, 10, 4)
+    header_layout.setSpacing(6)
+    header_layout.addWidget(_label(title, name="pageTitle"))
+    header_layout.addWidget(_label(explanation, name="muted", wrap=True))
+    content = QWidget()
+    content_layout = QVBoxLayout(content)
+    content_layout.setContentsMargins(10, 4, 10, 10)
+    content_layout.setSpacing(8)
+    area = QScrollArea()
+    area.setWidget(content)
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.Shape.NoFrame)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    outer.addWidget(header)
+    outer.addWidget(area, 1)
+    return page, header_layout, content_layout, area
+
+
+def _finish_page(area: QScrollArea, content_layout: QVBoxLayout) -> None:
+    """End the panel list of a page and keep the page wide enough for its fields.
+
+    Parameters
+    ----------
+    area : QScrollArea
+        Scroll area of the page.
+    content_layout : QVBoxLayout
+        Layout of the scrolling content.
+
+    Returns
+    -------
+    None
+        No return value.
 
     Notes
     -----
@@ -408,43 +537,76 @@ def _scrolling_page(content: QWidget) -> QScrollArea:
     therefore takes that width as its own minimum, plus the width of a vertical scroll bar. The
     splitter then cannot make the page so narrow that a numeric field loses its leading digits.
     """
-    area = QScrollArea()
-    area.setWidget(content)
-    area.setWidgetResizable(True)
-    area.setFrameShape(QFrame.Shape.NoFrame)
-    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    content_layout.addStretch(1)
+    content = cast(QWidget, area.widget())
     area.setMinimumWidth(
         content.minimumSizeHint().width() + area.verticalScrollBar().sizeHint().width()
     )
-    return area
 
 
-def _page(title: str, explanation: str) -> tuple[QWidget, QVBoxLayout]:
-    """Create a tab page with a title and an explanation of its content.
+def _column_header(area: QScrollArea, label_column: int, left: str, right: str) -> QWidget:
+    """Create the fixed Lower and Upper headings above the field columns of a page.
 
     Parameters
     ----------
-    title : str
-        Full name of the page content, such as ``Design variables``.
-    explanation : str
-        One or two sentences that state what the page shows and how to use it.
+    area : QScrollArea
+        Scroll area of the panels. Its scroll bar takes width from the panels, so the headings
+        follow it.
+    label_column : int
+        Width of the row-label column of the panels, in pixels.
+    left, right : str
+        Headings of the two field columns.
 
     Returns
     -------
-    tuple[QWidget, QVBoxLayout]
-        The page and its layout, which already holds the title and the explanation.
+    QWidget
+        Heading row with the column geometry of the panels.
+
+    Notes
+    -----
+    The headings stay visible while the panels scroll. The row repeats the margins, the spacing,
+    and the column widths of the panels, so each heading stands over its field column.
     """
-    page = QWidget()
-    layout = QVBoxLayout(page)
-    layout.setContentsMargins(10, 10, 10, 10)
-    layout.setSpacing(8)
-    layout.addWidget(_label(title, name="pageTitle"))
-    layout.addWidget(_label(explanation, name="muted", wrap=True))
-    return page, layout
+    row = QWidget()
+    grid = QGridLayout(row)
+    grid.setHorizontalSpacing(8)
+    grid.setColumnMinimumWidth(0, label_column)
+    grid.setColumnStretch(1, 1)
+    grid.setColumnStretch(2, 1)
+    grid.addWidget(_label(left, name="muted"), 0, 1, Qt.AlignmentFlag.AlignRight)
+    grid.addWidget(_label(right, name="muted"), 0, 2, Qt.AlignmentFlag.AlignRight)
+    margin = 20
+    grid.setContentsMargins(margin, 0, margin, 0)
+    scroll_bar = area.verticalScrollBar()
+
+    def follow_scroll_bar(_minimum: int, maximum: int) -> None:
+        """Add the scroll-bar width to the right margin while the scroll bar shows.
+
+        Parameters
+        ----------
+        _minimum : int
+            Unused lowest scroll position.
+        maximum : int
+            Highest scroll position. A positive value means that the scroll bar shows.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        extra = scroll_bar.sizeHint().width() if maximum > 0 else 0
+        grid.setContentsMargins(margin, 0, margin + extra, 0)
+
+    scroll_bar.rangeChanged.connect(follow_scroll_bar)
+    return row
 
 
 def _record_panel(
-    title: str, description: str | None = None, *, rich: bool = True
+    title: str,
+    description: str | None = None,
+    *,
+    rich: bool = True,
+    label_column: int = 104,
 ) -> tuple[QFrame, QGridLayout, int, QLabel | None]:
     """Create a framed panel with a bold title and an optional description.
 
@@ -456,6 +618,8 @@ def _record_panel(
         Description of the record. An empty value adds no line. Its TeX-style marks render.
     rich : bool, default=True
         True shows the title as Qt rich text, so subscripts render.
+    label_column : int, default=104
+        Width of the row-label column in pixels.
 
     Returns
     -------
@@ -465,7 +629,7 @@ def _record_panel(
     Notes
     -----
     The first grid column holds row labels and has one fixed width in every panel, so the fields
-    of all panels align.
+    of all panels align with each other and with the fixed column headings.
     """
     panel = QFrame()
     panel.setObjectName("recordPanel")
@@ -473,7 +637,7 @@ def _record_panel(
     grid.setContentsMargins(10, 8, 10, 8)
     grid.setHorizontalSpacing(8)
     grid.setVerticalSpacing(4)
-    grid.setColumnMinimumWidth(0, _LABEL_COLUMN)
+    grid.setColumnMinimumWidth(0, label_column)
     grid.addWidget(_label(title, name="recordTitle", rich=rich), 0, 0, 1, 3)
     row = 1
     description_label = None
@@ -520,7 +684,7 @@ def _number_field(text: str, *, tooltip: str, tone: str = "normal") -> QLineEdit
 
 
 def _paint_field(field: QLineEdit, tone: str) -> None:
-    """Set the background of a field to one of the tones of ``_FIELD_TONES``.
+    """Show one of the tones of ``_FIELD_STYLES`` on a field.
 
     Parameters
     ----------
@@ -536,19 +700,21 @@ def _paint_field(field: QLineEdit, tone: str) -> None:
 
     Notes
     -----
-    The palette changes only the background. The frame and the disabled look stay those of the
-    style, so a colored field still looks editable.
+    The normal and secondary tones change only the background through the palette, so the field
+    keeps the frame of the style. The changed and invalid tones also draw their own border,
+    because a border style is a cue that does not depend on color.
     """
     palette = field.palette()
-    color = _FIELD_TONES[tone]
+    color = _FIELD_BACKGROUNDS.get(tone)
     base = QApplication.palette().color(QPalette.ColorRole.Base) if color is None else QColor(color)
     for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
         palette.setColor(group, QPalette.ColorRole.Base, base)
     field.setPalette(palette)
+    field.setStyleSheet(_FIELD_STYLES[tone])
 
 
 def _value_label(text: str) -> QLabel:
-    """Create a read-only, selectable, right-aligned value label of the Inspect page.
+    """Create a read-only, selectable, right-aligned number label of the Inspect page.
 
     Parameters
     ----------
@@ -564,7 +730,28 @@ def _value_label(text: str) -> QLabel:
     label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
     label.setMinimumWidth(_VALUE_COLUMN)
-    label.setMinimumHeight(22)
+    label.setMinimumHeight(24)
+    return label
+
+
+def _text_value(text: str, *, rich: bool = False) -> QLabel:
+    """Create a read-only, selectable, left-aligned text value of the Inspect page.
+
+    Parameters
+    ----------
+    text : str
+        Initial text.
+    rich : bool, default=False
+        True shows the text as Qt rich text.
+
+    Returns
+    -------
+    QLabel
+        New label. Text values read from the left, as a sentence does.
+    """
+    label = _label(text, rich=rich, wrap=True)
+    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    label.setMinimumHeight(24)
     return label
 
 
@@ -633,7 +820,7 @@ def projection_grid(
     Parameters
     ----------
     tiles : int
-        Positive number of square tiles: the projections and the legend.
+        Positive number of square tiles, one per projection.
     maximum_columns : int
         Positive largest number of columns, from the domain setting.
     width, height : float
@@ -653,13 +840,14 @@ def projection_grid(
     scrolling. Among the column counts, they keep the one with the largest square tile that fits
     both the width and the height. With ``auto``, a tile narrower than ``_MINIMUM_TILE_PIXELS``
     would crowd its labels, so the grid then uses as many columns of at least that width as fit,
-    takes the full width, and scrolls vertically. A fixed column count also takes the full width
-    and scrolls when needed. The caller subtracts the scroll-bar width before it calls the method
-    for a scrolling grid.
+    takes the full width, and scrolls vertically. A fixed column count takes the full width, but
+    a tile never gets taller than the panel, and the grid scrolls when needed. The caller
+    subtracts the scroll-bar width before it calls the method for a scrolling grid.
     """
     if isinstance(rule, int):
         columns = min(max(rule, 1), tiles)
-        side = width / columns
+        # A tile is never taller than the panel, so one tile always shows completely.
+        side = min(width / columns, height)
         rows = ceil(tiles / columns)
         return rows, columns, side, rows * side > height
     best = (1, 1, 0.0)
@@ -686,7 +874,7 @@ class _ProjectionArea(QScrollArea):
     canvas : FigureCanvasQTAgg
         Canvas of the projection figure.
     tiles : int
-        Positive number of tiles: the projections and the legend.
+        Positive number of tiles, one per projection.
     maximum_columns : int
         Positive largest number of columns.
     report_grid : callable
@@ -710,6 +898,15 @@ class _ProjectionArea(QScrollArea):
         self._tiles, self._maximum_columns = tiles, maximum_columns
         self._report_grid = report_grid
         self._rule: str | int = "auto"
+        self._focus: int | None = None
+        self._columns, self._side = 1, 1.0
+        self._busy = QLabel(self)
+        self._busy.setTextFormat(Qt.TextFormat.RichText)
+        self._busy.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+        self._busy.setStyleSheet(
+            "QLabel { background: rgba(255, 255, 255, 150); padding-top: 24px; }"
+        )
+        self._busy.hide()
         self._sized = False
         self.setWidget(canvas)
         self.setFrameShape(QFrame.Shape.NoFrame)
@@ -738,6 +935,59 @@ class _ProjectionArea(QScrollArea):
         if self._sized:
             self._fit_canvas()
 
+    def set_focus(self, tile: int | None) -> None:
+        """Show one projection large, or return to the grid of the chosen rule.
+
+        Parameters
+        ----------
+        tile : int or None
+            Zero-based projection index, or None for the grid.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        The single-projection view uses one column, and a tile is never taller than the panel,
+        so the chosen projection shows completely. The rule of the grid stays stored.
+        """
+        self._focus = tile
+        if self._sized:
+            self._fit_canvas()
+        if tile is None:
+            self.verticalScrollBar().setValue(0)
+
+    def set_busy(self, text: str | None) -> None:
+        """Cover the plots with a translucent notice while a job runs, or remove it.
+
+        Parameters
+        ----------
+        text : str or None
+            Notice text, or None to remove the cover.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        The plots stay visible but pale, so the user sees that they show the previous result
+        while the job computes a new one.
+        """
+        if text is None:
+            self._busy.hide()
+            return
+        self._busy.setText(
+            '<span style="background:#e8f0fe; color:#174a96; font-weight:600;">'
+            f"&nbsp;&nbsp;{html.escape(text)}&nbsp;&nbsp;</span>"
+        )
+        self._busy.setGeometry(self.viewport().geometry())
+        self._busy.raise_()
+        self._busy.show()
+
     @override
     def resizeEvent(self, event: QResizeEvent) -> None:
         """Fit the canvas at once on the first layout, and later after a short delay.
@@ -753,6 +1003,7 @@ class _ProjectionArea(QScrollArea):
             No return value.
         """
         super().resizeEvent(event)
+        self._busy.setGeometry(self.viewport().geometry())
         if self._sized:
             self._resize_timer.start()
         else:
@@ -776,22 +1027,25 @@ class _ProjectionArea(QScrollArea):
         decides once from the full panel size, so it cannot alternate.
         """
         width, height = self.width(), self.height()
-        rule = self._rule
+        rule: str | int = 1 if self._focus is not None else self._rule
         rows, columns, side, scrolls = projection_grid(
             self._tiles, self._maximum_columns, width, height, rule
         )
         if scrolls:
             usable = max(width - self.verticalScrollBar().sizeHint().width(), 1)
             rows, columns, side, _ = projection_grid(
-                self._tiles, self._maximum_columns, usable, 1.0, rule if rule != "all" else "auto"
+                self._tiles, self._maximum_columns, usable, height, rule
             )
         self.setVerticalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOn
             if scrolls
             else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
+        self._columns, self._side = columns, side
         self._report_grid(rows, columns)
         self._canvas.setFixedSize(max(int(side * columns), 1), max(int(side * rows), 1))
+        if self._focus is not None:
+            self.verticalScrollBar().setValue(int(self._focus // max(columns, 1) * side))
 
 
 class XRayWindow(QMainWindow):
@@ -804,9 +1058,11 @@ class XRayWindow(QMainWindow):
     canvas : FigureCanvasQTAgg
         Canvas of the projection figure.
     tiles : int
-        Positive number of grid tiles: the projections and the legend.
+        Positive number of grid tiles, one per projection.
     save_path : str
         Initial text of the save-folder field.
+    legend_canvas : FigureCanvasQTAgg or None, default=None
+        Canvas of the legend strip above the projections. None shows no strip.
 
     Attributes
     ----------
@@ -879,6 +1135,7 @@ class XRayWindow(QMainWindow):
     grid_changed = Signal(int, int)
     marker_scale_changed = Signal(float)
     revert_requested = Signal()
+    bound_revert_requested = Signal(int, bool, int)
     clear_selection_requested = Signal()
     selection_step_requested = Signal(int, int)
     closing = Signal()
@@ -889,6 +1146,7 @@ class XRayWindow(QMainWindow):
         canvas: FigureCanvasQTAgg,
         tiles: int,
         save_path: str,
+        legend_canvas: FigureCanvasQTAgg | None = None,
     ) -> None:
         """Build the tabs, the projection panel, and the command row.
 
@@ -901,26 +1159,48 @@ class XRayWindow(QMainWindow):
             font.setPointSizeF(font.pointSizeF() + _FONT_INCREASE_POINTS)
             self.setFont(font)
         self.setStyleSheet(_WINDOW_STYLE)
+        palette = self.palette()
+        for role in (
+            QPalette.ColorRole.Text,
+            QPalette.ColorRole.WindowText,
+            QPalette.ColorRole.ButtonText,
+        ):
+            palette.setColor(QPalette.ColorGroup.Disabled, role, QColor(_DISABLED_TEXT))
+        self.setPalette(palette)
         self._retired = False
         self._domain = domain
         self._stored = domain.sample_data is not None
+        self._noun = "point" if self._stored else "sample"
+        metrics = QFontMetrics(self.font())
+        # One row-label width for every panel and heading row, wide enough for the longest label
+        # and for a check box with its text.
+        self._label_column = 28 + max(
+            metrics.horizontalAdvance(text)
+            for text in (
+                "— — Solution box",
+                "Physical feasibility:",
+                "Apply limits",
+                "Selected in:",
+            )
+        )
         self._discard_available = False
         self._save_available = True
         self._controls_enabled = True
         self._changed_fields: set[QLineEdit] = set()
         self._invalid_field: QLineEdit | None = None
+        self._layout_before_focus = 0
         self.buttons: dict[str, QPushButton | QToolButton] = {}
         self.tabs = QTabWidget()
         self.samples_field: QLineEdit | None = None
         self.data_points_label: QLabel | None = None
-        self._export_page = _scrolling_page(self._build_export_page(save_path))
+        self._export_page = self._build_export_page(save_path)
         self.build_tabs()
         self.tabs.currentChanged.connect(self._show_hint)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False)
         splitter.addWidget(self.tabs)
-        splitter.addWidget(self._build_plot_panel(domain, canvas, tiles))
+        splitter.addWidget(self._build_plot_panel(domain, canvas, tiles, legend_canvas))
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 2)
         splitter.setHandleWidth(8)
@@ -930,7 +1210,7 @@ class XRayWindow(QMainWindow):
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(8)
         layout.addWidget(splitter, 1)
-        layout.addWidget(self._build_command_row())
+        layout.addWidget(self._build_command_row(domain))
         self.setCentralWidget(central)
         self._show_hint()
 
@@ -965,16 +1245,12 @@ class XRayWindow(QMainWindow):
         self._changed_fields.clear()
         self._invalid_field = None
         self.parameter_fields: list[QLineEdit] = []
-        pages = [(_scrolling_page(self._design_page(domain)), "Variables", "Design variables")]
+        pages = [(self._design_page(domain), "Variables", "Design variables")]
         if _parameters_reach_model(domain):
-            pages.append(
-                (_scrolling_page(self._parameter_page(domain)), "Parameters", "System parameters")
-            )
-        pages.append(
-            (_scrolling_page(self._quantity_page(domain)), "Quantities", "Quantities of interest")
-        )
-        self.values_page = _scrolling_page(self._values_page(domain))
-        pages.append((self.values_page, "Inspect", "Inspect a selected sample"))
+            pages.append((self._parameter_page(domain), "Parameters", "System parameters"))
+        pages.append((self._quantity_page(domain), "Quantities", "Quantities of interest"))
+        self.values_page = self._values_page(domain)
+        pages.append((self.values_page, "Inspect", f"Inspect a selected {self._noun}"))
         pages.append((self._export_page, "Export", "Save figures and data"))
         for page, text, tooltip in pages:
             index = self.tabs.addTab(page, text)
@@ -993,7 +1269,7 @@ class XRayWindow(QMainWindow):
         Returns
         -------
         QWidget
-            Page content.
+            Page with a fixed header and the scrolling variable panels.
 
         Notes
         -----
@@ -1001,10 +1277,11 @@ class XRayWindow(QMainWindow):
         gray field background, because the user edits it less often. The solution-box row holds
         the candidate interval. Its label shows a dashed line in the color of the draggable box
         lines, so the row and the plot lines read as one thing. The slider spans the design space,
-        and its handles are the solution-box bounds. The Lower and Upper headings appear on the
-        first panel only; the fields of all panels share their columns. The compact view hides
-        the descriptions and the sliders, so more variables fit without scrolling. The
-        descriptions stay in the field tooltips.
+        and its handles are the solution-box bounds. The Lower and Upper headings stay above the
+        field columns while the panels scroll. The compact view hides the page explanation, the
+        descriptions, and the sliders, so more variables fit without scrolling. The descriptions
+        stay in the field tooltips. The context menu of a changed bound field reverts that one
+        bound to its value at the last plot update.
         """
         if self._stored:
             explanation = (
@@ -1020,14 +1297,22 @@ class XRayWindow(QMainWindow):
                 "design space and samples the other variables inside the solution box."
             )
             other = "Other plot coordinates are sampled within this box."
-        page, layout = _page("Design variables", explanation)
-        compact = QCheckBox("Compact view (hide descriptions and sliders)")
-        compact.setToolTip("Show more variables at once. Descriptions stay in the field tooltips.")
-        layout.addWidget(compact)
+        explanation += " Tab moves to a slider handle; the arrow keys then move it."
+        page, header, layout, area = _split_page("Design variables", explanation)
+        compact = QCheckBox("Compact view (hide explanations and sliders)")
+        compact.setToolTip(
+            "Show more variables at once. The descriptions stay in the field tooltips; without "
+            "the sliders, type the bounds or drag the box edges in the plots."
+        )
+        header.addWidget(compact)
+        header.addWidget(_column_header(area, self._label_column, "Lower", "Upper"))
         self.space_fields: list[tuple[QLineEdit, QLineEdit]] = []
         self.box_fields: list[tuple[QLineEdit, QLineEdit]] = []
         self.sliders: list[RangeSlider] = []
-        details: list[QWidget] = []
+        # The page explanation names the slider keys, so it hides with the sliders.
+        explanation_item = header.itemAt(1)
+        explanation_label = None if explanation_item is None else explanation_item.widget()
+        details: list[QWidget] = [] if explanation_label is None else [explanation_label]
         accent = to_hex(cast(str, domain.draggable_lines_color))
         roles = {
             "space_lower": "Set the lowest explored value. Plot pairs span the design space.",
@@ -1038,14 +1323,12 @@ class XRayWindow(QMainWindow):
         for index, variable in enumerate(domain.variables):
             description = variable.description
             panel, grid, row, description_label = _record_panel(
-                rich_label(variable.display_name, variable.unit), description
+                rich_label(variable.display_name, variable.unit),
+                description,
+                label_column=self._label_column,
             )
             if description_label is not None:
                 details.append(description_label)
-            if index == 0:
-                grid.addWidget(_label("Lower", name="muted"), row, 1, Qt.AlignmentFlag.AlignRight)
-                grid.addWidget(_label("Upper", name="muted"), row, 2, Qt.AlignmentFlag.AlignRight)
-                row += 1
             space_lower = _number_field(
                 exact_text(variable.lower),
                 tooltip=_tooltip(description, roles["space_lower"]),
@@ -1077,14 +1360,21 @@ class XRayWindow(QMainWindow):
             self._report_text(box_lower, partial(self.box_bound_edited.emit, index, 0))
             self._report_text(box_upper, partial(self.box_bound_edited.emit, index, 1))
             self._report_text(space_upper, partial(self.space_bound_edited.emit, index, 1))
+            for field, box, bound in (
+                (space_lower, False, 0),
+                (space_upper, False, 1),
+                (box_lower, True, 0),
+                (box_upper, True, 1),
+            ):
+                self._offer_revert(field, index, box, bound)
             slider = RangeSlider(
                 variable.lower, variable.upper, variable.box_lower, variable.box_upper, accent
             )
             slider.setToolTip(
                 _tooltip(
                     description,
-                    "Drag a handle, or focus it and use the arrow keys, to set a solution-box "
-                    f"bound. {other}",
+                    "Drag a handle, or focus it with Tab and use the arrow keys, Page Up, Page "
+                    f"Down, Home, and End, to set a solution-box bound. {other}",
                 )
             )
             slider.values_changed.connect(partial(self.box_interval_edited.emit, index))
@@ -1114,7 +1404,7 @@ class XRayWindow(QMainWindow):
                 item.setVisible(not compact_view)
 
         compact.toggled.connect(show_details)
-        layout.addStretch(1)
+        _finish_page(area, layout)
         return page
 
     def _parameter_page(self, domain: XRayDomain) -> QWidget:
@@ -1128,14 +1418,14 @@ class XRayWindow(QMainWindow):
         Returns
         -------
         QWidget
-            Page content.
+            Page with a fixed header and the scrolling parameter panel.
         """
-        page, layout = _page(
+        page, _, layout, area = _split_page(
             "System parameters",
             "Constant model inputs. Every model evaluation receives these values. They are not "
             "sampled and do not appear in the projections.",
         )
-        panel, grid, row, _ = _record_panel("Values")
+        panel, grid, row, _ = _record_panel("Values", label_column=self._label_column)
         grid.setColumnStretch(2, 1)
         for index, parameter in enumerate(domain.parameters):
             grid.addWidget(
@@ -1159,7 +1449,7 @@ class XRayWindow(QMainWindow):
             )
             self.parameter_fields.append(field)
         layout.addWidget(panel)
-        layout.addStretch(1)
+        _finish_page(area, layout)
         return page
 
     def _quantity_page(self, domain: XRayDomain) -> QWidget:
@@ -1173,27 +1463,29 @@ class XRayWindow(QMainWindow):
         Returns
         -------
         QWidget
-            Page content.
+            Page with a fixed header and the scrolling QoI panels.
 
         Notes
         -----
         An evaluator with an ``evaluate`` method computes its own deficits from its own limits,
         so the limit fields are then disabled, and the page explanation says so. Activation and
         color stay editable for every model. A color changes the display only, and it does not
-        change which designs are good. The violation row shows the color button, the marker shape
-        of the class, and the violation text, which is the legend entry of the class.
+        change which designs are good. The violation row shows the color button, which names its
+        action, the marker shape of the class, and the violation text, which is the legend entry
+        of the class.
         """
         owns_limits = hasattr(domain.evaluator, "evaluate")
         explanation = (
             "Model outputs with acceptance limits. A design is good when it meets the limits of "
             "every applied quantity. A sample that violates a limit is drawn in the violation "
-            "color and shape of that quantity. Click a color to change it."
+            "color and shape of that quantity."
         )
         if owns_limits:
             explanation += (
                 " This evaluator computes its own deficits, so the limit fields are read-only."
             )
-        page, layout = _page("Quantities of interest", explanation)
+        page, header, layout, area = _split_page("Quantities of interest", explanation)
+        header.addWidget(_column_header(area, self._label_column, "Lower limit", "Upper limit"))
         self.limit_fields: list[tuple[QLineEdit, QLineEdit]] = []
         self.active_checkboxes: list[QCheckBox] = []
         self.color_swatches: list[ColorSwatch] = []
@@ -1201,16 +1493,10 @@ class XRayWindow(QMainWindow):
         for index, quantity in enumerate(domain.quantities_of_interest):
             description = quantity.description
             panel, grid, row, _ = _record_panel(
-                rich_label(quantity.display_name, quantity.unit), description
+                rich_label(quantity.display_name, quantity.unit),
+                description,
+                label_column=self._label_column,
             )
-            if index == 0:
-                grid.addWidget(
-                    _label("Lower limit", name="muted"), row, 1, Qt.AlignmentFlag.AlignRight
-                )
-                grid.addWidget(
-                    _label("Upper limit", name="muted"), row, 2, Qt.AlignmentFlag.AlignRight
-                )
-                row += 1
             checkbox = QCheckBox("Apply limits")
             checkbox.setChecked(quantity.active)
             checkbox.setToolTip(
@@ -1267,7 +1553,7 @@ class XRayWindow(QMainWindow):
             self.active_checkboxes.append(checkbox)
             self.color_swatches.append(swatch)
         self._show_shapes(domain)
-        layout.addStretch(1)
+        _finish_page(area, layout)
         return page
 
     def _show_shapes(self, domain: XRayDomain) -> None:
@@ -1303,68 +1589,85 @@ class XRayWindow(QMainWindow):
         Returns
         -------
         QWidget
-            Page content.
+            Page with a fixed header and the scrolling value panels.
 
         Notes
         -----
         Clicking a projection selects a sample only while this page is active. The arrow buttons
         and Ctrl+arrow keys move the selection to the nearest sample in that direction, so a
         sample can also be selected without a mouse. The values are selectable labels, so the
-        user can copy them, and they do not look editable. All value columns have one width, so
-        the values of both panels align. Separate rows show model response and physical
-        feasibility, so a model rejection is not read as a requirement violation, and a
-        physically infeasible sample is not read as a bad one. The state column states, for each
-        QoI, whether the sample meets its limits.
+        user can copy them, and they do not look editable. Text values read from the left;
+        numbers are right-aligned in one column width, so the numbers of both panels align.
+        Separate rows show model response and physical feasibility, so a model rejection is not
+        read as a requirement violation, and a physically infeasible sample is not read as a bad
+        one. The state column states, for each QoI, whether the sample meets its limits. With
+        stored data, the page says point instead of sample.
         """
-        page, layout = _page(
-            "Inspect a sample",
-            "Click a point in any projection while this tab is open. The nearest sample is "
-            "circled in every projection, and its values appear below. The values come from "
-            "the shown samples; the model is not evaluated again.",
+        noun = self._noun
+        page, _, layout, area = _split_page(
+            f"Inspect a {noun}",
+            f"Click a point in any projection while this tab is open. The nearest {noun} is "
+            f"circled in every projection, and its values appear below. The values come from the "
+            f"shown {noun}s; nothing is evaluated again.",
         )
         response_label = "Stored response:" if domain.sample_data is not None else "Model response:"
         self.response_label = response_label
 
-        summary, grid, row, _ = _record_panel("Selected sample", rich=False)
-        self.projection_label = _value_label("none")
-        self.projection_label.setTextFormat(Qt.TextFormat.RichText)
-        self._class_icon = QLabel()
-        self.classification_label = _label("No sample is selected.", rich=True, wrap=True)
-        self.classification_label.setAlignment(
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        summary, grid, row, _ = _record_panel(
+            f"Selected {noun}", rich=False, label_column=self._label_column
         )
+        self.projection_label = _text_value("none", rich=True)
+        self._class_icon = QLabel()
+        self.classification_label = _text_value(f"No {noun} is selected.", rich=True)
         class_row = QHBoxLayout()
-        class_row.addStretch(1)
+        class_row.setSpacing(6)
         class_row.addWidget(self._class_icon)
-        class_row.addWidget(self.classification_label)
-        self.response_field = _value_label("unavailable")
-        self.feasibility_field = _value_label("unavailable")
+        class_row.addWidget(self.classification_label, 1)
+        self.response_field = _text_value("unavailable")
+        self.feasibility_field = _text_value("unavailable")
+        self._response_note = _label("", name="muted", wrap=True)
+        self._feasibility_note = _label("", name="muted", wrap=True)
+        response_row = QHBoxLayout()
+        feasibility_row = QHBoxLayout()
+        for state, note, state_row in (
+            (self.response_field, self._response_note, response_row),
+            (self.feasibility_field, self._feasibility_note, feasibility_row),
+        ):
+            # The state is one word or two; only the explanation beside it wraps.
+            state.setWordWrap(False)
+            state_row.setSpacing(8)
+            state_row.addWidget(state)
+            state_row.addWidget(note, 1)
         grid.addWidget(_label("Selected in:"), row, 0)
         grid.addWidget(self.projection_label, row, 1, 1, 2)
         grid.addWidget(_label("Class:"), row + 1, 0)
         grid.addLayout(class_row, row + 1, 1, 1, 2)
         grid.addWidget(_label(response_label), row + 2, 0)
-        grid.addWidget(self.response_field, row + 2, 1, 1, 2)
+        grid.addLayout(response_row, row + 2, 1, 1, 2)
         grid.addWidget(_label("Physical feasibility:"), row + 3, 0)
-        grid.addWidget(self.feasibility_field, row + 3, 1, 1, 2)
+        grid.addLayout(feasibility_row, row + 3, 1, 1, 2)
         actions = QHBoxLayout()
-        clear = QPushButton("Clear selection")
+        actions.setSpacing(6)
+        clear = QPushButton("Clear Selection")
+        clear.setMinimumHeight(30)
         clear.setToolTip("Remove the selection and its rings from the projections.")
         clear.clicked.connect(self.clear_selection_requested.emit)
         self.buttons["clear_selection"] = clear
         actions.addWidget(clear)
         actions.addStretch(1)
-        actions.addWidget(_label("Nearest sample:", name="muted"))
+        actions.addWidget(_label(f"Nearest {noun}:", name="muted"))
+        actions.addSpacing(4)
         for name, arrow, step, direction in (
             ("step_left", "←", (-1, 0), "left"),
-            ("step_right", "→", (1, 0), "right"),
-            ("step_down", "↓", (0, -1), "down"),
             ("step_up", "↑", (0, 1), "up"),
+            ("step_down", "↓", (0, -1), "down"),
+            ("step_right", "→", (1, 0), "right"),
         ):
             button = QToolButton()
             button.setText(arrow)
+            button.setMinimumSize(34, 30)
             button.setToolTip(
-                f"Select the nearest sample {direction} of the selected one in its projection "
+                f"Select the nearest {noun} {direction} of the selected one in its projection "
                 f"(Ctrl+{direction.capitalize()} arrow)."
             )
             button.clicked.connect(partial(self.selection_step_requested.emit, *step))
@@ -1375,7 +1678,9 @@ class XRayWindow(QMainWindow):
         layout.addWidget(summary)
 
         self.selected_fields: list[QLabel] = []
-        variables, grid, row, _ = _record_panel("Design variables", rich=False)
+        variables, grid, row, _ = _record_panel(
+            "Design variables", rich=False, label_column=self._label_column
+        )
         for index, variable in enumerate(domain.variables):
             grid.addWidget(
                 _label(rich_label(variable.display_name, variable.unit), rich=True), row + index, 0
@@ -1388,7 +1693,9 @@ class XRayWindow(QMainWindow):
 
         self._quantity_name_labels: list[QLabel] = []
         self.quantity_state_labels: list[QLabel] = []
-        quantities, grid, row, _ = _record_panel("Quantities of interest", rich=False)
+        quantities, grid, row, _ = _record_panel(
+            "Quantities of interest", rich=False, label_column=self._label_column
+        )
         for index, quantity in enumerate(domain.quantities_of_interest):
             name_label = _label(rich_label(quantity.display_name, quantity.unit), rich=True)
             field = _value_label("N/A")
@@ -1401,7 +1708,7 @@ class XRayWindow(QMainWindow):
             self.quantity_state_labels.append(state)
         grid.setColumnStretch(2, 1)
         layout.addWidget(quantities)
-        layout.addStretch(1)
+        _finish_page(area, layout)
         return page
 
     def _build_export_page(self, save_path: str) -> QWidget:
@@ -1415,7 +1722,7 @@ class XRayWindow(QMainWindow):
         Returns
         -------
         QWidget
-            Page content.
+            Page with a fixed header and the scrolling export panels.
 
         Notes
         -----
@@ -1425,7 +1732,7 @@ class XRayWindow(QMainWindow):
         samples, and their evaluation. Use it after "optimize, then refine", when the edited box
         is no longer the optimized box. The button is available only while a result is stored.
         """
-        page, layout = _page(
+        page, _, layout, area = _split_page(
             "Save and export",
             "Save (S) writes a new timestamped folder with the combined figure, one image per "
             "projection, a results table (CSV), and a numeric archive (NPZ). Saving requires a "
@@ -1438,7 +1745,7 @@ class XRayWindow(QMainWindow):
         self._report_text(self.save_path_field, self.save_path_edited.emit)
         self._report_text(self.save_path_field, self.show_save_folder)
         browse = QPushButton("Browse…")
-        browse.setFixedHeight(_FIELD_HEIGHT)
+        browse.setFixedHeight(30)
         browse.setToolTip("Choose the parent folder of saved results.")
         browse.clicked.connect(self._choose_save_folder)
         self.buttons["browse"] = browse
@@ -1458,7 +1765,7 @@ class XRayWindow(QMainWindow):
             "No optimization result is stored.", name="muted", wrap=True
         )
         discard = QPushButton("Discard Optimization Result")
-        discard.setFixedHeight(_FIELD_HEIGHT)
+        discard.setFixedHeight(30)
         discard.setToolTip(
             "Remove the optimization result and its input record. A later save then holds no "
             "optimization result. The box, the samples, and their evaluation stay."
@@ -1468,23 +1775,28 @@ class XRayWindow(QMainWindow):
         grid.addWidget(self.optimization_state_label, row, 0, 1, 3)
         grid.addWidget(discard, row + 1, 0, 1, 2, Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(optimization)
-        layout.addStretch(1)
+        _finish_page(area, layout)
         return page
 
     def _build_plot_panel(
-        self, domain: XRayDomain, canvas: FigureCanvasQTAgg, tiles: int
+        self,
+        domain: XRayDomain,
+        canvas: FigureCanvasQTAgg,
+        tiles: int,
+        legend_canvas: FigureCanvasQTAgg | None,
     ) -> QFrame:
-        """Create the projection panel: title, view choices, hint, notice, and the canvas.
+        """Create the projection panel: title, view choices, hint, notice, legend, and the canvas.
 
         Parameters
         ----------
         domain : XRayDomain
-            Domain that sets the largest number of plot columns and selects a sample-count field or
-        a stored row count.
+            Domain that sets the largest number of plot columns and the projection pairs.
         canvas : FigureCanvasQTAgg
             Canvas of the projection figure.
         tiles : int
-            Positive number of grid tiles: the projections and the legend.
+            Positive number of grid tiles, one per projection.
+        legend_canvas : FigureCanvasQTAgg or None
+            Canvas of the legend strip, or None for a window without a legend.
 
         Returns
         -------
@@ -1493,12 +1805,15 @@ class XRayWindow(QMainWindow):
 
         Notes
         -----
-        The header holds the plot settings: the samples per projection (or the number of stored
-        data points), the plot size, and the marker size. The plot size choice enlarges the plots
-        without dropping a sample, and the marker size choice makes dense or sparse plots easier
-        to read. The notice stands directly above the plots, because it states whether these
-        plots show the current inputs. Revert Box beside it returns the bounds to those of the
-        shown samples.
+        The header holds the view choices, which change no model input: the layout, the marker
+        size, and Go To. Go To shows one projection large; the arrow buttons beside it step to
+        the previous or next projection, and Show All Projections returns to the grid. The layout
+        choice enlarges the plots without dropping a sample, and the marker size choice makes
+        dense or sparse plots easier to read. The hint has a fixed height of two lines, so a tab
+        change does not move the plots. The notice stands directly above the plots, because it
+        states whether these plots show the current inputs. Revert Box beside it returns the
+        bounds to those of the shown samples. The legend strip stays above the scrolling grid, so
+        every mark stays explained while the grid scrolls.
         """
         panel = QFrame()
         panel.setObjectName("plotPanel")
@@ -1506,59 +1821,65 @@ class XRayWindow(QMainWindow):
         layout.setContentsMargins(10, 8, 10, 8)
         layout.setSpacing(6)
         header = QHBoxLayout()
+        header.setSpacing(6)
         header.addWidget(_label("Projections", name="pageTitle"))
         header.addStretch(1)
-        if domain.sample_data is not None:
-            self.data_points_label = _label(f"Data points: {domain.sample_data.number_rows:,}")
-            self.data_points_label.setToolTip(
-                "Stored data points. Each plot shows the points whose other coordinates lie "
-                "inside the solution box."
-            )
-            header.addWidget(self.data_points_label)
-        else:
-            header.addWidget(_label("Samples per projection:"))
-            count = domain.number_samples_per_plot
-            self.samples_field = QLineEdit("" if count is None else str(count))
-            self.samples_field.setAlignment(
-                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-            )
-            self.samples_field.setPlaceholderText("auto")
-            self.samples_field.setFixedSize(76, _FIELD_HEIGHT)
-            self.samples_field.setToolTip(
-                "Set the samples of each projection. An empty field keeps the automatic count. "
-                "A new count takes effect at the next plot update."
-            )
-            self._report_text(self.samples_field, self.samples_edited.emit)
-            header.addWidget(self.samples_field)
-        header.addSpacing(10)
+        header.addWidget(_label("View:", name="muted"))
         self.plot_size_box = QComboBox()
-        for text, _ in PLOT_SIZES:
+        for index, (text, _, tooltip) in enumerate(PLOT_SIZES):
             self.plot_size_box.addItem(text)
-        self.plot_size_box.setToolTip(
-            "Fit panel keeps plots readable and scrolls when needed. Fit all shows every plot at "
-            "once. 2 per row and 1 per row enlarge the plots."
+            self.plot_size_box.setItemData(index, tooltip, Qt.ItemDataRole.ToolTipRole)
+        self._layout_tooltip = (
+            "Layout. Auto: the largest readable plots; the grid scrolls when needed. All at once: "
+            "every plot without scrolling. 2 per row and 1 per row: large plots."
         )
+        self.plot_size_box.setToolTip(self._layout_tooltip)
+        header.addWidget(self.plot_size_box)
         self.marker_size_box = QComboBox()
         for text, _ in MARKER_SCALES:
-            self.marker_size_box.addItem(text)
+            self.marker_size_box.addItem(f"{text} markers")
         self.marker_size_box.setCurrentIndex(1)
         self.marker_size_box.setToolTip("Draw the sample markers smaller or larger.")
         self.marker_size_box.currentIndexChanged.connect(
             lambda index: self.marker_scale_changed.emit(MARKER_SCALES[index][1])
         )
-        header.addWidget(_label("Plot size:"))
-        header.addWidget(self.plot_size_box)
-        header.addSpacing(10)
-        header.addWidget(_label("Markers:"))
         header.addWidget(self.marker_size_box)
+        self.go_to_box = QComboBox()
+        self.go_to_box.addItem("All projections")
+        names = [unicode_text(variable.display_name or "") for variable in domain.variables]
+        for first, second in domain.desired_pairs:
+            self.go_to_box.addItem(f"{names[first]} vs. {names[second]}")
+        self.go_to_box.setToolTip("Show one projection large, or all projections.")
+        header.addWidget(self.go_to_box)
+        for name, arrow, step, text in (
+            ("previous_projection", "◀", -1, "previous"),
+            ("next_projection", "▶", 1, "next"),
+        ):
+            button = QToolButton()
+            button.setText(arrow)
+            button.setMinimumSize(28, _FIELD_HEIGHT)
+            button.setToolTip(f"Show the {text} projection large.")
+            button.clicked.connect(partial(self._step_projection, step))
+            self.buttons[name] = button
+            header.addWidget(button)
         layout.addLayout(header)
         self.hint_label = _label("", name="muted", wrap=True)
+        self.hint_label.setMinimumHeight(2 * self.hint_label.fontMetrics().lineSpacing() + 2)
+        self.hint_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         layout.addWidget(self.hint_label)
         notice = QHBoxLayout()
         notice.setSpacing(8)
         self.freshness_label = _label("No samples are shown.", wrap=True)
         notice.addWidget(self.freshness_label, 1)
+        show_all = QPushButton("Show All Projections")
+        show_all.setMinimumHeight(30)
+        show_all.setToolTip("Leave the single-projection view and show the grid again.")
+        show_all.clicked.connect(partial(self._go_to_projection, 0))
+        show_all.hide()
+        self.buttons["show_all"] = show_all
+        notice.addWidget(show_all)
         revert = QPushButton("Revert Box")
+        revert.setMinimumHeight(30)
         revert.setToolTip(
             "Return the design space and the solution box to those of the shown samples."
         )
@@ -1568,22 +1889,105 @@ class XRayWindow(QMainWindow):
         notice.addWidget(revert)
         layout.addLayout(notice)
         self.show_freshness("No samples are shown.", "neutral")
+        if legend_canvas is not None:
+            legend_canvas.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            legend_canvas.setFixedHeight(40)
+            layout.addWidget(legend_canvas)
         area = _ProjectionArea(
             canvas,
             tiles,
             min(domain.maximum_number_of_plots_per_row, tiles),
             self.grid_changed.emit,
         )
+        self._projection_area = area
         self.plot_size_box.currentIndexChanged.connect(
             lambda index: area.set_rule(PLOT_SIZES[index][1])
         )
+        self.go_to_box.activated.connect(self._go_to_projection)
         layout.addWidget(area, 1)
+        self._show_projection_controls()
         return panel
 
-    def _build_command_row(self) -> QWidget:
-        """Create the status field, the progress bar, and the commands.
+    def _go_to_projection(self, index: int) -> None:
+        """Show one projection large, or return to the grid of all projections.
+
+        Parameters
+        ----------
+        index : int
+            Item index of Go To: 0 for all projections, ``k`` for projection ``k - 1``.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        The single-projection view is a separate state: it leaves the Layout choice unchanged,
+        disables it, and shows Show All Projections. Each tile is never taller than the panel,
+        so the chosen projection shows completely.
+        """
+        self.go_to_box.setCurrentIndex(index)
+        self._projection_area.set_focus(None if index == 0 else index - 1)
+        self._show_projection_controls()
+        self._show_hint()
+
+    def _step_projection(self, step: int) -> None:
+        """Show the previous or the next projection large.
+
+        Parameters
+        ----------
+        step : int
+            -1 for the previous projection, 1 for the next one. From the grid, the step starts
+            at the first or the last projection.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        count = self.go_to_box.count() - 1
+        if count < 1:
+            return
+        current = self.go_to_box.currentIndex()
+        if current == 0:
+            self._go_to_projection(1 if step > 0 else count)
+            return
+        self._go_to_projection(min(max(current + step, 1), count))
+
+    def _show_projection_controls(self) -> None:
+        """Enable the view controls that fit the current view.
 
         No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        focused = self.go_to_box.currentIndex() > 0
+        count = self.go_to_box.count() - 1
+        self.plot_size_box.setEnabled(not focused)
+        self.plot_size_box.setToolTip(
+            "The single-projection view sets its own size. Show all projections to choose a layout."
+            if focused
+            else self._layout_tooltip
+        )
+        self.buttons["show_all"].setVisible(focused)
+        self.buttons["previous_projection"].setEnabled(
+            count > 0 and self.go_to_box.currentIndex() != 1
+        )
+        self.buttons["next_projection"].setEnabled(
+            count > 0 and self.go_to_box.currentIndex() != count
+        )
+
+    def _build_command_row(self, domain: XRayDomain) -> QWidget:
+        """Create the status field with its progress bar, the sample count, and the commands.
+
+        Parameters
+        ----------
+        domain : XRayDomain
+            Domain that selects a sample-count field or a stored row count.
 
         Returns
         -------
@@ -1593,29 +1997,66 @@ class XRayWindow(QMainWindow):
         Notes
         -----
         The status field is the only outcome signal, so the window opens no outcome dialog that
-        waits for a click. It holds two lines, and its left border shows the severity: red for an
-        error, orange for a warning, and gray otherwise. The progress bar keeps its space while it
-        is hidden, so the row does not shift when a job starts. Update Plot is the primary
-        command, so it has the accent color. Each button names its keyboard shortcut.
+        waits for a click. It holds two lines. Its left border and its icon show the severity: a
+        red border and an error icon for an error, an orange border and a warning icon for a
+        warning, and a gray border otherwise. The progress bar of a running job sits inside the
+        status frame, at its right end, so the text uses the full width while no job runs. The
+        sample count stands next to Update Plot, because the next plot update uses it. With
+        stored data, a read-only label states the number of stored points instead. Update Plot
+        is the primary command, so it has the accent color. Each button names its keyboard
+        shortcut. Buttons use title case and labels use sentence case.
         """
         row = QWidget()
         layout = QHBoxLayout(row)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
+        self._status_frame = QFrame()
+        self._status_frame.setObjectName("statusFrame")
+        frame_layout = QHBoxLayout(self._status_frame)
+        frame_layout.setContentsMargins(6, 2, 6, 2)
+        frame_layout.setSpacing(6)
+        self._status_icon = QLabel()
+        self._status_icon.setFixedWidth(18)
+        frame_layout.addWidget(self._status_icon)
         self.status_field = _label("Ready.", rich=True, wrap=True)
         self.status_field.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.status_field.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        self.status_field.setFixedHeight(2 * self.status_field.fontMetrics().lineSpacing() + 12)
-        layout.addWidget(self.status_field, 1)
-        self.show_status("Ready.", None)
+        status_font = QFont(self.font())
+        if status_font.pointSizeF() > 0:
+            status_font.setPointSizeF(status_font.pointSizeF() + 0.5)
+        self.status_field.setFont(status_font)
+        self._status_line = QFontMetrics(status_font).lineSpacing()
+        self._status_frame.setFixedHeight(2 * self._status_line + 14)
+        frame_layout.addWidget(self.status_field, 1)
         self.progress_bar = QProgressBar()
         self.progress_bar.setFixedWidth(170)
         self.progress_bar.setTextVisible(True)
-        policy = self.progress_bar.sizePolicy()
-        policy.setRetainSizeWhenHidden(True)
-        self.progress_bar.setSizePolicy(policy)
         self.progress_bar.hide()
-        layout.addWidget(self.progress_bar)
+        frame_layout.addWidget(self.progress_bar)
+        layout.addWidget(self._status_frame, 1)
+        self.show_status("Ready.", None)
+        if domain.sample_data is not None:
+            self.data_points_label = _label(f"Data points: {domain.sample_data.number_rows:,}")
+            self.data_points_label.setToolTip(
+                "Stored data points. Each plot shows the points whose other coordinates lie "
+                "inside the solution box."
+            )
+            layout.addWidget(self.data_points_label)
+        else:
+            layout.addWidget(_label("Samples per plot:"))
+            count = domain.number_samples_per_plot
+            self.samples_field = QLineEdit("" if count is None else str(count))
+            self.samples_field.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
+            self.samples_field.setPlaceholderText("auto")
+            self.samples_field.setFixedSize(76, _FIELD_HEIGHT)
+            self.samples_field.setToolTip(
+                "Set the samples of each projection. An empty field keeps the automatic count. "
+                "The next plot update uses the new count."
+            )
+            self._report_text(self.samples_field, self.samples_edited.emit)
+            layout.addWidget(self.samples_field)
         for name, text, tooltip in (
             (
                 "update",
@@ -1641,6 +2082,57 @@ class XRayWindow(QMainWindow):
         update.setDefault(True)
         self.buttons["cancel"].setEnabled(False)
         return row
+
+    def _offer_revert(self, field: QLineEdit, variable: int, box: bool, bound: int) -> None:
+        """Add Revert to Plotted Value to the context menu of one bound field.
+
+        Parameters
+        ----------
+        field : QLineEdit
+            Bound field.
+        variable : int
+            Zero-based design-variable index.
+        box : bool
+            True for a solution-box bound, False for a design-space bound.
+        bound : int
+            0 for the lower bound, 1 for the upper bound.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        The action is available only while the field differs from the value of the shown
+        samples, which the amber mark of the field shows. Revert Box reverts every bound at once.
+        """
+        field.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+
+        def show_menu(position: QPoint) -> None:
+            """Show the standard edit menu with the revert action at its end.
+
+            Parameters
+            ----------
+            position : QPoint
+                Pointer position in field coordinates.
+
+            Returns
+            -------
+            None
+                No return value.
+            """
+            menu = field.createStandardContextMenu()
+            menu.addSeparator()
+            action = menu.addAction("Revert to Value at Last Plot Update")
+            action.setEnabled(field in self._changed_fields and field.isEnabled())
+            action.triggered.connect(
+                partial(self.bound_revert_requested.emit, variable, box, bound)
+            )
+            menu.exec(field.mapToGlobal(position))
+            menu.deleteLater()
+
+        field.customContextMenuRequested.connect(show_menu)
 
     @staticmethod
     def _report_text(field: QLineEdit, report: Callable[[str], None]) -> None:
@@ -1700,6 +2192,8 @@ class XRayWindow(QMainWindow):
             No return value.
         """
         self._save_folder_label.setText(f"New result folders are created in: {path}")
+        if not self.save_path_field.hasFocus():
+            self.save_path_field.setCursorPosition(0)
         self.save_path_field.setToolTip(f"Set the parent folder of saved results.\n{path}")
 
     def _show_hint(self) -> None:
@@ -1714,26 +2208,37 @@ class XRayWindow(QMainWindow):
 
         Notes
         -----
-        The hint also states that samples are evidence and not a proof. A finite set of samples
-        cannot show that every design inside the box is good.
+        Every tab states that samples are evidence and not proof, because a finite set of
+        samples cannot show that every design inside the box is good. The other tabs also point
+        to Inspect, where a click selects a sample.
         """
-        noun = "point" if self._stored else "sample"
+        noun = self._noun
+        evidence = (
+            f"{noun.capitalize()}s are evidence, not proof that every design in the box is good."
+        )
         if self.values_tab_active():
             text = (
-                f"Click a point to inspect the nearest {noun}, or use Ctrl+arrow keys to move to "
-                "a neighbor. The solution-box lines cannot be dragged while Inspect is open."
+                f"Click a point to select the nearest {noun}; Ctrl+arrow keys move to a neighbor. "
+                "The ring marks the same design in every projection. Box edges cannot be dragged "
+                f"while Inspect is open. {evidence}"
             )
         elif self._stored:
             text = (
-                "Each plot shows the stored data points whose other variables lie inside the "
-                "solution box. Points are evidence, not proof that every design in the box is "
-                "good. Drag a dashed box edge to move that bound."
+                "Each plot shows the stored points whose other variables lie inside the solution "
+                f"box. {evidence} Drag a dashed box edge to move a bound; open Inspect to select "
+                "a point."
             )
         else:
             text = (
-                "Each plot varies two variables over their design space; the other variables are "
-                "sampled inside the solution box. Samples are evidence, not proof that every "
-                "design in the box is good. Drag a dashed box edge to move that bound."
+                "Each plot varies two variables over the design space; the others are sampled "
+                f"inside the solution box. {evidence} Drag a dashed box edge to move a bound; "
+                "open Inspect to select a sample."
+            )
+        index = self.go_to_box.currentIndex() if hasattr(self, "go_to_box") else 0
+        if index > 0:
+            text = (
+                f"Single-projection view: {self.go_to_box.currentText()} ({index} of "
+                f"{self.go_to_box.count() - 1}); ◀ and ▶ show the neighbors. {text}"
             )
         self.hint_label.setText(text)
 
@@ -1798,34 +2303,109 @@ class XRayWindow(QMainWindow):
                 button.setEnabled(enabled and self._save_available)
             else:
                 button.setEnabled(enabled)
+        self._show_projection_controls()
 
-    def show_status(self, text: str, color: str | None, *, rich: bool = False) -> None:
+    def show_status(
+        self, text: str, color: str | None, *, rich: bool = False, detail: str = ""
+    ) -> None:
         """Show the outcome of the last operation.
 
         Parameters
         ----------
         text : str
-            Full status text. Line breaks start new lines.
+            Main status text. Line breaks start new lines.
         color : str or None
-            Text and border color, or None for the normal text color and a gray border.
+            Severity color: ``ERROR_COLOR``, ``WARNING_COLOR``, or None for the normal text color
+            and a gray border. An error and a warning show the color on the border and an icon.
+            Their main text uses a darker shade of the color, and its first sentence is bold.
         rich : bool, default=False
-            True when ``text`` is Qt rich text, for example with rendered subscripts. False
-            escapes it, so a message from an exception shows literally.
+            True when ``text`` and ``detail`` are Qt rich text, for example with rendered
+            subscripts. False escapes them, so a message from an exception shows literally.
+        detail : str, default=""
+            Optional second part in the normal text color, on its own line. A warning about one
+            step can then come before a normal outcome of the next step.
 
         Returns
         -------
         None
             No return value.
         """
-        content = text if rich else html.escape(text)
+        main = text if rich else html.escape(text)
+        second = detail if rich else html.escape(detail)
+        if color is not None:
+            # The severity word and the first sentence lead in bold, in a dark shade of the color.
+            lead, dot, rest = main.partition(". ")
+            main = (
+                f'<span style="color:{_STATUS_TEXT.get(color, color)};"><b>{lead}{dot}</b>'
+                f"{' ' if dot else ''}{rest}</span>"
+            )
+        content = main if not second else f"{main}<br>{second}"
         self.status_field.setText(content.replace("\n", "<br>"))
         border = _NEUTRAL_BORDER if color is None else color
-        text_color = "" if color is None else f"color: {color};"
-        self.status_field.setStyleSheet(
-            "QLabel { background: #fafafa; border: 1px solid #d9dce0; "
-            f"border-left: 4px solid {border}; border-radius: 3px; padding: 2px 8px; "
-            f"{text_color} }}"
+        self._status_frame.setStyleSheet(
+            "QFrame#statusFrame { background: #fafafa; border: 1px solid #d9dce0; "
+            f"border-left: 4px solid {border}; border-radius: 3px; }}"
         )
+        self.status_field.setStyleSheet(
+            "QLabel { background: transparent; border: none; padding: 0 2px; }"
+        )
+        icon = {
+            ERROR_COLOR: QStyle.StandardPixmap.SP_MessageBoxCritical,
+            WARNING_COLOR: QStyle.StandardPixmap.SP_MessageBoxWarning,
+        }.get(color or "")
+        self._status_icon.setVisible(icon is not None)
+        if icon is not None:
+            self._status_icon.setPixmap(self.style().standardIcon(icon).pixmap(16, 16))
+        self._fit_status_height()
+
+    def _fit_status_height(self) -> None:
+        """Give the status frame the height of its text, from two to four lines.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        The status is the only outcome signal, so its text must never be cut off. Most messages
+        need two lines or fewer, so the frame keeps two lines as its minimum, and the window does
+        not move for them. A longer message, such as an optimization outcome with the plot
+        outcome after it, makes the frame taller. Four lines is the limit; the tooltip of a longer
+        text holds the full text.
+        """
+        width = self.status_field.width()
+        if width < 50:
+            width = max(self._status_frame.width() - 40, 400)
+        needed = self.status_field.heightForWidth(width)
+        lines = 2 if needed <= 0 else min(max(ceil(needed / self._status_line), 2), 4)
+        height = lines * self._status_line + 14
+        if self._status_frame.height() != height:
+            self._status_frame.setFixedHeight(height)
+        self.status_field.setToolTip(
+            QTextDocumentFragment.fromHtml(self.status_field.text()).toPlainText()
+            if needed > 4 * self._status_line
+            else ""
+        )
+
+    @override
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        """Fit the status frame to its text after the window width changed.
+
+        Parameters
+        ----------
+        event : QResizeEvent
+            Qt resize event.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        super().resizeEvent(event)
+        self._fit_status_height()
 
     def show_progress(
         self, completed: int | None, total: int | None, seconds: float | None = None
@@ -1849,7 +2429,11 @@ class XRayWindow(QMainWindow):
         """
         if completed is None:
             self.progress_bar.hide()
+            self._projection_area.set_busy(None)
             return
+        self._projection_area.set_busy(
+            "Computing… The plots show the previous result until the job ends."
+        )
         elapsed = "" if seconds is None else f"  ({seconds:.0f} s)"
         if not total:
             self.progress_bar.setRange(0, 0)
@@ -1973,10 +2557,18 @@ class XRayWindow(QMainWindow):
 
         Notes
         -----
-        The red background stays until the next accepted edit, so the user can find the field
-        that the error message names.
+        The red border stays until the next accepted edit or plot update, so the user can find
+        the field that the error message names. The tooltip of the field explains the mark.
         """
         previous, self._invalid_field = self._invalid_field, field
+        if previous is not None and previous is not field:
+            previous.setToolTip(str(previous.property("baseToolTip") or previous.toolTip()))
+        if field is not None and field is not previous:
+            field.setProperty("baseToolTip", field.toolTip())
+            field.setToolTip(
+                "Your last entry here was rejected. The field shows the value in use.\n"
+                + field.toolTip()
+            )
         for item in (previous, field):
             if item is not None:
                 self._paint_tone(item)
@@ -2124,8 +2716,26 @@ class XRayWindow(QMainWindow):
             label.setText(rich_label(quantity.display_name, unit))
         for index, field in enumerate(self.selected_fields):
             field.setText(values[index] if index < len(values) else "N/A")
+        variables = len(self._domain.variables)
+        _align_decimals(self.selected_fields[:variables])
+        _align_decimals(self.selected_fields[variables:])
         self.response_field.setText(response)
         self.feasibility_field.setText(feasibility)
+        selected = bool(values)
+        stored = "the stored row" if self._stored else "the model"
+        response_notes = {
+            "available": f"({stored} returned values)",
+            "rejected": f"({stored} rejected the design)",
+            "unavailable": "(no rejection evidence)",
+        }
+        feasibility_notes = {
+            "feasible": "(every physical requirement is met)",
+            "infeasible": "(a physical requirement is violated)",
+            "not required": "(no physical limits defined)",
+            "unavailable": "(no physical evidence)",
+        }
+        self._response_note.setText(response_notes.get(response, "") if selected else "")
+        self._feasibility_note.setText(feasibility_notes.get(feasibility, "") if selected else "")
         self.projection_label.setText(projection)
         if classification_marker is None:
             self._class_icon.clear()
@@ -2199,6 +2809,45 @@ class XRayWindow(QMainWindow):
         self.deleteLater()
         if QThread.currentThread().loopLevel() == 0:
             QCoreApplication.sendPostedEvents(self, QEvent.Type.DeferredDelete)
+
+
+def _align_decimals(labels: list[QLabel]) -> None:
+    """Align the decimal points of a column of number labels.
+
+    Parameters
+    ----------
+    labels : list of QLabel
+        Labels of one column. Each shows one number, optionally after a text prefix.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Each label is left-aligned and gets a left margin, so the text before the decimal point
+    ends at one position in every label. The text itself stays the exact number, so a copied
+    value needs no cleanup. A number without a decimal point aligns at its end, and an exponent
+    starts where the decimal point would be.
+    """
+    if not labels:
+        return
+    metrics = labels[0].fontMetrics()
+    whole = []
+    for label in labels:
+        text = label.text()
+        number = text.rsplit(" ", 1)[-1]
+        cut = (
+            len(text)
+            - len(number)
+            + min((number.find(mark) for mark in ".eE" if mark in number), default=len(number))
+        )
+        whole.append(metrics.horizontalAdvance(text[:cut]))
+    reach = max(whole)
+    for label, width in zip(labels, whole, strict=True):
+        label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        label.setContentsMargins(reach - width, 0, 0, 0)
 
 
 def _show_text(field: QLineEdit, text: str) -> None:
