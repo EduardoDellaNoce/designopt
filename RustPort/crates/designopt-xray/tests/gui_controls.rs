@@ -518,8 +518,10 @@ fn axis_ticks_stay_inside_the_interval_and_share_a_power_of_ten() {
     assert!(axis_ticks(0.0, 1e-323, 5).values.len() <= 7);
 }
 
-/// Marks render for short scripts, and a separating underscore stays literal.
-/// This protects against labels that lose a character or read `energy` with a subscript `b`.
+/// Marks render for short scripts, an index after a one-letter name renders as a subscript, and a
+/// separating underscore stays literal.
+/// This protects against labels that lose a character, read `energy` with a subscript `b`, or turn
+/// a unit such as `m2` into a subscript.
 #[test]
 fn labels_render_scripts_only_where_they_read_as_scripts() {
     assert_eq!(
@@ -535,7 +537,25 @@ fn labels_render_scripts_only_where_they_read_as_scripts() {
         ("2".to_owned(), Script::Superscript)
     );
     assert_eq!(label_parts("x_1^2").len(), 3);
-    for literal in ["energy_balance", "a_", "_b", "c_{open", "a_b_c", "a_b^c_d"] {
+    assert_eq!(
+        label_parts("v0 [m/s]"),
+        vec![
+            ("v".to_owned(), Script::Normal),
+            ("0".to_owned(), Script::Subscript),
+            (" [m/s]".to_owned(), Script::Normal),
+        ]
+    );
+    for literal in [
+        "energy_balance",
+        "a_",
+        "_b",
+        "c_{open",
+        "a_b_c",
+        "a_b^c_d",
+        "x10y",
+        "x123",
+        "A [m2]",
+    ] {
         assert_eq!(
             label_parts(literal),
             vec![(literal.to_owned(), Script::Normal)]
