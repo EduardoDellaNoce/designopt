@@ -150,7 +150,7 @@ _TERMINATION_TEXT = {
 # A bound line accepts a press at least this close, even when its patch is thinner.
 _MINIMUM_GRAB_PIXELS = 8.0
 # Axis length in pixels per tick interval on a long axis, and the largest interval count there.
-_PIXELS_PER_TICK = 90.0
+_PIXELS_PER_TICK = 60.0
 _MOST_TICK_INTERVALS = 10
 
 _SESSION_CONTROLLERS: WeakValueDictionary[int, XRayController] = WeakValueDictionary()

@@ -170,6 +170,9 @@ _DISABLED_VALUE = "#4a4f55"
 _REVERT_SIZE = _FIELD_HEIGHT
 # A window shorter than this many pixels starts with the explanations hidden.
 _HINTS_MINIMUM_HEIGHT = 800
+# A window whose projection panel would be narrower than this many pixels beside the tabs starts
+# with the tabs hidden.
+_TABS_MINIMUM_PLOT_WIDTH = 600
 # Darker text shades of the error and warning colors. The accent colors mark borders and
 # icons; the text uses these shades, so a status message keeps a high contrast.
 _STATUS_TEXT = {ERROR_COLOR: "#a30000", WARNING_COLOR: "#8a3b00"}
@@ -1503,6 +1506,8 @@ class XRayWindow(QMainWindow):
         self._layout_before_focus = 0
         self._hints_chosen = False
         self._automatic_hints = False
+        # True after the user showed or hid the tabs; the window then stops choosing for them.
+        self._tabs_chosen = False
         self.buttons: dict[str, QPushButton | QToolButton] = {}
         self.tabs = QTabWidget()
         self.samples_field: QLineEdit | None = None
@@ -2332,13 +2337,16 @@ class XRayWindow(QMainWindow):
         self._show_projection_controls()
         return panel
 
-    def set_tabs_visible(self, visible: bool) -> None:
+    def set_tabs_visible(self, visible: bool, *, chosen: bool = True) -> None:
         """Show or hide the tabs, so the projections can use the full window width.
 
         Parameters
         ----------
         visible : bool
             True shows the tabs.
+        chosen : bool, default=True
+            True records a choice of the user, which the automatic rule then keeps; see
+            :meth:`_choose_tabs_for_width`. False marks an automatic change.
 
         Returns
         -------
@@ -2351,6 +2359,8 @@ class XRayWindow(QMainWindow):
         while hidden, and the » Show Tabs button in the projection header shows them again. The T
         key toggles the tabs; a text field with the focus receives the letter first.
         """
+        if chosen:
+            self._tabs_chosen = True
         focus = QApplication.focusWidget()
         moves_focus = focus is not None and (
             self.tabs.isAncestorOf(focus) or focus is self.buttons["show_tabs"]
@@ -2496,6 +2506,32 @@ class XRayWindow(QMainWindow):
                 self.hints_box.setChecked(wanted)
             finally:
                 self._automatic_hints = False
+
+    def _choose_tabs_for_width(self) -> None:
+        """Hide the tabs in a narrow window, until the user chooses otherwise.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        The tabs keep the width that shows full-precision values. In a window whose projection
+        panel would then be narrower than ``_TABS_MINIMUM_PLOT_WIDTH`` pixels, the projections get
+        the full width, and » Show Tabs (T) shows the tabs on request. A wider window shows them
+        again. After the user shows or hides the tabs, the choice stays for the life of the
+        window, as for the explanations.
+        """
+        if self._tabs_chosen:
+            return
+        # The window margins and the splitter handle take about 28 pixels.
+        panel = self.width() - 28 - self.tabs.minimumSizeHint().width()
+        wanted = panel >= _TABS_MINIMUM_PLOT_WIDTH
+        if self.tabs.isHidden() == wanted:
+            self.set_tabs_visible(wanted, chosen=False)
 
     def _go_to_projection(self, index: int) -> None:
         """Show one projection large, or return to the grid of all projections.
@@ -2778,7 +2814,8 @@ class XRayWindow(QMainWindow):
         button.setFixedSize(_REVERT_SIZE, _REVERT_SIZE)
         button.setStyleSheet("QToolButton { font-size: 13pt; font-weight: 700; }")
         button.setToolTip(
-            f"Revert both {part} bounds of this row to their values at the last plot update."
+            f"Revert both {part} bounds of this row to their values at the last plot update. "
+            "Right-click a changed field to revert only that bound."
         )
         policy = button.sizePolicy()
         policy.setRetainSizeWhenHidden(True)
@@ -3140,6 +3177,7 @@ class XRayWindow(QMainWindow):
         super().resizeEvent(event)
         self._fit_status_height()
         self._choose_hints_for_height()
+        self._choose_tabs_for_width()
         # The labels get their new width when the layout runs, after this event.
         QTimer.singleShot(0, self._reserve_text_heights)
 
