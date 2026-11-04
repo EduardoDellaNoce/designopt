@@ -34,6 +34,7 @@ import matplotlib.image as mpimg
 import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import Event, MouseButton, MouseEvent
+from matplotlib.collections import Collection
 from matplotlib.colors import to_hex
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
@@ -44,7 +45,7 @@ from matplotlib.path import Path as MarkerPath
 from matplotlib.ticker import FixedLocator
 from matplotlib.transforms import Bbox
 from PySide6.QtCore import Qt, QThread, QTimer
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QPixmap
 from PySide6.QtWidgets import QLineEdit
 
 from designopt.sso.models import ProjectionEvaluation
@@ -71,7 +72,14 @@ from ._jobs import (
     XRayJobTimedOut,
 )
 from ._rendering import XRayRenderPlan, XRayRenderPolicy
-from ._widgets import TICK_INTERVALS, tick_formatter, tick_values
+from ._widgets import (
+    TICK_INTERVALS,
+    line_icon,
+    marker_icon,
+    patch_icon,
+    tick_formatter,
+    tick_values,
+)
 from ._window import (
     ERROR_COLOR,
     SCRIPT_MARK,
@@ -305,9 +313,8 @@ class XRayController:
     _window: XRayWindow | None = field(init=False, default=None, repr=False)
     _figure: Figure | None = field(init=False, default=None, repr=False)
     _grid_shape: tuple[int, int] = field(init=False, default=(1, 1), repr=False)
-    # The legend strip above the projections: its own small figure, so it stays visible while the
-    # projection grid scrolls. ``legend_axes`` holds the same legend for exports.
-    _legend_figure: Figure | None = field(init=False, default=None, repr=False)
+    # The handles and the labels of the legend. The window shows them in its legend strip, and
+    # ``legend_axes`` holds the same legend for exports.
     _legend_entries: tuple[list[Any], list[str]] = field(
         init=False, default_factory=lambda: ([], []), repr=False
     )
@@ -790,10 +797,11 @@ class XRayController:
         Returns
         -------
         tuple[str, bool] or None
-            Text that states, in plain words, why the optimization stopped, with its iteration
-            count, its duration, and the box volume before and after; and whether the stop is a
-            convergence. None for a stored-row result, which ``_show_stored_optimization_outcome``
-            reports instead. The Export tab shows the reason code.
+            Text that states, in plain words, why the optimization stopped, and on a second line
+            its iteration count, its duration, and the box volume before and after; and whether
+            the stop is a convergence. None for a stored-row result, which
+            ``_show_stored_optimization_outcome`` reports instead. The Export tab shows the reason
+            code.
 
         Notes
         -----
@@ -811,7 +819,7 @@ class XRayController:
         duration = "" if seconds is None else f" in {_duration(seconds)}"
         meaning, converged = _TERMINATION_TEXT.get(str(reason), (f"stopped ({reason})", False))
         text = (
-            f"Optimization {meaning} after {count} {'iteration' if count == 1 else 'iterations'}"
+            f"Optimization {meaning}.\n{count} {'iteration' if count == 1 else 'iterations'}"
             f"{duration}. Box volume: {100 * self._box_coverage():.3g} % of the design-space "
             f"volume (was {100 * before:.3g} %)."
         )
@@ -1871,7 +1879,6 @@ class XRayController:
         self._active_job = None
         window, self._window = self._window, None
         self._figure = None
-        self._legend_figure = None
         self.axes.clear()
         self.legend_axes = None
         self._boundary_lines.clear()
@@ -2054,10 +2061,7 @@ class XRayController:
                     self._set_status("Optimizing…")
                     self.window.show_progress(0, 0, elapsed)
                 else:
-                    self._set_status(
-                        f"Updating projection {event.completed} of {event.total}… The plots show "
-                        "the previous result until the update ends."
-                    )
+                    self._set_status(f"Updating projection {event.completed} of {event.total}…")
                     self.window.show_progress(event.completed, event.total, elapsed)
                 continue
             self._active_job = None
@@ -2190,8 +2194,8 @@ class XRayController:
         No explicit inputs.
 
         The method sizes the grid from ``domain.desired_pairs`` and the maximum plots per row. The
-        legend has its own small canvas, a strip above the grid, so it stays visible while the
-        grid scrolls. A shown window later chooses its own column count for the panel size; see
+        window shows the legend in a strip above the grid, so it stays visible while the grid
+        scrolls. A shown window later chooses its own column count for the panel size; see
         ``_on_grid_changed``. The method validates the render plan before it creates the
         figure. The figure is not registered with ``matplotlib.pyplot``, so no global plotting
         state changes. A callback is a function that Matplotlib or Qt calls when an input event
@@ -2228,11 +2232,8 @@ class XRayController:
         else:
             figure.text(0.5, 0.5, "At least two variables are needed for projections", ha="center")
         self._place_axes()
-        self._legend_figure = Figure(figsize=(6.0, 0.6), dpi=self.render_policy.render_dpi)
-        legend_canvas: Any = cast(Any, FigureCanvasQTAgg)(self._legend_figure)
-        legend_canvas.mpl_connect("resize_event", self._on_legend_resized)
         save_root = self.runtime.save_directory or Path.cwd() / "RESULTS" / "XRay"
-        window = XRayWindow(self.domain, canvas, tiles, str(save_root), legend_canvas)
+        window = XRayWindow(self.domain, canvas, tiles, str(save_root))
         self._window = window
         window.grid_changed.connect(self._on_grid_changed)
         self._job_timer = QTimer(window)
@@ -2489,7 +2490,7 @@ class XRayController:
             count = projection.samples.shape[0]
             total = self.domain.sample_data.number_rows
             axes.set_title(
-                f"{count:,} of {total:,} {'point' if total == 1 else 'points'}", fontsize=10
+                f"{count:,} {'point' if count == 1 else 'points'} shown of {total:,}", fontsize=10
             )
             for collection in axes.collections:
                 if collection.get_label() == "model rejected":
@@ -2517,9 +2518,10 @@ class XRayController:
         click does, because a click on a projection has another meaning on each tab.
 
         The window shows the legend in a strip above the projections, with as many columns as fit
-        the strip; see :meth:`_fit_legend_strip`. The hidden ``legend_axes`` hold the same legend
-        for an export, which shows it as a tile; see :meth:`_fit_legend_tile`. Measuring the strip
-        lays out every label, so an invalid label fails here, before the window shows it.
+        the strip. Its icons come from the drawn artists, so they show the plotted shapes and
+        colors. The hidden ``legend_axes`` hold the same legend for an export, which shows it as
+        a tile; see :meth:`_fit_legend_tile`. The method lays out the hidden legend, so an
+        invalid label fails here, before the window shows it.
         """
         legend_axes = self.legend_axes
         if legend_axes is None:
@@ -2571,12 +2573,19 @@ class XRayController:
         handles.append(Patch(facecolor=_OUTSIDE_COLOR, edgecolor="0.7"))
         labels.append("Outside the design space")
         self._legend_entries = (handles, labels)
-        cast(Any, legend_axes).legend(
-            handles,
-            labels,
-            **{"loc": "upper left", "borderaxespad": 0.0, **dict(self.domain.legend_options)},
+        legend = cast(Any, legend_axes).legend(handles, labels, **self._legend_options())
+        # Matplotlib parses label texts, such as math text, only while it lays them out. The
+        # hidden export legend is laid out here, so an invalid label fails in this redraw.
+        legend.get_window_extent(cast(Any, self.figure.canvas).get_renderer())
+        # The sample classes form the first group; the box outlines, the ring, and the band the
+        # second. The marks entries are the last four.
+        classes = len(handles) - 4
+        self.window.legend_strip.set_entries(
+            [
+                (_legend_icon(handle), label.replace("\n", " "), int(index >= classes))
+                for index, (handle, label) in enumerate(zip(handles, labels, strict=True))
+            ]
         )
-        self._fit_legend_strip()
 
     def _legend_options(self) -> dict[str, Any]:
         """Return the legend options of the domain over the window defaults.
@@ -2589,74 +2598,6 @@ class XRayController:
             Matplotlib legend keywords.
         """
         return {"loc": "upper left", "borderaxespad": 0.0, **dict(self.domain.legend_options)}
-
-    def _fit_legend_strip(self) -> None:
-        """Draw the strip legend with as many columns as fit, and size the strip to the legend.
-
-        No explicit inputs.
-
-        Returns
-        -------
-        None
-            No return value.
-
-        Notes
-        -----
-        A legend with one column has the width of its widest entry. The number of such widths
-        that fit the strip is an upper bound of the column count, because a column of a wider
-        legend is never wider than the widest entry. The method draws that many columns and
-        removes one column at a time until the legend fits. The strip height then follows the
-        rows of the legend. The strip has its own canvas, so its draw costs little and never
-        redraws the projections.
-        """
-        figure, (handles, labels) = self._legend_figure, self._legend_entries
-        if figure is None or self._closed:
-            return
-        figure.clear()
-        if not handles:
-            return
-        # The strip is wide, so its labels need not wrap as in a tile.
-        labels = [label.replace("\n", " ") for label in labels]
-        options = self._legend_options()
-        options.update(loc="upper left", frameon=False, borderaxespad=0.3)
-        options.setdefault("fontsize", 9)
-        canvas = cast(Any, figure.canvas)
-        renderer = canvas.get_renderer()
-        room = figure.bbox.width - 4.0
-        legend = figure.legend(handles, labels, ncols=1, **options)
-        widest = legend.get_window_extent(renderer).width
-        legend.remove()
-        columns = max(min(int(room // max(widest, 1.0)) + 1, len(labels)), 1)
-        while True:
-            legend = figure.legend(handles, labels, ncols=columns, **options)
-            extent = legend.get_window_extent(renderer)
-            if extent.width <= room or columns == 1:
-                break
-            legend.remove()
-            columns -= 1
-        height = int(np.ceil(extent.height)) + 6
-        widget = cast(Any, canvas)
-        if widget.height() != height:
-            widget.setFixedHeight(height)
-        canvas.draw_idle()
-
-    def _on_legend_resized(self, _event: Event) -> None:
-        """Fit the strip legend again after the strip width changed.
-
-        Parameters
-        ----------
-        _event : Event
-            Unused Matplotlib resize event. The strip figure already holds the new size.
-
-        Returns
-        -------
-        None
-            No return value.
-        """
-        try:
-            self._fit_legend_strip()
-        except Exception as error:  # The last legend stays; keep the window usable.
-            self.last_error = error
 
     def _fit_legend_tile(self) -> None:
         """Draw the export legend with the largest font size that fits its tile.
@@ -3862,11 +3803,20 @@ class XRayController:
         self.window.show_changed_bounds(changed)
         if job is not None:
             if job.kind is XRayJobKind.OPTIMIZATION:
-                message = "Optimizing the solution box. The plot updates when it ends."
+                message = (
+                    "Optimizing the solution box. The plots show the previous result until the "
+                    "optimization and the plot update that follows it end."
+                )
             elif stored:
-                message = "Selecting and labeling the stored rows for the current inputs…"
+                message = (
+                    "Selecting and labeling the stored rows for the current inputs. The plots show "
+                    "the previous result until the update ends."
+                )
             else:
-                message = "Updating the plot for the current inputs…"
+                message = (
+                    "Updating the plot for the current inputs. The plots show the previous result "
+                    "until the update ends."
+                )
             self.window.show_freshness(message, "running")
             self._update_save_state()
             return
@@ -3879,6 +3829,11 @@ class XRayController:
                 "Inputs changed since the last plot update, so the samples belong to the earlier "
                 "inputs. Press Update Plot to evaluate the new inputs. Save needs an updated "
                 "plot."
+                + (
+                    " Right-click an amber field to revert only that bound."
+                    if any(any(flags) for flags in changed)
+                    else ""
+                )
             )
             state = "changed"
         elif not status["inputs_match"]:
@@ -4238,6 +4193,72 @@ def _outline(
     )
 
 
+def _legend_icon(handle: object) -> QPixmap:
+    """Draw the icon of one legend entry from its Matplotlib handle.
+
+    Parameters
+    ----------
+    handle : object
+        Scatter collection, line, or patch of the legend.
+
+    Returns
+    -------
+    QPixmap
+        Marker icon for a sample class or a ring, line icon for a box outline, and rectangle
+        icon for an area. Other handles give an empty icon.
+
+    Notes
+    -----
+    The icons use the renderer of the Quantities and Inspect pages, so a class marker has one
+    look everywhere in the window.
+    """
+    if isinstance(handle, Collection):
+        marker = _collection_marker(handle)
+        if marker is not None:
+            return marker_icon(*marker, size=16, width=22)
+    if isinstance(handle, Line2D):
+        if str(handle.get_linestyle()) in ("None", "none", "", " "):
+            style = MarkerStyle(cast(Any, handle.get_marker()))
+            path = style.get_path().transformed(style.get_transform())
+            filled = str(handle.get_markerfacecolor()) not in ("none", "None")
+            return marker_icon(path, to_hex(handle.get_markeredgecolor()), filled, 16, 22)
+        gap = cast(Any, handle).get_gapcolor()
+        return line_icon(
+            to_hex(handle.get_color()),
+            float(handle.get_linewidth()),
+            dashed=str(handle.get_linestyle()) not in ("-", "solid"),
+            gap=None if gap is None else to_hex(gap),
+        )
+    if isinstance(handle, Patch):
+        return patch_icon(to_hex(handle.get_facecolor()), to_hex(handle.get_edgecolor()))
+    return QPixmap(22, 16)
+
+
+def _collection_marker(collection: Collection) -> tuple[MarkerPath, str, bool] | None:
+    """Return the drawn marker of a scatter collection.
+
+    Parameters
+    ----------
+    collection : matplotlib.collections.Collection
+        Scatter collection of one sample class.
+
+    Returns
+    -------
+    tuple of (matplotlib.path.Path, str, bool) or None
+        Marker outline, hexadecimal color, and whether the marker is filled, or None for a
+        collection without a path or a visible color. A cross has no visible face, so its edge
+        color is the drawn color, and it is not filled.
+    """
+    if not collection.get_paths():
+        return None
+    faces = [color for color in np.atleast_2d(collection.get_facecolor()) if color[3] > 0]
+    edges = [color for color in np.atleast_2d(collection.get_edgecolor()) if color[3] > 0]
+    colors = faces or edges
+    if not colors:
+        return None
+    return collection.get_paths()[0], to_hex(colors[0]), bool(faces)
+
+
 def _artist_marker(axes: Axes, label: str) -> tuple[MarkerPath, str, bool] | None:
     """Return the drawn marker of the sample class with one legend label in one projection.
 
@@ -4256,13 +4277,10 @@ def _artist_marker(axes: Axes, label: str) -> tuple[MarkerPath, str, bool] | Non
         drawn color, and it is not filled.
     """
     for artist in axes.collections:
-        if artist.get_label() != label or not artist.get_paths():
-            continue
-        faces = [color for color in np.atleast_2d(artist.get_facecolor()) if color[3] > 0]
-        edges = [color for color in np.atleast_2d(artist.get_edgecolor()) if color[3] > 0]
-        colors = faces or edges
-        if colors:
-            return artist.get_paths()[0], to_hex(colors[0]), bool(faces)
+        if artist.get_label() == label:
+            marker = _collection_marker(artist)
+            if marker is not None:
+                return marker
     return None
 
 

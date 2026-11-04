@@ -28,15 +28,24 @@ from PySide6.QtGui import (
     QPalette,
     QPen,
     QPixmap,
+    QResizeEvent,
 )
-from PySide6.QtWidgets import QColorDialog, QSizePolicy, QToolButton, QWidget
+from PySide6.QtWidgets import (
+    QColorDialog,
+    QHBoxLayout,
+    QLabel,
+    QSizePolicy,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 # All sizes are device-independent pixels.
 _HORIZONTAL_MARGIN = 22.0
 _TRACK_TOP = 12.0
 _TRACK_HEIGHT = 6.0
-_HANDLE_WIDTH = 18.0
-_HANDLE_HEIGHT = 26.0
+_HANDLE_WIDTH = 20.0
+_HANDLE_HEIGHT = 28.0
 _TICK_LENGTH = 5.0
 _MINIMUM_PIXELS_PER_TICK = 58.0
 _TICK_STEPS = (1.0, 2.0, 2.5, 5.0, 10.0)
@@ -125,7 +134,9 @@ def tick_values(lower: float, upper: float, count: int) -> list[float]:
     return inside(count)
 
 
-def marker_icon(path: Path, color: str, filled: bool, size: int = 16) -> QPixmap:
+def marker_icon(
+    path: Path, color: str, filled: bool, size: int = 16, width: int | None = None
+) -> QPixmap:
     """Draw one Matplotlib marker shape as a small icon, for labels outside the plots.
 
     Parameters
@@ -137,7 +148,10 @@ def marker_icon(path: Path, color: str, filled: bool, size: int = 16) -> QPixmap
     filled : bool
         True fills the outline, as for a dot. False strokes it, as for a cross.
     size : int, default=16
-        Width and height of the icon in pixels.
+        Height of the icon, and its width without ``width``, in pixels.
+    width : int or None, default=None
+        Icon width in pixels. A wider icon centers the marker, so marker and line icons of one
+        legend share one width.
 
     Returns
     -------
@@ -150,7 +164,7 @@ def marker_icon(path: Path, color: str, filled: bool, size: int = 16) -> QPixmap
     shape that only a color separates from another shape would not help a reader who cannot
     separate the two colors.
     """
-    pixmap = QPixmap(size, size)
+    pixmap = QPixmap(size if width is None else width, size)
     pixmap.fill(Qt.GlobalColor.transparent)
     extent = max(float(np.abs(path.vertices).max(initial=0.0)), 1e-9)
     scale = (size / 2.0 - 2.0) / extent
@@ -165,12 +179,231 @@ def marker_icon(path: Path, color: str, filled: bool, size: int = 16) -> QPixmap
             outline.lineTo(x, y)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.translate(size / 2.0, size / 2.0)
+    painter.translate(pixmap.width() / 2.0, size / 2.0)
     painter.setPen(QPen(QColor(color), 2.4))
     painter.setBrush(QColor(color) if filled else Qt.BrushStyle.NoBrush)
     painter.drawPath(outline)
     painter.end()
     return pixmap
+
+
+def line_icon(
+    color: str, width: float, *, dashed: bool, gap: str | None = None, size: QSize | None = None
+) -> QPixmap:
+    """Draw a short line sample as an icon, for legend entries of lines.
+
+    Parameters
+    ----------
+    color : str
+        Qt color name of the line.
+    width : float
+        Line width in points. The icon converts it to pixels.
+    dashed : bool
+        True draws dashes, as for the current solution box.
+    gap : str or None, default=None
+        Qt color name of the gaps between dashes, or None for transparent gaps.
+    size : QSize or None, default=None
+        Icon size in pixels. None gives 22 by 16 pixels.
+
+    Returns
+    -------
+    QPixmap
+        Transparent icon with a horizontal line through its middle.
+    """
+    size = QSize(22, 16) if size is None else size
+    pixmap = QPixmap(size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pixels = max(width * 96.0 / 72.0, 1.0)
+    middle = size.height() / 2.0
+    if gap is not None:
+        painter.setPen(QPen(QColor(gap), pixels))
+        painter.drawLine(QPointF(1.0, middle), QPointF(size.width() - 1.0, middle))
+    pen = QPen(QColor(color), pixels)
+    if dashed:
+        pen.setStyle(Qt.PenStyle.DashLine)
+    painter.setPen(pen)
+    painter.drawLine(QPointF(1.0, middle), QPointF(size.width() - 1.0, middle))
+    painter.end()
+    return pixmap
+
+
+def patch_icon(face: str, edge: str, size: QSize | None = None) -> QPixmap:
+    """Draw a filled rectangle as an icon, for legend entries of areas.
+
+    Parameters
+    ----------
+    face, edge : str
+        Qt color names of the fill and the border.
+    size : QSize or None, default=None
+        Icon size in pixels. None gives 22 by 16 pixels.
+
+    Returns
+    -------
+    QPixmap
+        Transparent icon with a rectangle in its middle.
+    """
+    size = QSize(22, 16) if size is None else size
+    pixmap = QPixmap(size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setPen(QPen(QColor(edge), 1.0))
+    painter.setBrush(QColor(face))
+    painter.drawRect(QRectF(2.5, 4.5, size.width() - 5.0, size.height() - 9.0))
+    painter.end()
+    return pixmap
+
+
+class LegendStrip(QWidget):
+    """Show legend entries, each an icon and a text, in rows of related entries.
+
+    Parameters
+    ----------
+    parent : QWidget or None, default=None
+        Qt parent widget.
+
+    Notes
+    -----
+    Qt draws the strip with the window font and the icon renderer of the other pages, so a class
+    marker looks the same in the legend, on the Quantities tab, and on the Inspect tab. Each group
+    of entries, such as the sample classes or the box marks, starts a new row. Its entries flow
+    from left to right with their natural widths and wrap to a further row only when the strip is
+    too narrow. Related entries therefore stay together, and the strip uses as few rows as the
+    width allows.
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        """Create the empty strip.
+
+        The inputs are documented by the class, and the method returns None.
+        """
+        super().__init__(parent)
+        self._groups: list[list[QWidget]] = []
+        self._lines: list[list[QWidget]] = []
+        self._rows = QVBoxLayout(self)
+        self._rows.setContentsMargins(4, 2, 4, 2)
+        self._rows.setSpacing(1)
+        self._spacing = 22
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.hide()
+
+    def set_entries(self, entries: list[tuple[QPixmap, str, int]]) -> None:
+        """Show new entries, replacing the earlier ones.
+
+        Parameters
+        ----------
+        entries : list of tuple[QPixmap, str, int]
+            Icon, plain text, and group number of each entry, in legend order. Entries with one
+            group number share rows. An empty list hides the strip.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        for old_group in self._groups:
+            for old_item in old_group:
+                old_item.deleteLater()
+        self._groups = []
+        current: int | None = None
+        for icon, text, group in entries:
+            item = QWidget(self)
+            row = QHBoxLayout(item)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(6)
+            picture = QLabel(item)
+            picture.setPixmap(icon)
+            label = QLabel(text, item)
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            row.addWidget(picture)
+            row.addWidget(label)
+            if group != current:
+                self._groups.append([])
+                current = group
+            self._groups[-1].append(item)
+        self._lines = []
+        self.setVisible(bool(self._groups))
+        self._reflow()
+
+    def entry_texts(self) -> list[str]:
+        """Return the texts of the shown entries, in legend order.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        list of str
+            Entry texts.
+        """
+        texts = []
+        for group in self._groups:
+            for item in group:
+                labels = item.findChildren(QLabel)
+                texts.append(labels[-1].text() if labels else "")
+        return texts
+
+    @override
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        """Flow the entries again after the strip width changed.
+
+        Parameters
+        ----------
+        event : QResizeEvent
+            Qt resize event.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        super().resizeEvent(event)
+        self._reflow()
+
+    def _reflow(self) -> None:
+        """Break each group into rows that fit the width, and rebuild the rows when they change.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        margins = self._rows.contentsMargins()
+        room = max(self.width() - margins.left() - margins.right(), 1)
+        lines: list[list[QWidget]] = []
+        for group in self._groups:
+            line: list[QWidget] = []
+            used = 0
+            for item in group:
+                width = item.sizeHint().width()
+                extra = width if not line else width + self._spacing
+                if line and used + extra > room:
+                    lines.append(line)
+                    line, used = [], 0
+                    extra = width
+                line.append(item)
+                used += extra
+            if line:
+                lines.append(line)
+        if lines == self._lines:
+            return
+        self._lines = lines
+        while self._rows.count():
+            layout_item = self._rows.takeAt(0)
+            old = None if layout_item is None else layout_item.layout()
+            if old is not None:
+                while old.count():
+                    old.takeAt(0)
+                old.deleteLater()
+        for line in lines:
+            row = QHBoxLayout()
+            row.setSpacing(self._spacing)
+            for item in line:
+                row.addWidget(item)
+            row.addStretch(1)
+            self._rows.addLayout(row)
 
 
 class RangeSlider(QWidget):
