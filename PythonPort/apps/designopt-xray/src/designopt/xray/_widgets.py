@@ -11,6 +11,7 @@ the sliders and the projections share, so one value has one tick text everywhere
 
 from __future__ import annotations
 
+from math import ceil
 from typing import override
 
 import numpy as np
@@ -269,8 +270,8 @@ class LegendStrip(QWidget):
     marker looks the same in the legend, on the Quantities tab, and on the Inspect tab. Each group
     of entries, such as the sample classes or the box marks, starts a new row. Its entries flow
     from left to right with their natural widths and wrap to a further row only when the strip is
-    too narrow. Related entries therefore stay together, and the strip uses as few rows as the
-    width allows.
+    too narrow. A wrapped group spreads its entries evenly over its rows. Related entries
+    therefore stay together, and the strip uses as few rows as the width allows.
     """
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -373,20 +374,41 @@ class LegendStrip(QWidget):
         margins = self._rows.contentsMargins()
         room = max(self.width() - margins.left() - margins.right(), 1)
         lines: list[list[QWidget]] = []
+
+        def width_of(line: list[QWidget]) -> int:
+            """Return the width of one row of entries with the spacing between them.
+
+            Parameters
+            ----------
+            line : list of QWidget
+                Entries of one row.
+
+            Returns
+            -------
+            int
+                Width in pixels.
+            """
+            return sum(item.sizeHint().width() for item in line) + self._spacing * (len(line) - 1)
+
         for group in self._groups:
+            group_lines: list[list[QWidget]] = []
             line: list[QWidget] = []
-            used = 0
             for item in group:
-                width = item.sizeHint().width()
-                extra = width if not line else width + self._spacing
-                if line and used + extra > room:
-                    lines.append(line)
-                    line, used = [], 0
-                    extra = width
+                if line and width_of([*line, item]) > room:
+                    group_lines.append(line)
+                    line = []
                 line.append(item)
-                used += extra
             if line:
-                lines.append(line)
+                group_lines.append(line)
+            if len(group_lines) > 1:
+                # Balance the rows of a wrapped group, so no entry stands alone on a row.
+                count = ceil(len(group) / len(group_lines))
+                balanced = [group[start : start + count] for start in range(0, len(group), count)]
+                if len(balanced) == len(group_lines) and all(
+                    width_of(row) <= room for row in balanced
+                ):
+                    group_lines = balanced
+            lines.extend(group_lines)
         if lines == self._lines:
             return
         self._lines = lines
@@ -836,6 +858,75 @@ class RangeSlider(QWidget):
             )
 
 
+def _relative_luminance(color: QColor) -> float:
+    """Return the relative luminance of a color, as the Web Content Accessibility Guidelines define.
+
+    Parameters
+    ----------
+    color : QColor
+        Color in the standard red, green, and blue (sRGB) space.
+
+    Returns
+    -------
+    float
+        Luminance in the range 0 (black) to 1 (white). Each component is first converted from
+        its gamma-encoded value to linear light.
+    """
+
+    def linear(value: float) -> float:
+        """Convert one gamma-encoded sRGB component to linear light.
+
+        Parameters
+        ----------
+        value : float
+            Component in the range 0 to 1.
+
+        Returns
+        -------
+        float
+            Linear component in the range 0 to 1.
+        """
+        return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+
+    return (
+        0.2126 * linear(color.redF())
+        + 0.7152 * linear(color.greenF())
+        + 0.0722 * linear(color.blueF())
+    )
+
+
+def _contrast_with_black(color: QColor) -> float:
+    """Return the contrast ratio of black text on a color.
+
+    Parameters
+    ----------
+    color : QColor
+        Background color.
+
+    Returns
+    -------
+    float
+        Contrast ratio from 1 to 21.
+    """
+    return (_relative_luminance(color) + 0.05) / 0.05
+
+
+def _contrast_with_white(color: QColor) -> float:
+    """Return the contrast ratio of white text on a color.
+
+    Parameters
+    ----------
+    color : QColor
+        Background color.
+
+    Returns
+    -------
+    float
+        Contrast ratio from 1 to 21.
+    """
+    return 1.05 / (_relative_luminance(color) + 0.05)
+
+
 class ColorSwatch(QToolButton):
     """Show one color on a button labeled Color…, and report a color selected in a dialog.
 
@@ -849,7 +940,8 @@ class ColorSwatch(QToolButton):
     Notes
     -----
     A method call changes the color without a signal. Only a dialog selection emits
-    ``color_selected``, which carries the three components in the range 0 to 1.
+    ``color_selected``, which carries the three components in the range 0 to 1. The label is
+    black or white, whichever has the higher contrast ratio on the color.
     """
 
     color_selected = Signal(object)
@@ -896,9 +988,7 @@ class ColorSwatch(QToolButton):
             return
         self._color = new_color
         shown = QColor.fromRgbF(*self._color)
-        # Relative luminance with the sRGB weights; dark colors get white text.
-        luminance = 0.2126 * shown.redF() + 0.7152 * shown.greenF() + 0.0722 * shown.blueF()
-        text = "black" if luminance > 0.45 else "white"
+        text = "black" if _contrast_with_black(shown) >= _contrast_with_white(shown) else "white"
         self.setStyleSheet(
             f"QToolButton {{ background-color: {shown.name()}; color: {text}; "
             "border: 1px solid #555; border-radius: 4px; font-weight: 600; }"
