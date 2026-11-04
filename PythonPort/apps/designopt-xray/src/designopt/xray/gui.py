@@ -1943,7 +1943,10 @@ class XRayController:
         # figure bounds override that setting for this call only.
         self.figure.savefig(buffer, format="rgba", dpi=dpi, bbox_inches=self.figure.bbox_inches)
         width_inches, height_inches = self.figure.get_size_inches()
-        rows, columns = int(height_inches * dpi), int(width_inches * dpi)
+        # Matplotlib truncates the render size, but it rounds up a size within 1e-8 pixel below
+        # an integer, so that a floating-point error does not lose a pixel row. The check uses
+        # the same rule; plain truncation rejected sizes such as 902.9999999999999 pixels.
+        rows, columns = (int(size * dpi + 1e-8) for size in (height_inches, width_inches))
         if buffer.getbuffer().nbytes != rows * columns * 4:
             raise RuntimeError("the export render does not have the expected pixel size")
         image = np.frombuffer(buffer.getbuffer(), dtype=np.uint8).reshape(rows, columns, 4)
