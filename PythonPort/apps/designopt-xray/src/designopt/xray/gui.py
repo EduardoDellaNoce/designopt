@@ -3331,7 +3331,11 @@ class XRayController:
         if self.runtime.result_configuration_status("projection")["inputs_changed"]:
             message += " Press Update Plot to evaluate the new inputs; Save needs this update."
         if any(any(flags) for flags in self._changed_bounds()):
-            message += " ↶ beside a changed row reverts its bounds."
+            # The arrow glyph is small at the text size, so it uses the size of the button glyph.
+            message += (
+                ' The <span style="font-size:12pt; font-weight:700;">↶</span> button beside a '
+                "changed row reverts its bounds."
+            )
         return message
 
     def _variable_name(self, index: int) -> str:

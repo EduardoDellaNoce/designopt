@@ -48,6 +48,10 @@ _TRACK_HEIGHT = 6.0
 _HANDLE_WIDTH = 20.0
 _HANDLE_HEIGHT = 28.0
 _TICK_LENGTH = 5.0
+# Keyboard focus colors of a slider handle: the border and the fill that buttons and check boxes
+# of the window style sheet use for focus, so every focused control looks alike.
+_FOCUS_BORDER = "#1f5fbf"
+_FOCUS_FILL = "#dfe9f8"
 _MINIMUM_PIXELS_PER_TICK = 58.0
 _TICK_STEPS = (1.0, 2.0, 2.5, 5.0, 10.0)
 # An arrow key moves a handle by this fraction of the track; Page Up and Page Down move ten times
@@ -847,10 +851,14 @@ class RangeSlider(QWidget):
         top = _TRACK_TOP + _TRACK_HEIGHT / 2.0 - _HANDLE_HEIGHT / 2.0
         for handle, position in enumerate((lower, upper)):
             focused = self.hasFocus() and handle == self._focus_handle
-            # The keyboard-focused handle has a thick dark border, so the user sees which handle
-            # the arrow keys move.
-            painter.setPen(QPen(accent.darker(170 if focused else 130), 3.0 if focused else 1.5))
-            painter.setBrush(QColor(255, 255, 255))
+            # The keyboard-focused handle has a thick border and a pale fill in the focus colors,
+            # so the user sees which handle the arrow keys move.
+            if focused:
+                painter.setPen(QPen(QColor(_FOCUS_BORDER), 3.0))
+                painter.setBrush(QColor(_FOCUS_FILL))
+            else:
+                painter.setPen(QPen(accent.darker(130), 1.5))
+                painter.setBrush(QColor(255, 255, 255))
             painter.drawRoundedRect(
                 QRectF(position - _HANDLE_WIDTH / 2.0, top, _HANDLE_WIDTH, _HANDLE_HEIGHT),
                 3.0,
