@@ -139,8 +139,9 @@ _DISABLED_TEXT = "#55595e"
 # Digits of a locked number field stay darker than other disabled text, because the user still
 # reads the values while a job runs.
 _DISABLED_VALUE = "#4a4f55"
-# Width and height of the revert button beside a changed row, in pixels.
-_REVERT_SIZE = 26
+# Width and height of the revert button beside a changed row, in pixels. It is as tall as a
+# number field, so the target is as large as the row allows.
+_REVERT_SIZE = _FIELD_HEIGHT
 # A window shorter than this many pixels starts with the explanations hidden.
 _HINTS_MINIMUM_HEIGHT = 800
 # Darker text shades of the error and warning colors. The accent colors mark borders and
@@ -170,6 +171,8 @@ MARKER_SCALES: tuple[tuple[str, float], ...] = (("Small", 0.6), ("Normal", 1.0),
 # classes also for a reader who cannot separate their colors.
 _REQUIREMENT_MARKERS = ("x", "+", "1", "2", "3", "4")
 
+# Buttons share one flat style, so keyboard focus can show as a 2-pixel blue border. The Fusion
+# style marks focus only faintly, and it does not mark a focused tool button at all.
 _WINDOW_STYLE = """
 QFrame#recordPanel { background: #fbfbfc; border: 1px solid #d9dce0; border-radius: 5px; }
 QFrame#plotPanel { background: white; border: 1px solid #d9dce0; border-radius: 5px; }
@@ -177,13 +180,27 @@ QLabel#pageTitle { font-size: 12pt; font-weight: 600; }
 QLabel#recordTitle { font-size: 10.5pt; font-weight: 600; }
 QLabel#muted { color: #4a4f55; }
 QLabel#muted:disabled { color: #6f747a; }
+QPushButton, QToolButton {
+    background-color: #f7f8fa; border: 1px solid #a9afb7; border-radius: 4px;
+}
+QPushButton { padding: 3px 12px; }
+QToolButton { padding: 1px 5px; }
+QPushButton:hover, QToolButton:hover { background-color: #eaeef4; }
+QPushButton:pressed, QToolButton:pressed { background-color: #d9e0e9; }
+QPushButton:focus, QToolButton:focus { border: 2px solid #1f5fbf; }
+QPushButton:focus { padding: 2px 11px; }
+QToolButton:focus { padding: 0px 4px; }
+QPushButton:disabled, QToolButton:disabled {
+    color: #9ba1a8; background-color: #f2f3f5; border-color: #d2d6db;
+}
+QCheckBox:focus { background-color: #dfe9f8; border-radius: 3px; }
 QPushButton#primary {
     background-color: #1f5fbf; color: white; border: 1px solid #174a96;
     border-radius: 4px; padding: 4px 14px; font-weight: 600;
 }
 QPushButton#primary:hover { background-color: #2668cc; }
 QPushButton#primary:pressed { background-color: #174a96; }
-QPushButton#primary:focus { border: 2px solid #0b2f66; }
+QPushButton#primary:focus { border: 2px solid #0b2f66; padding: 3px 13px; }
 QPushButton#primary:disabled { background-color: #b9c6dc; border-color: #b9c6dc; color: #f4f6fa; }
 """
 # Qt does not pass a palette down through widgets that have a style sheet, so the disabled
@@ -528,6 +545,9 @@ def _split_page(
     area = QScrollArea()
     area.setWidget(content)
     area.setWidgetResizable(True)
+    # The area itself takes no keyboard focus, because it cannot show a focus mark. Tab moves to
+    # the controls inside it, and the area scrolls each focused control into view.
+    area.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     area.setFrameShape(QFrame.Shape.NoFrame)
     area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     outer.addWidget(header)
@@ -563,9 +583,7 @@ def _finish_page(area: QScrollArea, content_layout: QVBoxLayout) -> None:
     )
 
 
-def _column_header(
-    area: QScrollArea, label_column: int, left: str, right: str, trailing: int = 0
-) -> QWidget:
+def _column_header(area: QScrollArea, label_column: int, left: str, right: str) -> QWidget:
     """Create the fixed Lower and Upper headings above the field columns of a page.
 
     Parameters
@@ -577,9 +595,6 @@ def _column_header(
         Width of the row-label column of the panels, in pixels.
     left, right : str
         Headings of the two field columns.
-    trailing : int, default=0
-        Width of a column after the fields, such as the revert buttons, in pixels. Zero adds no
-        column.
 
     Returns
     -------
@@ -599,10 +614,6 @@ def _column_header(
     grid.setColumnStretch(2, 1)
     grid.addWidget(_label(left, name="muted"), 0, 1, Qt.AlignmentFlag.AlignRight)
     grid.addWidget(_label(right, name="muted"), 0, 2, Qt.AlignmentFlag.AlignRight)
-    if trailing:
-        spacer = QWidget()
-        spacer.setFixedWidth(trailing)
-        grid.addWidget(spacer, 0, 3)
     margin = 20
     grid.setContentsMargins(margin, 0, margin, 0)
     scroll_bar = area.verticalScrollBar()
@@ -1166,6 +1177,9 @@ class XRayWindow(QMainWindow):
         Progress of a running job. It is hidden, but keeps its space, when no job runs.
     freshness_label : QLabel
         Persistent notice, above the projections, about input changes since the last plot update.
+    notice_frame : QFrame
+        Colored frame of the notice. It holds the notice text and, at its right end, the Revert
+        Box and Show All Projections buttons.
     hint_label : QLabel
         Explanation of the projections and of what a click on them does on the current tab.
     legend_strip : LegendStrip
@@ -1230,10 +1244,12 @@ class XRayWindow(QMainWindow):
         self._noun = "point" if self._stored else "sample"
         metrics = QFontMetrics(self.font())
         # One row-label width for the editing panels and their heading rows, wide enough for the
-        # longest label and for a check box with its text. The Inspect page has longer labels and
-        # its own width, so the editing pages stay narrow.
-        self._label_column = 28 + max(
-            metrics.horizontalAdvance(text) for text in ("— — Solution box", "Apply limits")
+        # longest label, a gap, and the row revert button, and for a check box with its text. The
+        # Inspect page has longer labels and its own width, so the editing pages stay narrow.
+        self._label_column = (
+            12
+            + _REVERT_SIZE
+            + max(metrics.horizontalAdvance(text) for text in ("— — Solution box", "Apply limits"))
         )
         self._inspect_column = 12 + max(
             metrics.horizontalAdvance(text) for text in ("Physical feasibility:", "Selected in:")
@@ -1259,12 +1275,16 @@ class XRayWindow(QMainWindow):
         self.tabs.currentChanged.connect(self._show_hint)
 
         hide_tabs = QToolButton()
-        hide_tabs.setText("«")
-        hide_tabs.setFixedSize(_FIELD_HEIGHT, _FIELD_HEIGHT - 4)
-        hide_tabs.setToolTip("Hide the tabs and give the projections the full window width.")
+        hide_tabs.setText("« Hide Tabs (T)")
+        hide_tabs.setFixedHeight(_FIELD_HEIGHT - 4)
+        hide_tabs.setToolTip(
+            "Hide the tabs and give the projections the full window width. The T key shows or "
+            "hides the tabs."
+        )
         hide_tabs.clicked.connect(partial(self.set_tabs_visible, False))
         self.tabs.setCornerWidget(hide_tabs, Qt.Corner.TopRightCorner)
         self.buttons["hide_tabs"] = hide_tabs
+        QShortcut("T", self).activated.connect(self._toggle_tabs)
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False)
         splitter.addWidget(self.tabs)
@@ -1393,7 +1413,7 @@ class XRayWindow(QMainWindow):
         toggles.addWidget(show_sliders)
         toggles.addStretch(1)
         header.addLayout(toggles)
-        header.addWidget(_column_header(area, self._label_column, "Lower", "Upper", _REVERT_SIZE))
+        header.addWidget(_column_header(area, self._label_column, "Lower", "Upper"))
         self.space_fields: list[tuple[QLineEdit, QLineEdit]] = []
         self.box_fields: list[tuple[QLineEdit, QLineEdit]] = []
         self.sliders: list[RangeSlider] = []
@@ -1432,7 +1452,6 @@ class XRayWindow(QMainWindow):
             box_upper = _number_field(
                 exact_text(variable.box_upper), tooltip=_tooltip(description, roles["box_upper"])
             )
-            grid.addWidget(_label("Design space"), row, 0)
             grid.addWidget(space_lower, row, 1)
             grid.addWidget(space_upper, row, 2)
             box_label = _label(
@@ -1440,7 +1459,6 @@ class XRayWindow(QMainWindow):
                 "&nbsp;Solution box",
                 rich=True,
             )
-            grid.addWidget(box_label, row + 1, 0)
             grid.addWidget(box_lower, row + 1, 1)
             grid.addWidget(box_upper, row + 1, 2)
             self._report_text(space_lower, partial(self.space_bound_edited.emit, index, 0))
@@ -1454,11 +1472,20 @@ class XRayWindow(QMainWindow):
                 (box_upper, True, 1),
             ):
                 self._offer_revert(field, index, box, bound)
-            for box, grid_row, part in (
-                (False, row, "design space"),
-                (True, row + 1, "solution box"),
+            # The revert button sits at the right end of the row label, next to the fields that it
+            # reverts, so the fields keep the full width of their columns.
+            for label, box, grid_row, part in (
+                (_label("Design space"), False, row, "design-space"),
+                (box_label, True, row + 1, "solution-box"),
             ):
-                grid.addWidget(self._row_revert_button(index, box, part), grid_row, 3)
+                cell = QWidget()
+                cell_layout = QHBoxLayout(cell)
+                cell_layout.setContentsMargins(0, 0, 0, 0)
+                cell_layout.setSpacing(4)
+                cell_layout.addWidget(label)
+                cell_layout.addStretch(1)
+                cell_layout.addWidget(self._row_revert_button(index, box, part))
+                grid.addWidget(cell, grid_row, 0)
             slider = RangeSlider(
                 variable.lower, variable.upper, variable.box_lower, variable.box_upper, accent
             )
@@ -1916,16 +1943,17 @@ class XRayWindow(QMainWindow):
         header = QHBoxLayout()
         header.setSpacing(6)
         show_tabs = QToolButton()
-        show_tabs.setText("» Tabs")
+        show_tabs.setText("» Show Tabs (T)")
         show_tabs.setFixedHeight(_FIELD_HEIGHT)
-        show_tabs.setToolTip("Show the tabs again.")
+        show_tabs.setToolTip("Show the tabs again. The T key shows or hides the tabs.")
         show_tabs.clicked.connect(partial(self.set_tabs_visible, True))
         show_tabs.hide()
         self.buttons["show_tabs"] = show_tabs
         header.addWidget(show_tabs)
         header.addWidget(_label("Projections", name="pageTitle"))
         header.addSpacing(8)
-        self.hints_box = QCheckBox("Show guidance")
+        # The label names the scope, because the box also hides the explanations of the tabs.
+        self.hints_box = QCheckBox("Guidance (all panels)")
         self.hints_box.setChecked(True)
         self.hints_box.setToolTip(
             "Show or hide the explanations in the whole window: above the projections and at the "
@@ -1983,19 +2011,24 @@ class XRayWindow(QMainWindow):
         self.hint_label = _label("", name="muted", wrap=True)
         self.hint_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         layout.addWidget(self.hint_label)
-        notice = QHBoxLayout()
+        # The colored notice spans the panel width in every state. Its buttons sit inside it at
+        # the right end, so the notice edge does not move when a button shows or hides.
+        self.notice_frame = QFrame()
+        self.notice_frame.setObjectName("notice")
+        notice = QHBoxLayout(self.notice_frame)
+        notice.setContentsMargins(8, 2, 2, 2)
         notice.setSpacing(8)
         self.freshness_label = _label("No samples are shown.", wrap=True)
         notice.addWidget(self.freshness_label, 1)
         show_all = QPushButton("Show All Projections")
-        show_all.setMinimumHeight(30)
+        show_all.setFixedHeight(_FIELD_HEIGHT - 2)
         show_all.setToolTip("Leave the single-projection view and show the grid again.")
         show_all.clicked.connect(partial(self._go_to_projection, 0))
         show_all.hide()
         self.buttons["show_all"] = show_all
         notice.addWidget(show_all)
         revert = QPushButton("Revert Box")
-        revert.setMinimumHeight(30)
+        revert.setFixedHeight(_FIELD_HEIGHT - 2)
         revert.setToolTip(
             "Return the design space and the solution box to those of the shown samples."
         )
@@ -2007,7 +2040,7 @@ class XRayWindow(QMainWindow):
         revert.hide()
         self.buttons["revert"] = revert
         notice.addWidget(revert)
-        layout.addLayout(notice)
+        layout.addWidget(self.notice_frame)
         self.show_freshness("No samples are shown.", "neutral")
         self.legend_strip = LegendStrip()
         layout.addWidget(self.legend_strip)
@@ -2043,10 +2076,23 @@ class XRayWindow(QMainWindow):
         Notes
         -----
         A small window needs most of its width for the projections. The tabs keep their state
-        while hidden, and the » Tabs button in the projection header shows them again.
+        while hidden, and the » Show Tabs button in the projection header shows them again. The T
+        key toggles the tabs; a text field with the focus receives the letter first.
         """
         self.tabs.setVisible(visible)
         self.buttons["show_tabs"].setVisible(not visible)
+
+    def _toggle_tabs(self) -> None:
+        """Show the tabs when they are hidden, and hide them when they are shown.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        self.set_tabs_visible(self.tabs.isHidden())
 
     def _on_hints_toggled(self, shown: bool) -> None:
         """Show or hide the explanations, and record a choice of the user.
@@ -2352,12 +2398,13 @@ class XRayWindow(QMainWindow):
         box : bool
             True for the solution-box row, False for the design-space row.
         part : str
-            Plain name of the row, for the tooltip.
+            Plain name of the row, such as ``solution-box``, for the tooltip.
 
         Returns
         -------
         QToolButton
-            Button that keeps its space while it is hidden, so the fields keep their columns.
+            Button that keeps its space at the end of the row label while it is hidden, so the
+            label does not move when the button shows.
 
         Notes
         -----
@@ -2368,7 +2415,9 @@ class XRayWindow(QMainWindow):
         button.setText("↶")
         button.setFixedSize(_REVERT_SIZE, _REVERT_SIZE)
         button.setStyleSheet("QToolButton { font-size: 13pt; font-weight: 700; }")
-        button.setToolTip(f"Revert this {part} to its values at the last plot update.")
+        button.setToolTip(
+            f"Revert both {part} bounds of this row to their values at the last plot update."
+        )
         policy = button.sizePolicy()
         policy.setRetainSizeWhenHidden(True)
         button.setSizePolicy(policy)
@@ -2817,9 +2866,12 @@ class XRayWindow(QMainWindow):
         background, border, color = _NOTICE_COLORS[state]
         self.freshness_label.setText(text)
         self.freshness_label.setToolTip(tooltip)
+        self.notice_frame.setStyleSheet(
+            f"QFrame#notice {{ background: {background}; border: 1px solid {border}; "
+            "border-radius: 4px; }"
+        )
         self.freshness_label.setStyleSheet(
-            f"QLabel {{ background: {background}; border: 1px solid {border}; "
-            f"border-radius: 4px; color: {color}; padding: 5px 8px; font-weight: 600; }}"
+            f"QLabel {{ color: {color}; padding: 4px 0px; font-weight: 600; }}"
         )
         self.buttons["revert"].setVisible(revert)
         self._reserve_text_heights()

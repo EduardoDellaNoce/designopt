@@ -992,6 +992,7 @@ class ColorSwatch(QToolButton):
         self.setStyleSheet(
             f"QToolButton {{ background-color: {shown.name()}; color: {text}; "
             "border: 1px solid #555; border-radius: 4px; font-weight: 600; }"
+            "QToolButton:focus { border: 2px solid #1f5fbf; }"
         )
 
     def _choose_color(self) -> None:

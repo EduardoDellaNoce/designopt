@@ -120,6 +120,9 @@ _OUTSIDE_COLOR = "#ececec"
 # Line width of the line-shaped requirement markers, such as + and the three-armed shapes. The
 # default width makes them hard to see on a small tile.
 _REQUIREMENT_LINE_WIDTH = 1.8
+# Edge color of a good-design dot, as a fraction of its fill color. A darker edge of the same hue
+# separates a dot from the markers around it and keeps the full fill saturation.
+_VALID_EDGE_SHADE = 0.55
 # Plain-language meaning of each termination reason of a box optimization, and whether the stop
 # is a convergence. The reason states why the stochastic search stopped. It is not a proof that
 # every design in the box is good. Every other stop is reported as a warning, because the box is
@@ -339,6 +342,8 @@ class XRayController:
     )
     # Factor on the marker areas, from the marker size choice of the window.
     _marker_scale: float = field(init=False, default=1.0, repr=False)
+    # Reason why Save is unavailable, or the empty text while a save can succeed.
+    _save_reason: str = field(init=False, default="", repr=False)
     # Projection pair and row of the selected sample, for keyboard steps to a neighbor.
     _selected_pair: tuple[int, int] | None = field(init=False, default=None, repr=False)
     # Marker outline, color, and fill of the class of the selected design.
@@ -732,8 +737,8 @@ class XRayController:
         Returns
         -------
         str
-            Text such as ``Inside the box (all 10 projections): 982 of 1,000 samples are valid
-            (98.2 %).``
+            Text such as ``Inside the box (summed over 10 projections): 982 of 1,000 samples are
+            valid (98.2 %).``
 
         Notes
         -----
@@ -743,6 +748,7 @@ class XRayController:
         all projections, so the text names that scope. A stored point can appear in several
         projections, so with stored data the text says that it counts once per projection. It is
         a sampled estimate: it is evidence, not a proof that every design in the box is valid.
+        Both modes use the phrase "summed over", so the two texts describe the count alike.
         The class word follows the legend: valid when physical feasibility requirements exist,
         good otherwise.
         """
@@ -777,11 +783,9 @@ class XRayController:
             return f"No {noun[:-1]} lies inside the box."
         word = "valid" if physical else "good"
         count = len(self.runtime.projections)
-        scope = (
-            f"summed over {count} projections; a point counts once per projection"
-            if self._stored_source
-            else f"all {count} projections"
-        )
+        scope = f"summed over {count} projection{'' if count == 1 else 's'}"
+        if self._stored_source:
+            scope += "; a point counts once per projection"
         return (
             f"Inside the box ({scope}): {valid:,} of {total:,} {noun} are {word} "
             f"({100 * valid / total:.3g} %)."
@@ -2486,14 +2490,14 @@ class XRayController:
         bounds across the plot. They stay when the user moves a draggable line. A difference
         between the two shows that the samples do not describe the current box.
 
-        The window changes four defaults of the library plot, and the domain plot options still
-        override each of them. Valid samples are filled circles with a thin white edge, which
-        stay visible among the crosses. Each violated requirement has its own marker shape as well
-        as its own color, so a reader who cannot separate the colors can still separate the
-        classes; see
+        The window changes five defaults of the library plot, and the domain plot options still
+        override each of them. Valid samples are filled circles with a thin edge in a darker shade
+        of their fill color, so they keep their full color and stay visible among the crosses.
+        Each violated requirement has its own marker shape as well as its own color, so a reader
+        who cannot separate the colors can still separate the classes; see
         ``requirement_marker``. Line-shaped markers are slightly thicker. The guides are thin and
-        gray, so the two box outlines stand out. The marker size choice of the window then
-        scales every marker area.
+        gray, so the two box outlines stand out. The marker size choice of the window then scales
+        every marker area.
         """
 
         quantities = self.domain.quantities_of_interest
@@ -2518,9 +2522,7 @@ class XRayController:
             valid_options={
                 "marker": "o",
                 "s": 13,
-                # A thin white edge separates a dot from the crosses around it.
-                "edgecolors": "white",
-                "linewidths": 0.5,
+                "linewidths": 0.6,
                 **dict(self.domain.plot_options_valid),
             },
             bad_options=self.domain.plot_options_bad,
@@ -2533,6 +2535,13 @@ class XRayController:
             },
             fix_navigation=False,
         )
+        edge_keys = {"edgecolor", "edgecolors", "ec"}
+        if not edge_keys & {str(key).lower() for key in self.domain.plot_options_valid}:
+            for artist in artists:
+                if artist.get_label() in ("Valid design", "Good design"):
+                    face = np.atleast_2d(artist.get_facecolor())[0]
+                    shade = (*(np.asarray(face[:3]) * _VALID_EDGE_SHADE), 1.0)
+                    artist.set_edgecolor([shade])
         configured = {str(key).lower() for key in self.domain.plot_options_bad}
         # The collections after the physically infeasible one hold the requirement classes, in
         # requirement order, so each requirement keeps its shape in every projection.
@@ -3256,8 +3265,8 @@ class XRayController:
             rendered subscript. A rejection message names it, so the user knows which field to
             correct.
         field : QLineEdit or None, default=None
-            Field that holds the edited text. After a rejection, it gets a red background until
-            the next accepted edit, and the message states the value that it keeps.
+            Field that holds the edited text. After a rejection, it gets a red border and an error
+            symbol until the next accepted edit, and the message states the value that it keeps.
 
         Returns
         -------
@@ -3293,13 +3302,37 @@ class XRayController:
             else:
                 self.window.mark_invalid(None)
                 if self.domain.revision != revision and self.window.status_field.text() == shown:
-                    self._set_status(
-                        f"Changed {target}. Press Update Plot to evaluate the new inputs.",
-                        rich=True,
-                    )
+                    self._set_status(self._edit_message(target), rich=True)
         self.window.show_domain(self.domain)
         self._update_optimization_state()
         self._move_boundaries()
+
+    def _edit_message(self, target: str) -> str:
+        """Return the status message of an accepted edit, with the steps that it makes available.
+
+        Parameters
+        ----------
+        target : str
+            Rich-text name of the edited value.
+
+        Returns
+        -------
+        str
+            Rich-text message. It names Update Plot and the Save condition only while the plot
+            does not show the current inputs, and the revert button only while a bound differs
+            from the last plot update.
+
+        Notes
+        -----
+        A display-only edit, such as a color, keeps the plot current. The message then states
+        only the change, so it never asks for an update that is not needed.
+        """
+        message = f"Changed {target}."
+        if self.runtime.result_configuration_status("projection")["inputs_changed"]:
+            message += " Press Update Plot to evaluate the new inputs; Save needs this update."
+        if any(any(flags) for flags in self._changed_bounds()):
+            message += " ↶ beside a changed row reverts its bounds."
+        return message
 
     def _variable_name(self, index: int) -> str:
         """Return the rich-text display name of one design variable for status messages.
@@ -3676,8 +3709,16 @@ class XRayController:
         -------
         None
             No return value.
+
+        Notes
+        -----
+        The S key works also while the Save button is disabled. The status then gives the reason
+        as a warning, so the user does not need the tooltip of the button to learn it.
         """
-        if self._closed or self._active_job is not None:
+        if self._closed:
+            return
+        if self._save_reason:
+            self._set_status(f"Save is not available: {self._save_reason}", warning=True)
             return
         self.save_safely(self.runtime.save_directory)
 
@@ -3987,16 +4028,16 @@ class XRayController:
         evaluate = "select and label the stored rows" if stored else "evaluate the new inputs"
         first = "select and label the stored rows" if stored else "evaluate the inputs"
         updating = (
-            "Selecting and labeling the stored rows. The plots show the previous result until the "
-            "update ends."
+            "Selecting and labeling the stored rows. The projections show the previous result "
+            "until the update ends."
             if stored
-            else "Updating the plot. The plots show the previous result until the update ends."
+            else "Updating the projections. They show the previous result until the update ends."
         )
         unchanged = "Inputs unchanged since the last plot update."
         return {
             "optimizing": (
-                "Optimizing. The plots show the previous result until the plot update after it "
-                "ends.",
+                "Optimizing. The projections show the previous result until the update after the "
+                "optimization ends.",
                 "running",
             ),
             "updating": (updating, "running"),
@@ -4064,8 +4105,8 @@ class XRayController:
         -----
         A save requires the conditions that :meth:`save` checks: no running job, shown samples
         whose inputs match the current inputs, a figure that shows them, and a current
-        optimization result if one is stored. The S key still runs a save, which then reports
-        the same reason in the status.
+        optimization result if one is stored. The S key then reports the same reason in the
+        status; see :meth:`_on_save`.
         """
         if self._closed:
             return
@@ -4089,6 +4130,7 @@ class XRayController:
             reason = "the optimization result is out of date. Discard it or optimize again."
         else:
             available, reason = True, ""
+        self._save_reason = reason
         self.window.set_save_available(available, reason)
 
     def _set_status(
