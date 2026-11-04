@@ -9,6 +9,10 @@ Each component distribution and the X-Ray application has its own changelog:
 [surrogate](packages/designoptpy-surrogate/CHANGELOG.md), [SSO](packages/designoptpy-sso/CHANGELOG.md),
 [truss](packages/designoptpy-truss/CHANGELOG.md), and [X-Ray](apps/designoptpy-xray/CHANGELOG.md).
 
+- **Breaking:** the workspace is DesignOptPy. The umbrella distribution is `designoptpy`, the component distributions are
+  `designoptpy-core`, `designoptpy-point`, `designoptpy-surrogate`, `designoptpy-sso`, and `designoptpy-truss`, the application is
+  `designoptpy-xray`, and the import namespace is `designoptpy`. Before, they were `designopt`, `designopt-*`, and `designopt`.
+  No alias keeps the old names. The component folders are `packages/designoptpy-*` and `apps/designoptpy-xray`.
 - Umbrella: `designoptpy` contains no code of its own. It installs `designoptpy-core[all]`, `designoptpy-point[all]`,
   `designoptpy-surrogate`, `designoptpy-sso`, `designoptpy-truss`, and `designoptpy-xray`. It declares no extras.
 - Examples (`examples/`, MIT OR Apache-2.0 license, not published): nine numbered tutorials with bounded starting recipes,
@@ -45,6 +49,6 @@ Each component distribution and the X-Ray application has its own changelog:
   Test-folder discovery skips generated results, reports, and artifacts folders in any letter case.
 - Requirements: Python 3.12 to 3.14. `uv.lock` records one exact development environment.
 - Limits: no package index is selected, so the workspace has no publication step.
-  The quadrotor catalogue snapshots in `examples/` have unresolved redistribution rights. Runtime distributions exclude them.
+  Runtime distributions exclude the quadrotor catalogue snapshots in `examples/`.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) describes the checks and the release procedure.

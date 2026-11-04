@@ -16,7 +16,7 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
 - **Breaking:** `ConsoleLogging.warn` and `ConsoleLogging.error` no longer accept a colon-delimited diagnostic identifier
   before the message, and `ConsoleLoggingError` no longer has the attribute that held that identifier. The first argument is always
   the format string, so a message such as `"time: %s"` is never read as an identifier.
-- **Breaking:** `save_gif_video_3d_azimuth_rotation` takes `gif_options` instead of `gif_writer_options`. The names are the exact
+- **Breaking:** `save_gif_video_3d_azimuth_rotation` takes `gif_options` instead of its former GIF option argument. The names are the exact
   Pillow GIF keywords: `loop` (an integer; 0 loops forever) and `duration` (milliseconds). The aliases `LoopCount` and
   `DelayTime`, the letter-case folding, and the infinite loop count are removed.
 - The spreadsheet literal grammar is now described on its own terms as the DesignOptPy spreadsheet literal grammar. Its behavior is unchanged.

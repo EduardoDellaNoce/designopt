@@ -6,6 +6,8 @@ First-release summary. No version of `designoptpy-surrogate` has been released y
 This distribution provides surrogate models, classifiers, validation metrics, plots, and active learning.
 A surrogate predicts expensive response measures from evaluated designs. Import it through `designoptpy.surrogate`.
 
+- **Breaking:** the distribution is `designoptpy-surrogate` and the import namespace is `designoptpy.surrogate`. Before, they were
+  `designopt-surrogate` and `designopt.surrogate`. No alias keeps the old names.
 - Learning stop reasons are `iterations-completed`, `evaluation-budget`, and `no-novel-designs`.
 - `sample_limit_line_search` and `sample_exploration_line_search` clip their candidates to `design_space`. A ray point at the
   box-boundary step could round one unit in the last place past a face, for example to `-6.000000000000001` for the bound `-6`,

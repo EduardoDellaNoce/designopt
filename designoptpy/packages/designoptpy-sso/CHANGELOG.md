@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Breaking:** the distribution is `designoptpy-sso` and the import namespace is `designoptpy.sso`. Before, they were
+  `designopt-sso` and `designopt.sso`. No alias keeps the old names.
 - **Breaking:** SSO batch tables and `sso_stochastic_options` name every option with the field name of the selected option record,
   `BoxSsoOptions` or `ComponentSsoOptions`, plus `<field>_options` for the keywords of a configured function.
   Before, they used CamelCase names, such as `NumberSamplesPerIteration`, and translated them. The translation table is deleted, so

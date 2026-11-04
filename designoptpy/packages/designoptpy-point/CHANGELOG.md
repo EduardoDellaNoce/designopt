@@ -5,6 +5,8 @@
 First-release summary. No version of `designoptpy-point` has been released yet.
 This distribution provides point optimization: the search for one best design. Import it through `designoptpy.point`.
 
+- **Breaking:** the distribution is `designoptpy-point` and the import namespace is `designoptpy.point`. Before, they were
+  `designopt-point` and `designopt.point`. No alias keeps the old names.
 - `simplex` reports `INFEASIBLE` only with a separating certificate that holds on the supplied rows. Compensated sums evaluate the certificate, and each sum has a cancellation error bound.
   A positive Phase I objective without this proof gives `NUMERICAL_ERROR`, because it can be cancellation noise on a feasible problem. `solve_quadratic_program` start repair reports the same status.
 - `simplex` forms the lower-bound shift with one compensated sum, so a small product survives when large products cancel. Fixed coordinates `[1, 1e16, -1e16]` on `x1 + x2 + x3 = 1` no longer report a false `INFEASIBLE`.
@@ -65,4 +67,4 @@ This distribution provides point optimization: the search for one best design. I
 - Requirements: Python 3.12 to 3.14, `designoptpy-core`, NumPy, SciPy 1.12 or later, and Matplotlib 3.11 or later.
 - Limits: only the LP and QP solvers certify infeasibility.
 
-The [README](README.md) states the problem, the solver choices, and the result signals.
+The [README](README.md) states the problem, the solver choices, the result signals, and the solver option defaults.

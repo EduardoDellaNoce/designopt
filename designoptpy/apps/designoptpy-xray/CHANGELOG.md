@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- **Breaking:** the console command is `designoptpy-xray` and the import namespace is `designoptpy.xray`.
+- **Breaking:** the distribution and its console command are `designoptpy-xray`, and the import namespace is
+  `designoptpy.xray`. Before, they were `designopt-xray` and `designopt.xray`. No alias keeps the old names.
 - **Breaking:** plot option keys reach Matplotlib unchanged, so the window uses the exact Matplotlib keyword names of the
   domain plot options, such as `s`, `facecolors`, `markersize`, and `fontsize`. Before, the engine converted CamelCase keys
   and squared a `MarkerSize` diameter into a scatter area. The window also tests `marker` and the edge and width keys of
