@@ -1544,6 +1544,10 @@ impl XRayApp {
         // A released pointer ends the drag gesture one frame after its last move, so the next
         // drag of the same variable starts a new Undo step.
         self.pointer_down = ctx.input(|i| i.pointer.primary_down());
+        // A new press starts a new gesture, also right after the release of the last one.
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            self.undo_gesture = None;
+        }
         if !self.pointer_down
             && self
                 .undo_gesture
@@ -2008,7 +2012,9 @@ impl XRayApp {
                                 egui::StrokeKind::Inside,
                             );
                         }
-                        if response.clicked() || (selected && keyboard_open) {
+                        // Enter opens the selected row only. A focused row also reads Enter as a
+                        // click, so a click counts only without Enter, and one row opens.
+                        if (response.clicked() && !keyboard_open) || (selected && keyboard_open) {
                             if *folder {
                                 navigate = Some(browser.folder.join(name));
                             } else if browser.target == BrowseTarget::Input {
@@ -7285,7 +7291,9 @@ fn termination_implication(reason: SsoTerminationReason) -> &'static str {
         | SsoTerminationReason::WorkLimit => NOT_CONVERGED,
         SsoTerminationReason::Stopped => "The search ended before its stopping test.",
         SsoTerminationReason::NotRun => "The result holds no search evidence.",
-        SsoTerminationReason::NoValidSample => "No valid sample supports the box.",
+        SsoTerminationReason::NoValidSample => {
+            "Update Plot shows which samples of the box are good."
+        }
         SsoTerminationReason::GeometryUnavailable | SsoTerminationReason::GeometryIncomplete => {
             "The search could not test its progress."
         }
@@ -7312,7 +7320,7 @@ fn termination_explanation(reason: SsoTerminationReason) -> &'static str {
             "No complete evaluation batch ran, so the result holds no search evidence."
         }
         SsoTerminationReason::NoValidSample => {
-            "No accepted sample that meets every requirement remains in the returned box, or the last consolidation batch was invalid and the search rolled back. The samples give no evidence for this box; they do not show that the box holds no good design."
+            "One of two facts stopped the search: no accepted sample that meets every requirement remains in the returned box, or the last consolidation batch was invalid and the search rolled back to the box before it. The result does not state which one applies. Update Plot samples the returned box, so its plots show which samples there are good."
         }
         SsoTerminationReason::GeometryUnavailable | SsoTerminationReason::GeometryIncomplete => {
             "A geometry step of the search was unavailable, so the search could not test its progress."
@@ -7529,7 +7537,9 @@ fn limits_text(lower: f64, upper: f64) -> String {
 fn termination_text(reason: SsoTerminationReason) -> &'static str {
     match reason {
         SsoTerminationReason::NotRun => "not run: no complete evaluation batch",
-        SsoTerminationReason::NoValidSample => "no valid sample supports the box",
+        SsoTerminationReason::NoValidSample => {
+            "no valid sample remains, or the last consolidation was invalid"
+        }
         SsoTerminationReason::ConsolidationComplete => "consolidation complete: purity target met",
         SsoTerminationReason::ExplorationConverged => "exploration converged",
         SsoTerminationReason::WorkLimit => "work limit reached",
