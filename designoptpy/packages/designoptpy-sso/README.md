@@ -1510,10 +1510,16 @@ It needs the `io` extra and no Excel installation. Put column headers in the fir
 
 Sheet names are exact. Column heading matching ignores capitalization, spaces, and punctuation, because headings are layout labels. Fully blank rows are skipped.
 At least one variable is required. The other sheets can contain only headers.
-Numbers can be literals or numeric text with comma decimal separators. Formula cells need cached results, so recalculate and save first.
+Numbers can be numeric cells or numeric text. Formula cells need cached results, so recalculate and save first.
+For text, the reader removes the surrounding white space, replaces every comma with a period (a decimal comma), and requires one number token of the spreadsheet literal grammar: an optional sign, ASCII digits with an optional decimal point, and an optional `e`, `E`, `d`, or `D` exponent, or `inf`, `infinity`, or `nan` in any ASCII letter case.
+The token `nan` means not given, as a blank cell does. Other text, such as `1_000` or `1.000,5`, fails. A decimal that overflows to infinity, such as `1e999`, fails; only `inf` or `infinity` gives infinity.
+A numeric cell that holds NaN fails, and so does a Boolean, error, or date cell. A comma is always a decimal separator, so thousands separators are not supported. DesignOptRs reads the same numbers.
+Text cells, such as names, units, plot axes, and the Stored Samples headers, give their text. A numeric text cell gives the shortest decimal text that reads back to the same number, without an exponent, and a Boolean cell gives `true` or `false`. An Excel error cell, such as `#N/A`, and a date cell fail.
 Design-space bounds must be finite and ordered.
 A blank solution lower or upper bound selects the one-quarter or three-quarter point of the design interval.
 A blank quantity limit removes that side of the inclusive requirement.
+The optional `Active` column of Quantities of Interest holds a Boolean. False makes the quantity inactive, so its requirement is not checked. A blank cell or an absent column keeps it active.
+DesignOptRs writes this column, so an inactive quantity of a DesignOptRs workbook stays inactive.
 Each desired plot row names the horizontal and then the vertical variable. Without rows, every pair is plotted.
 Each `Description` cell of Other Options holds the exact name of one option. The names are:
 
@@ -1526,17 +1532,23 @@ Names are exact, and no name has an alias. An unknown name raises `ValueError`, 
 A repeated name raises `ValueError`. A row whose name is empty or holds only white space is ignored.
 `evaluator`, `sample_data`, `sampling_method`, `performance_deficit_options`, and `physical_deficit_options` hold code objects, so the workbook cannot set them. Pass them to `parse_xray_workbook` or `configure` instead.
 Values use bounded literal parsing, which executes nothing. A blank value or `[]` sets nothing: the option keeps the value of the supplied `domain_configuration`, or the field default for a new domain.
-The quoted empty text `''` is text, not blank. Whole numbers inside `sampling_options` become integers.
+The quoted empty text `''` is text, not blank. Whole numbers inside `sampling_options` become integers. An Excel error cell in `Value` fails.
+The text of a real-scalar option (`number_samples_per_plot`, `monitor`, `maximum_number_of_plots_per_row`, `patch_relative_width`, `patch_alpha`, and a scalar `physical_lower` or `physical_upper`) reads a decimal comma, as the numeric sheets do: `monitor` `2,0` is 2, and `patch_alpha` `0,5` is 0.5.
+A comma is always a decimal separator, so `1,000` is 1. Text that starts with `[` stays a literal matrix, in which a comma separates entries.
 A name-value cell has one of two forms: one row of alternating names and values, such as `{'color','red','linewidth',2}`, or rows of one name and one value, such as `{'color','red';'linewidth',2}`.
-A Boolean value is a Boolean cell, `true` or `false` in any letter case, or the number 1 or 0.
-`marker_colors_criterion` (`worst` or `random`) and `initial_view` (`normal` or `matrix`) ignore letter case.
+`optimization_options` uses the box batch-table names and the batch-table cell rules, such as `{'trimming_slack',0.25;'maximum_trimming_passes',Inf}`.
+Unset names keep the source defaults: the `BoxSsoOptions` defaults for a model, and reduced trimming passes with a 200-pass cap for stored samples. A cell value replaces these defaults, for example `[]` or `Inf` for no pass cap.
+The reader builds these options once while it reads the workbook. An unknown name or an invalid value therefore raises `ValueError` before any projection or optimization, and the supplied domain stays unchanged.
+The name `requirement_space` raises `ValueError` in this cell, because a second requirement space would make the optimized box disagree with the plotted labels. Pass a typed `BoxSsoOptions` through the API for that case.
+A Boolean value is a Boolean cell, `true` or `false` in any ASCII letter case, also when quoted, or the number 1 or 0.
+`marker_colors_criterion` (`worst` or `random`) and `initial_view` (`normal` or `matrix`) ignore surrounding white space and ASCII letter case.
 The optional Stored Samples sheet opens a stored-data session. A `physical_feasibility_columns` row in Other Options names its physical columns: one quoted name, such as `'mass'`, or a one-row or one-column cell of names, such as `{'mass','cost'}`.
 A blank physical-column row means none; a malformed row raises a clear error.
 Passing `sample_data=` replaces the sheet and ignores the sheet's physical-column declaration. Supplying a model together with stored rows raises an error.
 
 Quantity colors use this precedence:
 
-1. An explicit color name, hexadecimal color, or red-green-blue (RGB) triple in `Color of points where violated`. RGB components lie in `[0, 1]`.
+1. An explicit color name, hexadecimal color, or red-green-blue (RGB) triple, such as `[1 0 0]`, in `Color of points where violated`. RGB components lie in `[0, 1]`. Surrounding white space is ignored.
 2. A packed Excel color in the optional `Color of points where violated background` column.
 3. The color cell's fill, including its theme and tint. Excel theme colors 0 to 3 are light 1, dark 1, light 2, and dark 2, in that order.
 4. Red when no usable color is available.

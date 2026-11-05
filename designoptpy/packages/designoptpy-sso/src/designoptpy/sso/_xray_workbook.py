@@ -49,10 +49,10 @@ from designoptpy.core.plotting.colors import (
 from ._xray_data import XRaySampleData
 from ._xray_domain import (
     XRayDomain,
+    _boolean,
     _optional_text,
-    _text,
 )
-from ._xray_runtime import XRaySession
+from ._xray_runtime import XRaySession, _box_options_from_mapping
 from ._xray_types import (
     DesignParameter,
     DesignVariable,
@@ -60,11 +60,26 @@ from ._xray_types import (
     QuantityOfInterest,
     XRayResourceLimits,
 )
-from .batch import _table_value
+from .batch import _number_text, _table_value
 
 # The workbook row that names extra stored physical measure columns. It is a reader keyword,
 # not an XRayDomain field.
 _PHYSICAL_FEASIBILITY_COLUMNS = "physical_feasibility_columns"
+
+# Other Options that hold one real number. A text value of these options reads a decimal
+# comma, as the numeric sheets do, so "2,0" is 2 here and in DesignOptRs. The physical limits
+# can also be vectors; their text that starts with "[" stays a literal matrix.
+_REAL_SCALAR_OPTIONS = frozenset(
+    {
+        "number_samples_per_plot",
+        "monitor",
+        "maximum_number_of_plots_per_row",
+        "patch_relative_width",
+        "patch_alpha",
+        "physical_lower",
+        "physical_upper",
+    }
+)
 
 # XRayDomain fields that an "Other Options" row can set. A model, a callable sampler, stored
 # samples, and deficit-option objects are code, not cell values, so their fields are absent.
@@ -235,13 +250,36 @@ def parse_xray_workbook(
         required for populated parameter rows. Blank display names use the corresponding name.
         Blank descriptions, units, and violation text become empty text. Bounds use the same
         units as the corresponding design coordinate or raw performance measure.
-        Numeric cells accept literal numbers and numeric text with comma decimal separators.
+
+        Text cells (names, display names, descriptions, units, violation text, plot axes,
+        the ``Other Options`` names, and the ``Stored Samples`` headers) give their text. A
+        numeric text cell gives the shortest decimal text that reads back to the same number,
+        without an exponent: 12 gives ``"12"`` and 1e-7 gives ``"0.0000001"``. A Boolean
+        cell gives ``true`` or ``false``. An Excel error cell, such as ``#N/A``, and a date
+        cell raise ``ValueError``.
+
+        Numeric cells (bounds, parameter values, critical values, and stored samples) accept
+        a number or numeric text. A blank cell or white-space text means "not given". For
+        text, the reader removes the surrounding white space, replaces every comma with a
+        period (a decimal comma), and requires one number token of the DesignOptPy
+        spreadsheet literal grammar: an optional sign, ASCII digits with an optional decimal
+        point, and an optional ``e``, ``E``, ``d``, or ``D`` exponent, or ``inf``,
+        ``infinity``, or ``nan`` in any ASCII letter case. The token ``nan`` means "not
+        given", as a blank cell does. Other text, such as ``1_000`` or ``1.000,5``, raises
+        ``ValueError``. A decimal that overflows to infinity, such as ``1e999``, raises
+        ``ValueError``; only ``inf`` or ``infinity`` gives infinity. A numeric cell that
+        holds NaN, and a Boolean, error, or date cell, raise ``ValueError``. Because a comma is
+        always a decimal separator, thousands separators are not supported.
 
         Design-space bounds must be finite and ordered. A blank solution lower or upper bound
         selects the corresponding one-quarter or three-quarter point of the design interval.
         Supplied solution bounds must remain inside that interval. A blank quantity lower or
         upper bound removes that side of its inclusive requirement by using infinity.
-        Imported quantities are active. These infinite limits leave the other side unchanged.
+        These infinite limits leave the other side unchanged. The optional ``Active``
+        column of ``Quantities of Interest`` holds a Boolean: a Boolean cell, the number 0 or
+        1, or the text ``true`` or ``false`` in any ASCII letter case, also when quoted.
+        False makes the quantity inactive, so its requirement is not checked. A blank cell or
+        an absent column keeps the quantity active.
 
         Desired plot rows name two distinct variables. The first name selects the horizontal
         axis; the second selects the vertical axis. The function retains row order and
@@ -264,9 +302,26 @@ def parse_xray_workbook(
         Nonempty values use bounded literal parsing. A blank value or ``[]`` sets nothing:
         the option keeps the value of the supplied domain, or the field default for a new
         domain. The quoted empty text ``''`` is text, not blank. Omitted options behave the same.
+        An Excel error cell in ``Value`` raises ``ValueError``.
 
-        Quantity colors prefer explicit color text or a three-component red-green-blue (RGB)
-        value in ``Color of points where violated``. Next, the reader uses the optional
+        The text value of a real-scalar option (``number_samples_per_plot``, ``monitor``,
+        ``maximum_number_of_plots_per_row``, ``patch_relative_width``, ``patch_alpha``, and a
+        scalar ``physical_lower`` or ``physical_upper``) reads a decimal comma, as the
+        numeric sheets do: ``2,0`` is 2 and ``0,5`` is 0.5. A comma is always a decimal
+        separator, so ``1,000`` is 1. Text that starts with ``[`` stays a literal matrix, in
+        which a comma separates entries.
+
+        ``optimization_options`` is a name-value cell: one row of alternating names and
+        values, such as ``{'trimming_slack',0.25,'maximum_trimming_passes',Inf}``, or rows of
+        two entries, such as ``{'trimming_slack',0.25;'maximum_trimming_passes',Inf}``. The
+        names are box batch-table columns, compared exactly, and the values follow the
+        batch-table cell rules. Unset names keep the source defaults: the
+        ``BoxSsoOptions`` defaults for a model, and reduced trimming passes with a 200-pass
+        cap for stored samples. The reader builds these options once while it reads the
+        workbook, so an unknown name or an invalid value raises ``ValueError`` before any
+        projection or optimization. The name ``requirement_space`` raises ``ValueError``,
+        because a second requirement space would make the optimized box disagree with the
+        plotted labels. Use a typed ``BoxSsoOptions`` through the API for that case.
         ``Color of points where violated background`` packed Excel color column.
         Otherwise, it resolves the color cell's fill, including its theme and tint. The color
         is red when none is available. RGB components must lie in [0, 1].
@@ -331,6 +386,10 @@ def parse_xray_workbook(
             sheets["Stored Samples"], variables, quantities, physical_columns
         )
     parsed = XRayDomain(**values)
+    if "optimization_options" in options:
+        _check_workbook_optimization_options(
+            parsed.optimization_options, stored=parsed.sample_data is not None
+        )
 
     # Only a complete, valid workbook reaches the supplied objects.
     if domain_configuration is None:
@@ -344,6 +403,50 @@ def parse_xray_workbook(
         gui_runtime_state.reset_for_new_domain(domain)
         runtime = gui_runtime_state
     return domain, runtime
+
+
+def _check_workbook_optimization_options(configured: object, *, stored: bool) -> None:
+    """Build the options of the ``optimization_options`` cell once, and discard them.
+
+    Parameters
+    ----------
+    configured : object
+        The validated domain value of the cell: a read-only mapping with text keys.
+    stored : bool
+        True when the domain holds stored samples. It selects the stored-source defaults.
+
+    Returns
+    -------
+    None
+        No return value. The domain keeps the mapping, and the optimization builds it again
+        with the same rule.
+
+    Raises
+    ------
+    ValueError
+        If the mapping holds ``requirement_space``, a name that is not a box batch-table
+        column, or an invalid value. The message names ``optimization_options``.
+
+    Notes
+    -----
+    The check moves the errors of the cell to read time, before any projection or
+    optimization, and before the supplied domain changes. The projections and the plotted
+    labels use the requirement space of the projection call. A second requirement space in
+    this cell would optimize the box for other labels, so the cell cannot set it. DesignOptRs
+    applies the same rule.
+    """
+    if not isinstance(configured, Mapping):
+        return
+    if "requirement_space" in configured:
+        raise ValueError(
+            "Other Options optimization_options cannot set 'requirement_space': the optimized "
+            "box must use the requirement space of the plotted labels; pass typed "
+            "BoxSsoOptions through the API instead"
+        )
+    try:
+        _box_options_from_mapping(cast(Mapping[str, object], configured), stored=stored)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"Other Options optimization_options: {error}") from error
 
 
 def _xlsx_path(
@@ -706,7 +809,8 @@ def _worksheet_rows(
 
     The function iterates rows with a bound, and nonempty headers must be unique.
     Stored-sample headers keep their exact column names; configuration-sheet headers are
-    normalized. The function rejects numeric formula cells without usable cached results.
+    normalized. Header cells follow :func:`_cell_text`, so a numeric stored header names a
+    column. The function rejects numeric formula cells without usable cached results.
 
     Parameters
     ----------
@@ -727,8 +831,8 @@ def _worksheet_rows(
     Raises
     ------
     ValueError
-        If headers repeat under their matching rule, a numeric formula cell has no usable cached
-        number, or a limit is exceeded.
+        If headers repeat under their matching rule, a header cell is an error or date cell, a
+        numeric formula cell has no usable cached number, or a limit is exceeded.
 
     Notes
     -----
@@ -747,9 +851,7 @@ def _worksheet_rows(
         return _WorksheetData(frozenset(), (), theme_colors)
     stored_sheet = info is not None and info.title == "Stored Samples"
     headers = [
-        (cell.value if isinstance(cell.value, str) else "")
-        if stored_sheet
-        else _canonical_header(cell.value)
+        _cell_text(cell) if stored_sheet else _canonical_header(_cell_text(cell))
         for cell in rows[0]
     ]
     named_headers = [header for header in headers if header]
@@ -797,16 +899,16 @@ def _worksheet_rows(
     )
 
 
-def _canonical_header(value: object) -> str:
+def _canonical_header(text: str) -> str:
     """Return a lowercase letters-and-digits worksheet field name.
 
-    The function converts the cell to text and case-folds it. It then removes every
-    character except lowercase letters and digits.
+    The function case-folds the header text. It then removes every character except
+    lowercase letters and digits.
 
     Parameters
     ----------
-    value : object
-        Worksheet header cell; None converts to empty text.
+    text : str
+        Header text from :func:`_cell_text`.
 
     Returns
     -------
@@ -819,7 +921,69 @@ def _canonical_header(value: object) -> str:
     Normalized names match workbook columns regardless of spaces, punctuation, or
     capitalization.
     """
-    return re.sub(r"[^a-z0-9]", "", _text(value).casefold())
+    return re.sub(r"[^a-z0-9]", "", text.casefold())
+
+
+def _cell_text(cell: object) -> str:
+    """Return the text of one workbook text cell with the shared cell-text rule.
+
+    Parameters
+    ----------
+    cell : object
+        OpenPyXL cell, read with ``values_only=False``, or ``None`` for a cell after the end
+        of a short row.
+
+    Returns
+    -------
+    str
+        The untrimmed text of a text cell; empty text for an empty cell; ``"true"`` or
+        ``"false"`` for a Boolean cell; and the shortest decimal text that reads back to the
+        same number, without an exponent, for a numeric cell (12 gives ``"12"`` and 1e-7 gives
+        ``"0.0000001"``).
+
+    Raises
+    ------
+    ValueError
+        If the cell holds an Excel error value, such as ``#N/A``, or a date or another value.
+
+    Notes
+    -----
+    DesignOptRs converts the same cells to the same text, so a numeric or Boolean name cell
+    names the same record in both readers. An error cell gives its error text in value-only
+    reading, so the cell type ``"e"`` identifies it.
+    """
+    value = getattr(cell, "value", None)
+    coordinate = getattr(cell, "coordinate", "?")
+    if _is_error_cell(cell):
+        raise ValueError(f"workbook cell {coordinate} holds the error value {value!r}")
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, Real):
+        return _number_text(float(value))
+    raise ValueError(
+        f"workbook cell {coordinate} holds a {type(value).__name__} value; a text cell holds "
+        "text, a number, or a Boolean"
+    )
+
+
+def _is_error_cell(cell: object) -> bool:
+    """Return whether a workbook cell holds an Excel error value.
+
+    Parameters
+    ----------
+    cell : object
+        OpenPyXL cell, or ``None``.
+
+    Returns
+    -------
+    bool
+        True when the cell type is ``"e"``, as for ``#N/A`` or ``#DIV/0!``.
+    """
+    return getattr(cell, "data_type", None) == "e"
 
 
 def _require_headers(
@@ -904,8 +1068,8 @@ def _variables_from_rows(
     )
     _require_headers(data, required, "Design Variables")
     output: list[DesignVariable] = []
-    for index, (row, _) in enumerate(data.rows, start=2):
-        name = _text(row.get("variablename"))
+    for index, (row, cells) in enumerate(data.rows, start=2):
+        name = _cell_text(cells.get("variablename"))
         lower = _numeric_entry(row.get("designspacelowerbound"))
         upper = _numeric_entry(row.get("designspaceupperbound"))
         if not name or np.isnan(lower) or np.isnan(upper):
@@ -925,9 +1089,9 @@ def _variables_from_rows(
                 upper,
                 box_lower,
                 box_upper,
-                _optional_text(row.get("displayname")),
-                _text(row.get("description")),
-                _text(row.get("unit")),
+                _optional_text(_cell_text(cells.get("displayname"))),
+                _cell_text(cells.get("description")),
+                _cell_text(cells.get("unit")),
             )
         )
     if not output:
@@ -967,13 +1131,13 @@ def _parameters_from_rows(
     _require_headers(data, required, "Constant Parameters")
     return tuple(
         DesignParameter(
-            _text(row.get("variablename")),
+            _cell_text(cells.get("variablename")),
             _numeric_entry(row.get("value")),
-            _optional_text(row.get("displayname")),
-            _text(row.get("description")),
-            _text(row.get("unit")),
+            _optional_text(_cell_text(cells.get("displayname"))),
+            _cell_text(cells.get("description")),
+            _cell_text(cells.get("unit")),
         )
-        for row, _ in data.rows
+        for row, cells in data.rows
     )
 
 
@@ -984,29 +1148,35 @@ def _quantities_from_rows(
     """Build quantity of interest records from worksheet rows.
 
     The function requires names and quantity columns. Missing lower and upper limits become
-    negative and positive infinity. It marks each imported quantity active.
+    negative and positive infinity. The optional ``Active`` column decides whether each
+    quantity is active; a blank cell or an absent column means active.
 
     Parameters
     ----------
     data : _WorksheetData
         Rows of the ``Quantities of Interest`` worksheet.
     limits : InputLimits
-        Literal limits for explicit color text.
+        Literal limits for explicit color text and ``Active`` text.
 
     Returns
     -------
     tuple[QuantityOfInterest, ...]
-        Active quantities in row order. A blank limit is infinite (unbounded).
+        Quantities in row order. A blank limit is infinite (unbounded).
 
     Raises
     ------
     ValueError
-        If a column or name is missing, a limit is not numeric, or a record check fails.
+        If a column or name is missing, a limit is not numeric, an ``Active`` value is not a
+        Boolean, or a record check fails.
 
     Notes
     -----
     The function reads violation colors from explicit values or cell styles.
-    ``QuantityOfInterest`` construction validates limit order and color components.
+    ``QuantityOfInterest`` construction validates limit order and color components. An
+    ``Active`` value uses the shared literal grammar and then the Boolean rule of the
+    ``Other Options``: a Boolean cell, the number 0 or 1, or the text ``true`` or ``false``
+    in any ASCII letter case, also when quoted. DesignOptRs writes this column, so an inactive
+    quantity of a DesignOptRs workbook stays inactive here.
     """
     required = (
         "variablename",
@@ -1021,7 +1191,7 @@ def _quantities_from_rows(
     _require_headers(data, required, "Quantities of Interest")
     output: list[QuantityOfInterest] = []
     for index, (row, cells) in enumerate(data.rows, start=2):
-        name = _text(row.get("variablename"))
+        name = _cell_text(cells.get("variablename"))
         if not name:
             raise ValueError(f"quantity of interest in workbook row {index} requires a name")
         lower = _numeric_entry(row.get("criticallowervalue"))
@@ -1029,17 +1199,27 @@ def _quantities_from_rows(
         lower = -np.inf if np.isnan(lower) else lower
         upper = np.inf if np.isnan(upper) else upper
         color = _workbook_color(row, cells, data.theme_colors, limits)
+        # A blank cell or an absent Active column keeps the quantity active.
+        raw_active = row.get("active")
+        active = (
+            True
+            if _is_empty(raw_active)
+            else _boolean(
+                parse_spreadsheet_value(raw_active, limits=limits),
+                f"Active in workbook row {index}",
+            )
+        )
         output.append(
             QuantityOfInterest(
                 name,
                 lower,
                 upper,
-                True,
-                _optional_text(row.get("displayname")),
-                _text(row.get("description")),
-                _text(row.get("unit")),
+                active,
+                _optional_text(_cell_text(cells.get("displayname"))),
+                _cell_text(cells.get("description")),
+                _cell_text(cells.get("unit")),
                 color,
-                _text(row.get("textwhenviolated")),
+                _cell_text(cells.get("textwhenviolated")),
             )
         )
     return tuple(output)
@@ -1076,8 +1256,8 @@ def _pairs_from_rows(
     required = ("designvariablexaxis", "designvariableyaxis")
     _require_headers(data, required, "Desired Plots")
     return tuple(
-        (_text(row.get("designvariablexaxis")), _text(row.get("designvariableyaxis")))
-        for row, _ in data.rows
+        (_cell_text(cells.get("designvariablexaxis")), _cell_text(cells.get("designvariableyaxis")))
+        for _, cells in data.rows
     )
 
 
@@ -1115,7 +1295,8 @@ def _options_from_rows(
     Raises
     ------
     ValueError
-        If a column is missing, a name is unknown or repeated, or a literal is invalid.
+        If a column is missing, a name is unknown or repeated, a value is an Excel error
+        cell, or a literal is invalid. A literal error has a note that names the option.
 
     Notes
     -----
@@ -1125,6 +1306,13 @@ def _options_from_rows(
     decides blankness: an empty cell or white space is blank, but the quoted empty text ``''``
     is text and reaches option validation.
 
+    The text of an option in :data:`_REAL_SCALAR_OPTIONS` reads a decimal comma. The function
+    removes the surrounding white space and replaces every comma with a period. When the
+    result is one number token of the spreadsheet literal grammar, the value is that number.
+    Otherwise the value is the literal value of the original text, and the option check
+    rejects it. Text that starts with ``[`` stays a literal matrix. The numeric sheets apply
+    the same comma rule, and DesignOptRs applies it to these options too.
+
     The literal parser reads every number as a float. The values inside ``sampling_options``
     therefore follow the batch-table cell rules, so a whole number such as ``5`` reaches the
     sampler as the integer ``5``. Plot-option values stay unchanged, because Matplotlib
@@ -1133,24 +1321,40 @@ def _options_from_rows(
     required = ("description", "value")
     _require_headers(data, required, "Other Options")
     named_rows = [
-        (_option_name(_text(row.get("description"))), row)
-        for row, _ in data.rows
-        if _text(row.get("description")).strip()
+        (_option_name(_cell_text(cells.get("description"))), row, cells)
+        for row, cells in data.rows
+        if _cell_text(cells.get("description")).strip()
     ]
-    names = [name for name, _ in named_rows]
+    names = [name for name, _, _ in named_rows]
     repeated = sorted({name for name in names if names.count(name) > 1})
     if repeated:
         raise ValueError(f"workbook option names must be unique; repeated: {repeated}")
     output: dict[str, object] = {}
-    for name, row in named_rows:
+    for name, row, cells in named_rows:
         raw_value = row.get("value")
+        if name == _PHYSICAL_FEASIBILITY_COLUMNS and not read_stored_samples:
+            continue
+        if _is_error_cell(cells.get("value")):
+            raise ValueError(f"Other Options value of {name!r} is the Excel error {raw_value!r}")
         if name == _PHYSICAL_FEASIBILITY_COLUMNS:
-            if read_stored_samples:
-                output[name] = _stored_physical_columns(raw_value, limits)
+            output[name] = _stored_physical_columns(raw_value, limits)
             continue
         if _is_empty(raw_value):
             continue
-        value = parse_spreadsheet_value(raw_value, limits=limits)
+        number = (
+            _number_token(raw_value.replace(",", "."))
+            if name in _REAL_SCALAR_OPTIONS
+            and isinstance(raw_value, str)
+            and not raw_value.strip().startswith("[")
+            else None
+        )
+        try:
+            value = (
+                number if number is not None else parse_spreadsheet_value(raw_value, limits=limits)
+            )
+        except ValueError as error:
+            error.add_note(f"Other Options option {name!r}")
+            raise
         if isinstance(value, np.ndarray) and value.size == 0:
             continue
         if name == "sampling_options":
@@ -1250,8 +1454,9 @@ def _samples_from_rows(
 def _numeric_entry(value: object) -> float:
     """Return a numeric workbook value as a float.
 
-    The function returns NaN for absent or blank cells. It rejects Boolean values. It
-    accepts real numbers or numeric text, also with a decimal comma.
+    The function returns NaN for absent or blank cells and for the text token ``nan``. It
+    rejects Boolean values and numeric NaN cells. It accepts real numbers or one number token
+    of the spreadsheet literal grammar, also with a decimal comma.
 
     Parameters
     ----------
@@ -1261,30 +1466,72 @@ def _numeric_entry(value: object) -> float:
     Returns
     -------
     float
-        The number, or NaN for an absent or blank cell. NaN means "not given" here.
+        The number in ``[-inf, inf]``, or NaN when the cell is "not given": an absent or blank
+        cell, white-space text, or the text token ``nan`` with an optional sign.
 
     Raises
     ------
     ValueError
-        If the value is a Boolean or text that is not a number.
+        If the value is a Boolean, a date, or another nonnumeric value; a numeric cell that
+        holds NaN; text that is not one number token after the comma replacement, such as
+        ``1_000`` or ``0x10``; or a decimal that overflows to infinity, such as ``1e999``.
 
     Notes
     -----
-    The function replaces commas with decimal points before text conversion. Callers
-    interpret NaN according to the missing-value rule of each column.
+    The function replaces commas with decimal points before the token check. The token is the
+    number token of :func:`designoptpy.core.io.parse_spreadsheet_value`: an optional sign,
+    ASCII digits with an optional decimal point, and an optional ``e``, ``E``, ``d``, or ``D``
+    exponent, or ``inf``, ``infinity``, or ``nan`` in any ASCII letter case. DesignOptRs reads
+    the same token, so one cell gives the same number in both readers. Callers interpret NaN
+    according to the missing-value rule of each column. A numeric NaN cell fails instead,
+    because only a formula cache or a crafted file can produce one.
     """
     if _is_empty(value):
         return np.nan
     if isinstance(value, bool):
         raise ValueError("numeric workbook entries cannot be logical values")
     if isinstance(value, Real):
-        return float(value)
+        number = float(value)
+        if np.isnan(number):
+            raise ValueError("a numeric workbook cell cannot hold NaN; leave the cell blank")
+        return number
     if isinstance(value, str):
-        try:
-            return float(value.strip().replace(",", "."))
-        except ValueError as error:
-            raise ValueError(f"invalid numeric workbook entry {value!r}") from error
+        candidate = value.strip().replace(",", ".")
+        token = _number_token(candidate)
+        if token is None:
+            raise ValueError(f"invalid numeric workbook entry {value!r}")
+        if np.isinf(token) and candidate.lstrip("+-").lower() not in {"inf", "infinity"}:
+            raise ValueError(f"numeric workbook entry {value!r} overflows the float64 range")
+        return token
     raise ValueError(f"invalid numeric workbook entry {value!r}")
+
+
+def _number_token(text: str) -> float | None:
+    """Return the value of one number token of the spreadsheet literal grammar.
+
+    Parameters
+    ----------
+    text : str
+        Candidate text. Surrounding white space is ignored.
+
+    Returns
+    -------
+    float or None
+        The number, or None when the text is not one number token. The tokens are optionally
+        signed decimals with ASCII digits and an optional ``e``, ``E``, ``d``, or ``D``
+        exponent, and ``inf``, ``infinity``, and ``nan`` in any ASCII letter case.
+
+    Notes
+    -----
+    The function uses :func:`designoptpy.core.io.parse_spreadsheet_value`, so the token rule
+    stays one rule. Text that starts or ends with a bracket or a quote is never one token; the
+    function returns None for it before parsing, so a malformed container cannot raise here.
+    """
+    candidate = text.strip()
+    if not candidate or candidate[0] in "[{'\"" or candidate[-1] in "]}'\"":
+        return None
+    value = parse_spreadsheet_value(candidate)
+    return value if isinstance(value, float) else None
 
 
 def _is_empty(value: object) -> bool:
@@ -1334,18 +1581,21 @@ def _workbook_color(
 
     Notes
     -----
-    Explicit text uses bounded literal parsing or named and hexadecimal color conversion.
-    Fill conversion resolves indexed and theme colors when possible.
+    Explicit text loses its surrounding white space first. It then uses bounded literal
+    parsing for a three-entry matrix, such as ``[1 0 0]``, or named and hexadecimal color
+    conversion through Matplotlib. Fill conversion resolves indexed and theme colors when
+    possible.
     """
     explicit = row.get("colorofpointswhereviolated")
     if not _is_empty(explicit):
         if isinstance(explicit, str):
-            parsed = parse_spreadsheet_value(explicit, limits=limits)
+            text = explicit.strip()
+            parsed = parse_spreadsheet_value(text, limits=limits)
 
             if isinstance(parsed, np.ndarray) and parsed.size == 3:
                 color = np.asarray(parsed, dtype=float).reshape(3)
             else:
-                color = convert_color_name_or_hexcode_to_rgb(explicit)[0]
+                color = convert_color_name_or_hexcode_to_rgb(text)[0]
         else:
             color = np.asarray(explicit, dtype=float).reshape(3)
         return cast(tuple[float, float, float], tuple(float(item) for item in color))
