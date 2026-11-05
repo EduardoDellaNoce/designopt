@@ -90,7 +90,7 @@ pub fn compute_projections<E: XRayEvaluator + ?Sized>(
 /// Compute projections with an explicitly supplied native sampling policy and copied declared options.
 /// The mixed box uses outer bounds for displayed coordinates and selected solution bounds for every hidden coordinate.
 /// The pairs come from `XRayConfig::projection_pairs`. With `reuse_samples_of_equivalent_pairs`, a pair
-/// whose two variables an earlier pair already holds, in either axis order, copies the samples and
+/// whose two variables an earlier pair already holds in the swapped axis order copies the samples and
 /// evaluations of that pair and only swaps its axes; it calls neither the sampler nor the model.
 /// Both pairs have the same sampling box, so the copy is a valid draw for both.
 /// Validate the complete returned sample shape, finite coordinates, and membership before the first model call for each pair.

@@ -1,6 +1,6 @@
 //! Check the projection views and the reuse of samples between equivalent pairs.
 //! The matrix view plots every ordered pair, one row per design variable on the vertical axis.
-//! Equivalent pairs, with the same two variables in either axis order, share one sample set.
+//! Equivalent pairs, with the same two variables in the swapped axis order, share one sample set.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -39,9 +39,10 @@ fn compute_counting(domain: &XRayDomain) -> (ProjectionResult, usize) {
 
 /// The matrix view plots every ordered pair in rows of one vertical variable. With reuse, each
 /// pair evaluates once, and its transposed pair holds the same samples with swapped axes; the
-/// session accepts that evidence. Without reuse, every pair draws and evaluates its own samples.
-/// This protects the plot order of the matrix rows, the evaluation saving, and the agreement of
-/// the work plan with the evaluated rows.
+/// session accepts that evidence and rejects a reused pair whose raw measure differs from its
+/// source. Without reuse, every pair draws and evaluates its own samples. This protects the plot
+/// order of the matrix rows, the evaluation saving, the agreement of the work plan with the
+/// evaluated rows, and the rejection of contradictory responses for identical designs.
 #[test]
 fn matrix_view_orders_rows_by_vertical_variable_and_reuses_equivalent_pairs() {
     let mut session = XRaySession::new(XRayDomain::new(matrix_config(true)).unwrap());
@@ -56,6 +57,12 @@ fn matrix_view_orders_rows_by_vertical_variable_and_reuses_equivalent_pairs() {
         result.projections[2].performance_deficit,
         result.projections[0].performance_deficit
     );
+    let mut contradictory = result.clone();
+    contradictory.projections[2]
+        .performance_measure
+        .as_mut()
+        .unwrap()[(0, 0)] += 1.0;
+    assert!(session.commit_projections(contradictory).is_err());
     session.commit_projections(result).unwrap();
 
     let (result, rows) = compute_counting(&XRayDomain::new(matrix_config(false)).unwrap());
@@ -107,15 +114,31 @@ fn workbook_keeps_the_projection_view_and_the_reuse_choice() {
 }
 
 /// The native window shows the matrix view with one row per design variable: three variables
-/// give six plots in rows of two. This protects the fixed column count of the matrix grid.
+/// give six plots in rows of two. A return to the normal view with the same pairs keeps the
+/// samples current and shows the normal grid at once, here one plot per row. This protects the
+/// fixed column count of the matrix grid and its release when the user leaves the matrix view.
 #[cfg(feature = "gui")]
 #[test]
 fn native_window_shows_the_matrix_view_in_rows_of_one_variable() {
-    let mut session = XRaySession::new(XRayDomain::new(matrix_config(true)).unwrap());
-    let (result, _) = compute_counting(&session.domain);
-    session.commit_projections(result).unwrap();
-    let mut app = designopt_xray::gui::XRayApp::new(session, demo::registry().unwrap(), 0);
-    let output = app.render_headless(1600.0, 1000.0).unwrap();
+    let domain = XRayDomain::new(matrix_config(true)).unwrap();
+    let (result, _) = compute_counting(&domain);
+    let render = |domain: XRayDomain| {
+        let mut session = XRaySession::new(domain);
+        session.commit_projections(result.clone()).unwrap();
+        let mut app = designopt_xray::gui::XRayApp::new(session, demo::registry().unwrap(), 0);
+        app.render_headless(1600.0, 1000.0).unwrap()
+    };
+    let output = render(domain.clone());
     assert_eq!(output.displayed_panels, 6);
     assert_eq!(output.displayed_columns, 2);
+
+    let mut normal = domain.config().clone();
+    normal.projection_view = ProjectionView::Normal;
+    normal.desired_pairs = domain.config().projection_pairs();
+    normal.maximum_number_of_plots_per_row = 1;
+    let mut domain = domain;
+    domain.replace_config(normal).unwrap();
+    let output = render(domain);
+    assert_eq!(output.displayed_panels, 6);
+    assert_eq!(output.displayed_columns, 1);
 }

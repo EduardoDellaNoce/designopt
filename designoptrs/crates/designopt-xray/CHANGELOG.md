@@ -76,8 +76,8 @@
 
 ### Projection views and sample reuse
 
-- Add `ProjectionView` and `XRayConfig::projection_view`. `Matrix` plots every ordered pair, one row per design variable on the vertical axis; `Normal`, the default, keeps `desired_pairs`. `XRayConfig::projection_pairs` returns the pairs of the view. Settings, Projection pairs, switches the view, and the workbook option `Initial View` selects it at the start.
-- Add `XRayConfig::reuse_samples_of_equivalent_pairs`, on by default. A pair of the same two variables as an earlier pair, in either axis order, copies its samples and evaluations, so it costs no model evaluation. This changes the random draws of those later pairs. `XRayWorkPlan::evaluation_count` counts only the evaluated pairs. The workbook option is `Reuse Transposed Pair Samples`. Both workbook option names match DesignOptPy. `XRayConfig::sample_sources` names the source pair of each reused pair.
+- Add `ProjectionView` and `XRayConfig::projection_view`. `Matrix` plots every ordered pair, one row per design variable on the vertical axis; `Normal`, the default, keeps `desired_pairs`. `XRayConfig::projection_pairs` returns the pairs of the view. Settings, Projection pairs, switches the view, and the workbook option `initial_view` selects it at the start.
+- Add `XRayConfig::reuse_samples_of_equivalent_pairs`, on by default. A pair of the same two variables as an earlier pair, in the swapped axis order, copies its samples and evaluations, so it costs no model evaluation. This changes the random draws of those later pairs. `XRayWorkPlan::evaluation_count` counts only the evaluated pairs. The workbook option is `reuse_transposed_pair_samples`. Both workbook option names match DesignOptPy. `XRayConfig::sample_sources` names the source pair of each reused pair.
 - The numerical identity holds the pairs of the view, so switching between a matrix view and an equal normal pair list keeps the samples current. Sample reuse enters the identity only when equivalent pairs exist.
 
 ### Native window layout and legibility
