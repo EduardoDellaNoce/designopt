@@ -860,6 +860,8 @@ Default volume policy:
 - The policy interpolates a growth exponent using that fraction, then converts accepted-to-rejected volume ratios into a rate factor.
 - The public growth-policy functions explain the formula and the linear and conservative alternatives. Their fraction input lies in [0, 1].
   All three have the `GrowthAdaptationStrategy` call, so each can serve as `growth_adaptation`. The linear policy ignores the dimension and the added-volume fraction.
+- Batch tables, `sso_stochastic_options`, and the X-Ray `optimization_options` cell select the three policies with the exact text `linear`, `volume`, or `volume-conservative`, the DesignOptRs names.
+  `CommonSsoOptions` itself holds the function, and a `growth_adaptation` that is neither callable nor `None` raises `TypeError`.
 - A custom `growth_adaptation` receives clipped purity, target purity, dimension, and the estimated acceptable fraction of added volume.
 - Finite samples and this model do not guarantee search quality or unsampled feasibility.
 
@@ -1080,7 +1082,9 @@ A reduced study is cheaper and can give lower-quality regions than the declared 
 `read_batch_cases` reads cases from comma-separated values (CSV), `XLSX`, or macro-enabled `XLSM` tables. Reading `XLSM` runs no macros.
 Workbook formats require the `io` extra.
 The table needs the exact headers `id` and `reference_id`; other columns name options.
-Headers must be unique and nonblank. The `id` and `reference_id` cells are trimmed.
+Headers must be unique and nonblank, and a workbook header must be a text cell. The `id` and `reference_id` cells are trimmed.
+A numeric identifier cell of a workbook gives the shortest decimal text that reads back to the same number, without an exponent: 12 gives `12` and 1e-7 gives `0.0000001`.
+A Boolean identifier cell fails. A workbook cell that holds an Excel error value, such as `#N/A`, or a date fails in every column. DesignOptRs applies the same rules.
 A blank or repeated `id` fails when the batch starts. A nonblank `reference_id` must name an `id` of the same table.
 A workbook without a named sheet uses its first sheet, because a saved window state must not choose the study cases.
 
@@ -1100,16 +1104,21 @@ The batch runner then applies these cell rules:
 - A finite whole number becomes an integer, so `40` sets an iteration limit.
 - A matrix with one row or one column is a vector, so `[100 200]` sets the schedule `(100, 200)`. A one-row cell, such as `{2,4}`, is the flat list `[2, 4]`.
 - `Inf` means no limit only for `maximum_function_evaluations`, `maximum_exploration_evaluations`, `maximum_consolidation_evaluations`, `maximum_trimming_passes`, and `maximum_sampler_evaluations`. `Inf` fails for every other option. `-Inf` and `NaN` fail for every option.
-- Enumerated text is exact: `requirement_space` is `Omega0` to `Omega3`; `apply_leanness` is `always`, `end-only`, or `never`; `trimming_passes` is `single`, `reduced`, or `full`; `trimming_order` is `score-ascending`, `score-descending`, `score-ascending-then-descending`, or `random`; the shape types are `advanced` or `simple`.
-- A Boolean is `true` or `false` in any letter case. A number is not a Boolean.
+- Enumerated text is exact: `requirement_space` is `Omega0` to `Omega3`; `apply_leanness` is `always`, `end-only`, or `never`; `trimming_passes` is `single`, `reduced`, or `full`; `trimming_order` is `score-ascending`, `score-descending`, `score-ascending-then-descending`, or `random`; the shape types are `advanced` or `simple`; `growth_adaptation` is `linear`, `volume`, or `volume-conservative`. `growth_adaptation` `[]` selects the default volume policy (`None`).
+- A Boolean is `true` or `false` in any ASCII letter case. A number is not a Boolean.
 - Each `save_*` column is one Boolean retention flag, such as `save_design_score`.
 
 A `<field>_options` cell is a name-value cell in one of two forms: one row of alternating names and values, `{'mode','score-ascending'}`, or rows of one name and one value, `{'passes','full';'slack',0.1}`.
 A later repeated name replaces the earlier one.
 The names are the exact keywords of the configured function, such as `slack` and `passes` for `trim_box`, or `maximum_batches` for `sample_individual_feasible`.
+Inside `candidate_sampler_options`, two keys have the same rules as in DesignOptRs, checked when the options are built, before the first case runs.
+`maximum_batches` (proposal batches per component, default 1000) must be a finite positive integer; `Inf`, `[]`, `0`, and fractions fail, because a rejection sampler without a batch cap need not end on an empty region. `maximum_sampler_evaluations` caps the total proposals instead.
+`maximum_refill_batch_size` is a positive integer, or `Inf` or `[]` for no cap, so one batch holds the requested row count.
+The configured candidate sampler checks its other keys at its first call.
 A nested configured function takes its keywords from `<keyword>_options` inside the cell, such as `cut_cost_options` inside `trimmer_options`. The sampler options are named `sampling_method_options`, the native keyword of the samplers.
 `geometry_change_options` needs a configured `geometry_change`, because the built-in comparison takes its limits from `geometry_work`.
 A text cell cannot name a function, so a configured-function column, such as `trimmer`, works only through the Python API.
+The exception is `growth_adaptation`, whose three policy names select the built-in functions.
 `read_batch_cases(..., limits=...)` and the study functions' `input_limits=` take a core `InputLimits` object.
 The [core README](../designoptpy-core/README.md) describes these untrusted-input limits.
 `sso_stochastic_options("box" | "component", options)`, exported from `designoptpy.sso`, accepts the same names and applies the same value rules.

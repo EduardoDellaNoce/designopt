@@ -27,6 +27,7 @@ import re
 import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, fields, replace
+from datetime import date, time, timedelta
 from enum import StrEnum
 from functools import wraps
 from numbers import Real
@@ -46,6 +47,7 @@ from designoptpy.core.io import (
     preflight_workbook_worksheets,
 )
 from designoptpy.core.sampling import copy_generator
+from designoptpy.core.validation import validate_integer
 
 from ._component_orchestration import optimize_components, postprocess_components
 from ._component_trimming import (
@@ -56,7 +58,9 @@ from ._component_trimming import (
 )
 from .box import (
     box_measure_volume,
+    growth_rate_adaptation_linear,
     growth_rate_adaptation_volume,
+    growth_rate_adaptation_volume_conservative,
     optimize_box,
     postprocess_box,
     sample_box,
@@ -70,6 +74,7 @@ from .models import (
     ComponentOptimizationResult,
     ComponentRunMetrics,
     ComponentSsoOptions,
+    GrowthAdaptationStrategy,
     LeannessPolicy,
     OptimizationPhase,
     Schedule,
@@ -328,6 +333,98 @@ class BatchCaseLimits:
                 raise ValueError(f"{name} must be {qualifier} integer or None")
 
 
+def _number_text(value: float) -> str:
+    """Return the shortest decimal text that reads back to a number, without an exponent.
+
+    Parameters
+    ----------
+    value : float
+        Number of a numeric workbook cell.
+
+    Returns
+    -------
+    str
+        Positional decimal text with trailing zeros and a trailing decimal point removed, for
+        example ``"12"`` for 12.0, ``"0.5"`` for 0.5, and ``"0.0000001"`` for 1e-7.
+
+    Notes
+    -----
+    NumPy gives the shortest digits that read back to the same float64 value (``unique=True``)
+    and writes them without an exponent. The Rust ``f64`` display rule of DesignOptRs gives the
+    same text, so a numeric identifier or text cell names the same thing in both readers.
+    """
+    return np.format_float_positional(value, trim="-")
+
+
+def _identifier(value: object, name: str, row_number: int) -> str:
+    """Return the text of one ``id`` or ``reference_id`` cell with the shared cell-text rule.
+
+    Parameters
+    ----------
+    value : object
+        Cell value: text from a comma-separated values (CSV) file, or a workbook value.
+    name : str
+        ``"id"`` or ``"reference_id"``, used in the error message.
+    row_number : int
+        One-based table row, used in the error message.
+
+    Returns
+    -------
+    str
+        Text without surrounding white space, the :func:`_number_text` form of a finite
+        number, or empty text for an absent cell.
+
+    Raises
+    ------
+    ValueError
+        If the cell is a Boolean, a nonfinite number, or another value type.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    if not isinstance(value, bool) and isinstance(value, Real) and math.isfinite(float(value)):
+        return _number_text(float(value))
+    raise ValueError(
+        f"batch table row {row_number} has an invalid {name} cell {value!r}; an identifier is "
+        "text or a finite number"
+    )
+
+
+def _workbook_cell_value(cell: object) -> object:
+    """Return the value of one batch worksheet cell, and reject error and date cells.
+
+    Parameters
+    ----------
+    cell : object
+        OpenPyXL cell, read with ``values_only=False``, or an empty cell.
+
+    Returns
+    -------
+    object
+        The cell value: ``None``, text, a number, or a Boolean.
+
+    Raises
+    ------
+    ValueError
+        If the cell holds an Excel error value, such as ``#N/A``, or a date or time.
+
+    Notes
+    -----
+    In value-only mode, an error cell gives its error text, such as ``"#N/A"``, which a
+    reader cannot tell apart from typed text. The cell type ``"e"`` identifies the error.
+    DesignOptRs rejects the same cells.
+    """
+    value = getattr(cell, "value", None)
+    if getattr(cell, "data_type", None) == "e" or isinstance(value, (date, time, timedelta)):
+        coordinate = getattr(cell, "coordinate", "?")
+        raise ValueError(
+            f"batch worksheet cell {coordinate} holds an error or date value {value!r}; use "
+            "text, a number, or a Boolean"
+        )
+    return value
+
+
 def _parse_value(value: object, *, limits: InputLimits) -> object:
     """Parse one spreadsheet value, mapping blank cells/strings to ``None``.
 
@@ -419,9 +516,10 @@ def _workbook_rows(
     path: Path,
     limits: InputLimits,
 ) -> tuple[list[str], list[dict[str, object]]]:
-    """Read the active Excel sheet in value-only mode and close the workbook.
+    """Read the first sheet of an Excel batch table and close the workbook.
 
-    Value-only mode returns the cached result of each formula and never evaluates a formula.
+    The reader uses the cached result of each formula and never evaluates a formula. It reads
+    cell objects, so that the cell type identifies Excel error cells.
 
     Parameters
     ----------
@@ -434,14 +532,15 @@ def _workbook_rows(
     -------
     tuple[list[str], list[dict[str, object]]]
         Header names from the first row and one ``{header: cell value}`` mapping per later
-        row. An empty sheet gives two empty lists.
+        row. An empty sheet gives two empty lists. An empty header cell gives empty text.
 
     Raises
     ------
     ImportError
         If the optional ``openpyxl`` dependency is absent.
     ValueError
-        If a limit is exceeded or a row width differs from the header width.
+        If a limit is exceeded, a row width differs from the header width, a header cell is
+        not text, or a cell holds an Excel error value or a date.
     """
     try:
         from openpyxl import load_workbook
@@ -455,11 +554,15 @@ def _workbook_rows(
         # A saved window state must not choose the study cases, so the first sheet is read.
         worksheet = workbook.worksheets[0]
         info = next((item for item in worksheet_info if item.title == worksheet.title), None)
-        values = iter(iter_bounded_worksheet_rows(worksheet, limits=limits, info=info))
+        values = iter(
+            iter_bounded_worksheet_rows(worksheet, limits=limits, values_only=False, info=info)
+        )
         try:
-            first = next(values)
+            first = [_workbook_cell_value(cell) for cell in next(values)]
         except StopIteration:
             return [], []
+        if any(value is not None and not isinstance(value, str) for value in first):
+            raise ValueError("batch table headers must be text cells")
         headers = ["" if value is None else str(value) for value in first]
         if len(headers) > limits.maximum_columns:
             raise ValueError(
@@ -472,9 +575,10 @@ def _workbook_rows(
                 f"{limits.maximum_string_length:,}-character cell limit"
             )
         rows: list[dict[str, object]] = []
-        for row in values:
-            if len(row) != len(headers):
+        for cells in values:
+            if len(cells) != len(headers):
                 raise ValueError("batch worksheet rows must match the header column count")
+            row = [_workbook_cell_value(cell) for cell in cells]
             for value in row:
                 if isinstance(value, str) and len(value) > limits.maximum_string_length:
                     raise ValueError(
@@ -509,14 +613,17 @@ def read_batch_cases(
         Cases in source-row order. Empty option cells become ``None`` and inherit
         fixed run policies. The ``id`` and ``reference_id`` cells are stripped of surrounding
         whitespace; a blank ``id`` rejects, and a blank ``reference_id`` means no reference.
-        Row/cell limits include the header in both CSV and Excel. The literal depth and
-        element limits bound each parsed option value.
+        A numeric identifier cell of a workbook gives the shortest decimal text that reads back
+        to the same number, without an exponent: 12 gives ``"12"`` and 1e-7 gives
+        ``"0.0000001"``. Row/cell limits include the header in both CSV and Excel. The literal
+        depth and element limits bound each parsed option value.
 
     Raises
     ------
     ValueError
-        If the suffix is unsupported, a header is blank or repeated, or the exact ``id`` and
-        ``reference_id`` headers are absent.
+        If the suffix is unsupported, a header is blank, repeated, or not a text cell, or the
+        exact ``id`` and ``reference_id`` headers are absent. If an identifier cell is a
+        Boolean or a nonfinite number. If a workbook cell holds an Excel error value or a date.
     ImportError
         If Excel input is requested without ``openpyxl``.
 
@@ -554,13 +661,13 @@ def read_batch_cases(
     option_names = [name for name in headers if name not in required]
     cases: list[BatchCase] = []
     for row_number, row in enumerate(rows, start=2):
-        raw_id = row["id"]
-        if raw_id is None or not str(raw_id).strip():
+        identifier = _identifier(row["id"], "id", row_number)
+        if not identifier:
             raise ValueError(f"batch table row {row_number} has an empty id")
         cases.append(
             BatchCase(
-                str(raw_id).strip(),
-                "" if row["reference_id"] is None else str(row["reference_id"]).strip(),
+                identifier,
+                _identifier(row["reference_id"], "reference_id", row_number),
                 {
                     name: _parse_value(row.get(name), limits=resource_limits)
                     for name in option_names
@@ -987,6 +1094,15 @@ _ENUMERATED_OPTIONS: Mapping[str, type[StrEnum]] = {
     "trimming_order": TrimmingOrderMode,
 }
 
+# Exact text values of growth_adaptation and the built-in policy that each one names. The
+# texts are the DesignOptRs GrowthAdaptation names, so one table cell selects the same policy
+# in both implementations.
+_GROWTH_ADAPTATION_POLICIES: Mapping[str, GrowthAdaptationStrategy] = {
+    "linear": growth_rate_adaptation_linear,
+    "volume": growth_rate_adaptation_volume,
+    "volume-conservative": growth_rate_adaptation_volume_conservative,
+}
+
 
 class _SetNone:
     """Mark a table cell ``[]``, which sets an optional option field to ``None``.
@@ -1166,7 +1282,8 @@ def _enum_value(name: str, value: object) -> object:
 
     An infinite value of a work cap in :data:`_UNLIMITED_WHEN_INFINITE` becomes ``None``, which
     means "no limit" in the option records. Text of an enumerated option becomes the member with
-    exactly that value.
+    exactly that value. The text ``linear``, ``volume``, or ``volume-conservative`` of
+    ``growth_adaptation`` becomes the built-in policy of :data:`_GROWTH_ADAPTATION_POLICIES`.
 
     Parameters
     ----------
@@ -1183,8 +1300,12 @@ def _enum_value(name: str, value: object) -> object:
     Raises
     ------
     ValueError
-        If a text value is not exactly the value of a member of its enumeration. Letter case
-        counts, so ``"omega1"`` does not name ``Omega1``.
+        If a text value is not exactly the value of a member of its enumeration, or a
+        ``growth_adaptation`` text is not exactly one of the three policy names. Letter case
+        counts, so ``"omega1"`` does not name ``Omega1`` and ``"Volume"`` names no policy.
+    TypeError
+        If a ``growth_adaptation`` value is neither text, a callable, nor ``None``, such as a
+        number, a Boolean, or a cell.
 
     Notes
     -----
@@ -1197,6 +1318,14 @@ def _enum_value(name: str, value: object) -> object:
     enumeration = _ENUMERATED_OPTIONS.get(name)
     if enumeration is not None and isinstance(value, str):
         return enumeration(value)
+    if name == "growth_adaptation" and not (value is None or callable(value)):
+        names = "'linear', 'volume', or 'volume-conservative'"
+        if not isinstance(value, str):
+            raise TypeError(f"growth_adaptation must be callable, None, or the text {names}")
+        policy = _GROWTH_ADAPTATION_POLICIES.get(value)
+        if policy is None:
+            raise ValueError(f"growth_adaptation must be the exact text {names}; got {value!r}")
+        return policy
     return value
 
 
@@ -1343,7 +1472,13 @@ def sso_stochastic_options(
     keeping the algorithm interface consistent with Python calling conventions and avoiding
     ignored option cells. ``candidate_factories`` accepts a domain-to-region factory or a tuple
     of component factories. Bind geometric configuration on those factories; each returned
-    candidate owns its initialization and trimming methods.
+    candidate owns its initialization and trimming methods. ``growth_adaptation`` accepts a
+    callable or the exact text ``linear``, ``volume``, or ``volume-conservative``. The text
+    selects :func:`~designoptpy.sso.growth_rate_adaptation_linear`,
+    :func:`~designoptpy.sso.growth_rate_adaptation_volume`, or
+    :func:`~designoptpy.sso.growth_rate_adaptation_volume_conservative`, the same policies as
+    the DesignOptRs names. ``growth_adaptation_options`` then binds keywords, such as
+    ``minimum_growth_exponent``, to the selected policy.
     A closure is a nested function that retains configuration from its enclosing function.
     It applies saved options each time the algorithm calls the configured function.
 
@@ -1413,19 +1548,32 @@ def _callback_keywords(
         Keywords with their values, or ``None`` when ``raw_options`` has none of the forms.
         Each name stays exactly as given; it must be a keyword of the configured function. The
         text values of ``passes`` and ``mode`` become :class:`TrimmingPasses` and
-        :class:`TrimmingOrderMode` members.
+        :class:`TrimmingOrderMode` members. For ``candidate_sampler``, the two portable caps
+        are checked: ``maximum_batches`` is a positive integer, and
+        ``maximum_refill_batch_size`` is a positive integer or ``None``, where infinity also
+        gives ``None`` (no cap).
 
     Raises
     ------
     ValueError
         If an option sets a value that the workflow passes to callbacks, such as a work cap
         or the random generator. The message names the option and the SSO option to use. If
-        a ``passes`` or ``mode`` text is not exactly a member value.
+        a ``passes`` or ``mode`` text is not exactly a member value. If a candidate-sampler
+        ``maximum_batches`` is infinite, ``None``, or below one, or a
+        ``maximum_refill_batch_size`` is below one.
+    TypeError
+        If a candidate-sampler cap is not an integer, for example ``2.5``, ``-inf``, or NaN.
 
     Notes
     -----
     The early conversion of ``passes`` and ``mode`` rejects a wrong value before model work,
-    instead of at the first trimming call.
+    instead of at the first trimming call. The candidate-sampler caps are checked early for
+    the same reason. The two caps have the same meaning in DesignOptRs. ``maximum_batches``
+    (proposal batches per component, default 1000) has no unlimited setting, because a
+    rejection sampler without a batch cap need not end on an empty region. The total proposal
+    count has its own cap, ``maximum_sampler_evaluations``. ``maximum_refill_batch_size``
+    ``None`` means that one batch holds the requested row count, so infinity in a table cell
+    means no cap, as for the other work caps.
     """
 
     def item(name: str, value: object) -> tuple[str, object]:
@@ -1446,7 +1594,10 @@ def _callback_keywords(
         Raises
         ------
         ValueError
-            If the workflow passes ``name`` itself, or an enumerated text value names no member.
+            If the workflow passes ``name`` itself, an enumerated text value names no member,
+            or a candidate-sampler cap is outside its domain.
+        TypeError
+            If a candidate-sampler cap is not an integer.
         """
         if name in _WORKFLOW_CALLBACK_VALUES:
             raise ValueError(
@@ -1457,6 +1608,21 @@ def _callback_keywords(
             value = TrimmingPasses(value)
         elif name == "mode" and isinstance(value, str):
             value = TrimmingOrderMode(value)
+        elif callback_name == "candidate_sampler" and name == "maximum_batches":
+            if value is None or (isinstance(value, Real) and math.isinf(float(value))):
+                raise ValueError(
+                    "candidate_sampler_options maximum_batches must be a finite positive "
+                    "integer: DesignOptPy has no unlimited batch count, and "
+                    "maximum_sampler_evaluations caps the proposals"
+                )
+            value = validate_integer(value, "candidate_sampler_options maximum_batches", minimum=1)
+        elif callback_name == "candidate_sampler" and name == "maximum_refill_batch_size":
+            if not isinstance(value, bool) and isinstance(value, Real) and value == math.inf:
+                value = None
+            elif value is not None:
+                value = validate_integer(
+                    value, "candidate_sampler_options maximum_refill_batch_size", minimum=1
+                )
         return name, value
 
     pairs: list[tuple[object, object]] | None = None

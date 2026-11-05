@@ -48,6 +48,18 @@
   A file now gives the area directly, so an earlier `MarkerSize` 4 becomes `s` 16. `sampling_options` keys are exact sampler keywords.
   `XRayDomain` and workbook Booleans no longer accept `yes`, `no`, `on`, and `off`. The one-row name-value cell
   `{'color','red','linewidth',2}` is accepted; before, it raised `TypeError`.
+- Batch tables, `sso_stochastic_options`, and the X-Ray `optimization_options` cell accept `growth_adaptation` as the exact text
+  `linear`, `volume`, or `volume-conservative`. The text selects `growth_rate_adaptation_linear`, `growth_rate_adaptation_volume`, or
+  `growth_rate_adaptation_volume_conservative`, the same policies as in DesignOptRs. `[]` selects the default volume policy (`None`).
+  **Breaking:** `CommonSsoOptions` raises `TypeError` for a `growth_adaptation` that is neither callable nor `None`. Before, such a
+  value passed construction and failed at the first growth update, or was ignored when `adaptive_growth` was false.
+- Inside `candidate_sampler_options`, `maximum_refill_batch_size` `Inf` means no cap (`None`), as in DesignOptRs. Before, it failed
+  at the first sampler call. `maximum_batches` and `maximum_refill_batch_size` are checked when the options are built, so a table
+  with `0`, a fraction, or `Inf` for `maximum_batches` fails before the first case runs.
+- **Breaking:** batch identifiers follow the cell-text rule of DesignOptRs. A numeric `id` or `reference_id` cell gives its
+  shortest decimal text without an exponent, so 1e-7 gives `0.0000001` instead of `1e-07`. A Boolean, date, or error cell in
+  `id` or `reference_id` fails. An Excel batch table also rejects a header that is not a text cell, and an error or date cell
+  in any column, as DesignOptRs does.
 
 - New Box X-Ray option `reuse_transposed_pair_samples`, true by default (the workbook uses the same name). A pair `(b, a)` after a pair `(a, b)` then shows the samples of `(a, b)` with the axes swapped, so each unordered pair is evaluated once. Both orientations sample the same distribution: the two plotted variables over the design space and the other variables inside the solution box. The transposed projection is therefore a valid projection, and the matrix view of the X-Ray application costs half the model evaluations. Tradeoff: the two projections are no longer independent samples, so they show the same sampling noise. Seeded runs whose `desired_pairs` hold both orientations of a pair change their samples; set the option to false for separate samples. `XRayWorkPlan.reused_pair_count` counts the reused pairs, and `evaluation_count` excludes them. Stored-data sessions select rows and evaluate nothing, so the option changes none of their rows.
 - New Box X-Ray option `initial_view` (`"normal"`, the default, or `"matrix"`; the workbook uses the same name). It selects the first view of the X-Ray application and changes no computation input.
